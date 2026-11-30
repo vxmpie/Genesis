@@ -96,3 +96,11 @@ Dashboard/docs/
 docs/
 *.toon.md
 DASHBOARD_OPS_SUMMARY.md
+
+# Large Dumps & Local Secrets
+Roblox/games/*/dumps/
+*_dump.json
+*_spy.json
+*_MasterDump.json
+.agents/mcp_config.json
+.agents/plugins/
