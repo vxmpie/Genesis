@@ -37,6 +37,8 @@ local games = {
     [98800969324557] = "storage_hunter/main.lua",
     [113290951185459] = "anime_dice/main.lua",
     [10708913337] = "anime_dice/main.lua",
+    [106267220422944] = "warnetopia/main.lua",
+    [10774759040] = "warnetopia/main.lua",
 }
 
 local file = games[game.PlaceId] or games[game.GameId] or games[game.CreatorId]
