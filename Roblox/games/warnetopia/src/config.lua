@@ -19,13 +19,16 @@ Config.Defaults = {
 
     f_serve = true,
     f_food = false,
-    f_mission = true,
+
+    q_accept = true,
+    q_complete = true,
 
     u_rooms = false,
     u_net = false,
     u_games = false,
     u_staff = false,
     u_stock = true,
+    u_stock_min = 5,
     u_kitchen = false,
     u_build = false,
     u_quality = "Best I Can Afford",
@@ -44,6 +47,12 @@ Config.Defaults = {
     t_cards = true,
     t_gifts = true,
     t_cat = true,
+
+    b_claim = true,
+    b_craft = false,
+    b_resume = false,
+
+    ui_watermark = true,
 
     p_afk = true,
     p_speed = false,

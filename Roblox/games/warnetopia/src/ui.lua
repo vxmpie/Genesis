@@ -1,6 +1,8 @@
 -- ================= MODULES =================
 local Config = require("config")
 local State = require("state")
+local Watcher = require("watcher")
+local ByteService = require("services/byte_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
 local PlayerService = require("services/player_service")
@@ -48,15 +50,35 @@ local function addSlider(groupbox, idx, text, minVal, maxVal, suffix)
     })
 end
 
+local function formatWatermark()
+    local cashStr = State.formatMoney(State.getMoney())
+    local lv = State.getLevel()
+    local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
+    return string.format("Warnetopia v3 | %s | Lv %d | %s", cashStr, lv, doing)
+end
+
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v2 | Genesis Gold",
+        footer = "Warnetopia v3 | Genesis Gold",
+        floatingIcon = "zap",
+        watermark = formatWatermark(),
+        watermarkIcon = "zap",
+        watermarkVisible = Config.get("ui_watermark") ~= false,
+        onWatermarkToggle = function(val)
+            Config.set("ui_watermark", val == true)
+        end,
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
     })
     UI.hub = hub
+
+    local function notifyFn(title, text, duration, icon)
+        hub:notify(title, text, duration, icon)
+    end
+    StoreService.setNotifier(notifyFn)
+    ByteService.setNotifier(notifyFn)
 
     if hub.isFallback then
         hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
@@ -68,19 +90,24 @@ function UI.init(onUnload)
     local cafeTab = hub:addTab("Cafe", "zap")
     local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "users")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
-    addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue, auto-assign desks, and dismiss modal")
+    addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
+        State.setAssignSuppress(val)
+    end)
     addToggle(custBox, "f_day", "Auto Next Day", "Dismiss end-of-day report automatically")
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
     local workBox = hub:addLeftGroupbox(cafeTab, "Work", "wrench")
-    addToggle(workBox, "f_clean", "Auto Clean Trash", "Trigger nearby clean and trash prompts")
-    addToggle(workBox, "f_repair", "Auto Repair PCs", "Trigger nearby repair prompts")
-    addToggle(workBox, "f_food", "Auto Food Orders", "Trigger nearby cooking and serving prompts")
+    addToggle(workBox, "f_clean", "Auto Clean Trash", "Lot-filtered smart blink for clean and trash prompts")
+    addToggle(workBox, "f_repair", "Auto Repair PCs", "Lot-filtered smart blink for repair prompts")
+    addToggle(workBox, "f_food", "Auto Food Orders", "Lot-filtered smart blink for cooking and serving prompts")
 
     local statusBox = hub:addRightGroupbox(cafeTab, "Status", "activity")
     addToggle(statusBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
         State.setPaused(val)
     end)
+    if statusBox and type(statusBox.AddDivider) == "function" then
+        statusBox:AddDivider()
+    end
     local statusLabel = statusBox and statusBox:AddLabel({
         Text = State.getStatusSummary(),
         DoesWrap = true,
@@ -88,9 +115,13 @@ function UI.init(onUnload)
 
     local extrasBox = hub:addRightGroupbox(cafeTab, "Extras", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
-    addToggle(extrasBox, "f_mission", "Auto Missions", "Accept, buy quest items, and hand in quests")
     addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
     addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
+    if extrasBox and type(extrasBox.AddDivider) == "function" then
+        extrasBox:AddDivider("Quests")
+    end
+    addToggle(extrasBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
+    addToggle(extrasBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
 
     local growTab = hub:addTab("Grow", "trending-up")
     local buildBox = hub:addLeftGroupbox(growTab, "Build", "cpu")
@@ -104,7 +135,14 @@ function UI.init(onUnload)
 
     local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen", "coffee")
     addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
-    addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory automatically")
+    local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
+    local stockDep = hub:addDependencyBox(kitchenBox)
+    if stockDep then
+        addSlider(stockDep, "u_stock_min", "Min Food Stock", 1, 25, " pcs")
+        if stockToggle and type(stockDep.SetupDependencies) == "function" then
+            stockDep:SetupDependencies({ { stockToggle, true } })
+        end
+    end
 
     local budgetBox = hub:addRightGroupbox(growTab, "Budget", "wallet")
     if budgetBox then
@@ -126,16 +164,21 @@ function UI.init(onUnload)
 
     local storesTab = hub:addTab("Stores", "shopping-bag")
     local storeTogglesBox = hub:addLeftGroupbox(storesTab, "Auto-Buy Stores", "store")
-    addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Enable rotating 5-minute store auto-buyer")
-    addToggle(storeTogglesBox, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
-    addToggle(storeTogglesBox, "s_furniture", "Mebel Jati (furniture)", "Buy from furniture store")
-    addToggle(storeTogglesBox, "s_decor", "Galeri Dekorasi (decor)", "Buy from decor & exclusive store")
-    addToggle(storeTogglesBox, "s_kitchen", "Toko Alat Kafe (kitchen)", "Buy from kitchen store")
-    addToggle(storeTogglesBox, "s_minimart", "Minimart 24 (minimart)", "Buy from minimart food stock store")
-    addToggle(storeTogglesBox, "s_home", "Rumah Idaman (home)", "Buy from home store when floor 3 is unlocked")
+    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Blink to StoreDoor and auto-buy rotating 5-min stock")
+    local storesDep = hub:addDependencyBox(storeTogglesBox)
+    local storesContainer = storesDep or storeTogglesBox
+    addToggle(storesContainer, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
+    addToggle(storesContainer, "s_furniture", "Mebel Jati (furniture)", "Buy from furniture store")
+    addToggle(storesContainer, "s_decor", "Galeri Dekorasi (decor)", "Buy from decor & exclusive store")
+    addToggle(storesContainer, "s_kitchen", "Toko Alat Kafe (kitchen)", "Buy from kitchen store")
+    addToggle(storesContainer, "s_minimart", "Minimart 24 (minimart)", "Buy from minimart food stock store")
+    addToggle(storesContainer, "s_home", "Rumah Idaman (home)", "Buy from home store when floor 3 is unlocked")
+    if storesDep and storeMasterToggle and type(storesDep.SetupDependencies) == "function" then
+        storesDep:SetupDependencies({ { storeMasterToggle, true } })
+    end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    hub:addDropdown(filterBox, "s_mode", {
+    local modeDropdown = hub:addDropdown(filterBox, "s_mode", {
         Text = "Filter Mode",
         Values = {
             "Rare / Town-Exclusive Only",
@@ -149,7 +192,8 @@ function UI.init(onUnload)
             Config.set("s_mode", val)
         end,
     })
-    hub:addDropdown(filterBox, "s_whitelist", {
+    local whitelistDep = hub:addDependencyBox(filterBox)
+    hub:addDropdown(whitelistDep or filterBox, "s_whitelist", {
         Text = "Item Whitelist",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
@@ -159,6 +203,12 @@ function UI.init(onUnload)
             Config.set("s_whitelist", type(val) == "table" and val or {})
         end,
     })
+    if whitelistDep and modeDropdown and type(whitelistDep.SetupDependencies) == "function" then
+        whitelistDep:SetupDependencies({ { modeDropdown, "Whitelist Only" } })
+    end
+    if filterBox and type(filterBox.AddDivider) == "function" then
+        filterBox:AddDivider()
+    end
     local storeStatusLabel = filterBox and filterBox:AddLabel({
         Text = StoreService.getSummaryText(),
         DoesWrap = true,
@@ -170,18 +220,63 @@ function UI.init(onUnload)
     addToggle(collectBox, "t_cards", "Collect Rare Cards", "Collect town rare cards via pure remote")
     addToggle(collectBox, "t_cat", "Auto Catch Cat", "Catch lost town cat via pure remote")
 
+    local byteBox = hub:addLeftGroupbox(townTab, "Professor Byte", "cpu")
+    addToggle(byteBox, "b_claim", "Auto Claim Mahakarya", "Claim finished Professor Byte craft orders")
+    addToggle(byteBox, "b_craft", "Auto Craft Mahakarya", "Craft available Mahakarya offers within budget reserve")
+    addToggle(byteBox, "b_resume", "Auto Resume Summon", "Resume banked Professor Byte summon time when away")
+    if byteBox then
+        if type(byteBox.AddDivider) == "function" then
+            byteBox:AddDivider()
+        end
+        byteBox:AddButton({
+            Text = "Claim Ready Order",
+            Func = function()
+                if not ByteService.claimNow() then
+                    hub:notify("Professor Byte", "No completed craft order ready to claim", 3, "info")
+                end
+            end,
+        })
+        byteBox:AddButton({
+            Text = "Craft Available Offer",
+            Func = function()
+                if not ByteService.craftAvailable() then
+                    hub:notify("Professor Byte", "No craftable offer meets recipe and reserve", 3, "info")
+                end
+            end,
+        })
+    end
+
     local townStatusBox = hub:addRightGroupbox(townTab, "Town Status", "radar")
     local townStatusLabel = townStatusBox and townStatusBox:AddLabel({
         Text = TownService.getSummaryText(),
         DoesWrap = true,
     })
 
+    local byteStatusBox = hub:addRightGroupbox(townTab, "Byte Offers", "gem")
+    local byteStatusLabel = byteStatusBox and byteStatusBox:AddLabel({
+        Text = ByteService.getSummaryText(),
+        DoesWrap = true,
+    })
+
     local playerTab = hub:addTab("Player", "user")
     local moveBox = hub:addLeftGroupbox(playerTab, "Movement", "gauge")
-    addToggle(moveBox, "p_speed", "Speed", "Override character WalkSpeed")
-    addSlider(moveBox, "p_speed_v", "WalkSpeed", 16, 60, " ws")
-    addToggle(moveBox, "p_fly", "Fly", "Camera-relative flight (WASD / thumbstick)")
-    addSlider(moveBox, "p_fly_v", "FlySpeed", 20, 120, " spd")
+    local speedToggle = addToggle(moveBox, "p_speed", "Speed", "Override character WalkSpeed")
+    local speedDep = hub:addDependencyBox(moveBox)
+    addSlider(speedDep or moveBox, "p_speed_v", "WalkSpeed", 16, 60, " ws")
+    if speedDep and speedToggle and type(speedDep.SetupDependencies) == "function" then
+        speedDep:SetupDependencies({ { speedToggle, true } })
+    end
+
+    local flyToggle = addToggle(moveBox, "p_fly", "Fly", "Camera-relative flight (WASD / thumbstick)")
+    local flyDep = hub:addDependencyBox(moveBox)
+    addSlider(flyDep or moveBox, "p_fly_v", "FlySpeed", 20, 120, " spd")
+    if flyDep and flyToggle and type(flyDep.SetupDependencies) == "function" then
+        flyDep:SetupDependencies({ { flyToggle, true } })
+    end
+
+    if moveBox and type(moveBox.AddDivider) == "function" then
+        moveBox:AddDivider()
+    end
     addToggle(moveBox, "p_noclip", "Noclip", "Disable character collision safely")
     addToggle(moveBox, "p_infjump", "Infinite Jump", "Allow jumping in mid-air")
     addToggle(moveBox, "p_afk", "Anti-AFK", "Prevent idle kick via VirtualUser")
@@ -228,14 +323,42 @@ function UI.init(onUnload)
         })
     end
 
-    hub:attachSettingsTab({
+    local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
     })
 
+    local diagFeedLabel = nil
+    if settingsTab then
+        local diagBox = hub:addLeftGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
+        if diagBox then
+            diagBox:AddButton({
+                Text = "Dump Live Diagnostics",
+                Func = function()
+                    local ok, info = Watcher.dumpDiagnostics(State.snap)
+                    hub:notify(
+                        "Diagnostics",
+                        ok and ("Saved " .. tostring(info)) or ("Dump failed: " .. tostring(info)),
+                        4,
+                        ok and "check" or "alert-triangle"
+                    )
+                end,
+            })
+            if type(diagBox.AddDivider) == "function" then
+                diagBox:AddDivider("Action / Toast Feed")
+            end
+            diagFeedLabel = diagBox:AddLabel({
+                Text = Watcher.getFeedText(10),
+                DoesWrap = true,
+            })
+        end
+    end
+
     task.spawn(function()
         while UI.running and State.running do
+            hub:setWatermark(formatWatermark())
+
             if statusLabel and type(statusLabel.SetText) == "function" then
                 pcall(statusLabel.SetText, statusLabel, State.getStatusSummary())
             end
@@ -258,15 +381,23 @@ function UI.init(onUnload)
             if townStatusLabel and type(townStatusLabel.SetText) == "function" then
                 pcall(townStatusLabel.SetText, townStatusLabel, TownService.getSummaryText())
             end
+            if byteStatusLabel and type(byteStatusLabel.SetText) == "function" then
+                pcall(byteStatusLabel.SetText, byteStatusLabel, ByteService.getSummaryText())
+            end
+            if diagFeedLabel and type(diagFeedLabel.SetText) == "function" then
+                pcall(diagFeedLabel.SetText, diagFeedLabel, Watcher.getFeedText(10))
+            end
             task.wait(0.75)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v2 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4)
+    hub:notify("GENESIS", "Warnetopia v3 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()
     UI.running = false
+    StoreService.setNotifier(nil)
+    ByteService.setNotifier(nil)
     if UI.hub and type(UI.hub.destroy) == "function" then
         pcall(function()
             UI.hub:destroy()

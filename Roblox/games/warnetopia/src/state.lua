@@ -2,6 +2,9 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
+-- ================= MODULES =================
+local Watcher = require("watcher")
+
 -- ================= STATE MODULE =================
 local State = {
     snap = nil,
@@ -17,6 +20,10 @@ local State = {
     paused = false,
     doingText = "Idle",
     lastActionAt = 0,
+    assignSuppressed = false,
+    suppressedAssignConns = {},
+    ownAssignFn = nil,
+    assignHandler = nil,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -25,13 +32,25 @@ local ActionRemote = Remotes and Remotes:WaitForChild("Action", 10)
 
 local function bindRemote(name, handler)
     if not Remotes then
-        return
+        return nil
     end
     local remote = Remotes:FindFirstChild(name)
     if remote and remote:IsA("RemoteEvent") then
         local conn = remote.OnClientEvent:Connect(handler)
         table.insert(State.connections, conn)
+        return conn
     end
+    return nil
+end
+
+local function isOwnAssignConnection(conn)
+    if not conn then
+        return false
+    end
+    local ok, fn = pcall(function()
+        return conn.Function
+    end)
+    return ok and fn ~= nil and fn == State.ownAssignFn
 end
 
 local function isAssignModalFrame(modal)
@@ -53,6 +72,64 @@ local function isAssignModalFrame(modal)
     return false
 end
 
+function State.setAssignHandler(fn)
+    State.assignHandler = type(fn) == "function" and fn or nil
+end
+
+function State.setAssignSuppress(enabled)
+    local want = enabled == true
+    local openAssignRemote = Remotes and Remotes:FindFirstChild("OpenAssign")
+    if want then
+        if State.assignSuppressed then
+            return
+        end
+        State.assignSuppressed = true
+        if openAssignRemote and openAssignRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
+            local ok, conns = pcall(getconnections, openAssignRemote.OnClientEvent)
+            if ok and type(conns) == "table" then
+                for _, conn in ipairs(conns) do
+                    if not isOwnAssignConnection(conn) then
+                        pcall(function()
+                            if conn.Enabled ~= false and type(conn.Disable) == "function" then
+                                conn:Disable()
+                                table.insert(State.suppressedAssignConns, conn)
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+        return
+    end
+
+    if not State.assignSuppressed and #State.suppressedAssignConns == 0 then
+        return
+    end
+    State.assignSuppressed = false
+    for _, conn in ipairs(State.suppressedAssignConns) do
+        pcall(function()
+            if type(conn.Enable) == "function" then
+                conn:Enable()
+            end
+        end)
+    end
+    State.suppressedAssignConns = {}
+    if openAssignRemote and openAssignRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
+        local ok, conns = pcall(getconnections, openAssignRemote.OnClientEvent)
+        if ok and type(conns) == "table" then
+            for _, conn in ipairs(conns) do
+                if not isOwnAssignConnection(conn) then
+                    pcall(function()
+                        if type(conn.Enable) == "function" then
+                            conn:Enable()
+                        end
+                    end)
+                end
+            end
+        end
+    end
+end
+
 function State.init()
     State.running = true
 
@@ -62,10 +139,14 @@ function State.init()
         end
     end)
 
-    bindRemote("OpenAssign", function(data)
+    State.ownAssignFn = function(data)
         State.lastAssign = data
         State.lastAssignAt = os.clock()
-    end)
+        if State.assignHandler then
+            pcall(State.assignHandler, data)
+        end
+    end
+    bindRemote("OpenAssign", State.ownAssignFn)
 
     bindRemote("DayReport", function(data)
         State.lastDayReport = data
@@ -77,6 +158,7 @@ function State.init()
 
     bindRemote("Toast", function(data)
         State.lastToast = data
+        Watcher.recordToast(data)
     end)
 
     bindRemote("Tutorial", function(data)
@@ -151,9 +233,13 @@ function State.send(actionName, payload, cooldownSec)
     end
     State.lastSent[actionName] = now
 
+    local body = payload or {}
     local ok = pcall(function()
-        ActionRemote:FireServer(actionName, payload or {})
+        ActionRemote:FireServer(actionName, body)
     end)
+    if ok then
+        Watcher.recordAction(actionName, body)
+    end
     return ok
 end
 
@@ -272,6 +358,8 @@ end
 
 function State.destroy()
     State.running = false
+    State.assignHandler = nil
+    State.setAssignSuppress(false)
     for _, conn in ipairs(State.connections) do
         pcall(function()
             conn:Disconnect()

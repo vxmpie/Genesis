@@ -1,6 +1,9 @@
 -- ================= MODULES =================
+local Blink = require("blink")
 local Config = require("config")
 local State = require("state")
+local Watcher = require("watcher")
+local ByteService = require("services/byte_service")
 local CafeService = require("services/cafe_service")
 local CustomerService = require("services/customer_service")
 local UpgradeService = require("services/upgrade_service")
@@ -21,7 +24,10 @@ local function unload()
     UpgradeService.destroy()
     StoreService.destroy()
     TownService.destroy()
+    ByteService.destroy()
     PlayerService.destroy()
+    Watcher.destroy()
+    Blink.clearCache()
     UI.destroy()
     _G.GenesisUnload = nil
 end
@@ -32,6 +38,7 @@ _G.GenesisUnload = unload
 Config.load()
 State.init()
 State.setPaused(Config.get("pause_all") == true)
+CustomerService.init()
 PlayerService.init()
 UI.init(unload)
 
@@ -44,6 +51,7 @@ task.spawn(function()
             pcall(UpgradeService.step)
             pcall(StoreService.step)
             pcall(TownService.step)
+            pcall(ByteService.step)
         end
         pcall(PlayerService.step)
         task.wait(0.35)

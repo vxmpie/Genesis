@@ -90,9 +90,11 @@ def main() -> int:
     args = parser.parse_args()
 
     base_dir = Path(__file__).resolve().parent
+    src_dir = base_dir / "src"
+    modules = [name for name, _ in collect_modules(base_dir, src_dir)]
     bundle_path = build_bundle(base_dir)
     size_kb = bundle_path.stat().st_size / 1024.0
-    print(f"[BUILD] Generated {bundle_path} ({size_kb:.1f} KB)")
+    print(f"[BUILD] Generated {bundle_path} ({size_kb:.1f} KB, {len(modules)} modules: {', '.join(modules)})")
 
     if args.push:
         push_to_device(bundle_path)

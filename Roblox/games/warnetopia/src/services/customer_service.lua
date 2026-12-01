@@ -3,12 +3,34 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
+local Blink = require("blink")
 local Config = require("config")
 local State = require("state")
 
 local CustomerService = {}
 local LocalPlayer = Players.LocalPlayer
 local promptCooldowns = {}
+
+local FOOD_KEYWORDS = {
+    "cook",
+    "food",
+    "drink",
+    "deliver",
+    "make",
+    "masak",
+    "saji",
+    "antar",
+    "buat",
+    "menyiapkan",
+    "pesan",
+    "warung",
+    "mie",
+    "kopi",
+    "bakso",
+    "teh",
+    "jeruk",
+    "nasi",
+}
 
 local function getRootPart()
     local char = LocalPlayer and LocalPlayer.Character
@@ -28,6 +50,22 @@ local function matchesKeyword(text, keywords)
     return false
 end
 
+local function handleAssignData(assignData)
+    if State.paused or not Config.get("f_serve") then
+        return
+    end
+    if type(assignData) ~= "table" or assignData.id == nil then
+        return
+    end
+    if type(assignData.options) == "table" and #assignData.options > 0 then
+        if State.send("assign", { id = assignData.id, desk = "auto" }, 0.15) then
+            State.lastAssign = nil
+            task.defer(State.dismissAssignModal)
+            State.setDoing("Checked in " .. tostring(assignData.name or "customer"))
+        end
+    end
+end
+
 local function triggerKitchenPrompts()
     if not fireproximityprompt then
         return
@@ -37,26 +75,38 @@ local function triggerKitchenPrompts()
         return
     end
 
-    local keywords = { "cook", "serve", "food", "drink", "masak", "saji", "antar", "warung", "mie", "kopi" }
     local now = os.clock()
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+
     for _, inst in ipairs(Workspace:GetDescendants()) do
-        if inst:IsA("ProximityPrompt") and inst.Enabled then
+        if inst:IsA("ProximityPrompt") and inst.Enabled and Blink.isPromptOnMyLot(inst) then
             local last = promptCooldowns[inst]
             if not last or (now - last) >= 1.25 then
-                local textMatch = matchesKeyword(inst.ActionText, keywords)
-                    or matchesKeyword(inst.ObjectText, keywords)
+                local textMatch = matchesKeyword(inst.ActionText, FOOD_KEYWORDS)
+                    or matchesKeyword(inst.ObjectText, FOOD_KEYWORDS)
                 if textMatch then
-                    local parent = inst.Parent
-                    local pos = nil
-                    if parent and parent:IsA("BasePart") then
-                        pos = parent.Position
-                    elseif parent and parent:IsA("Attachment") then
-                        pos = parent.WorldPosition
-                    end
-                    if pos and (pos - root.Position).Magnitude <= math.max(18, inst.MaxActivationDistance + 8) then
-                        promptCooldowns[inst] = now
-                        pcall(fireproximityprompt, inst)
-                        State.setDoing("Serving food order")
+                    local pos = Blink.getPromptPosition(inst)
+                    if pos then
+                        local dist = (pos - root.Position).Magnitude
+                        local lotId = inst:GetAttribute("LotId")
+                        local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
+                        if onLotOrNear then
+                            local maxAct = tonumber(inst.MaxActivationDistance) or 10
+                            if dist <= maxAct then
+                                promptCooldowns[inst] = now
+                                pcall(fireproximityprompt, inst)
+                                State.setDoing("Serving food order")
+                            else
+                                promptCooldowns[inst] = now
+                                local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
+                                    fireproximityprompt(inst)
+                                end)
+                                if ok then
+                                    State.setDoing("Serving food order")
+                                end
+                                return
+                            end
+                        end
                     end
                 end
             end
@@ -74,53 +124,18 @@ local function stepServeCustomers(snap)
         end
     end
 
-    local assignData = State.lastAssign
-    if type(assignData) == "table" and assignData.id ~= nil then
-        if type(assignData.options) == "table" and #assignData.options > 0 then
-            if State.send("assign", { id = assignData.id, desk = "auto" }, 0.45) then
-                State.lastAssign = nil
-                State.dismissAssignModal()
-                task.delay(0.05, State.dismissAssignModal)
-                State.setDoing("Checked in " .. tostring(assignData.name or "customer"))
-            end
-        end
-    end
+    handleAssignData(State.lastAssign)
 end
 
-local function stepMissions(snap)
-    local life = snap.life
-    if type(life) ~= "table" then
-        return
-    end
-
-    if type(life.offers) == "table" and not life.active then
-        for _, offer in ipairs(life.offers) do
-            if type(offer) == "table" and offer.id ~= nil then
-                if State.send("accept", { id = offer.id }, 3) then
-                    State.setDoing("Accepted town mission")
-                    break
-                end
-            end
-        end
-    end
-
-    if type(life.active) == "table" then
-        local active = life.active
-        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-        if active.needItem and not active.hasItem and State.canAfford(active.cost or 0, reserve) then
-            if State.send("questBuy", { item = active.needItem }, 3) then
-                State.setDoing("Bought mission item")
-            end
-        end
-        if active.ready and active.npcId ~= nil then
-            if State.send("handIn", { id = active.npcId }, 2) then
-                State.setDoing("Handed in mission")
-            end
-        end
-    end
+function CustomerService.init()
+    State.setAssignHandler(handleAssignData)
+    State.setAssignSuppress(Config.get("f_serve") == true)
 end
 
 function CustomerService.step()
+    local serveEnabled = Config.get("f_serve") == true
+    State.setAssignSuppress(serveEnabled)
+
     if State.paused then
         return
     end
@@ -130,21 +145,19 @@ function CustomerService.step()
         return
     end
 
-    if Config.get("f_serve") then
+    if serveEnabled then
         stepServeCustomers(snap)
     end
 
     if Config.get("f_food") then
         triggerKitchenPrompts()
     end
-
-    if Config.get("f_mission") then
-        stepMissions(snap)
-    end
 end
 
 function CustomerService.destroy()
     promptCooldowns = {}
+    State.setAssignHandler(nil)
+    State.setAssignSuppress(false)
 end
 
 return CustomerService

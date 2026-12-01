@@ -4,12 +4,14 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
+local Blink = require("blink")
 local Config = require("config")
 local State = require("state")
 
 local StoreService = {}
 local LocalPlayer = Players.LocalPlayer
 local itemCooldowns = {}
+local notifier = nil
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -153,6 +155,19 @@ local function resolveItemDef(itemId)
     return nil
 end
 
+local function isNotableItem(itemId, itemDef)
+    if type(itemDef) ~= "table" then
+        return false
+    end
+    return (itemDef.town == true)
+        or (itemDef.rarity ~= nil and itemDef.rarity ~= "biasa")
+        or (mahakaryaIngredients[itemId] == true)
+end
+
+function StoreService.setNotifier(fn)
+    notifier = type(fn) == "function" and fn or nil
+end
+
 function StoreService.getWhitelistChoices()
     local choices = {}
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
@@ -265,9 +280,33 @@ function StoreService.step()
                             local cdKey = storeId .. ":" .. tostring(itemId)
                             local lastBuy = itemCooldowns[cdKey]
                             if (not lastBuy or (now - lastBuy) >= 1.0) and State.canAfford(finalPrice, reserve) then
-                                if State.send("storeBuy", { store = storeId, item = itemId }, 0.35) then
+                                local door = Blink.findStoreDoor(storeId)
+                                local sent = false
+                                local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                                local needBlink = door ~= nil and (not root or (root.Position - door.Position).Magnitude > 14)
+
+                                if needBlink and door then
+                                    local targetCf = CFrame.new(door.Position + Vector3.new(0, 2, 0))
+                                    Blink.at(targetCf, function()
+                                        sent = State.send("storeBuy", { store = storeId, item = itemId }, 0.35)
+                                    end)
+                                else
+                                    sent = State.send("storeBuy", { store = storeId, item = itemId }, 0.35)
+                                end
+
+                                if sent then
                                     itemCooldowns[cdKey] = now
-                                    State.setDoing(string.format("Bought %s (%s)", tostring(itemDef.name or itemId), storeId))
+                                    local itemName = tostring(itemDef.name or itemId)
+                                    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
+                                    if notifier and isNotableItem(itemId, itemDef) then
+                                        pcall(
+                                            notifier,
+                                            "Store Snipe",
+                                            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(finalPrice)),
+                                            4,
+                                            "shopping-bag"
+                                        )
+                                    end
                                     return
                                 end
                             end
@@ -281,6 +320,7 @@ end
 
 function StoreService.destroy()
     itemCooldowns = {}
+    notifier = nil
 end
 
 return StoreService

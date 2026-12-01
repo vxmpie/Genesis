@@ -205,14 +205,37 @@ local function hopServer(notifyFn)
     end)
 end
 
-function UIHub.notify(hub, title, text, duration)
+local function addGroupbox(tab, side, name, icon, collapsed)
+    if not tab then
+        return nil
+    end
+    if type(tab.AddGroupbox) == "function" then
+        return safeCall(tab.AddGroupbox, tab, {
+            Side = side,
+            Name = name,
+            IconName = icon,
+            Collapsed = collapsed == true,
+        })
+    end
+    local method = side == 2 and tab.AddRightGroupbox or tab.AddLeftGroupbox
+    if type(method) == "function" then
+        return safeCall(method, tab, name, icon, true, collapsed == true, false)
+    end
+    return nil
+end
+
+function UIHub.notify(hub, title, text, duration, icon)
     if hub and hub.Library and type(hub.Library.Notify) == "function" then
+        local payload = {
+            Title = tostring(title or "GENESIS"),
+            Description = tostring(text or ""),
+            Time = duration or 3,
+        }
+        if icon ~= nil then
+            payload.Icon = icon
+        end
         local ok = pcall(function()
-            hub.Library:Notify({
-                Title = tostring(title or "GENESIS"),
-                Description = tostring(text or ""),
-                Time = duration or 3,
-            })
+            hub.Library:Notify(payload)
         end)
         if ok then
             return
@@ -232,6 +255,7 @@ function UIHub.attachSettingsTab(window, opts)
     local Library = opts.library or (window and window._genesisLibrary)
     local ThemeManager = opts.themeManager or (window and window._genesisThemeManager)
     local SaveManager = opts.saveManager or (window and window._genesisSaveManager)
+    local watermarkLabel = opts.watermarkLabel or (window and window._genesisWatermarkLabel)
     local folder = opts.folder or "GenesisHub"
     local subFolder = opts.subFolder
 
@@ -244,20 +268,8 @@ function UIHub.attachSettingsTab(window, opts)
         return nil
     end
 
-    local menuGroup = safeCall(settingsTab.AddLeftGroupbox, settingsTab, "Menu", "sliders", true, false, false)
+    local menuGroup = addGroupbox(settingsTab, 1, "Menu", "sliders", false)
     if menuGroup then
-        local bindLabel = safeCall(menuGroup.AddLabel, menuGroup, "Menu Keybind")
-        if bindLabel and type(bindLabel.AddKeyPicker) == "function" then
-            safeCall(bindLabel.AddKeyPicker, bindLabel, "MenuKeybind", {
-                Default = "RightShift",
-                NoUI = true,
-                Text = "Menu keybind",
-            })
-            if Library and Library.Options and Library.Options.MenuKeybind then
-                Library.ToggleKeybind = Library.Options.MenuKeybind
-            end
-        end
-
         safeCall(menuGroup.AddDropdown, menuGroup, "UIScale", {
             Text = "UI Scale",
             Values = { "75%", "85%", "100%", "115%", "125%" },
@@ -273,6 +285,37 @@ function UIHub.attachSettingsTab(window, opts)
             end,
         })
 
+        if watermarkLabel then
+            safeCall(menuGroup.AddToggle, menuGroup, "UIWatermark", {
+                Text = "Watermark HUD",
+                Default = opts.watermarkVisible ~= false,
+                Callback = function(val)
+                    if type(watermarkLabel.SetVisible) == "function" then
+                        pcall(watermarkLabel.SetVisible, watermarkLabel, val == true)
+                    end
+                    if type(opts.onWatermarkToggle) == "function" then
+                        pcall(opts.onWatermarkToggle, val == true)
+                    end
+                end,
+            })
+        end
+
+        if type(menuGroup.AddDivider) == "function" then
+            safeCall(menuGroup.AddDivider, menuGroup)
+        end
+
+        local bindLabel = safeCall(menuGroup.AddLabel, menuGroup, "Menu bind")
+        if bindLabel and type(bindLabel.AddKeyPicker) == "function" then
+            safeCall(bindLabel.AddKeyPicker, bindLabel, "MenuKeybind", {
+                Default = "RightShift",
+                NoUI = true,
+                Text = "Menu keybind",
+            })
+            if Library and Library.Options and Library.Options.MenuKeybind then
+                Library.ToggleKeybind = Library.Options.MenuKeybind
+            end
+        end
+
         safeCall(menuGroup.AddButton, menuGroup, {
             Text = "Unload",
             Risky = true,
@@ -286,7 +329,7 @@ function UIHub.attachSettingsTab(window, opts)
         })
     end
 
-    local serverGroup = safeCall(settingsTab.AddLeftGroupbox, settingsTab, "Server", "server", true, false, false)
+    local serverGroup = addGroupbox(settingsTab, 1, "Server", "server", false)
     if serverGroup then
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Rejoin",
@@ -300,7 +343,7 @@ function UIHub.attachSettingsTab(window, opts)
                 hopServer(function(t, d, sec)
                     if Library and type(Library.Notify) == "function" then
                         pcall(function()
-                            Library:Notify({ Title = t, Description = d, Time = sec })
+                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "refresh-cw" })
                         end)
                     end
                 end)
@@ -313,7 +356,7 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale" })
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark" })
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -323,7 +366,7 @@ function UIHub.attachSettingsTab(window, opts)
     end
 
     if ThemeManager and Library then
-        local themeGroup = safeCall(settingsTab.AddRightGroupbox, settingsTab, "Themes", "palette", true, false, false)
+        local themeGroup = addGroupbox(settingsTab, 2, "Themes", "palette", false)
         pcall(function()
             elevateIdentity()
             ThemeManager:SetLibrary(Library)
@@ -360,43 +403,56 @@ function UIHub.attachSettingsTab(window, opts)
     return settingsTab
 end
 
+local function makeFallbackHub(fallbackGui, Library)
+    return {
+        isFallback = true,
+        fallbackGui = fallbackGui,
+        Library = Library,
+        Window = nil,
+        addTab = function()
+            return nil
+        end,
+        addSubTab = function()
+            return nil
+        end,
+        addLeftGroupbox = function()
+            return nil
+        end,
+        addRightGroupbox = function()
+            return nil
+        end,
+        addDependencyBox = function()
+            return nil
+        end,
+        addDropdown = function()
+            return nil
+        end,
+        setWatermark = function()
+        end,
+        setWatermarkVisible = function()
+        end,
+        attachSettingsTab = function()
+            return nil
+        end,
+        notify = function(self, title, text, duration, icon)
+            UIHub.notify(self, title, text, duration, icon)
+        end,
+        destroy = function(self)
+            if self.fallbackGui then
+                pcall(function()
+                    self.fallbackGui:Destroy()
+                end)
+                self.fallbackGui = nil
+            end
+        end,
+    }
+end
+
 function UIHub.create(opts)
     opts = opts or {}
     local Library = safeLoadUrl(LIBRARY_URL)
     if type(Library) ~= "table" then
-        local fallbackGui = buildFallbackGui(opts.title, opts.onUnload)
-        return {
-            isFallback = true,
-            fallbackGui = fallbackGui,
-            Library = nil,
-            Window = nil,
-            addTab = function()
-                return nil
-            end,
-            addLeftGroupbox = function()
-                return nil
-            end,
-            addRightGroupbox = function()
-                return nil
-            end,
-            addDropdown = function()
-                return nil
-            end,
-            attachSettingsTab = function()
-                return nil
-            end,
-            notify = function(self, title, text, duration)
-                UIHub.notify(self, title, text, duration)
-            end,
-            destroy = function(self)
-                if self.fallbackGui then
-                    pcall(function()
-                        self.fallbackGui:Destroy()
-                    end)
-                    self.fallbackGui = nil
-                end
-            end,
-        }
+        return makeFallbackHub(buildFallbackGui(opts.title, opts.onUnload), nil)
     end
 
     applyGenesisGoldScheme(Library)
@@ -408,56 +464,75 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = opts.icon,
+        CornerRadius = 8,
+        Snapping = true,
+        NotifySide = "Right",
         DisableSearch = false,
         GlobalSearch = true,
-        ShowMobileButtons = true,
-        MobileButtonsSide = "Left",
+        ShowMobileButtons = false,
         ShowCustomCursor = false,
         ToggleKeybind = opts.toggleKeybind or Enum.KeyCode.RightShift,
         Center = true,
         AutoShow = true,
         Resizable = true,
+        Animations = {
+            ToggleWindow = true,
+            TabSwitch = true,
+            Groupbox = true,
+            Dropdown = true,
+            KeyPicker = true,
+        },
+        TabButtonsStyle = {
+            Gap = 4,
+            Padding = 4,
+            CornerRadius = 6,
+            Indicator = true,
+            IndicatorWidth = 3,
+            IndicatorHeight = 20,
+        },
     })
 
     if not Window then
-        local fallbackGui = buildFallbackGui(opts.title, opts.onUnload)
-        return {
-            isFallback = true,
-            fallbackGui = fallbackGui,
-            Library = Library,
-            Window = nil,
-            addTab = function()
-                return nil
-            end,
-            addLeftGroupbox = function()
-                return nil
-            end,
-            addRightGroupbox = function()
-                return nil
-            end,
-            addDropdown = function()
-                return nil
-            end,
-            attachSettingsTab = function()
-                return nil
-            end,
-            notify = function(self, title, text, duration)
-                UIHub.notify(self, title, text, duration)
-            end,
-            destroy = function(self)
-                if self.fallbackGui then
-                    pcall(function()
-                        self.fallbackGui:Destroy()
-                    end)
-                    self.fallbackGui = nil
+        return makeFallbackHub(buildFallbackGui(opts.title, opts.onUnload), Library)
+    end
+
+    local floatingToggle = nil
+    if type(Library.AddDraggableImageButton) == "function" then
+        floatingToggle = safeCall(Library.AddDraggableImageButton, Library, {
+            Icon = opts.floatingIcon or "zap",
+            IconSize = 22,
+            ExcludeScaling = true,
+            Callback = function()
+                if type(Library.Toggle) == "function" then
+                    Library:Toggle()
                 end
             end,
-        }
+        })
+    end
+
+    local watermarkLabel = nil
+    if type(Library.AddDraggableLabel) == "function" then
+        watermarkLabel = safeCall(Library.AddDraggableLabel, Library, {
+            Text = opts.watermark or (opts.title or "Genesis Hub"),
+            Icon = opts.watermarkIcon or "zap",
+            IconPosition = "left",
+        })
+        if watermarkLabel then
+            if watermarkLabel.Label and floatingToggle then
+                pcall(function()
+                    watermarkLabel.Label.Position = UDim2.fromOffset(52, 6)
+                end)
+            end
+            if type(watermarkLabel.SetVisible) == "function" then
+                pcall(watermarkLabel.SetVisible, watermarkLabel, opts.watermarkVisible ~= false)
+            end
+        end
     end
 
     Window._genesisLibrary = Library
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
+    Window._genesisWatermarkLabel = watermarkLabel
 
     local hub = {
         isFallback = false,
@@ -467,6 +542,8 @@ function UIHub.create(opts)
         Window = Window,
         Options = Library.Options,
         Toggles = Library.Toggles,
+        floatingToggle = floatingToggle,
+        watermarkLabel = watermarkLabel,
     }
 
     function hub:addTab(name, icon)
@@ -481,17 +558,18 @@ function UIHub.create(opts)
     end
 
     function hub:addLeftGroupbox(tab, name, icon, collapsed)
-        if not tab then
-            return nil
-        end
-        return safeCall(tab.AddLeftGroupbox, tab, name, icon, true, collapsed == true, false)
+        return addGroupbox(tab, 1, name, icon, collapsed)
     end
 
     function hub:addRightGroupbox(tab, name, icon, collapsed)
-        if not tab then
+        return addGroupbox(tab, 2, name, icon, collapsed)
+    end
+
+    function hub:addDependencyBox(groupbox)
+        if not groupbox or type(groupbox.AddDependencyBox) ~= "function" then
             return nil
         end
-        return safeCall(tab.AddRightGroupbox, tab, name, icon, true, collapsed == true, false)
+        return safeCall(groupbox.AddDependencyBox, groupbox)
     end
 
     function hub:addDropdown(groupbox, idx, info)
@@ -499,6 +577,18 @@ function UIHub.create(opts)
             return nil
         end
         return safeCall(groupbox.AddDropdown, groupbox, idx, info)
+    end
+
+    function hub:setWatermark(text)
+        if self.watermarkLabel and type(self.watermarkLabel.SetText) == "function" then
+            pcall(self.watermarkLabel.SetText, self.watermarkLabel, tostring(text or ""))
+        end
+    end
+
+    function hub:setWatermarkVisible(visible)
+        if self.watermarkLabel and type(self.watermarkLabel.SetVisible) == "function" then
+            pcall(self.watermarkLabel.SetVisible, self.watermarkLabel, visible == true)
+        end
     end
 
     function hub:attachSettingsTab(settingsOpts)
@@ -514,14 +604,27 @@ function UIHub.create(opts)
         merged.library = self.Library
         merged.themeManager = self.ThemeManager
         merged.saveManager = self.SaveManager
+        merged.watermarkLabel = self.watermarkLabel
         return UIHub.attachSettingsTab(self.Window, merged)
     end
 
-    function hub:notify(title, text, duration)
-        UIHub.notify(self, title, text, duration)
+    function hub:notify(title, text, duration, icon)
+        UIHub.notify(self, title, text, duration, icon)
     end
 
     function hub:destroy()
+        if self.watermarkLabel and type(self.watermarkLabel.Destroy) == "function" then
+            pcall(self.watermarkLabel.Destroy, self.watermarkLabel)
+        end
+        if self.floatingToggle then
+            pcall(function()
+                if type(self.floatingToggle.Destroy) == "function" then
+                    self.floatingToggle:Destroy()
+                elseif self.floatingToggle.Button then
+                    self.floatingToggle.Button:Destroy()
+                end
+            end)
+        end
         pcall(function()
             elevateIdentity()
             self.Library:Unload()

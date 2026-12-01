@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
+local Blink = require("blink")
 local Config = require("config")
 local State = require("state")
 
@@ -28,7 +29,7 @@ local function matchesKeyword(text, keywords)
     return false
 end
 
-local function triggerMatchingPrompts(keywords, maxRange, doingLabel)
+local function triggerMatchingPrompts(keywords, doingLabel)
     if not fireproximityprompt then
         return
     end
@@ -38,30 +39,39 @@ local function triggerMatchingPrompts(keywords, maxRange, doingLabel)
     end
 
     local now = os.clock()
-    local limit = maxRange or 18
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+
     for _, inst in ipairs(Workspace:GetDescendants()) do
-        if inst:IsA("ProximityPrompt") and inst.Enabled then
+        if inst:IsA("ProximityPrompt") and inst.Enabled and Blink.isPromptOnMyLot(inst) then
             local last = promptCooldowns[inst]
             if not last or (now - last) >= 1.5 then
                 local textMatch = matchesKeyword(inst.ActionText, keywords)
                     or matchesKeyword(inst.ObjectText, keywords)
                     or matchesKeyword(inst.Name, keywords)
                 if textMatch then
-                    local parent = inst.Parent
-                    local pos = nil
-                    if parent and parent:IsA("BasePart") then
-                        pos = parent.Position
-                    elseif parent and parent:IsA("Attachment") then
-                        pos = parent.WorldPosition
-                    elseif parent and parent:IsA("Model") and parent.PrimaryPart then
-                        pos = parent.PrimaryPart.Position
-                    end
-
-                    if pos and (pos - root.Position).Magnitude <= math.max(limit, inst.MaxActivationDistance + 8) then
-                        promptCooldowns[inst] = now
-                        pcall(fireproximityprompt, inst)
-                        if doingLabel then
-                            State.setDoing(doingLabel)
+                    local pos = Blink.getPromptPosition(inst)
+                    if pos then
+                        local dist = (pos - root.Position).Magnitude
+                        local lotId = inst:GetAttribute("LotId")
+                        local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
+                        if onLotOrNear then
+                            local maxAct = tonumber(inst.MaxActivationDistance) or 10
+                            if dist <= maxAct then
+                                promptCooldowns[inst] = now
+                                pcall(fireproximityprompt, inst)
+                                if doingLabel then
+                                    State.setDoing(doingLabel)
+                                end
+                            else
+                                promptCooldowns[inst] = now
+                                local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
+                                    fireproximityprompt(inst)
+                                end)
+                                if ok and doingLabel then
+                                    State.setDoing(doingLabel)
+                                end
+                                return
+                            end
                         end
                     end
                 end
@@ -117,11 +127,11 @@ function CafeService.step()
     end
 
     if Config.get("f_repair") then
-        triggerMatchingPrompts({ "repair", "fix", "perbaiki", "benerin", "rusak" }, 20, "Repairing station")
+        triggerMatchingPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station")
     end
 
     if Config.get("f_clean") then
-        triggerMatchingPrompts({ "clean", "trash", "mop", "sweep", "bersih", "sampah", "pel" }, 20, "Cleaning trash")
+        triggerMatchingPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
     end
 end
 
