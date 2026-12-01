@@ -1,13 +1,16 @@
 -- ================= SERVICES =================
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 
 local ByteService = {}
 local notifier = nil
+local slotBackoff = {}
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -54,21 +57,110 @@ local function getItemName(itemId)
     return tostring(itemId)
 end
 
-local function isBytePresent(now)
-    local byteEnds = ReplicatedStorage:GetAttribute("ByteEnds")
-    if type(byteEnds) == "number" and byteEnds > now then
-        return true, byteEnds - now
-    end
-    if type(GameConfig) == "table" and type(GameConfig.byteWindow) == "function" then
-        local ok, startTs, endTs = pcall(GameConfig.byteWindow, now)
-        if ok and type(startTs) == "number" and type(endTs) == "number" then
-            if now >= startTs and now < endTs then
+-- ================= PRESENCE & TRAVEL =================
+local function isBytePresent(snap, now)
+    local byte = type(snap) == "table" and type(snap.byte) == "table" and snap.byte or nil
+    if byte and byte.here == true then
+        local byteEnds = ReplicatedStorage:GetAttribute("ByteEnds")
+        if type(byteEnds) == "number" and byteEnds > now then
+            return true, byteEnds - now
+        end
+        local summonLeft = tonumber(byte.summonLeft) or 0
+        if summonLeft > 0 then
+            return true, summonLeft
+        end
+        if type(GameConfig) == "table" and type(GameConfig.byteWindow) == "function" then
+            local ok, startTs, endTs = pcall(GameConfig.byteWindow, now)
+            if ok and type(startTs) == "number" and type(endTs) == "number" and now >= startTs and now < endTs then
                 return true, endTs - now
             end
+        end
+        return true, 0
+    end
+
+    if byte and type(byte.next) == "number" and byte.next > now then
+        return false, byte.next - now
+    end
+    if type(GameConfig) == "table" and type(GameConfig.byteWindow) == "function" then
+        local ok, startTs = pcall(GameConfig.byteWindow, now)
+        if ok and type(startTs) == "number" and startTs > now then
             return false, startTs - now
         end
     end
     return false, 0
+end
+
+local function getInstancePos(inst)
+    if not inst then
+        return nil
+    end
+    if inst:IsA("BasePart") then
+        return inst.Position
+    end
+    if inst:IsA("Model") then
+        if inst.PrimaryPart then
+            return inst.PrimaryPart.Position
+        end
+        local ok, pivot = pcall(function()
+            return inst:GetPivot()
+        end)
+        if ok and typeof(pivot) == "CFrame" then
+            return pivot.Position
+        end
+        local part = inst:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return part.Position
+        end
+    end
+    return nil
+end
+
+local function findProfessorBytePos()
+    local npc = Workspace:FindFirstChild("ProfessorByte")
+    if not npc then
+        local map = Workspace:FindFirstChild("Map")
+        local town = map and map:FindFirstChild("Town")
+        npc = town and town:FindFirstChild("ProfessorByte")
+    end
+    return getInstancePos(npc)
+end
+
+local function getPlayerPos()
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    return root and root.Position or nil
+end
+
+local function travelToProfessorByte()
+    local pos = findProfessorBytePos()
+    if not pos then
+        return true, false
+    end
+    local playerPos = getPlayerPos()
+    if playerPos and (playerPos - pos).Magnitude <= 12 then
+        return true, false
+    end
+    local reached = Movement.goTo(pos, Config.get("m_town"), 8, 25)
+    return reached == true, true
+end
+
+local function waitForOrderState(expectOrder, timeoutSec)
+    local deadline = os.clock() + (tonumber(timeoutSec) or 2.0)
+    while os.clock() < deadline do
+        if (not State.running) or State.paused then
+            return false
+        end
+        local snap = State.snap
+        local order = (type(snap) == "table" and type(snap.byte) == "table") and snap.byte.order or nil
+        if (order ~= nil) == expectOrder then
+            return true
+        end
+        task.wait(0.1)
+    end
+    local snap = State.snap
+    local order = (type(snap) == "table" and type(snap.byte) == "table") and snap.byte.order or nil
+    return (order ~= nil) == expectOrder
 end
 
 local function evaluateOffer(snap, byte, slot, itemId, reserve)
@@ -114,7 +206,7 @@ end
 
 function ByteService.claimNow()
     local snap = State.snap
-    if type(snap) ~= "table" or type(snap.byte) ~= "table" then
+    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
         return false
     end
     local order = snap.byte.order
@@ -125,20 +217,41 @@ function ByteService.claimNow()
     if now < (tonumber(order.t1) or 0) then
         return false
     end
-    if State.send("byteClaim", {}, 1.5) then
-        local itemName = getItemName(order.item)
-        State.setDoing("Claimed Mahakarya: " .. itemName)
-        if notifier then
-            pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
-        end
-        return true
+
+    local inRange, traveled = travelToProfessorByte()
+    if not inRange then
+        return false
     end
-    return false
+
+    local curSnap = State.snap
+    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true then
+        if traveled and State.running and not State.paused then
+            Movement.returnToCafe(Config.get("m_town"))
+        end
+        return false
+    end
+
+    local confirmed = false
+    if State.send("byteClaim", {}, 1.5) then
+        confirmed = waitForOrderState(false, 2.0)
+        if confirmed then
+            local itemName = getItemName(order.item)
+            State.setDoing("Claimed Mahakarya: " .. itemName)
+            if notifier then
+                pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
+            end
+        end
+    end
+
+    if traveled and State.running and not State.paused then
+        Movement.returnToCafe(Config.get("m_town"))
+    end
+    return confirmed
 end
 
 function ByteService.craftAvailable()
     local snap = State.snap
-    if type(snap) ~= "table" or type(snap.byte) ~= "table" then
+    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
         return false
     end
 
@@ -153,17 +266,45 @@ function ByteService.craftAvailable()
         return false
     end
 
+    local nowClock = os.clock()
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
     for slot, itemId in ipairs(byte.offers or {}) do
-        local ok, _, fee, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
-        if ok and mk then
-            if State.send("byteCraft", { slot = slot, id = itemId }, 1.5) then
-                local itemName = tostring(mk.name or itemId)
-                State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(fee)))
-                if notifier then
-                    pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
+        local backoffUntil = slotBackoff[slot]
+        if not (backoffUntil and nowClock < backoffUntil) then
+            local ok, _, fee, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
+            if ok and mk then
+                local inRange, traveled = travelToProfessorByte()
+                if not inRange then
+                    return false
                 end
-                return true
+
+                local curSnap = State.snap
+                if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or curSnap.byte.order ~= nil then
+                    if traveled and State.running and not State.paused then
+                        Movement.returnToCafe(Config.get("m_town"))
+                    end
+                    return false
+                end
+
+                local confirmed = false
+                if State.send("byteCraft", { slot = slot, id = itemId }, 1.5) then
+                    confirmed = waitForOrderState(true, 2.0)
+                    if confirmed then
+                        slotBackoff[slot] = nil
+                        local itemName = tostring(mk.name or itemId)
+                        State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(fee)))
+                        if notifier then
+                            pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
+                        end
+                    else
+                        slotBackoff[slot] = os.clock() + 10
+                    end
+                end
+
+                if traveled and State.running and not State.paused then
+                    Movement.returnToCafe(Config.get("m_town"))
+                end
+                return confirmed
             end
         end
     end
@@ -179,7 +320,7 @@ function ByteService.resumeSummon()
     local queued = tonumber(byte.summon) or 0
     local left = tonumber(byte.summonLeft) or 0
     local now = Workspace:GetServerTimeNow()
-    local present = isBytePresent(now)
+    local present = isBytePresent(snap, now)
 
     if queued > 0 and left <= 0 and not byte.summonOn and not present then
         if State.send("byteSummonResume", {}, 5.0) then
@@ -199,10 +340,17 @@ function ByteService.getSummaryText()
     local mahakarya = type(GameConfig) == "table" and GameConfig.MAHAKARYA or nil
     local minLevel = (type(mahakarya) == "table" and tonumber(mahakarya.minLevel)) or 8
     local now = Workspace:GetServerTimeNow()
-    local present, delta = isBytePresent(now)
-    local presenceLine = present
-        and ("Professor Byte: Present (" .. formatDuration(delta) .. " left)")
-        or ("Professor Byte: Away (Next in " .. formatDuration(delta) .. ")")
+    local present, delta = isBytePresent(snap, now)
+    local presenceLine
+    if present then
+        presenceLine = delta > 0
+            and ("Professor Byte: Present (" .. formatDuration(delta) .. " left)")
+            or "Professor Byte: Present"
+    else
+        presenceLine = delta > 0
+            and ("Professor Byte: Away (Next in " .. formatDuration(delta) .. ")")
+            or "Professor Byte: Away"
+    end
 
     local lines = { presenceLine }
     if State.getLevel() < minLevel then
@@ -266,6 +414,7 @@ end
 
 function ByteService.destroy()
     notifier = nil
+    slotBackoff = {}
 end
 
 return ByteService
