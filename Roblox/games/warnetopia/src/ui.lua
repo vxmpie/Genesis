@@ -57,13 +57,13 @@ local function formatWatermark()
     local cashStr = State.formatMoney(State.getMoney())
     local lv = State.getLevel()
     local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v8 | %s | Lv %d | %s", cashStr, lv, doing)
+    return string.format("Warnetopia v9 | %s | Lv %d | %s", cashStr, lv, doing)
 end
 
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v8 | Genesis Gold",
+        footer = "Warnetopia v9 | Genesis Gold",
         watermark = formatWatermark(),
         watermarkIcon = "zap",
         watermarkVisible = Config.get("ui_watermark") ~= false,
@@ -220,85 +220,204 @@ function UI.init(onUnload)
     })
 
     local storesTab = hub:addTab("Stores", "shopping-bag")
-    local storeTogglesBox = hub:addLeftGroupbox(storesTab, "Auto-Buy Stores", "store")
-    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying rotating 5-min stock using Stores movement mode")
-    if storeTogglesBox then
-        storeTogglesBox:AddButton({
-            Text = "Buy All Current Stock Now",
+    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "store")
+    addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
+    if storeAutoBox then
+        storeAutoBox:AddButton({
+            Text = "Buy Matching Now",
             Func = function()
-                local count = StoreService.buyAllNow()
-                hub:notify("Stores", count > 0 and ("Bought " .. tostring(count) .. " item(s)") or "No affordable stock in enabled stores", 3, "shopping-bag")
+                local count = StoreService.buyMatchingNow()
+                hub:notify(
+                    "Stores",
+                    count > 0 and ("Bought " .. tostring(count) .. " item(s)") or "No matching affordable stock in active stores",
+                    3,
+                    "shopping-bag"
+                )
             end,
         })
-    end
-    local storesDep = hub:addDependencyBox(storeTogglesBox)
-    local storesContainer = storesDep or storeTogglesBox
-    local function addStoreModeDropdown(idx, label)
-        hub:addDropdown(storesContainer, idx, {
-            Text = label,
-            Values = StoreService.MODES,
-            Default = Config.get(idx) or "Off",
-            Multi = false,
-            Callback = function(val)
-                if type(val) == "string" then
-                    Config.set(idx, val)
-                end
-            end,
-        })
-    end
-    addStoreModeDropdown("s_mode_computer", "Toko Komputer (computer)")
-    addStoreModeDropdown("s_mode_furniture", "Mebel Jati (furniture)")
-    addStoreModeDropdown("s_mode_decor", "Galeri Dekorasi (decor)")
-    addStoreModeDropdown("s_mode_kitchen", "Toko Alat Kafe (kitchen)")
-    addStoreModeDropdown("s_mode_minimart", "Minimart 24 (minimart)")
-    addStoreModeDropdown("s_mode_home", "Rumah Idaman (home)")
-    if storesDep and storeMasterToggle and type(storesDep.SetupDependencies) == "function" then
-        storesDep:SetupDependencies({ { storeMasterToggle, true } })
     end
 
-    local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    if filterBox and type(filterBox.AddLabel) == "function" then
-        filterBox:AddLabel({
-            Text = "Applies to stores set to Smart Filter (OR Match: any checked rule buys the item)",
-            DoesWrap = true,
-        })
+    local rulesTabbox = hub:addLeftTabbox(storesTab, "Store Rules")
+    local STORE_TABS = {
+        { id = "computer", label = "PC", icon = "cpu" },
+        { id = "decor", label = "Decor", icon = "sparkles" },
+        { id = "furniture", label = "Furn", icon = "armchair" },
+        { id = "kitchen", label = "Cafe", icon = "coffee" },
+        { id = "minimart", label = "Mart", icon = "shopping-cart" },
+        { id = "home", label = "Home", icon = "home" },
+    }
+    for _, def in ipairs(STORE_TABS) do
+        local sub = rulesTabbox and type(rulesTabbox.AddTab) == "function" and rulesTabbox:AddTab(def.label, def.icon) or nil
+        if sub then
+            local modeKey = "s_mode_" .. def.id
+            local rarityKey = "s_rarity_" .. def.id
+            local mkKey = "s_mk_" .. def.id
+            local blKey = "s_blacklist_" .. def.id
+            local wlKey = "s_whitelist_" .. def.id
+            local storeChoices = StoreService.getStoreChoices(def.id)
+
+            hub:addDropdown(sub, modeKey, {
+                Text = "Mode",
+                Values = StoreService.MODES,
+                Default = Config.get(modeKey) or "Off",
+                Multi = false,
+                Callback = function(val)
+                    if type(val) == "string" then
+                        Config.set(modeKey, val)
+                    end
+                end,
+            })
+            hub:addDropdown(sub, rarityKey, {
+                Text = "Min Rarity",
+                Values = StoreService.RARITY_THRESHOLDS,
+                Default = Config.get(rarityKey) or "Rare+",
+                Multi = false,
+                Callback = function(val)
+                    if type(val) == "string" then
+                        Config.set(rarityKey, val)
+                    end
+                end,
+            })
+            if def.id == "computer" then
+                hub:addDropdown(sub, "s_tiers_computer", {
+                    Text = "PC Tiers",
+                    Values = { "T1", "T2", "T3", "T4" },
+                    Default = Config.get("s_tiers_computer") or { T4 = true },
+                    Multi = true,
+                    Callback = function(val)
+                        Config.set("s_tiers_computer", type(val) == "table" and val or {})
+                    end,
+                })
+            end
+            addToggle(sub, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
+            hub:addDropdown(sub, blKey, {
+                Text = "Blacklist (Skip)",
+                Values = storeChoices,
+                Default = Config.get(blKey) or {},
+                Multi = true,
+                Searchable = true,
+                Callback = function(val)
+                    Config.set(blKey, type(val) == "table" and val or {})
+                end,
+            })
+            hub:addDropdown(sub, wlKey, {
+                Text = "Whitelist (Always Buy)",
+                Values = storeChoices,
+                Default = Config.get(wlKey) or {},
+                Multi = true,
+                Searchable = true,
+                Callback = function(val)
+                    Config.set(wlKey, type(val) == "table" and val or {})
+                end,
+            })
+        end
     end
-    hub:addDropdown(filterBox, "s_tiers", {
-        Text = "Tier Filter (PC / Tiered)",
-        Values = { "T1", "T2", "T3", "T4" },
-        Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
-        Multi = true,
+
+    local liveDashBox = hub:addRightGroupbox(storesTab, "Live Shelf Dashboard", "activity")
+    local selectedLiveEntries = {}
+    local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
+    local storeStatusLabel = nil
+
+    local function syncStoreListOptions(affected, listPrefix)
+        local storeCount = 0
+        for storeId, updatedTable in pairs(affected) do
+            storeCount = storeCount + 1
+            local optKey = listPrefix .. storeId
+            local opt = hub.Options and hub.Options[optKey]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, updatedTable)
+            end
+        end
+        return storeCount
+    end
+
+    local function refreshLiveShelf()
+        local view = Config.get("s_dash_view") or "All Stores"
+        if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
+            pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getLiveDashboardText(view))
+        end
+        local choices, sig = StoreService.getLiveShelfChoices(view)
+        if sig ~= lastLiveShelfSig then
+            lastLiveShelfSig = sig
+            local opt = hub.Options and hub.Options.s_live_picker
+            if opt and type(opt.SetValues) == "function" then
+                pcall(opt.SetValues, opt, choices)
+            end
+        end
+    end
+
+    hub:addDropdown(liveDashBox, "s_dash_view", {
+        Text = "View Store",
+        Values = { "All Stores", "computer", "decor", "furniture", "kitchen", "minimart", "home" },
+        Default = Config.get("s_dash_view") or "All Stores",
+        Multi = false,
         Callback = function(val)
-            Config.set("s_tiers", type(val) == "table" and val or {})
+            if type(val) == "string" then
+                Config.set("s_dash_view", val)
+                refreshLiveShelf()
+            end
         end,
     })
-    hub:addDropdown(filterBox, "s_rarities", {
-        Text = "Rarity Filter (All Stores)",
-        Values = { "Common", "Rare", "Very Rare", "Exclusive" },
-        Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
-        Multi = true,
-        Callback = function(val)
-            Config.set("s_rarities", type(val) == "table" and val or {})
-        end,
-    })
-    addToggle(filterBox, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
-    hub:addDropdown(filterBox, "s_whitelist", {
-        Text = "Custom Item Picker (Whitelist)",
-        Values = StoreService.getWhitelistChoices(),
-        Default = Config.get("s_whitelist") or {},
+    hub:addDropdown(liveDashBox, "s_live_picker", {
+        Text = "Live Shelf Quick Picker",
+        Values = initialLiveChoices,
+        Default = {},
         Multi = true,
         Searchable = true,
         Callback = function(val)
-            Config.set("s_whitelist", type(val) == "table" and val or {})
+            selectedLiveEntries = type(val) == "table" and val or {}
         end,
     })
-    if filterBox and type(filterBox.AddDivider) == "function" then
-        filterBox:AddDivider()
+    if liveDashBox then
+        liveDashBox:AddButton({
+            Text = "Buy Selected Now",
+            Func = function()
+                local count = StoreService.buySpecificEntries(selectedLiveEntries)
+                hub:notify(
+                    "Live Shelf",
+                    count > 0 and ("Bought " .. tostring(count) .. " selected item(s)") or "No selected live items could be bought",
+                    3,
+                    "shopping-bag"
+                )
+                refreshLiveShelf()
+            end,
+        })
+        liveDashBox:AddButton({
+            Text = "Blacklist Selected",
+            Func = function()
+                local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_blacklist_")
+                local updatedStores = syncStoreListOptions(affected, "s_blacklist_")
+                hub:notify(
+                    "Live Shelf",
+                    updatedStores > 0 and ("Added selected items to Blacklist (" .. tostring(updatedStores) .. " store(s))") or "Select live items first",
+                    3,
+                    "ban"
+                )
+                refreshLiveShelf()
+            end,
+        })
+        liveDashBox:AddButton({
+            Text = "Whitelist Selected",
+            Func = function()
+                local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_whitelist_")
+                local updatedStores = syncStoreListOptions(affected, "s_whitelist_")
+                hub:notify(
+                    "Live Shelf",
+                    updatedStores > 0 and ("Added selected items to Whitelist (" .. tostring(updatedStores) .. " store(s))") or "Select live items first",
+                    3,
+                    "check"
+                )
+                refreshLiveShelf()
+            end,
+        })
+        if type(liveDashBox.AddDivider) == "function" then
+            liveDashBox:AddDivider()
+        end
+        storeStatusLabel = liveDashBox:AddLabel({
+            Text = StoreService.getLiveDashboardText(Config.get("s_dash_view")),
+            DoesWrap = true,
+        })
     end
-    local storeStatusLabel = filterBox and filterBox:AddLabel({
-        Text = StoreService.getSummaryText(),
-        DoesWrap = true,
-    })
 
     local townTab = hub:addTab("Town", "map")
     local collectBox = hub:addLeftGroupbox(townTab, "Collect", "sparkles")
@@ -497,9 +616,7 @@ function UI.init(onUnload)
                     )
                 )
             end
-            if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
-                pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getSummaryText())
-            end
+            refreshLiveShelf()
             if sellPreviewLabel and type(sellPreviewLabel.SetText) == "function" then
                 pcall(sellPreviewLabel.SetText, sellPreviewLabel, SellService.getPreviewText())
             end
@@ -512,11 +629,11 @@ function UI.init(onUnload)
             if diagFeedLabel and type(diagFeedLabel.SetText) == "function" then
                 pcall(diagFeedLabel.SetText, diagFeedLabel, Watcher.getFeedText(10))
             end
-            task.wait(0.75)
+            task.wait(1)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v8 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v9 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

@@ -329,6 +329,23 @@ local function addGroupbox(tab, side, name, icon, collapsed)
     return nil
 end
 
+local function addTabbox(tab, side, name)
+    if not tab then
+        return nil
+    end
+    if type(tab.AddTabbox) == "function" then
+        return safeCall(tab.AddTabbox, tab, {
+            Side = side,
+            Name = name,
+        })
+    end
+    local method = side == "Right" and tab.AddRightTabbox or tab.AddLeftTabbox
+    if type(method) == "function" then
+        return safeCall(method, tab, name)
+    end
+    return nil
+end
+
 function UIHub.notify(hub, title, text, duration, icon)
     if hub and hub.Library and type(hub.Library.Notify) == "function" then
         local payload = {
@@ -541,6 +558,12 @@ local function makeFallbackHub(fallbackGui, Library)
         addRightGroupbox = function()
             return nil
         end,
+        addLeftTabbox = function()
+            return nil
+        end,
+        addRightTabbox = function()
+            return nil
+        end,
         addDependencyBox = function()
             return nil
         end,
@@ -686,6 +709,14 @@ function UIHub.create(opts)
 
     function hub:addRightGroupbox(tab, name, icon, collapsed)
         return addGroupbox(tab, 2, name, icon, collapsed)
+    end
+
+    function hub:addLeftTabbox(tab, name)
+        return addTabbox(tab, "Left", name)
+    end
+
+    function hub:addRightTabbox(tab, name)
+        return addTabbox(tab, "Right", name)
     end
 
     function hub:addDependencyBox(groupbox)

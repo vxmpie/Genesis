@@ -36,22 +36,46 @@ local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
 
 local STORE_MODE_KEYS = {
     computer = "s_mode_computer",
-    furniture = "s_mode_furniture",
     decor = "s_mode_decor",
+    furniture = "s_mode_furniture",
     kitchen = "s_mode_kitchen",
     minimart = "s_mode_minimart",
     home = "s_mode_home",
 }
 
 StoreService.MODES = { "Off", "Buy All", "Smart Filter" }
+StoreService.RARITY_THRESHOLDS = { "Any (Common+)", "Rare+", "Very Rare+", "Exclusive Only" }
+StoreService.STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
 
-local STORE_ORDER = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
+local STORE_ORDER = StoreService.STORE_ORDER
+local STORE_INDEX = {}
+for i, sid in ipairs(STORE_ORDER) do
+    STORE_INDEX[sid] = i
+end
 
 local RARITY_LABELS = {
     biasa = "Common",
     langka = "Rare",
     sangat_langka = "Very Rare",
     eksklusif = "Exclusive",
+}
+
+local RARITY_RANKS = {
+    biasa = 1,
+    Common = 1,
+    langka = 2,
+    Rare = 2,
+    sangat_langka = 3,
+    ["Very Rare"] = 3,
+    eksklusif = 4,
+    Exclusive = 4,
+}
+
+local THRESHOLD_RANKS = {
+    ["Any (Common+)"] = 1,
+    ["Rare+"] = 2,
+    ["Very Rare+"] = 3,
+    ["Exclusive Only"] = 4,
 }
 
 local mahakaryaIngredients = {}
@@ -67,6 +91,7 @@ if type(CatalogMahakarya) == "table" then
     end
 end
 
+-- ================= HELPERS =================
 local function clockNow()
     if not LocalPlayer then
         return 0
@@ -118,18 +143,23 @@ local function getStoreMode(storeId)
     return "Off"
 end
 
+local function isHomeShopOpen(snap)
+    if type(GameConfig) == "table" and type(GameConfig.homeShopOpen) == "function" then
+        local ok, open = pcall(GameConfig.homeShopOpen, snap and snap.zones)
+        if ok and not open then
+            return false
+        end
+    end
+    return true
+end
+
 local function isStoreAccessible(snap, storeId)
     local mode = getStoreMode(storeId)
     if mode == "Off" then
         return false, "Off"
     end
-    if storeId == "home" then
-        if type(GameConfig) == "table" and type(GameConfig.homeShopOpen) == "function" then
-            local ok, open = pcall(GameConfig.homeShopOpen, snap.zones)
-            if ok and not open then
-                return false, "Off"
-            end
-        end
+    if storeId == "home" and not isHomeShopOpen(snap) then
+        return false, "Off"
     end
     return true, mode
 end
@@ -166,12 +196,30 @@ local function getItemRarityLabel(itemDef)
     return RARITY_LABELS[itemDef.rarity] or "Common"
 end
 
-local function getWhitelistIdSet()
-    local raw = Config.get("s_whitelist")
+local function getItemRarityRank(itemDef)
+    if type(itemDef) ~= "table" or itemDef.rarity == nil then
+        return 1
+    end
+    return RARITY_RANKS[itemDef.rarity] or 1
+end
+
+local function getMinRarityRank(threshold)
+    return THRESHOLD_RANKS[threshold] or 2
+end
+
+local function formatCatalogChoice(itemDef, fallbackId)
+    local id = (type(itemDef) == "table" and itemDef.id) or fallbackId
+    local name = (type(itemDef) == "table" and itemDef.name) or id
+    local tierLabel = getItemTierLabel(itemDef)
+    local rarityLabel = getItemRarityLabel(itemDef)
+    local meta = tierLabel and (tierLabel .. "/" .. rarityLabel) or rarityLabel
+    return string.format("%s (%s) [%s]", tostring(name), meta, tostring(id))
+end
+
+local function extractIdSet(raw)
     local set = {}
-    local count = 0
     if type(raw) ~= "table" then
-        return set, 0
+        return set
     end
     for k, v in pairs(raw) do
         local candidate = nil
@@ -183,38 +231,29 @@ local function getWhitelistIdSet()
         if candidate then
             local extracted = string.match(candidate, "%[([^%]]+)%]$")
             set[extracted or candidate] = true
-            count = count + 1
         end
     end
-    return set, count
+    return set
 end
 
-local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
-    if whitelistCount > 0 and whitelistSet[itemId] == true then
-        return true
-    end
+local function getStoreIdSet(prefix, storeId)
+    return extractIdSet(Config.get(prefix .. tostring(storeId)))
+end
 
-    local tierSet = Config.get("s_tiers")
-    if type(tierSet) == "table" then
-        local tierLabel = getItemTierLabel(itemDef)
-        if tierLabel ~= nil and tierSet[tierLabel] == true then
-            return true
+local function getStoreCategorySet(storeId)
+    local catSet = {}
+    local storeDef = type(StoresData) == "table" and StoresData[storeId] or nil
+    local cats = type(storeDef) == "table" and storeDef.cats or nil
+    if type(cats) == "table" then
+        for k, v in pairs(cats) do
+            if type(v) == "string" then
+                catSet[string.lower(v)] = true
+            elseif type(k) == "string" and v == true then
+                catSet[string.lower(k)] = true
+            end
         end
     end
-
-    local raritySet = Config.get("s_rarities")
-    if type(raritySet) == "table" then
-        local rarityLabel = getItemRarityLabel(itemDef)
-        if raritySet[rarityLabel] == true then
-            return true
-        end
-    end
-
-    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] == true then
-        return true
-    end
-
-    return false
+    return catSet
 end
 
 local function isNotableItem(itemId, itemDef)
@@ -258,6 +297,75 @@ local function waitForShelfDecrement(storeId, itemId, qtyBefore, timeoutSec)
         task.wait(0.1)
     end
     return getLiveShelfQty(storeId, itemId) < qtyBefore
+end
+
+local function parseLiveEntry(label)
+    if type(label) ~= "string" then
+        return nil, nil
+    end
+    local storeId = string.match(label, "^%[([^%]]+)%]")
+    local itemId = string.match(label, "%[([^%]]+)%]$")
+    if storeId and itemId and STORE_MODE_KEYS[storeId] then
+        return storeId, itemId
+    end
+    return nil, nil
+end
+
+local function iterSelectedLabels(selectedMap)
+    local labels = {}
+    if type(selectedMap) ~= "table" then
+        return labels
+    end
+    for k, v in pairs(selectedMap) do
+        if type(k) == "string" and v == true then
+            table.insert(labels, k)
+        elseif type(k) == "number" and type(v) == "string" then
+            table.insert(labels, v)
+        end
+    end
+    return labels
+end
+
+-- ================= FILTER EVALUATION =================
+function StoreService.evaluateItem(storeId, itemId, itemDef)
+    local mode = getStoreMode(storeId)
+    if mode == "Off" then
+        return false, "Off"
+    end
+
+    local blacklistSet = getStoreIdSet("s_blacklist_", storeId)
+    if blacklistSet[itemId] == true then
+        return false, "Blacklist"
+    end
+
+    if mode == "Buy All" then
+        return true, "Buy All"
+    end
+
+    local whitelistSet = getStoreIdSet("s_whitelist_", storeId)
+    if whitelistSet[itemId] == true then
+        return true, "Whitelist"
+    end
+
+    if Config.get("s_mk_" .. tostring(storeId)) == true and mahakaryaIngredients[itemId] == true then
+        return true, "Mahakarya"
+    end
+
+    if storeId == "computer" then
+        local tierLabel = getItemTierLabel(itemDef)
+        local tierSet = Config.get("s_tiers_computer")
+        if tierLabel ~= nil and type(tierSet) == "table" and tierSet[tierLabel] == true then
+            return true, "Tier " .. tierLabel
+        end
+    end
+
+    local rank = getItemRarityRank(itemDef)
+    local minRank = getMinRarityRank(Config.get("s_rarity_" .. tostring(storeId)))
+    if rank >= minRank then
+        return true, getItemRarityLabel(itemDef)
+    end
+
+    return false, "Filter"
 end
 
 -- ================= STORE TOUR RUNNER =================
@@ -337,7 +445,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
     return boughtCount, true
 end
 
-local function runStoreTour(ignoreFilter, ignoreCooldown)
+local function runStoreTour(ignoreCooldown, specificMap)
     if tourRunning then
         return 0
     end
@@ -353,7 +461,6 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
     end
 
     tourRunning = true
-    local whitelistSet, whitelistCount = getWhitelistIdSet()
     local level = State.getLevel()
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
     local travelMode = Config.get("m_stores")
@@ -369,8 +476,15 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
             end
 
             local shelf = shelves[storeId]
-            local accessible, storeMode = isStoreAccessible(snap, storeId)
-            if type(shelf) == "table" and accessible then
+            local wantedIds = specificMap and specificMap[storeId] or nil
+            local shouldVisit = false
+            if specificMap then
+                shouldVisit = type(wantedIds) == "table" and (storeId ~= "home" or isHomeShopOpen(snap))
+            else
+                shouldVisit = isStoreAccessible(snap, storeId)
+            end
+
+            if type(shelf) == "table" and shouldVisit then
                 local discount = getStoreDiscount(snap, storeId)
                 local batchItems = {}
                 local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
@@ -381,12 +495,16 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
                         if type(itemDef) == "table" and not itemDef.retired then
                             local plusBlocked = (itemDef.plus == true and not snap.plus)
                             local reqLevel = tonumber(itemDef.level) or 1
-                            local filterOk = ignoreFilter
-                                or storeMode == "Buy All"
-                                or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+                            local allowed = false
+                            if specificMap then
+                                allowed = wantedIds[itemId] == true
+                            else
+                                allowed = StoreService.evaluateItem(storeId, itemId, itemDef)
+                            end
+
                             if plusBlocked or level < reqLevel then
                                 skippedReq = skippedReq + 1
-                            elseif not filterOk then
+                            elseif not allowed then
                                 skippedFilter = skippedFilter + 1
                             else
                                 local basePrice = tonumber(itemDef.price) or 0
@@ -427,7 +545,7 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
                     if visited then
                         visitedAnyStore = true
                     end
-                elseif skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0 then
+                elseif not specificMap and (skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0) then
                     logStoreTelemetry(
                         "store_skip",
                         storeId,
@@ -452,30 +570,88 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
     return totalBought
 end
 
--- ================= PUBLIC API =================
-function StoreService.setNotifier(fn)
-    notifier = type(fn) == "function" and fn or nil
-end
-
-function StoreService.getWhitelistChoices()
+-- ================= CATALOG & LIVE SHELF API =================
+function StoreService.getStoreChoices(storeId)
     local choices = {}
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
         return choices
     end
+
+    local catSet = getStoreCategorySet(storeId)
+    if next(catSet) == nil then
+        return choices
+    end
+
     for _, item in ipairs(Catalog.ITEMS) do
         if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
-            local tierLabel = getItemTierLabel(item)
-            local rarityLabel = getItemRarityLabel(item)
-            local meta = tierLabel and (tierLabel .. "/" .. rarityLabel) or rarityLabel
-            local label = string.format("%s (%s) [%s]", tostring(item.name or item.id), meta, tostring(item.id))
-            table.insert(choices, label)
+            local itemCat = item.cat or item.category or item.store
+            if type(itemCat) == "string" and catSet[string.lower(itemCat)] == true then
+                table.insert(choices, formatCatalogChoice(item, item.id))
+            end
         end
     end
     table.sort(choices)
     return choices
 end
 
-function StoreService.getSummaryText()
+function StoreService.getLiveShelfItems(filterStoreId)
+    local items = {}
+    local snap = State.snap
+    local shelves = type(snap) == "table" and type(snap.shops) == "table" and snap.shops.shelves or nil
+    if type(shelves) ~= "table" then
+        return items
+    end
+
+    local targetStores = STORE_ORDER
+    if type(filterStoreId) == "string" and filterStoreId ~= "" and filterStoreId ~= "All Stores" then
+        targetStores = { filterStoreId }
+    end
+
+    for _, storeId in ipairs(targetStores) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" then
+            local discount, kind = getStoreDiscount(snap, storeId)
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    local basePrice = (type(itemDef) == "table" and tonumber(itemDef.price)) or 0
+                    local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                    local shouldBuy, reason = StoreService.evaluateItem(storeId, itemId, itemDef)
+                    table.insert(items, {
+                        storeId = storeId,
+                        itemId = itemId,
+                        name = (type(itemDef) == "table" and itemDef.name) or tostring(itemId),
+                        def = itemDef,
+                        qty = qty,
+                        price = finalPrice,
+                        discount = discount,
+                        discountKind = kind,
+                        tier = getItemTierLabel(itemDef),
+                        rarity = getItemRarityLabel(itemDef),
+                        shouldBuy = shouldBuy,
+                        reason = reason,
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(items, function(a, b)
+        local ia = STORE_INDEX[a.storeId] or 99
+        local ib = STORE_INDEX[b.storeId] or 99
+        if ia ~= ib then
+            return ia < ib
+        end
+        if a.name ~= b.name then
+            return a.name < b.name
+        end
+        return tostring(a.itemId) < tostring(b.itemId)
+    end)
+
+    return items
+end
+
+function StoreService.getLiveDashboardText(filterStoreId)
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.shops) ~= "table" then
         return "Restock Timer: --:--\nWaiting for shop snapshot..."
@@ -483,61 +659,147 @@ function StoreService.getSummaryText()
 
     local nextSec = math.max(0, math.ceil(tonumber(snap.shops.next) or 0))
     local timerStr = string.format("%02d:%02d", nextSec // 60, nextSec % 60)
+    local viewLabel = (type(filterStoreId) == "string" and filterStoreId ~= "") and filterStoreId or "All Stores"
 
     local lines = {
-        "Restock Timer: " .. timerStr,
+        string.format("Restock Timer: %s | View: %s", timerStr, viewLabel),
     }
 
-    local shelves = snap.shops.shelves
-    if type(shelves) ~= "table" then
-        table.insert(lines, "Shelves: Empty")
+    local items = StoreService.getLiveShelfItems(viewLabel)
+    if #items == 0 then
+        table.insert(lines, "Live Stock: Empty")
         return table.concat(lines, "\n")
     end
 
-    local rareEntries = {}
-    for _, storeId in ipairs(STORE_ORDER) do
-        local shelf = shelves[storeId]
-        if type(shelf) == "table" then
-            local discount, kind = getStoreDiscount(snap, storeId)
-            local tag = kind ~= "base" and (" (" .. kind .. " " .. tostring(math.round(discount * 100)) .. "%)") or ""
-            for itemId, qty in pairs(shelf) do
-                if type(qty) == "number" and qty > 0 then
-                    local itemDef = resolveItemDef(itemId)
-                    if isNotableItem(itemId, itemDef) then
-                        local itemName = (itemDef and itemDef.name) or itemId
-                        table.insert(rareEntries, string.format("[%s%s] %s x%d", storeId, tag, itemName, qty))
-                    end
-                end
-            end
+    local buyCount = 0
+    for _, item in ipairs(items) do
+        if item.shouldBuy then
+            buyCount = buyCount + 1
         end
     end
+    table.insert(lines, string.format("Live Items: %d (Matching: %d)", #items, buyCount))
 
-    table.sort(rareEntries)
-    if #rareEntries == 0 then
-        table.insert(lines, "Rare / Ingredient Stock: None")
-    else
-        table.insert(lines, "Notable Stock (" .. tostring(#rareEntries) .. "):")
-        local limit = math.min(#rareEntries, 8)
-        for i = 1, limit do
-            table.insert(lines, "- " .. rareEntries[i])
-        end
-        if #rareEntries > limit then
-            table.insert(lines, string.format("... +%d more", #rareEntries - limit))
-        end
+    local limit = math.min(#items, 24)
+    for i = 1, limit do
+        local item = items[i]
+        local statusTag = item.shouldBuy and "[BUY]" or ("[SKIP: " .. tostring(item.reason) .. "]")
+        local discTag = item.discountKind ~= "base"
+            and (" " .. item.discountKind .. " " .. tostring(math.round(item.discount * 100)) .. "%")
+            or ""
+        table.insert(
+            lines,
+            string.format(
+                "%s [%s%s] %s x%d (%s)",
+                statusTag,
+                item.storeId,
+                discTag,
+                item.name,
+                item.qty,
+                State.formatMoney(item.price)
+            )
+        )
+    end
+    if #items > limit then
+        table.insert(lines, string.format("... +%d more items", #items - limit))
     end
 
     return table.concat(lines, "\n")
 end
 
+function StoreService.getLiveShelfChoices(filterStoreId)
+    local viewLabel = (type(filterStoreId) == "string" and filterStoreId ~= "") and filterStoreId or "All Stores"
+    local items = StoreService.getLiveShelfItems(viewLabel)
+    local choices = {}
+    for _, item in ipairs(items) do
+        table.insert(
+            choices,
+            string.format("[%s] %s (%s) x%d [%s]", item.storeId, item.name, item.rarity, item.qty, item.itemId)
+        )
+    end
+    local signature = viewLabel .. "|" .. (#choices > 0 and table.concat(choices, ";") or "empty")
+    return choices, signature
+end
+
+function StoreService.buySpecificEntries(selectedMap)
+    local labels = iterSelectedLabels(selectedMap)
+    if #labels == 0 then
+        return 0
+    end
+
+    local wantedByStore = {}
+    local count = 0
+    for _, label in ipairs(labels) do
+        local storeId, itemId = parseLiveEntry(label)
+        if storeId and itemId then
+            wantedByStore[storeId] = wantedByStore[storeId] or {}
+            wantedByStore[storeId][itemId] = true
+            count = count + 1
+        end
+    end
+    if count == 0 then
+        return 0
+    end
+
+    return runStoreTour(true, wantedByStore)
+end
+
+function StoreService.addEntriesToStoreList(selectedMap, listPrefix)
+    local affected = {}
+    if listPrefix ~= "s_blacklist_" and listPrefix ~= "s_whitelist_" then
+        return affected
+    end
+
+    local labels = iterSelectedLabels(selectedMap)
+    for _, label in ipairs(labels) do
+        local storeId, itemId = parseLiveEntry(label)
+        if storeId and itemId then
+            local cfgKey = listPrefix .. storeId
+            local updated = affected[storeId]
+            if not updated then
+                updated = {}
+                local existing = Config.get(cfgKey)
+                if type(existing) == "table" then
+                    for k, v in pairs(existing) do
+                        updated[k] = v
+                    end
+                end
+                affected[storeId] = updated
+            end
+            local itemDef = resolveItemDef(itemId)
+            local choiceKey = formatCatalogChoice(itemDef, itemId)
+            updated[choiceKey] = true
+        end
+    end
+
+    for storeId, updated in pairs(affected) do
+        Config.set(listPrefix .. storeId, updated)
+    end
+
+    return affected
+end
+
+-- ================= PUBLIC API =================
+function StoreService.setNotifier(fn)
+    notifier = type(fn) == "function" and fn or nil
+end
+
+function StoreService.getSummaryText()
+    return StoreService.getLiveDashboardText(Config.get("s_dash_view"))
+end
+
+function StoreService.buyMatchingNow()
+    return runStoreTour(true, nil)
+end
+
 function StoreService.buyAllNow()
-    return runStoreTour(true, true)
+    return StoreService.buyMatchingNow()
 end
 
 function StoreService.step()
     if State.paused or not Config.get("s_enabled") then
         return
     end
-    runStoreTour(false, false)
+    runStoreTour(false, nil)
 end
 
 function StoreService.destroy()
