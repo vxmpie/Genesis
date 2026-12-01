@@ -529,6 +529,7 @@ function UI.init(onUnload)
         end,
     })
     addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot after Store Tour or Town collection")
+    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
 
     local lagBox = hub:addRightGroupbox(playerTab, "Lag Reducer", "cpu")
     addToggle(lagBox, "p_lowgfx", "Low Graphics", "Disable shadows, fog, and particles")

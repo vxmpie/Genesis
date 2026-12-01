@@ -32,7 +32,7 @@ local FACADE_Z_TOL = 3.5
 local SIDEWALK_OFFSET = 4.5
 local CORRIDOR_DIST_THRESHOLD = 70
 local PATH_AGENT_PARAMS = {
-    AgentRadius = 2.5,
+    AgentRadius = 1.5,
     AgentHeight = 5,
     AgentCanJump = true,
     AgentCanClimb = false,
@@ -459,7 +459,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
     return false, isAborted() and "aborted" or "walk timeout"
 end
 
-local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
+local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
     local _, hum, root = getCharacterParts()
     if not hum or not root or not root.Parent then
         return false, "missing Humanoid"
@@ -467,21 +467,8 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
 
     walkingPath = true
     local ok, reached, reason = pcall(function()
-        local finalGoal = resolveWalkablePos(targetPos)
-        local startPos = root.Position
-        local horizDist = flatDistance(startPos, finalGoal)
-        local legs = {}
-
-        if horizDist > CORRIDOR_DIST_THRESHOLD then
-            local leg1 = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
-            local leg2 = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, finalGoal.Y), MAIN_ROAD_Z)
-            table.insert(legs, { goal = leg1, tol = 6, isFinal = false })
-            table.insert(legs, { goal = leg2, tol = 6, isFinal = false })
-        end
-        table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
-
         local totalDist = 0
-        local prev = startPos
+        local prev = root.Position
         for _, leg in ipairs(legs) do
             totalDist = totalDist + flatDistance(prev, leg.goal)
             prev = leg.goal
@@ -491,7 +478,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         local deadline = os.clock() + walkTimeout
 
         for _, leg in ipairs(legs) do
-            local legOk, legErr = walkSingleLeg(leg.goal, leg.tol, targetPos, finalGoal, arriveDist, leg.isFinal, deadline)
+            local legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
             if not legOk then
                 return false, legErr
             end
@@ -505,6 +492,40 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         return false, tostring(reached)
     end
     return reached, reason
+end
+
+local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
+    local _, hum, root = getCharacterParts()
+    if not hum or not root or not root.Parent then
+        return false, "missing Humanoid"
+    end
+
+    local finalGoal = resolveWalkablePos(targetPos)
+    local startPos = root.Position
+    local horizDist = flatDistance(startPos, finalGoal)
+    local legs = {}
+
+    local outsideDoor, insideDoor, doorX = Movement.getCafeDoorWaypoints()
+    local exitingCafe = startPos.Z >= 0 and targetPos.Z < -2 and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
+
+    if exitingCafe then
+        local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+        table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
+        table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
+        table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
+    end
+
+    if horizDist > CORRIDOR_DIST_THRESHOLD then
+        if not exitingCafe then
+            local leg1 = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+            table.insert(legs, { goal = leg1, tol = 6, isFinal = false })
+        end
+        local leg2 = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, finalGoal.Y), MAIN_ROAD_Z)
+        table.insert(legs, { goal = leg2, tol = 6, isFinal = false })
+    end
+    table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
+
+    return runWalkLegs(legs, targetPos, finalGoal, arriveDist)
 end
 
 local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
@@ -625,6 +646,23 @@ function Movement.getMyLotCenter()
     return nil
 end
 
+function Movement.getCafeDoorWaypoints()
+    local lot = Movement.getMyLotFolder()
+    if not lot then
+        return nil, nil, nil
+    end
+    local objects = lot:FindFirstChild("Objects")
+    local opDesk = objects and objects:FindFirstChild("operator_desk")
+    local deskPos = Movement.getInstancePosition(opDesk)
+    if not deskPos then
+        return nil, nil, nil
+    end
+    local doorX = deskPos.X - 5.6
+    local outsideDoor = Vector3.new(doorX, 3.2, -4.0)
+    local insideDoor = Vector3.new(doorX, 3.2, 5.0)
+    return outsideDoor, insideDoor, doorX
+end
+
 function Movement.isInsideMyLot()
     local _, _, root = getCharacterParts()
     if not root or not root.Parent then
@@ -638,9 +676,7 @@ function Movement.isInsideMyLot()
     if not center then
         return false
     end
-    local dx = root.Position.X - center.X
-    local dz = root.Position.Z - center.Z
-    return (dx * dx + dz * dz) <= (45 * 45)
+    return root.Position.Z >= 1.5 and math.abs(root.Position.X - center.X) <= 38
 end
 
 function Movement.findSpot(kind, id)
@@ -723,7 +759,44 @@ function Movement.returnToCafe(mode)
     if not center then
         return false
     end
-    return Movement.goTo(center, mode or Config.get("m_cafe"), 8, 15)
+
+    local travelMode = mode or Config.get("m_cafe")
+    if travelMode == "Walk (Pathfind)" and not Movement.isInsideMyLot() then
+        local outsideDoor, insideDoor, doorX = Movement.getCafeDoorWaypoints()
+        if outsideDoor and insideDoor and doorX then
+            if not acquireLock(5.0) then
+                return false, "movement mutex timeout"
+            end
+            local ok, res, reason = pcall(function()
+                local _, _, root = getCharacterParts()
+                if not root or not root.Parent then
+                    return false, "missing HumanoidRootPart"
+                end
+                local startPos = root.Position
+                local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+                local finalGoal = resolveWalkablePos(center)
+                local legs = {}
+
+                if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD then
+                    local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+                    table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
+                end
+                table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
+                table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
+                table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
+                table.insert(legs, { goal = finalGoal, tol = 8, isFinal = true })
+
+                return runWalkLegs(legs, center, finalGoal, 8)
+            end)
+            releaseLock()
+            if not ok then
+                return false, tostring(res)
+            end
+            return res, reason
+        end
+    end
+
+    return Movement.goTo(center, travelMode, 8, 15)
 end
 
 function Movement.firePromptDirect(prompt)

@@ -15,6 +15,7 @@ Config.Defaults = {
     m_stores = "Safe Slide (Noclip)",
     m_town = "Safe Slide (Noclip)",
     m_return_cafe = true,
+    m_walk_speed = 36,
 
     f_open = true,
     f_day = true,

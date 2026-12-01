@@ -469,7 +469,11 @@ function PlayerService.init()
         local root = char:FindFirstChild("HumanoidRootPart")
 
         if hum then
-            if Config.get("p_speed") then
+            if Movement.isWalkingPath() then
+                local baseSpeed = Config.get("p_speed") and (tonumber(Config.get("p_speed_v")) or 24) or 16
+                local pathSpeed = tonumber(Config.get("m_walk_speed")) or 36
+                hum.WalkSpeed = math.max(baseSpeed, pathSpeed)
+            elseif Config.get("p_speed") then
                 hum.WalkSpeed = tonumber(Config.get("p_speed_v")) or 24
             elseif hum.WalkSpeed ~= 16 then
                 hum.WalkSpeed = 16
@@ -478,7 +482,7 @@ function PlayerService.init()
 
         updateFly(char, hum, root)
 
-        if Config.get("p_noclip") and not Movement.isWalkingPath() then
+        if Config.get("p_noclip") then
             PlayerService.noclipWasOn = true
             for _, part in ipairs(char:GetDescendants()) do
                 if part:IsA("BasePart") then
