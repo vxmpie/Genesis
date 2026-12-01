@@ -1,5 +1,6 @@
 -- ================= MODULES =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
@@ -55,13 +56,13 @@ local function formatWatermark()
     local cashStr = State.formatMoney(State.getMoney())
     local lv = State.getLevel()
     local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v4 | %s | Lv %d | %s", cashStr, lv, doing)
+    return string.format("Warnetopia v6 | %s | Lv %d | %s", cashStr, lv, doing)
 end
 
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v4 | Genesis Gold",
+        footer = "Warnetopia v6 | Genesis Gold",
         floatingIcon = "zap",
         watermark = formatWatermark(),
         watermarkIcon = "zap",
@@ -100,9 +101,9 @@ function UI.init(onUnload)
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
     local workBox = hub:addLeftGroupbox(cafeTab, "Work", "wrench")
-    addToggle(workBox, "f_clean", "Auto Clean Trash", "Lot-filtered smart blink for clean and trash prompts")
-    addToggle(workBox, "f_repair", "Auto Repair PCs", "Lot-filtered smart blink for repair prompts")
-    addToggle(workBox, "f_food", "Auto Food Orders", "Lot-filtered smart blink for cooking and serving prompts")
+    addToggle(workBox, "f_clean", "Auto Clean Trash", "Lot-scoped trash cleanup using Cafe movement mode")
+    addToggle(workBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
+    addToggle(workBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
 
     local statusBox = hub:addRightGroupbox(cafeTab, "Status", "activity")
     addToggle(statusBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
@@ -176,7 +177,7 @@ function UI.init(onUnload)
 
     local storesTab = hub:addTab("Stores", "shopping-bag")
     local storeTogglesBox = hub:addLeftGroupbox(storesTab, "Auto-Buy Stores", "store")
-    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Batch Blink to StoreDoor and auto-buy rotating 5-min stock")
+    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying rotating 5-min stock using Stores movement mode")
     if storeTogglesBox then
         storeTogglesBox:AddButton({
             Text = "Buy All Current Stock Now",
@@ -244,9 +245,9 @@ function UI.init(onUnload)
 
     local townTab = hub:addTab("Town", "map")
     local collectBox = hub:addLeftGroupbox(townTab, "Collect", "sparkles")
-    addToggle(collectBox, "t_gifts", "Collect Hidden Gifts", "Collect town gifts via pure remote")
-    addToggle(collectBox, "t_cards", "Collect Rare Cards", "Collect town rare cards via pure remote")
-    addToggle(collectBox, "t_cat", "Auto Catch Cat", "Catch lost town cat via pure remote")
+    addToggle(collectBox, "t_gifts", "Collect Hidden Gifts", "Travel to ClientLife Gift models and collect via prompt + remote")
+    addToggle(collectBox, "t_cards", "Collect Rare Cards", "Travel to ClientLife Card models and collect via prompt + remote")
+    addToggle(collectBox, "t_cat", "Auto Catch Cat", "Travel to lost town cat and catch via prompt + remote")
 
     local byteBox = hub:addLeftGroupbox(townTab, "Professor Byte", "cpu")
     addToggle(byteBox, "b_claim", "Auto Claim Mahakarya", "Claim finished Professor Byte craft orders")
@@ -308,6 +309,42 @@ function UI.init(onUnload)
     addToggle(moveBox, "p_noclip", "Noclip", "Disable character collision safely")
     addToggle(moveBox, "p_infjump", "Infinite Jump", "Allow jumping in mid-air")
     addToggle(moveBox, "p_afk", "Anti-AFK", "Prevent idle kick via VirtualUser")
+
+    local travelBox = hub:addLeftGroupbox(playerTab, "Travel / Movement Method", "navigation")
+    hub:addDropdown(travelBox, "m_cafe", {
+        Text = "Cafe Tasks Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_cafe") or "Walk (Pathfind)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_cafe", val)
+            end
+        end,
+    })
+    hub:addDropdown(travelBox, "m_stores", {
+        Text = "Store Tour Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_stores", val)
+            end
+        end,
+    })
+    hub:addDropdown(travelBox, "m_town", {
+        Text = "Town & Quests Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_town") or "Safe Slide (Noclip)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_town", val)
+            end
+        end,
+    })
+    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot after Store Tour or Town collection")
 
     local lagBox = hub:addRightGroupbox(playerTab, "Lag Reducer", "cpu")
     addToggle(lagBox, "p_lowgfx", "Low Graphics", "Disable shadows, fog, and particles")
@@ -419,7 +456,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v4 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v6 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

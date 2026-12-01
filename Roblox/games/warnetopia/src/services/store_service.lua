@@ -3,17 +3,19 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
--- ================= MODULE =================
-local Blink = require("blink")
+-- ================= MODULES =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 
+-- ================= STORE SERVICE =================
 local StoreService = {}
 local LocalPlayer = Players.LocalPlayer
 local itemCooldowns = {}
 local telemetryCooldowns = {}
 local notifier = nil
+local tourRunning = false
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -236,64 +238,109 @@ local function logStoreTelemetry(eventName, storeId, detail, now, throttleSec)
     Watcher.recordAction(eventName, { store = storeId, detail = detail })
 end
 
-local function buyBatchInStore(storeId, batchItems, now)
-    if #batchItems == 0 then
+local function getLiveShelfQty(storeId, itemId)
+    local snap = State.snap
+    local shelves = type(snap) == "table" and type(snap.shops) == "table" and snap.shops.shelves or nil
+    local shelf = type(shelves) == "table" and shelves[storeId] or nil
+    if type(shelf) ~= "table" then
         return 0
     end
+    return tonumber(shelf[itemId]) or 0
+end
 
-    local door = Blink.findSpot("store", storeId) or Blink.findStoreDoor(storeId)
-    local doorPos = Blink.getInstancePosition(door)
+local function waitForShelfDecrement(storeId, itemId, qtyBefore, timeoutSec)
+    local deadline = os.clock() + (timeoutSec or 1.2)
+    while os.clock() < deadline and State.running and not State.paused do
+        if getLiveShelfQty(storeId, itemId) < qtyBefore then
+            return true
+        end
+        task.wait(0.1)
+    end
+    return getLiveShelfQty(storeId, itemId) < qtyBefore
+end
+
+-- ================= STORE TOUR RUNNER =================
+local function buyBatchAtStore(storeId, batchItems, now, travelMode)
+    if #batchItems == 0 then
+        return 0, false
+    end
+
+    local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
+    local doorPos = Movement.getInstancePosition(door)
     if not doorPos then
         logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
+        return 0, false
     end
 
-    local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    local needBlink = doorPos ~= nil and (not root or (root.Position - doorPos).Magnitude > 14)
-    local boughtCount = 0
+    State.setDoing("Traveling to store: " .. tostring(storeId))
+    local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
+    if not arrived then
+        logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
+        return 0, false
+    end
 
-    local function executeBuys()
-        for idx, entry in ipairs(batchItems) do
-            if idx > 1 then
-                task.wait(0.15)
+    local boughtCount = 0
+    local firstBuy = true
+
+    for _, entry in ipairs(batchItems) do
+        if not State.running or State.paused then
+            break
+        end
+
+        for _ = 1, entry.buyCount do
+            if not State.running or State.paused then
+                break
             end
+
+            local qtyBefore = getLiveShelfQty(storeId, entry.id)
+            if qtyBefore <= 0 then
+                break
+            end
+
+            if not firstBuy then
+                task.wait(0.25)
+            end
+            firstBuy = false
+
             if State.send("storeBuy", { store = storeId, item = entry.id }, 0.05) then
-                itemCooldowns[entry.cdKey] = now
-                boughtCount = boughtCount + 1
-                local itemName = tostring(entry.def.name or entry.id)
-                State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
-                if notifier and isNotableItem(entry.id, entry.def) then
-                    pcall(
-                        notifier,
-                        "Store Snipe",
-                        string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
-                        4,
-                        "shopping-bag"
-                    )
+                itemCooldowns[entry.cdKey] = os.clock()
+                local decremented = waitForShelfDecrement(storeId, entry.id, qtyBefore, 1.2)
+                if decremented then
+                    boughtCount = boughtCount + 1
+                    local itemName = tostring(entry.def.name or entry.id)
+                    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
+                    if notifier and isNotableItem(entry.id, entry.def) then
+                        pcall(
+                            notifier,
+                            "Store Snipe",
+                            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
+                            4,
+                            "shopping-bag"
+                        )
+                    end
+                else
+                    logStoreTelemetry("store_skip", storeId, "no decrement:" .. tostring(entry.id), os.clock(), 5)
+                    break
                 end
             else
-                logStoreTelemetry("store_skip", storeId, "send rejected:" .. tostring(entry.id), now, 5)
+                logStoreTelemetry("store_skip", storeId, "send rejected:" .. tostring(entry.id), os.clock(), 5)
+                break
             end
         end
-    end
-
-    if needBlink and doorPos then
-        local targetCf = CFrame.new(doorPos + Vector3.new(0, 2, 0))
-        local blinkOk, blinkErr = Blink.at(targetCf, executeBuys, 0.35, 0.25)
-        if not blinkOk then
-            logStoreTelemetry("store_skip", storeId, "blink failed:" .. tostring(blinkErr), now, 5)
-        end
-    else
-        executeBuys()
     end
 
     if boughtCount > 0 then
-        logStoreTelemetry("store_buy", storeId, "bought=" .. tostring(boughtCount), now, 0)
+        logStoreTelemetry("store_buy", storeId, "bought=" .. tostring(boughtCount), os.clock(), 0)
     end
 
-    return boughtCount
+    return boughtCount, true
 end
 
-local function runStorePass(ignoreFilter, ignoreCooldown)
+local function runStoreTour(ignoreFilter, ignoreCooldown)
+    if tourRunning then
+        return 0
+    end
+
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.shops) ~= "table" then
         return 0
@@ -304,72 +351,104 @@ local function runStorePass(ignoreFilter, ignoreCooldown)
         return 0
     end
 
+    tourRunning = true
     local whitelistSet, whitelistCount = getWhitelistIdSet()
     local level = State.getLevel()
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local travelMode = Config.get("m_stores")
     local now = os.clock()
     local runningSpend = 0
     local totalBought = 0
+    local visitedAnyStore = false
 
-    for _, storeId in ipairs(STORE_ORDER) do
-        local shelf = shelves[storeId]
-        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
-            local discount = getStoreDiscount(snap, storeId)
-            local batchItems = {}
-            local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
+    local ok = pcall(function()
+        for _, storeId in ipairs(STORE_ORDER) do
+            if not State.running or State.paused then
+                break
+            end
 
-            for itemId, qty in pairs(shelf) do
-                if type(qty) == "number" and qty > 0 then
-                    local itemDef = resolveItemDef(itemId)
-                    if type(itemDef) == "table" and not itemDef.retired then
-                        local plusBlocked = (itemDef.plus == true and not snap.plus)
-                        local reqLevel = tonumber(itemDef.level) or 1
-                        local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
-                        if plusBlocked or level < reqLevel then
-                            skippedReq = skippedReq + 1
-                        elseif not filterOk then
-                            skippedFilter = skippedFilter + 1
-                        else
-                            local basePrice = tonumber(itemDef.price) or 0
-                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
-                            local cdKey = storeId .. ":" .. tostring(itemId)
-                            local lastBuy = itemCooldowns[cdKey]
-                            local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.0)
-                            if cdOk then
-                                if State.canAfford(runningSpend + finalPrice, reserve) then
-                                    runningSpend = runningSpend + finalPrice
-                                    table.insert(batchItems, {
-                                        id = itemId,
-                                        def = itemDef,
-                                        price = finalPrice,
-                                        cdKey = cdKey,
-                                    })
-                                else
-                                    skippedAfford = skippedAfford + 1
+            local shelf = shelves[storeId]
+            if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+                local discount = getStoreDiscount(snap, storeId)
+                local batchItems = {}
+                local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
+
+                for itemId, qty in pairs(shelf) do
+                    if type(qty) == "number" and qty > 0 then
+                        local itemDef = resolveItemDef(itemId)
+                        if type(itemDef) == "table" and not itemDef.retired then
+                            local plusBlocked = (itemDef.plus == true and not snap.plus)
+                            local reqLevel = tonumber(itemDef.level) or 1
+                            local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+                            if plusBlocked or level < reqLevel then
+                                skippedReq = skippedReq + 1
+                            elseif not filterOk then
+                                skippedFilter = skippedFilter + 1
+                            else
+                                local basePrice = tonumber(itemDef.price) or 0
+                                local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                                local cdKey = storeId .. ":" .. tostring(itemId)
+                                local lastBuy = itemCooldowns[cdKey]
+                                local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.5)
+                                if cdOk then
+                                    local affordableUnits = 0
+                                    for _ = 1, qty do
+                                        if State.canAfford(runningSpend + finalPrice, reserve) then
+                                            runningSpend = runningSpend + finalPrice
+                                            affordableUnits = affordableUnits + 1
+                                        else
+                                            break
+                                        end
+                                    end
+                                    if affordableUnits > 0 then
+                                        table.insert(batchItems, {
+                                            id = itemId,
+                                            def = itemDef,
+                                            price = finalPrice,
+                                            buyCount = affordableUnits,
+                                            cdKey = cdKey,
+                                        })
+                                    else
+                                        skippedAfford = skippedAfford + 1
+                                    end
                                 end
                             end
                         end
                     end
                 end
-            end
 
-            if #batchItems > 0 then
-                totalBought = totalBought + buyBatchInStore(storeId, batchItems, now)
-            elseif skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0 then
-                logStoreTelemetry(
-                    "store_skip",
-                    storeId,
-                    string.format("filter=%d afford=%d req=%d", skippedFilter, skippedAfford, skippedReq),
-                    now,
-                    15
-                )
+                if #batchItems > 0 then
+                    local bought, visited = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    totalBought = totalBought + bought
+                    if visited then
+                        visitedAnyStore = true
+                    end
+                elseif skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0 then
+                    logStoreTelemetry(
+                        "store_skip",
+                        storeId,
+                        string.format("filter=%d afford=%d req=%d", skippedFilter, skippedAfford, skippedReq),
+                        now,
+                        15
+                    )
+                end
             end
         end
-    end
 
+        if visitedAnyStore and State.running and not State.paused then
+            State.setDoing("Returning to cafe after store tour")
+            Movement.returnToCafe(travelMode)
+        end
+    end)
+
+    tourRunning = false
+    if not ok then
+        return totalBought
+    end
     return totalBought
 end
 
+-- ================= PUBLIC API =================
 function StoreService.setNotifier(fn)
     notifier = type(fn) == "function" and fn or nil
 end
@@ -446,19 +525,20 @@ function StoreService.getSummaryText()
 end
 
 function StoreService.buyAllNow()
-    return runStorePass(true, true)
+    return runStoreTour(true, true)
 end
 
 function StoreService.step()
     if State.paused or not Config.get("s_enabled") then
         return
     end
-    runStorePass(false, false)
+    runStoreTour(false, false)
 end
 
 function StoreService.destroy()
     itemCooldowns = {}
     telemetryCooldowns = {}
+    tourRunning = false
     notifier = nil
 end
 

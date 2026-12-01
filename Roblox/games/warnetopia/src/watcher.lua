@@ -1,15 +1,16 @@
 -- ================= SERVICES =================
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
-local Blink = require("blink")
-
 local Watcher = {}
 local MAX_LOGS = 40
-local DIAG_FILENAME = "warnetopia_diag.json"
-local DIAG_FULL_PATH = "/storage/emulated/0/Delta/Workspace/" .. DIAG_FILENAME
+local HUB_DIR = "GenesisHub"
+local DIAG_DIR = "GenesisHub/diagnostics"
+local DIAG_REL_PATH = DIAG_DIR .. "/warnetopia_diag.json"
+local DIAG_FULL_PATH = "/storage/emulated/0/Delta/Workspace/" .. DIAG_REL_PATH
 
 local LocalPlayer = Players.LocalPlayer
 local ringBuffer = {}
@@ -83,6 +84,7 @@ function Watcher.getFeedText(maxLines)
     return table.concat(lines, "\n")
 end
 
+-- ================= DIAGNOSTICS =================
 local STORE_IDS = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
 
 local function roundPos(pos)
@@ -96,12 +98,36 @@ local function roundPos(pos)
     }
 end
 
-local function collectStoreSpots()
+local function checkModuleTable(parent, name)
+    local inst = parent and parent:FindFirstChild(name)
+    if not inst then
+        return false
+    end
+    local ok, mod = pcall(require, inst)
+    return ok and type(mod) == "table"
+end
+
+local function collectModulesLoaded()
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local data = shared and shared:FindFirstChild("Data")
+    return {
+        Catalog = checkModuleTable(data, "Catalog"),
+        Stores = checkModuleTable(data, "Stores"),
+        Content = checkModuleTable(data, "Content"),
+        GameConfig = checkModuleTable(shared, "GameConfig"),
+        LifeSpots = checkModuleTable(data, "LifeSpots"),
+        Life = checkModuleTable(data, "Life"),
+        CatalogMahakarya = checkModuleTable(data, "CatalogMahakarya"),
+        PlaceLogic = checkModuleTable(shared, "PlaceLogic"),
+    }
+end
+
+local function collectStoreSpots(Movement)
     local stores = {}
     for _, storeId in ipairs(STORE_IDS) do
-        local spot = Blink.findSpot("store", storeId)
-        local door = spot or Blink.findStoreDoor(storeId)
-        local pos = Blink.getInstancePosition(door)
+        local spot = Movement.findSpot("store", storeId)
+        local door = spot or Movement.findStoreDoor(storeId)
+        local pos = Movement.getInstancePosition(door)
         stores[storeId] = {
             foundBySpot = spot ~= nil,
             foundByFallback = (spot == nil and door ~= nil),
@@ -136,7 +162,7 @@ local function collectShelvesSummary(snap)
     return summary
 end
 
-local function collectClientLifeSummary()
+local function collectClientLifeSummary(Movement)
     local items = {}
     local clientLife = Workspace:FindFirstChild("ClientLife")
     if not clientLife then
@@ -152,7 +178,7 @@ local function collectClientLifeSummary()
                     actionText = desc.ActionText,
                     objectText = desc.ObjectText,
                     maxDistance = desc.MaxActivationDistance,
-                    pos = roundPos(Blink.getPromptPosition(desc)),
+                    pos = roundPos(Movement.getPromptPosition(desc)),
                 })
             end
         end
@@ -161,22 +187,26 @@ local function collectClientLifeSummary()
             className = child.ClassName,
             idAttr = child:GetAttribute("Id") or child:GetAttribute("GiftId") or child:GetAttribute("CardId"),
             kindAttr = child:GetAttribute("Kind") or child:GetAttribute("Type"),
-            pos = roundPos(Blink.getInstancePosition(child)),
+            pos = roundPos(Movement.getInstancePosition(child)),
             prompts = prompts,
         })
     end
     return items
 end
 
-local function collectLotPrompts()
+local function collectLotPrompts(Movement)
     local list = {}
+    local lotFolder = Movement.getMyLotFolder()
+    if not lotFolder then
+        return list
+    end
     local char = LocalPlayer and LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local rootPos = root and root.Position
 
-    for _, inst in ipairs(Workspace:GetDescendants()) do
-        if inst:IsA("ProximityPrompt") and Blink.isPromptOnMyLot(inst) then
-            local pos = Blink.getPromptPosition(inst)
+    for _, inst in ipairs(lotFolder:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") then
+            local pos = Movement.getPromptPosition(inst)
             local dist = (pos and rootPos) and (pos - rootPos).Magnitude or -1
             table.insert(list, {
                 name = inst.Name,
@@ -197,7 +227,16 @@ local function collectLotPrompts()
     return list
 end
 
+local function ensureDiagDir()
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(makefolder, HUB_DIR)
+    pcall(makefolder, DIAG_DIR)
+end
+
 function Watcher.dumpDiagnostics(snap)
+    local Movement = require("movement")
     local char = LocalPlayer and LocalPlayer.Character
     local root = char and char:FindFirstChild("HumanoidRootPart")
     local pos = root and root.Position
@@ -231,11 +270,12 @@ function Watcher.dumpDiagnostics(snap)
         exportedAt = os.date("%Y-%m-%d %H:%M:%S"),
         lotId = LocalPlayer and LocalPlayer:GetAttribute("LotId"),
         playerPos = roundPos(pos),
-        stores = collectStoreSpots(),
+        modulesLoaded = collectModulesLoaded(),
+        stores = collectStoreSpots(Movement),
         shelvesSummary = collectShelvesSummary(snap),
         lifeSummary = lifeSummary,
-        clientLife = collectClientLifeSummary(),
-        prompts = collectLotPrompts(),
+        clientLife = collectClientLifeSummary(Movement),
+        prompts = collectLotPrompts(Movement),
         snap = snapSlice,
         logs = Watcher.getLogs(),
     }
@@ -251,7 +291,9 @@ function Watcher.dumpDiagnostics(snap)
         return false, "writefile unavailable"
     end
 
-    local wrote = pcall(writefile, DIAG_FILENAME, encoded)
+    ensureDiagDir()
+
+    local wrote = pcall(writefile, DIAG_REL_PATH, encoded)
     if wrote then
         return true, DIAG_FULL_PATH
     end

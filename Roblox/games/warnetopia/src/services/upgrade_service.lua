@@ -4,6 +4,7 @@ local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 
 local UpgradeService = {}
@@ -287,7 +288,9 @@ local function buildWorldState(snap)
         end
     end
 
-    local objectsFolder = Workspace:FindFirstChild("Objects")
+    local lotFolder = Movement.getMyLotFolder()
+    local objectsFolder = (lotFolder and lotFolder:FindFirstChild("Objects"))
+        or Workspace:FindFirstChild("Objects")
         or Workspace:FindFirstChild("CafeObjects")
         or Workspace:FindFirstChild("Props")
     local objects = {}

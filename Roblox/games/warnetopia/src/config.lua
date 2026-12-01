@@ -3,10 +3,18 @@ local HttpService = game:GetService("HttpService")
 
 -- ================= CONFIG MODULE =================
 local Config = {}
-local CONFIG_FILE = "Genesis_Warnetopia_Config.json"
+local HUB_DIR = "GenesisHub"
+local CONFIG_DIR = "GenesisHub/Warnetopia"
+local CONFIG_FILE = CONFIG_DIR .. "/config.json"
+local LEGACY_CONFIG_FILE = "Genesis_Warnetopia_Config.json"
 
 Config.Defaults = {
     pause_all = false,
+
+    m_cafe = "Walk (Pathfind)",
+    m_stores = "Safe Slide (Noclip)",
+    m_town = "Safe Slide (Noclip)",
+    m_return_cafe = true,
 
     f_open = true,
     f_day = true,
@@ -93,10 +101,19 @@ function Config.get(key)
     return Config.State[key]
 end
 
+local function ensureConfigDir()
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(makefolder, HUB_DIR)
+    pcall(makefolder, CONFIG_DIR)
+end
+
 function Config.save()
     if not writefile then
         return false
     end
+    ensureConfigDir()
     local ok, encoded = pcall(function()
         return HttpService:JSONEncode(Config.State)
     end)
@@ -110,11 +127,20 @@ function Config.save()
 end
 
 function Config.load()
-    if not (isfile and readfile and isfile(CONFIG_FILE)) then
+    if not (isfile and readfile) then
+        return false
+    end
+    local targetFile = nil
+    if isfile(CONFIG_FILE) then
+        targetFile = CONFIG_FILE
+    elseif isfile(LEGACY_CONFIG_FILE) then
+        targetFile = LEGACY_CONFIG_FILE
+    end
+    if not targetFile then
         return false
     end
     local ok, decoded = pcall(function()
-        return HttpService:JSONDecode(readfile(CONFIG_FILE))
+        return HttpService:JSONDecode(readfile(targetFile))
     end)
     if not ok or type(decoded) ~= "table" then
         return false

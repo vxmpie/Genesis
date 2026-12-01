@@ -1,12 +1,12 @@
 -- ================= SERVICES =================
 local Players = game:GetService("Players")
-local Workspace = game:GetService("Workspace")
 
--- ================= MODULE =================
-local Blink = require("blink")
+-- ================= MODULES =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 
+-- ================= CAFE SERVICE =================
 local CafeService = {}
 local LocalPlayer = Players.LocalPlayer
 local promptCooldowns = {}
@@ -40,45 +40,59 @@ local function handleDayReportData(_data)
     end
 end
 
-local function triggerMatchingPrompts(keywords, doingLabel)
-    if not fireproximityprompt then
-        return
+local function triggerLotPrompts(keywords, doingLabel)
+    local lotFolder = Movement.getMyLotFolder()
+    if not lotFolder then
+        return false
     end
     local root = getRootPart()
     if not root then
-        return
+        return false
     end
 
     local now = os.clock()
-    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+    local candidates = {}
 
-    for _, inst in ipairs(Workspace:GetDescendants()) do
-        if inst:IsA("ProximityPrompt") and inst.Enabled and Blink.isPromptOnMyLot(inst) then
+    for _, inst in ipairs(lotFolder:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") and inst.Enabled and inst:GetAttribute("Visitor") ~= true then
             local last = promptCooldowns[inst]
-            if not last or (now - last) >= 1.5 then
+            if not last or (now - last) >= 2.0 then
                 local textMatch = matchesKeyword(inst.ActionText, keywords)
                     or matchesKeyword(inst.ObjectText, keywords)
                     or matchesKeyword(inst.Name, keywords)
                 if textMatch then
-                    local pos = Blink.getPromptPosition(inst)
+                    local pos = Movement.getPromptPosition(inst)
                     if pos then
-                        local dist = (pos - root.Position).Magnitude
-                        local lotId = inst:GetAttribute("LotId")
-                        local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
-                        if onLotOrNear then
-                            promptCooldowns[inst] = now
-                            if Blink.triggerPrompt(inst, 0.35) and doingLabel then
-                                State.setDoing(doingLabel)
-                            end
-                            return
-                        end
+                        table.insert(candidates, {
+                            prompt = inst,
+                            dist = (pos - root.Position).Magnitude,
+                        })
                     end
                 end
             end
         end
     end
+
+    if #candidates == 0 then
+        return false
+    end
+
+    table.sort(candidates, function(a, b)
+        return a.dist < b.dist
+    end)
+
+    local target = candidates[1].prompt
+    promptCooldowns[target] = now
+    if Movement.triggerPrompt(target, Config.get("m_cafe")) then
+        if doingLabel then
+            State.setDoing(doingLabel)
+        end
+        return true
+    end
+    return false
 end
 
+-- ================= LIFECYCLE =================
 function CafeService.init()
     State.setDayReportHandler(handleDayReportData)
     State.setDayReportSuppress(Config.get("f_day") == true)
@@ -131,11 +145,13 @@ function CafeService.step()
     end
 
     if Config.get("f_repair") then
-        triggerMatchingPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station")
+        if triggerLotPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station") then
+            return
+        end
     end
 
     if Config.get("f_clean") then
-        triggerMatchingPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
+        triggerLotPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
     end
 end
 

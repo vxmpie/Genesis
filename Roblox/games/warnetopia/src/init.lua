@@ -1,6 +1,7 @@
 -- ================= MODULES =================
 local Blink = require("blink")
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
@@ -27,6 +28,7 @@ local function unload()
     ByteService.destroy()
     PlayerService.destroy()
     Watcher.destroy()
+    Movement.clearCache()
     Blink.clearCache()
     UI.destroy()
     _G.GenesisUnload = nil
