@@ -1,5 +1,6 @@
 -- ================= SERVICES =================
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 -- ================= BLINK MODULE =================
@@ -8,6 +9,7 @@ local Blink = {}
 local LocalPlayer = Players.LocalPlayer
 local blinkBusy = false
 local storeDoorCache = {}
+local spotCache = {}
 
 local function getRootPart()
     local char = LocalPlayer and LocalPlayer.Character
@@ -28,30 +30,39 @@ function Blink.isBusy()
     return blinkBusy
 end
 
-function Blink.getPromptPosition(prompt)
-    if not prompt then
+function Blink.getInstancePosition(inst)
+    if not inst then
         return nil
     end
-    local parent = prompt.Parent
-    if not parent then
-        return nil
+    if inst:IsA("BasePart") then
+        return inst.Position
     end
-    if parent:IsA("BasePart") then
-        return parent.Position
+    if inst:IsA("Attachment") then
+        return inst.WorldPosition
     end
-    if parent:IsA("Attachment") then
-        return parent.WorldPosition
-    end
-    if parent:IsA("Model") then
-        if parent.PrimaryPart then
-            return parent.PrimaryPart.Position
+    if inst:IsA("Model") then
+        local ok, pivot = pcall(function()
+            return inst:GetPivot()
+        end)
+        if ok and typeof(pivot) == "CFrame" then
+            return pivot.Position
         end
-        local part = parent:FindFirstChildWhichIsA("BasePart")
+        if inst.PrimaryPart then
+            return inst.PrimaryPart.Position
+        end
+        local part = inst:FindFirstChildWhichIsA("BasePart")
         if part then
             return part.Position
         end
     end
     return nil
+end
+
+function Blink.getPromptPosition(prompt)
+    if not prompt then
+        return nil
+    end
+    return Blink.getInstancePosition(prompt.Parent)
 end
 
 function Blink.isPromptOnMyLot(prompt)
@@ -69,9 +80,43 @@ function Blink.isPromptOnMyLot(prompt)
     return myLotId ~= nil and lotId == myLotId
 end
 
+function Blink.findSpot(kind, id)
+    if type(kind) ~= "string" or #kind == 0 or id == nil then
+        return nil
+    end
+
+    local cacheKey = kind .. ":" .. tostring(id)
+    local cached = spotCache[cacheKey]
+    if cached and cached.Parent and cached:IsDescendantOf(Workspace) then
+        return cached
+    end
+    spotCache[cacheKey] = nil
+
+    local map = Workspace:FindFirstChild("Map")
+    local town = map and map:FindFirstChild("Town")
+    local spots = town and town:FindFirstChild("Spots")
+    if not spots then
+        return nil
+    end
+
+    for _, child in ipairs(spots:GetChildren()) do
+        if child:GetAttribute("Kind") == kind and child:GetAttribute("Id") == id then
+            spotCache[cacheKey] = child
+            return child
+        end
+    end
+
+    return nil
+end
+
 function Blink.findStoreDoor(storeId)
     if type(storeId) ~= "string" or #storeId == 0 then
         return nil
+    end
+
+    local spot = Blink.findSpot("store", storeId)
+    if spot then
+        return spot
     end
 
     local cached = storeDoorCache[storeId]
@@ -127,20 +172,37 @@ function Blink.at(targetCFrame, actionFn, settleSec, postSec)
 
     blinkBusy = true
     local savedCFrame = root.CFrame
-    local wasAnchored = root.Anchored
-    local settle = math.clamp(tonumber(settleSec) or 0.28, 0.05, 1.5)
-    local post = math.clamp(tonumber(postSec) or 0.20, 0.05, 2.5)
+    local settle = math.clamp(tonumber(settleSec) or 0.30, 0.05, 1.5)
+    local post = math.clamp(tonumber(postSec) or 0.22, 0.05, 2.5)
+    local pinConn = nil
 
     local actionOk, actionResult = false, nil
     local outerOk, outerErr = pcall(function()
+        root.Anchored = false
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
-        root.Anchored = true
         root.CFrame = targetCf
+
+        pinConn = RunService.Heartbeat:Connect(function()
+            local currentRoot = getRootPart()
+            if currentRoot and currentRoot.Parent then
+                currentRoot.CFrame = targetCf
+                currentRoot.AssemblyLinearVelocity = Vector3.zero
+                currentRoot.AssemblyAngularVelocity = Vector3.zero
+            end
+        end)
+
         task.wait(settle)
         actionOk, actionResult = pcall(actionFn)
         task.wait(post)
     end)
+
+    if pinConn then
+        pcall(function()
+            pinConn:Disconnect()
+        end)
+        pinConn = nil
+    end
 
     pcall(function()
         local currentRoot = getRootPart()
@@ -148,7 +210,6 @@ function Blink.at(targetCFrame, actionFn, settleSec, postSec)
             currentRoot.AssemblyLinearVelocity = Vector3.zero
             currentRoot.AssemblyAngularVelocity = Vector3.zero
             currentRoot.CFrame = savedCFrame
-            currentRoot.Anchored = wasAnchored
         end
     end)
 
@@ -159,14 +220,25 @@ function Blink.at(targetCFrame, actionFn, settleSec, postSec)
     return actionOk, actionResult
 end
 
+local function firePromptDirect(prompt)
+    if type(fireproximityprompt) == "function" then
+        local ok = pcall(fireproximityprompt, prompt)
+        if ok then
+            return true
+        end
+    end
+    local ok = pcall(function()
+        prompt:InputHoldBegin()
+        task.wait(0.05)
+        prompt:InputHoldEnd()
+    end)
+    return ok
+end
+
 function Blink.triggerPrompt(prompt, extraPostSec)
-    if not fireproximityprompt or not prompt or not prompt.Parent or not prompt.Enabled then
+    if not prompt or not prompt.Parent or not prompt.Enabled then
         return false
     end
-
-    pcall(function()
-        prompt.HoldDuration = 0
-    end)
 
     local pos = Blink.getPromptPosition(prompt)
     local root = getRootPart()
@@ -174,22 +246,40 @@ function Blink.triggerPrompt(prompt, extraPostSec)
         return false
     end
 
+    local origHold, origLos = 0, true
+    pcall(function()
+        origHold = prompt.HoldDuration
+        origLos = prompt.RequiresLineOfSight
+        prompt.HoldDuration = 0
+        prompt.RequiresLineOfSight = false
+    end)
+
+    local fired = false
     local dist = (pos - root.Position).Magnitude
     local maxAct = tonumber(prompt.MaxActivationDistance) or 10
     if dist <= maxAct then
-        local ok = pcall(fireproximityprompt, prompt)
-        return ok
+        fired = firePromptDirect(prompt)
+    else
+        local post = math.max(0.35, tonumber(extraPostSec) or 0)
+        local ok, res = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
+            return firePromptDirect(prompt)
+        end, 0.28, post)
+        fired = (ok == true) and (res ~= false)
     end
 
-    local post = math.max(0.30, tonumber(extraPostSec) or 0)
-    local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-        fireproximityprompt(prompt)
-    end, 0.25, post)
-    return ok == true
+    pcall(function()
+        if prompt and prompt.Parent then
+            prompt.HoldDuration = origHold
+            prompt.RequiresLineOfSight = origLos
+        end
+    end)
+
+    return fired
 end
 
 function Blink.clearCache()
     storeDoorCache = {}
+    spotCache = {}
 end
 
 return Blink

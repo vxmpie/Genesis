@@ -7,10 +7,12 @@ local Workspace = game:GetService("Workspace")
 local Blink = require("blink")
 local Config = require("config")
 local State = require("state")
+local Watcher = require("watcher")
 
 local StoreService = {}
 local LocalPlayer = Players.LocalPlayer
 local itemCooldowns = {}
+local telemetryCooldowns = {}
 local notifier = nil
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
@@ -221,14 +223,32 @@ local function isNotableItem(itemId, itemDef)
         or (mahakaryaIngredients[itemId] == true)
 end
 
+local function logStoreTelemetry(eventName, storeId, detail, now, throttleSec)
+    local interval = throttleSec or 10
+    if interval > 0 then
+        local key = eventName .. ":" .. tostring(storeId) .. ":" .. tostring(detail)
+        local last = telemetryCooldowns[key]
+        if last and (now - last) < interval then
+            return
+        end
+        telemetryCooldowns[key] = now
+    end
+    Watcher.recordAction(eventName, { store = storeId, detail = detail })
+end
+
 local function buyBatchInStore(storeId, batchItems, now)
     if #batchItems == 0 then
         return 0
     end
 
-    local door = Blink.findStoreDoor(storeId)
+    local door = Blink.findSpot("store", storeId) or Blink.findStoreDoor(storeId)
+    local doorPos = Blink.getInstancePosition(door)
+    if not doorPos then
+        logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
+    end
+
     local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    local needBlink = door ~= nil and (not root or (root.Position - door.Position).Magnitude > 14)
+    local needBlink = doorPos ~= nil and (not root or (root.Position - doorPos).Magnitude > 14)
     local boughtCount = 0
 
     local function executeBuys()
@@ -250,15 +270,24 @@ local function buyBatchInStore(storeId, batchItems, now)
                         "shopping-bag"
                     )
                 end
+            else
+                logStoreTelemetry("store_skip", storeId, "send rejected:" .. tostring(entry.id), now, 5)
             end
         end
     end
 
-    if needBlink and door then
-        local targetCf = CFrame.new(door.Position + Vector3.new(0, 2, 0))
-        Blink.at(targetCf, executeBuys, 0.30, 0.20)
+    if needBlink and doorPos then
+        local targetCf = CFrame.new(doorPos + Vector3.new(0, 2, 0))
+        local blinkOk, blinkErr = Blink.at(targetCf, executeBuys, 0.35, 0.25)
+        if not blinkOk then
+            logStoreTelemetry("store_skip", storeId, "blink failed:" .. tostring(blinkErr), now, 5)
+        end
     else
         executeBuys()
+    end
+
+    if boughtCount > 0 then
+        logStoreTelemetry("store_buy", storeId, "bought=" .. tostring(boughtCount), now, 0)
     end
 
     return boughtCount
@@ -287,6 +316,7 @@ local function runStorePass(ignoreFilter, ignoreCooldown)
         if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
             local discount = getStoreDiscount(snap, storeId)
             local batchItems = {}
+            local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
 
             for itemId, qty in pairs(shelf) do
                 if type(qty) == "number" and qty > 0 then
@@ -295,20 +325,28 @@ local function runStorePass(ignoreFilter, ignoreCooldown)
                         local plusBlocked = (itemDef.plus == true and not snap.plus)
                         local reqLevel = tonumber(itemDef.level) or 1
                         local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
-                        if not plusBlocked and level >= reqLevel and filterOk then
+                        if plusBlocked or level < reqLevel then
+                            skippedReq = skippedReq + 1
+                        elseif not filterOk then
+                            skippedFilter = skippedFilter + 1
+                        else
                             local basePrice = tonumber(itemDef.price) or 0
                             local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
                             local cdKey = storeId .. ":" .. tostring(itemId)
                             local lastBuy = itemCooldowns[cdKey]
                             local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.0)
-                            if cdOk and State.canAfford(runningSpend + finalPrice, reserve) then
-                                runningSpend = runningSpend + finalPrice
-                                table.insert(batchItems, {
-                                    id = itemId,
-                                    def = itemDef,
-                                    price = finalPrice,
-                                    cdKey = cdKey,
-                                })
+                            if cdOk then
+                                if State.canAfford(runningSpend + finalPrice, reserve) then
+                                    runningSpend = runningSpend + finalPrice
+                                    table.insert(batchItems, {
+                                        id = itemId,
+                                        def = itemDef,
+                                        price = finalPrice,
+                                        cdKey = cdKey,
+                                    })
+                                else
+                                    skippedAfford = skippedAfford + 1
+                                end
                             end
                         end
                     end
@@ -317,6 +355,14 @@ local function runStorePass(ignoreFilter, ignoreCooldown)
 
             if #batchItems > 0 then
                 totalBought = totalBought + buyBatchInStore(storeId, batchItems, now)
+            elseif skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0 then
+                logStoreTelemetry(
+                    "store_skip",
+                    storeId,
+                    string.format("filter=%d afford=%d req=%d", skippedFilter, skippedAfford, skippedReq),
+                    now,
+                    15
+                )
             end
         end
     end
@@ -412,6 +458,7 @@ end
 
 function StoreService.destroy()
     itemCooldowns = {}
+    telemetryCooldowns = {}
     notifier = nil
 end
 

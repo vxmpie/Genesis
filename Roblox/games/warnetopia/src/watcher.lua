@@ -83,6 +83,91 @@ function Watcher.getFeedText(maxLines)
     return table.concat(lines, "\n")
 end
 
+local STORE_IDS = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
+
+local function roundPos(pos)
+    if not pos then
+        return nil
+    end
+    return {
+        x = math.round(pos.X * 100) / 100,
+        y = math.round(pos.Y * 100) / 100,
+        z = math.round(pos.Z * 100) / 100,
+    }
+end
+
+local function collectStoreSpots()
+    local stores = {}
+    for _, storeId in ipairs(STORE_IDS) do
+        local spot = Blink.findSpot("store", storeId)
+        local door = spot or Blink.findStoreDoor(storeId)
+        local pos = Blink.getInstancePosition(door)
+        stores[storeId] = {
+            foundBySpot = spot ~= nil,
+            foundByFallback = (spot == nil and door ~= nil),
+            fullName = door and door:GetFullName() or nil,
+            pos = roundPos(pos),
+        }
+    end
+    return stores
+end
+
+local function collectShelvesSummary(snap)
+    local summary = {}
+    local shelves = type(snap) == "table" and type(snap.shops) == "table" and snap.shops.shelves or nil
+    if type(shelves) ~= "table" then
+        return summary
+    end
+    for storeId, shelf in pairs(shelves) do
+        if type(shelf) == "table" then
+            local distinct, totalQty = 0, 0
+            for _, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    distinct = distinct + 1
+                    totalQty = totalQty + qty
+                end
+            end
+            summary[storeId] = {
+                distinctItems = distinct,
+                totalQty = totalQty,
+            }
+        end
+    end
+    return summary
+end
+
+local function collectClientLifeSummary()
+    local items = {}
+    local clientLife = Workspace:FindFirstChild("ClientLife")
+    if not clientLife then
+        return items
+    end
+    for _, child in ipairs(clientLife:GetChildren()) do
+        local prompts = {}
+        for _, desc in ipairs(child:GetDescendants()) do
+            if desc:IsA("ProximityPrompt") then
+                table.insert(prompts, {
+                    name = desc.Name,
+                    enabled = desc.Enabled,
+                    actionText = desc.ActionText,
+                    objectText = desc.ObjectText,
+                    maxDistance = desc.MaxActivationDistance,
+                    pos = roundPos(Blink.getPromptPosition(desc)),
+                })
+            end
+        end
+        table.insert(items, {
+            name = child.Name,
+            className = child.ClassName,
+            idAttr = child:GetAttribute("Id") or child:GetAttribute("GiftId") or child:GetAttribute("CardId"),
+            kindAttr = child:GetAttribute("Kind") or child:GetAttribute("Type"),
+            pos = roundPos(Blink.getInstancePosition(child)),
+            prompts = prompts,
+        })
+    end
+    return items
+end
+
 local function collectLotPrompts()
     local list = {}
     local char = LocalPlayer and LocalPlayer.Character
@@ -105,7 +190,7 @@ local function collectLotPrompts()
                 id = inst:GetAttribute("Id"),
                 parent = inst.Parent and inst.Parent:GetFullName() or "",
                 distance = math.round(dist * 100) / 100,
-                pos = pos and { x = math.round(pos.X * 100) / 100, y = math.round(pos.Y * 100) / 100, z = math.round(pos.Z * 100) / 100 } or nil,
+                pos = roundPos(pos),
             })
         end
     end
@@ -118,6 +203,7 @@ function Watcher.dumpDiagnostics(snap)
     local pos = root and root.Position
 
     local snapSlice = nil
+    local lifeSummary = nil
     if type(snap) == "table" then
         snapSlice = {
             money = snap.money,
@@ -132,12 +218,23 @@ function Watcher.dumpDiagnostics(snap)
             orders = snap.orders,
             menu = snap.menu,
         }
+        if type(snap.life) == "table" then
+            lifeSummary = {
+                gifts = snap.life.gifts,
+                cardsOut = snap.life.cardsOut,
+                active = snap.life.active,
+            }
+        end
     end
 
     local payload = {
         exportedAt = os.date("%Y-%m-%d %H:%M:%S"),
         lotId = LocalPlayer and LocalPlayer:GetAttribute("LotId"),
-        playerPos = pos and { x = math.round(pos.X * 100) / 100, y = math.round(pos.Y * 100) / 100, z = math.round(pos.Z * 100) / 100 } or nil,
+        playerPos = roundPos(pos),
+        stores = collectStoreSpots(),
+        shelvesSummary = collectShelvesSummary(snap),
+        lifeSummary = lifeSummary,
+        clientLife = collectClientLifeSummary(),
         prompts = collectLotPrompts(),
         snap = snapSlice,
         logs = Watcher.getLogs(),

@@ -40,25 +40,86 @@ local function getRootPart()
 end
 
 local function getInstancePosition(inst)
-    if not inst then
-        return nil
+    return Blink.getInstancePosition(inst)
+end
+
+local function classifyClientLifePrompt(prompt, ancestor)
+    local parts = {
+        string.lower(tostring(prompt.Name or "")),
+        string.lower(tostring(prompt.ActionText or "")),
+        string.lower(tostring(prompt.ObjectText or "")),
+        string.lower(tostring(ancestor and ancestor.Name or "")),
+    }
+    local combined = table.concat(parts, " ")
+    local attrType = string.lower(tostring(
+        prompt:GetAttribute("Kind")
+        or prompt:GetAttribute("Type")
+        or (ancestor and (ancestor:GetAttribute("Kind") or ancestor:GetAttribute("Type")))
+        or ""
+    ))
+
+    if attrType == "cat" or string.find(combined, "cat", 1, true) or string.find(combined, "kucing", 1, true) then
+        return "cat"
     end
-    if inst:IsA("BasePart") then
-        return inst.Position
+    if attrType == "card" or string.find(combined, "card", 1, true) or string.find(combined, "kartu", 1, true) then
+        return "card"
     end
-    if inst:IsA("Model") then
-        local ok, pivot = pcall(function()
-            return inst:GetPivot()
-        end)
-        if ok and typeof(pivot) == "CFrame" then
-            return pivot.Position
+    if attrType == "gift" or string.find(combined, "gift", 1, true) or string.find(combined, "hadiah", 1, true) then
+        return "gift"
+    end
+    return nil
+end
+
+local function scanClientLifePrompts()
+    local results = { gift = {}, card = {}, cat = {} }
+    local clientLife = Workspace:FindFirstChild("ClientLife")
+    if not clientLife then
+        return results
+    end
+
+    for _, inst in ipairs(clientLife:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") and inst.Enabled then
+            local ancestor = inst.Parent
+            while ancestor and ancestor.Parent ~= clientLife and ancestor ~= clientLife do
+                ancestor = ancestor.Parent
+            end
+            if ancestor == clientLife then
+                ancestor = inst.Parent
+            end
+
+            local kind = classifyClientLifePrompt(inst, ancestor)
+            if kind then
+                local attrId = inst:GetAttribute("Id")
+                    or inst:GetAttribute("GiftId")
+                    or inst:GetAttribute("CardId")
+                    or (ancestor and (ancestor:GetAttribute("Id") or ancestor:GetAttribute("GiftId") or ancestor:GetAttribute("CardId")))
+                local pos = Blink.getPromptPosition(inst) or getInstancePosition(ancestor)
+                table.insert(results[kind], {
+                    prompt = inst,
+                    ancestor = ancestor,
+                    id = attrId,
+                    pos = pos,
+                    name = ancestor and ancestor.Name or inst.Name,
+                })
+            end
         end
-        if inst.PrimaryPart then
-            return inst.PrimaryPart.Position
-        end
-        local part = inst:FindFirstChildWhichIsA("BasePart")
-        if part then
-            return part.Position
+    end
+
+    return results
+end
+
+local function findClientLifeEntry(kind, idValue, scanned)
+    if scanned and scanned[kind] then
+        local targetStr = idValue ~= nil and tostring(idValue) or nil
+        for _, entry in ipairs(scanned[kind]) do
+            if kind == "cat" then
+                return entry
+            elseif targetStr then
+                local nameLower = string.lower(tostring(entry.name or ""))
+                if (entry.id ~= nil and tostring(entry.id) == targetStr) or string.find(nameLower, string.lower(targetStr), 1, true) then
+                    return entry
+                end
+            end
         end
     end
     return nil
@@ -141,13 +202,67 @@ local function resolveCatPosition(life)
     return spotToWorld(catSpots, catSpot)
 end
 
+local function firePromptIfPresent(prompt)
+    if not prompt or not prompt.Parent or not prompt.Enabled then
+        return false
+    end
+    local origHold, origLos = 0, true
+    pcall(function()
+        origHold = prompt.HoldDuration
+        origLos = prompt.RequiresLineOfSight
+        prompt.HoldDuration = 0
+        prompt.RequiresLineOfSight = false
+    end)
+
+    local fired = false
+    if type(fireproximityprompt) == "function" then
+        fired = pcall(fireproximityprompt, prompt)
+    end
+    if not fired then
+        fired = pcall(function()
+            prompt:InputHoldBegin()
+            task.wait(0.05)
+            prompt:InputHoldEnd()
+        end)
+    end
+
+    pcall(function()
+        if prompt and prompt.Parent then
+            prompt.HoldDuration = origHold
+            prompt.RequiresLineOfSight = origLos
+        end
+    end)
+    return fired
+end
+
+local function collectDualPath(targetPos, prompt, actionName, payload, cooldownSec)
+    local root = getRootPart()
+    local withinRange = targetPos and root and (root.Position - targetPos).Magnitude <= 12
+
+    local function runBoth()
+        local remoteOk = false
+        if actionName and payload ~= nil then
+            remoteOk = State.send(actionName, payload, cooldownSec)
+        end
+        local promptOk = firePromptIfPresent(prompt)
+        return remoteOk or promptOk
+    end
+
+    if withinRange or not targetPos then
+        return runBoth()
+    end
+
+    local ok, res = Blink.at(CFrame.new(targetPos + Vector3.new(0, 2, 0)), runBoth, 0.30, 0.20)
+    return (ok == true) and (res == true)
+end
+
 local function sendWithProximity(targetPos, actionName, payload, cooldownSec)
     local root = getRootPart()
     if targetPos and (not root or (root.Position - targetPos).Magnitude > 12) then
         local sent = false
         Blink.at(CFrame.new(targetPos + Vector3.new(0, 2, 0)), function()
             sent = State.send(actionName, payload, cooldownSec)
-        end, 0.30, 0.18)
+        end, 0.30, 0.20)
         return sent
     end
     return State.send(actionName, payload, cooldownSec)
@@ -161,6 +276,26 @@ local function hasLostCat(life)
         return true
     end
     return false
+end
+
+local function findWarungIdForItem(active)
+    if type(active) == "table" and active.warung ~= nil then
+        return active.warung
+    end
+    local itemId = type(active) == "table" and active.item or nil
+    if itemId == nil or type(LifeData) ~= "table" or type(LifeData.WARUNGS) ~= "table" then
+        return nil
+    end
+    for warungId, warung in pairs(LifeData.WARUNGS) do
+        if type(warung) == "table" and type(warung.items) == "table" then
+            for _, entry in ipairs(warung.items) do
+                if type(entry) == "table" and entry.id == itemId then
+                    return warung.id or warungId
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function getQuestItemPrice(itemId)
@@ -207,7 +342,7 @@ local function findDeliverPrompt(houseNum)
     return nil
 end
 
-local function stepQuests(snap, life)
+local function stepQuests(snap, life, scanned)
     if Config.get("q_accept") and not life.active and type(life.offers) == "table" then
         for _, offer in ipairs(life.offers) do
             if type(offer) == "table" and offer.id ~= nil then
@@ -229,7 +364,10 @@ local function stepQuests(snap, life)
     if active.type == "fetch" and active.stage == "buy" and active.item then
         local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
         if State.canAfford(cost, reserve) then
-            if State.send("questBuy", { item = active.item }, 2.0) then
+            local warungId = findWarungIdForItem(active)
+            local warungSpot = warungId and Blink.findSpot("warung", warungId) or nil
+            local warungPos = getInstancePosition(warungSpot)
+            if sendWithProximity(warungPos, "questBuy", { item = active.item }, 2.0) then
                 State.setDoing("Bought quest item: " .. tostring(active.item))
                 return
             end
@@ -237,14 +375,15 @@ local function stepQuests(snap, life)
     end
 
     if active.type == "cat" and active.stage == "find" then
-        local catPos = resolveCatPosition(life)
-        if sendWithProximity(catPos, "catchCat", {}, 2.0) then
+        local catEntry = findClientLifeEntry("cat", nil, scanned)
+        local catPos = (catEntry and catEntry.pos) or resolveCatPosition(life)
+        if collectDualPath(catPos, catEntry and catEntry.prompt, "catchCat", {}, 2.0) then
             State.setDoing("Caught quest cat")
             return
         end
     end
 
-    if active.type == "deliver" and active.stage ~= "return" and active.door ~= nil and fireproximityprompt then
+    if active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
         local prompt = findDeliverPrompt(active.door + 7)
         if prompt and prompt.Enabled then
             local cdKey = "deliver:" .. tostring(active.id or active.door)
@@ -267,7 +406,7 @@ local function stepQuests(snap, life)
         if needBlink and npcPos then
             Blink.at(CFrame.new(npcPos), function()
                 sent = State.send("handIn", { id = active.id }, 2.0)
-            end, 0.30, 0.18)
+            end, 0.30, 0.20)
         else
             sent = State.send("handIn", { id = active.id }, 2.0)
         end
@@ -277,25 +416,54 @@ local function stepQuests(snap, life)
     end
 end
 
-local function buildSortedTargets(entries, idField, resolver, prefix, now)
+local function buildDualPathTargets(kind, entries, idField, resolver, scanned, now)
     local root = getRootPart()
     local rootPos = root and root.Position or Vector3.zero
     local targets = {}
+    local seenPrompts = {}
 
-    for _, entry in ipairs(entries) do
-        if type(entry) == "table" and entry[idField] ~= nil then
-            local idVal = entry[idField]
-            local cdKey = prefix .. ":" .. tostring(idVal)
-            local last = collectCooldowns[cdKey]
-            if not last or (now - last) >= 1.5 then
-                local pos = resolver(entry)
-                local dist = pos and (pos - rootPos).Magnitude or 999999
-                table.insert(targets, {
-                    id = idVal,
-                    cdKey = cdKey,
-                    pos = pos,
-                    dist = dist,
-                })
+    if type(entries) == "table" then
+        for _, entry in ipairs(entries) do
+            if type(entry) == "table" and entry[idField] ~= nil then
+                local idVal = entry[idField]
+                local cdKey = kind .. ":" .. tostring(idVal)
+                local last = collectCooldowns[cdKey]
+                if not last or (now - last) >= 1.5 then
+                    local clientEntry = findClientLifeEntry(kind, idVal, scanned)
+                    if clientEntry and clientEntry.prompt then
+                        seenPrompts[clientEntry.prompt] = true
+                    end
+                    local pos = (clientEntry and clientEntry.pos) or resolver(entry)
+                    local dist = pos and (pos - rootPos).Magnitude or 999999
+                    table.insert(targets, {
+                        id = idVal,
+                        cdKey = cdKey,
+                        pos = pos,
+                        prompt = clientEntry and clientEntry.prompt or nil,
+                        dist = dist,
+                    })
+                end
+            end
+        end
+    end
+
+    if scanned and type(scanned[kind]) == "table" then
+        for idx, clientEntry in ipairs(scanned[kind]) do
+            if clientEntry.prompt and not seenPrompts[clientEntry.prompt] then
+                local idVal = clientEntry.id
+                local cdKey = kind .. ":cl:" .. tostring(idVal or clientEntry.name or idx)
+                local last = collectCooldowns[cdKey]
+                if not last or (now - last) >= 1.5 then
+                    local pos = clientEntry.pos
+                    local dist = pos and (pos - rootPos).Magnitude or 999999
+                    table.insert(targets, {
+                        id = idVal,
+                        cdKey = cdKey,
+                        pos = pos,
+                        prompt = clientEntry.prompt,
+                        dist = dist,
+                    })
+                end
             end
         end
     end
@@ -348,37 +516,48 @@ function TownService.step()
 
     local life = snap.life
     local now = os.clock()
+    local scanned = scanClientLifePrompts()
 
-    if Config.get("t_gifts") and type(life.gifts) == "table" then
-        local targets = buildSortedTargets(life.gifts, "id", resolveGiftPosition, "gift", now)
+    if Config.get("t_gifts") then
+        local targets = buildDualPathTargets("gift", life.gifts, "id", resolveGiftPosition, scanned, now)
         for _, target in ipairs(targets) do
-            if sendWithProximity(target.pos, "gift", { id = target.id }, 0.5) then
+            local payload = target.id ~= nil and { id = target.id } or nil
+            if collectDualPath(target.pos, target.prompt, payload and "gift" or nil, payload, 0.5) then
                 collectCooldowns[target.cdKey] = now
-                State.setDoing("Collected town gift #" .. tostring(target.id))
+                State.setDoing("Collected town gift #" .. tostring(target.id or "prompt"))
                 return
             end
         end
     end
 
-    if Config.get("t_cards") and type(life.cardsOut) == "table" then
-        local targets = buildSortedTargets(life.cardsOut, "card", resolveCardPosition, "card", now)
+    if Config.get("t_cards") then
+        local targets = buildDualPathTargets("card", life.cardsOut, "card", resolveCardPosition, scanned, now)
         for _, target in ipairs(targets) do
-            if sendWithProximity(target.pos, "card", { id = target.id }, 0.5) then
+            local payload = target.id ~= nil and { id = target.id } or nil
+            if collectDualPath(target.pos, target.prompt, payload and "card" or nil, payload, 0.5) then
                 collectCooldowns[target.cdKey] = now
-                State.setDoing("Collected rare card " .. tostring(target.id))
+                State.setDoing("Collected rare card " .. tostring(target.id or "prompt"))
                 return
             end
         end
     end
 
-    if Config.get("t_cat") and hasLostCat(life) then
-        local catPos = resolveCatPosition(life)
-        if sendWithProximity(catPos, "catchCat", {}, 2.0) then
-            State.setDoing("Caught lost town cat")
+    if Config.get("t_cat") then
+        local catEntry = findClientLifeEntry("cat", nil, scanned)
+        if hasLostCat(life) or catEntry then
+            local catPos = (catEntry and catEntry.pos) or resolveCatPosition(life)
+            local cdKey = "cat:town"
+            local last = collectCooldowns[cdKey]
+            if not last or (now - last) >= 2.0 then
+                if collectDualPath(catPos, catEntry and catEntry.prompt, "catchCat", {}, 2.0) then
+                    collectCooldowns[cdKey] = now
+                    State.setDoing("Caught lost town cat")
+                end
+            end
         end
     end
 
-    stepQuests(snap, life)
+    stepQuests(snap, life, scanned)
 end
 
 function TownService.destroy()

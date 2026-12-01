@@ -15,6 +15,15 @@ local PlayerService = {
     connections = {},
     lowGfxApplied = false,
     lowGfxConn = nil,
+    savedGfx = {
+        lighting = nil,
+        terrain = nil,
+        quality = nil,
+        postEffects = {},
+        parts = {},
+        decals = {},
+        effects = {},
+    },
     render3dDisabled = false,
     afkOverlay = nil,
     afkOverlayLabel = nil,
@@ -40,14 +49,25 @@ local function applyLowGfxToInstance(inst)
     if not inst then
         return
     end
+    local saved = PlayerService.savedGfx
     if inst:IsA("BasePart") then
         pcall(function()
+            if saved.parts[inst] == nil then
+                saved.parts[inst] = {
+                    CastShadow = inst.CastShadow,
+                    Material = inst.Material,
+                    Reflectance = inst.Reflectance,
+                }
+            end
             inst.CastShadow = false
             inst.Material = Enum.Material.Plastic
             inst.Reflectance = 0
         end)
     elseif inst:IsA("Decal") or inst:IsA("Texture") then
         pcall(function()
+            if saved.decals[inst] == nil then
+                saved.decals[inst] = inst.Transparency
+            end
             inst.Transparency = 1
         end)
     elseif inst:IsA("ParticleEmitter")
@@ -58,6 +78,9 @@ local function applyLowGfxToInstance(inst)
         or inst:IsA("Fire")
     then
         pcall(function()
+            if saved.effects[inst] == nil then
+                saved.effects[inst] = inst.Enabled
+            end
             inst.Enabled = false
         end)
     end
@@ -68,10 +91,19 @@ local function applyLowGfx()
         return
     end
     PlayerService.lowGfxApplied = true
+    local saved = PlayerService.savedGfx
 
     pcall(function()
         local terrain = Workspace:FindFirstChildOfClass("Terrain")
         if terrain then
+            if saved.terrain == nil then
+                saved.terrain = {
+                    WaterWaveSize = terrain.WaterWaveSize,
+                    WaterWaveSpeed = terrain.WaterWaveSpeed,
+                    WaterReflectance = terrain.WaterReflectance,
+                    WaterTransparency = terrain.WaterTransparency,
+                }
+            end
             terrain.WaterWaveSize = 0
             terrain.WaterWaveSpeed = 0
             terrain.WaterReflectance = 0
@@ -80,13 +112,26 @@ local function applyLowGfx()
     end)
 
     pcall(function()
+        if saved.lighting == nil then
+            saved.lighting = {
+                GlobalShadows = Lighting.GlobalShadows,
+                FogEnd = Lighting.FogEnd,
+                FogStart = Lighting.FogStart,
+            }
+        end
         Lighting.GlobalShadows = false
         Lighting.FogEnd = 9e9
         Lighting.FogStart = 9e9
         for _, child in ipairs(Lighting:GetChildren()) do
             if child:IsA("PostEffect") then
+                if saved.postEffects[child] == nil then
+                    saved.postEffects[child] = child.Enabled
+                end
                 child.Enabled = false
             end
+        end
+        if saved.quality == nil then
+            saved.quality = settings().Rendering.QualityLevel
         end
         settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
     end)
@@ -104,13 +149,84 @@ local function applyLowGfx()
     end
 end
 
-local function disableLowGfx()
+local function restoreLowGfx()
     if PlayerService.lowGfxConn then
         pcall(function()
             PlayerService.lowGfxConn:Disconnect()
         end)
         PlayerService.lowGfxConn = nil
     end
+
+    local saved = PlayerService.savedGfx
+    if saved.terrain then
+        pcall(function()
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = saved.terrain.WaterWaveSize
+                terrain.WaterWaveSpeed = saved.terrain.WaterWaveSpeed
+                terrain.WaterReflectance = saved.terrain.WaterReflectance
+                terrain.WaterTransparency = saved.terrain.WaterTransparency
+            end
+        end)
+    end
+
+    if saved.lighting then
+        pcall(function()
+            Lighting.GlobalShadows = saved.lighting.GlobalShadows
+            Lighting.FogEnd = saved.lighting.FogEnd
+            Lighting.FogStart = saved.lighting.FogStart
+        end)
+    end
+
+    if saved.quality ~= nil then
+        pcall(function()
+            settings().Rendering.QualityLevel = saved.quality
+        end)
+    end
+
+    for inst, origEnabled in pairs(saved.postEffects) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Enabled = origEnabled
+            end)
+        end
+    end
+
+    for inst, props in pairs(saved.parts) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.CastShadow = props.CastShadow
+                inst.Material = props.Material
+                inst.Reflectance = props.Reflectance
+            end)
+        end
+    end
+
+    for inst, origTransp in pairs(saved.decals) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Transparency = origTransp
+            end)
+        end
+    end
+
+    for inst, origEnabled in pairs(saved.effects) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Enabled = origEnabled
+            end)
+        end
+    end
+
+    PlayerService.savedGfx = {
+        lighting = nil,
+        terrain = nil,
+        quality = nil,
+        postEffects = {},
+        parts = {},
+        decals = {},
+        effects = {},
+    }
     PlayerService.lowGfxApplied = false
 end
 
@@ -382,7 +498,7 @@ function PlayerService.step()
     if Config.get("p_lowgfx") then
         applyLowGfx()
     elseif PlayerService.lowGfxApplied then
-        disableLowGfx()
+        restoreLowGfx()
     end
     PlayerService.applyRender3d()
 end
@@ -395,7 +511,7 @@ function PlayerService.destroy()
     end
     PlayerService.connections = {}
 
-    disableLowGfx()
+    restoreLowGfx()
     restoreNoclipParts()
     clearFlyInstances()
 
