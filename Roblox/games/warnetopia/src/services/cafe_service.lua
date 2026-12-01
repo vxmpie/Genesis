@@ -29,6 +29,17 @@ local function matchesKeyword(text, keywords)
     return false
 end
 
+local function handleDayReportData(_data)
+    if State.paused or not Config.get("f_day") then
+        return
+    end
+    if State.send("dayContinue", {}, 1.0) then
+        State.lastDayReport = nil
+        task.defer(State.dismissDayReportModal)
+        State.setDoing("Continued to next day")
+    end
+end
+
 local function triggerMatchingPrompts(keywords, doingLabel)
     if not fireproximityprompt then
         return
@@ -55,23 +66,11 @@ local function triggerMatchingPrompts(keywords, doingLabel)
                         local lotId = inst:GetAttribute("LotId")
                         local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
                         if onLotOrNear then
-                            local maxAct = tonumber(inst.MaxActivationDistance) or 10
-                            if dist <= maxAct then
-                                promptCooldowns[inst] = now
-                                pcall(fireproximityprompt, inst)
-                                if doingLabel then
-                                    State.setDoing(doingLabel)
-                                end
-                            else
-                                promptCooldowns[inst] = now
-                                local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-                                    fireproximityprompt(inst)
-                                end)
-                                if ok and doingLabel then
-                                    State.setDoing(doingLabel)
-                                end
-                                return
+                            promptCooldowns[inst] = now
+                            if Blink.triggerPrompt(inst, 0.35) and doingLabel then
+                                State.setDoing(doingLabel)
                             end
+                            return
                         end
                     end
                 end
@@ -80,7 +79,15 @@ local function triggerMatchingPrompts(keywords, doingLabel)
     end
 end
 
+function CafeService.init()
+    State.setDayReportHandler(handleDayReportData)
+    State.setDayReportSuppress(Config.get("f_day") == true)
+end
+
 function CafeService.step()
+    local dayEnabled = Config.get("f_day") == true
+    State.setDayReportSuppress(dayEnabled)
+
     if State.paused then
         return
     end
@@ -97,11 +104,8 @@ function CafeService.step()
         end
     end
 
-    if Config.get("f_day") and State.lastDayReport ~= nil then
-        if State.send("dayContinue", {}, 2) then
-            State.lastDayReport = nil
-            State.setDoing("Continued to next day")
-        end
+    if dayEnabled and State.lastDayReport ~= nil then
+        handleDayReportData(State.lastDayReport)
     end
 
     if Config.get("f_offline") and type(snap.offline) == "table" and (snap.offline.amount or 0) > 0 then
@@ -137,6 +141,8 @@ end
 
 function CafeService.destroy()
     promptCooldowns = {}
+    State.setDayReportHandler(nil)
+    State.setDayReportSuppress(false)
 end
 
 return CafeService

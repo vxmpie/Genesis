@@ -25,6 +25,7 @@ end
 
 local SharedConfig = safeRequire(Shared and Shared:FindFirstChild("Config"))
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
+local LifeSpots = safeRequire(DataFolder and DataFolder:FindFirstChild("LifeSpots"))
 
 local function getScale()
     if type(SharedConfig) == "table" and type(SharedConfig.S) == "number" then
@@ -36,6 +37,120 @@ end
 local function getRootPart()
     local char = LocalPlayer and LocalPlayer.Character
     return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getInstancePosition(inst)
+    if not inst then
+        return nil
+    end
+    if inst:IsA("BasePart") then
+        return inst.Position
+    end
+    if inst:IsA("Model") then
+        local ok, pivot = pcall(function()
+            return inst:GetPivot()
+        end)
+        if ok and typeof(pivot) == "CFrame" then
+            return pivot.Position
+        end
+        if inst.PrimaryPart then
+            return inst.PrimaryPart.Position
+        end
+        local part = inst:FindFirstChildWhichIsA("BasePart")
+        if part then
+            return part.Position
+        end
+    end
+    return nil
+end
+
+local function findClientLifePosition(kind, idValue)
+    local clientLife = Workspace:FindFirstChild("ClientLife")
+    if not clientLife then
+        return nil
+    end
+    local targetStr = idValue ~= nil and tostring(idValue) or nil
+    for _, child in ipairs(clientLife:GetChildren()) do
+        local nameLower = string.lower(child.Name)
+        local attrId = child:GetAttribute("Id") or child:GetAttribute("GiftId") or child:GetAttribute("CardId")
+        if kind == "cat" then
+            if string.find(nameLower, "cat", 1, true) or child:GetAttribute("Type") == "cat" then
+                local pos = getInstancePosition(child)
+                if pos then
+                    return pos
+                end
+            end
+        elseif targetStr and (tostring(attrId) == targetStr or string.find(nameLower, string.lower(targetStr), 1, true)) then
+            local pos = getInstancePosition(child)
+            if pos then
+                return pos
+            end
+        end
+    end
+    return nil
+end
+
+local function spotToWorld(spotTable, idx)
+    if type(spotTable) ~= "table" or type(idx) ~= "number" then
+        return nil
+    end
+    local spot = spotTable[idx + 1] or spotTable[idx]
+    if type(spot) ~= "table" or not spot.x or not spot.z then
+        return nil
+    end
+    local scale = getScale()
+    local y = type(spot.y) == "number" and (spot.y * scale) or 3
+    return Vector3.new(spot.x * scale, y, spot.z * scale)
+end
+
+local function resolveGiftPosition(entry)
+    local clientPos = findClientLifePosition("gift", entry.id)
+    if clientPos then
+        return clientPos
+    end
+    local hideSpots = (type(LifeSpots) == "table" and LifeSpots.HIDE_SPOTS)
+        or (type(LifeData) == "table" and LifeData.HIDE_SPOTS)
+    return spotToWorld(hideSpots, entry.spot)
+end
+
+local function resolveCardPosition(entry)
+    local clientPos = findClientLifePosition("card", entry.card)
+    if clientPos then
+        return clientPos
+    end
+    local hideSpots = (type(LifeSpots) == "table" and LifeSpots.HIDE_SPOTS)
+        or (type(LifeData) == "table" and LifeData.HIDE_SPOTS)
+    return spotToWorld(hideSpots, entry.spot)
+end
+
+local function resolveCatPosition(life)
+    local clientPos = findClientLifePosition("cat", nil)
+    if clientPos then
+        return clientPos
+    end
+    local catSpot = nil
+    if type(life.active) == "table" and type(life.active.catSpot) == "number" then
+        catSpot = life.active.catSpot
+    elseif type(life.catSpot) == "number" then
+        catSpot = life.catSpot
+    elseif type(life.cat) == "table" and type(life.cat.spot) == "number" then
+        catSpot = life.cat.spot
+    end
+    local catSpots = (type(LifeSpots) == "table" and LifeSpots.CAT_SPOTS)
+        or (type(LifeData) == "table" and LifeData.CAT_SPOTS)
+    return spotToWorld(catSpots, catSpot)
+end
+
+local function sendWithProximity(targetPos, actionName, payload, cooldownSec)
+    local root = getRootPart()
+    if targetPos and (not root or (root.Position - targetPos).Magnitude > 12) then
+        local sent = false
+        Blink.at(CFrame.new(targetPos + Vector3.new(0, 2, 0)), function()
+            sent = State.send(actionName, payload, cooldownSec)
+        end, 0.30, 0.18)
+        return sent
+    end
+    return State.send(actionName, payload, cooldownSec)
 end
 
 local function hasLostCat(life)
@@ -122,7 +237,8 @@ local function stepQuests(snap, life)
     end
 
     if active.type == "cat" and active.stage == "find" then
-        if State.send("catchCat", {}, 2.0) then
+        local catPos = resolveCatPosition(life)
+        if sendWithProximity(catPos, "catchCat", {}, 2.0) then
             State.setDoing("Caught quest cat")
             return
         end
@@ -134,20 +250,9 @@ local function stepQuests(snap, life)
             local cdKey = "deliver:" .. tostring(active.id or active.door)
             local now = os.clock()
             if not collectCooldowns[cdKey] or (now - collectCooldowns[cdKey]) >= 2.0 then
-                local pos = Blink.getPromptPosition(prompt)
-                local root = getRootPart()
-                if pos and root then
-                    local dist = (pos - root.Position).Magnitude
-                    collectCooldowns[cdKey] = now
-                    if dist <= (tonumber(prompt.MaxActivationDistance) or 10) then
-                        pcall(fireproximityprompt, prompt)
-                        State.setDoing("Delivered quest parcel")
-                    else
-                        Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-                            fireproximityprompt(prompt)
-                        end)
-                        State.setDoing("Delivered quest parcel")
-                    end
+                collectCooldowns[cdKey] = now
+                if Blink.triggerPrompt(prompt, 0.35) then
+                    State.setDoing("Delivered quest parcel")
                     return
                 end
             end
@@ -162,7 +267,7 @@ local function stepQuests(snap, life)
         if needBlink and npcPos then
             Blink.at(CFrame.new(npcPos), function()
                 sent = State.send("handIn", { id = active.id }, 2.0)
-            end)
+            end, 0.30, 0.18)
         else
             sent = State.send("handIn", { id = active.id }, 2.0)
         end
@@ -170,6 +275,35 @@ local function stepQuests(snap, life)
             State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
         end
     end
+end
+
+local function buildSortedTargets(entries, idField, resolver, prefix, now)
+    local root = getRootPart()
+    local rootPos = root and root.Position or Vector3.zero
+    local targets = {}
+
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" and entry[idField] ~= nil then
+            local idVal = entry[idField]
+            local cdKey = prefix .. ":" .. tostring(idVal)
+            local last = collectCooldowns[cdKey]
+            if not last or (now - last) >= 1.5 then
+                local pos = resolver(entry)
+                local dist = pos and (pos - rootPos).Magnitude or 999999
+                table.insert(targets, {
+                    id = idVal,
+                    cdKey = cdKey,
+                    pos = pos,
+                    dist = dist,
+                })
+            end
+        end
+    end
+
+    table.sort(targets, function(a, b)
+        return a.dist < b.dist
+    end)
+    return targets
 end
 
 function TownService.getSummaryText()
@@ -216,41 +350,30 @@ function TownService.step()
     local now = os.clock()
 
     if Config.get("t_gifts") and type(life.gifts) == "table" then
-        for _, entry in ipairs(life.gifts) do
-            local giftId = type(entry) == "table" and entry.id or nil
-            if giftId ~= nil then
-                local cdKey = "gift:" .. tostring(giftId)
-                local last = collectCooldowns[cdKey]
-                if not last or (now - last) >= 1.5 then
-                    if State.send("gift", { id = giftId }, 0.5) then
-                        collectCooldowns[cdKey] = now
-                        State.setDoing("Collected town gift #" .. tostring(giftId))
-                        return
-                    end
-                end
+        local targets = buildSortedTargets(life.gifts, "id", resolveGiftPosition, "gift", now)
+        for _, target in ipairs(targets) do
+            if sendWithProximity(target.pos, "gift", { id = target.id }, 0.5) then
+                collectCooldowns[target.cdKey] = now
+                State.setDoing("Collected town gift #" .. tostring(target.id))
+                return
             end
         end
     end
 
     if Config.get("t_cards") and type(life.cardsOut) == "table" then
-        for _, entry in ipairs(life.cardsOut) do
-            local cardId = type(entry) == "table" and entry.card or nil
-            if cardId ~= nil then
-                local cdKey = "card:" .. tostring(cardId)
-                local last = collectCooldowns[cdKey]
-                if not last or (now - last) >= 1.5 then
-                    if State.send("card", { id = cardId }, 0.5) then
-                        collectCooldowns[cdKey] = now
-                        State.setDoing("Collected rare card " .. tostring(cardId))
-                        return
-                    end
-                end
+        local targets = buildSortedTargets(life.cardsOut, "card", resolveCardPosition, "card", now)
+        for _, target in ipairs(targets) do
+            if sendWithProximity(target.pos, "card", { id = target.id }, 0.5) then
+                collectCooldowns[target.cdKey] = now
+                State.setDoing("Collected rare card " .. tostring(target.id))
+                return
             end
         end
     end
 
     if Config.get("t_cat") and hasLostCat(life) then
-        if State.send("catchCat", {}, 2.0) then
+        local catPos = resolveCatPosition(life)
+        if sendWithProximity(catPos, "catchCat", {}, 2.0) then
             State.setDoing("Caught lost town cat")
         end
     end

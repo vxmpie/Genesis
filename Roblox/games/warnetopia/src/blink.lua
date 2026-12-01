@@ -102,7 +102,7 @@ function Blink.findStoreDoor(storeId)
     return nil
 end
 
-function Blink.at(targetCFrame, actionFn, settleSec)
+function Blink.at(targetCFrame, actionFn, settleSec, postSec)
     if type(actionFn) ~= "function" then
         return false, "missing actionFn"
     end
@@ -112,7 +112,7 @@ function Blink.at(targetCFrame, actionFn, settleSec)
         return false, "invalid targetCFrame"
     end
 
-    local deadline = os.clock() + 0.5
+    local deadline = os.clock() + 3.0
     while blinkBusy and os.clock() < deadline do
         task.wait()
     end
@@ -127,16 +127,19 @@ function Blink.at(targetCFrame, actionFn, settleSec)
 
     blinkBusy = true
     local savedCFrame = root.CFrame
-    local settle = math.clamp(tonumber(settleSec) or 0.08, 0.02, 0.11)
+    local wasAnchored = root.Anchored
+    local settle = math.clamp(tonumber(settleSec) or 0.28, 0.05, 1.5)
+    local post = math.clamp(tonumber(postSec) or 0.20, 0.05, 2.5)
 
     local actionOk, actionResult = false, nil
     local outerOk, outerErr = pcall(function()
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
+        root.Anchored = true
         root.CFrame = targetCf
         task.wait(settle)
         actionOk, actionResult = pcall(actionFn)
-        task.wait(0.02)
+        task.wait(post)
     end)
 
     pcall(function()
@@ -145,6 +148,7 @@ function Blink.at(targetCFrame, actionFn, settleSec)
             currentRoot.AssemblyLinearVelocity = Vector3.zero
             currentRoot.AssemblyAngularVelocity = Vector3.zero
             currentRoot.CFrame = savedCFrame
+            currentRoot.Anchored = wasAnchored
         end
     end)
 
@@ -153,6 +157,35 @@ function Blink.at(targetCFrame, actionFn, settleSec)
         return false, outerErr
     end
     return actionOk, actionResult
+end
+
+function Blink.triggerPrompt(prompt, extraPostSec)
+    if not fireproximityprompt or not prompt or not prompt.Parent or not prompt.Enabled then
+        return false
+    end
+
+    pcall(function()
+        prompt.HoldDuration = 0
+    end)
+
+    local pos = Blink.getPromptPosition(prompt)
+    local root = getRootPart()
+    if not pos or not root then
+        return false
+    end
+
+    local dist = (pos - root.Position).Magnitude
+    local maxAct = tonumber(prompt.MaxActivationDistance) or 10
+    if dist <= maxAct then
+        local ok = pcall(fireproximityprompt, prompt)
+        return ok
+    end
+
+    local post = math.max(0.30, tonumber(extraPostSec) or 0)
+    local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
+        fireproximityprompt(prompt)
+    end, 0.25, post)
+    return ok == true
 end
 
 function Blink.clearCache()

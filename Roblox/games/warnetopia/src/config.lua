@@ -35,7 +35,11 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_select_all = true,
     s_mode = "Rare / Town-Exclusive Only",
+    s_tiers = { T1 = true, T2 = true, T3 = true, T4 = true },
+    s_rarities = { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
+    s_mahakarya_only = false,
     s_whitelist = {},
     s_computer = true,
     s_furniture = true,
@@ -65,13 +69,20 @@ Config.Defaults = {
     p_render3d = false,
 }
 
+local function cloneValue(val)
+    if type(val) ~= "table" then
+        return val
+    end
+    local copy = {}
+    for k, v in pairs(val) do
+        copy[k] = v
+    end
+    return copy
+end
+
 Config.State = {}
 for k, v in pairs(Config.Defaults) do
-    if type(v) == "table" then
-        Config.State[k] = {}
-    else
-        Config.State[k] = v
-    end
+    Config.State[k] = cloneValue(v)
 end
 
 function Config.set(key, value)
@@ -118,11 +129,7 @@ end
 
 function Config.reset()
     for k, v in pairs(Config.Defaults) do
-        if type(v) == "table" then
-            Config.State[k] = {}
-        else
-            Config.State[k] = v
-        end
+        Config.State[k] = cloneValue(v)
     end
     Config.save()
 end

@@ -224,28 +224,42 @@ local function stepKitchen(snap, reserve)
     end
 end
 
-local function stepFoodStock(snap, reserve)
-    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" or type(snap.menu) ~= "table" then
-        return
+local function stepFoodStock(snap, reserve, buyAllLow)
+    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+        return 0
     end
 
     local level = State.getLevel()
     local minStock = math.max(1, tonumber(Config.get("u_stock_min")) or 5)
-    local stockMap = type(snap.stock) == "table" and snap.stock or nil
+    local stockMap = type(snap.stock) == "table" and snap.stock or {}
 
-    for _, menuEntry in ipairs(snap.menu) do
-        if type(menuEntry) == "table" and menuEntry.hasAppliance and menuEntry.id then
-            local foodId = menuEntry.id
-            local curStock = stockMap and (tonumber(stockMap[foodId]) or 0) or (tonumber(menuEntry.stock) or 0)
-            if curStock < minStock then
-                for _, item in ipairs(Catalog.ITEMS) do
-                    if type(item) == "table" and item.place == "stock" and item.food == foodId then
-                        local reqLevel = tonumber(item.level) or 1
-                        local price = tonumber(item.price) or 0
-                        if level >= reqLevel and State.canAfford(price, reserve) then
-                            if State.send("buy", { id = item.id }, 1.0) then
-                                State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
-                                return
+    local hasFoodAppliance = {}
+    if type(snap.menu) == "table" then
+        for _, menuEntry in ipairs(snap.menu) do
+            if type(menuEntry) == "table" and menuEntry.id and menuEntry.hasAppliance then
+                hasFoodAppliance[menuEntry.id] = true
+            end
+        end
+    end
+
+    local bought = 0
+    local runningSpend = 0
+    for _, item in ipairs(Catalog.ITEMS) do
+        if type(item) == "table" and item.place == "stock" and item.food then
+            local foodId = item.food
+            local available = hasFoodAppliance[foodId] or (stockMap[foodId] ~= nil)
+            if available then
+                local curStock = tonumber(stockMap[foodId]) or 0
+                if curStock < minStock then
+                    local reqLevel = tonumber(item.level) or 1
+                    local price = tonumber(item.price) or 0
+                    if level >= reqLevel and State.canAfford(runningSpend + price, reserve) then
+                        if State.send("buy", { id = item.id }, buyAllLow and 0.10 or 0.50) then
+                            runningSpend = runningSpend + price
+                            bought = bought + 1
+                            State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
+                            if not buyAllLow then
+                                return bought
                             end
                         end
                     end
@@ -253,6 +267,16 @@ local function stepFoodStock(snap, reserve)
             end
         end
     end
+    return bought
+end
+
+function UpgradeService.restockFoodNow()
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return 0
+    end
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    return stepFoodStock(snap, reserve, true)
 end
 
 local function buildWorldState(snap)

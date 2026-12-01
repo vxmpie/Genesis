@@ -5,6 +5,7 @@ local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
+local UpgradeService = require("services/upgrade_service")
 local PlayerService = require("services/player_service")
 local UIHub = require("ui_hub")
 
@@ -54,13 +55,13 @@ local function formatWatermark()
     local cashStr = State.formatMoney(State.getMoney())
     local lv = State.getLevel()
     local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v3 | %s | Lv %d | %s", cashStr, lv, doing)
+    return string.format("Warnetopia v4 | %s | Lv %d | %s", cashStr, lv, doing)
 end
 
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v3 | Genesis Gold",
+        footer = "Warnetopia v4 | Genesis Gold",
         floatingIcon = "zap",
         watermark = formatWatermark(),
         watermarkIcon = "zap",
@@ -93,7 +94,9 @@ function UI.init(onUnload)
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
         State.setAssignSuppress(val)
     end)
-    addToggle(custBox, "f_day", "Auto Next Day", "Dismiss end-of-day report automatically")
+    addToggle(custBox, "f_day", "Auto Next Day", "Dismiss end-of-day report automatically with zero flash", function(val)
+        State.setDayReportSuppress(val)
+    end)
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
     local workBox = hub:addLeftGroupbox(cafeTab, "Work", "wrench")
@@ -143,6 +146,15 @@ function UI.init(onUnload)
             stockDep:SetupDependencies({ { stockToggle, true } })
         end
     end
+    if kitchenBox then
+        kitchenBox:AddButton({
+            Text = "Restock Food Now (PC)",
+            Func = function()
+                local count = UpgradeService.restockFoodNow()
+                hub:notify("Kitchen", count > 0 and ("Restocked " .. tostring(count) .. " food item(s)") or "All food stocks meet minimum or reserve limit", 3, "coffee")
+            end,
+        })
+    end
 
     local budgetBox = hub:addRightGroupbox(growTab, "Budget", "wallet")
     if budgetBox then
@@ -164,7 +176,16 @@ function UI.init(onUnload)
 
     local storesTab = hub:addTab("Stores", "shopping-bag")
     local storeTogglesBox = hub:addLeftGroupbox(storesTab, "Auto-Buy Stores", "store")
-    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Blink to StoreDoor and auto-buy rotating 5-min stock")
+    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Batch Blink to StoreDoor and auto-buy rotating 5-min stock")
+    if storeTogglesBox then
+        storeTogglesBox:AddButton({
+            Text = "Buy All Current Stock Now",
+            Func = function()
+                local count = StoreService.buyAllNow()
+                hub:notify("Stores", count > 0 and ("Bought " .. tostring(count) .. " item(s)") or "No affordable stock in enabled stores", 3, "shopping-bag")
+            end,
+        })
+    end
     local storesDep = hub:addDependencyBox(storeTogglesBox)
     local storesContainer = storesDep or storeTogglesBox
     addToggle(storesContainer, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
@@ -178,23 +199,30 @@ function UI.init(onUnload)
     end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    local modeDropdown = hub:addDropdown(filterBox, "s_mode", {
-        Text = "Filter Mode",
-        Values = {
-            "Rare / Town-Exclusive Only",
-            "Mahakarya Ingredients",
-            "Whitelist Only",
-            "All Discounted",
-        },
-        Default = Config.get("s_mode") or "Rare / Town-Exclusive Only",
-        Multi = false,
+    local selectAllToggle = addToggle(filterBox, "s_select_all", "Select All on Restock", "Buy all affordable level-eligible stock in enabled stores")
+    local filterDep = hub:addDependencyBox(filterBox)
+    local filterContainer = filterDep or filterBox
+    hub:addDropdown(filterContainer, "s_tiers", {
+        Text = "Tier Filter",
+        Values = { "T1", "T2", "T3", "T4" },
+        Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
+        Multi = true,
         Callback = function(val)
-            Config.set("s_mode", val)
+            Config.set("s_tiers", type(val) == "table" and val or {})
         end,
     })
-    local whitelistDep = hub:addDependencyBox(filterBox)
-    hub:addDropdown(whitelistDep or filterBox, "s_whitelist", {
-        Text = "Item Whitelist",
+    hub:addDropdown(filterContainer, "s_rarities", {
+        Text = "Rarity Filter",
+        Values = { "Common", "Rare", "Very Rare", "Exclusive" },
+        Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
+        Multi = true,
+        Callback = function(val)
+            Config.set("s_rarities", type(val) == "table" and val or {})
+        end,
+    })
+    addToggle(filterContainer, "s_mahakarya_only", "Mahakarya Ingredients", "Only buy items used in Mahakarya recipes")
+    hub:addDropdown(filterContainer, "s_whitelist", {
+        Text = "Custom Item Picker",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
         Multi = true,
@@ -203,8 +231,8 @@ function UI.init(onUnload)
             Config.set("s_whitelist", type(val) == "table" and val or {})
         end,
     })
-    if whitelistDep and modeDropdown and type(whitelistDep.SetupDependencies) == "function" then
-        whitelistDep:SetupDependencies({ { modeDropdown, "Whitelist Only" } })
+    if filterDep and selectAllToggle and type(filterDep.SetupDependencies) == "function" then
+        filterDep:SetupDependencies({ { selectAllToggle, false } })
     end
     if filterBox and type(filterBox.AddDivider) == "function" then
         filterBox:AddDivider()
@@ -391,7 +419,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v3 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v4 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

@@ -38,6 +38,7 @@ _G.GenesisUnload = unload
 Config.load()
 State.init()
 State.setPaused(Config.get("pause_all") == true)
+CafeService.init()
 CustomerService.init()
 PlayerService.init()
 UI.init(unload)

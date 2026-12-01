@@ -41,6 +41,13 @@ local STORE_CONFIG_KEYS = {
 
 local STORE_ORDER = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
 
+local RARITY_LABELS = {
+    biasa = "Common",
+    langka = "Rare",
+    sangat_langka = "Very Rare",
+    eksklusif = "Exclusive",
+}
+
 local mahakaryaIngredients = {}
 if type(CatalogMahakarya) == "table" then
     for _, entry in ipairs(CatalogMahakarya) do
@@ -109,11 +116,41 @@ local function isStoreAccessible(snap, storeId)
     return true
 end
 
+local function resolveItemDef(itemId)
+    if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
+        return Catalog.BY_ID[itemId]
+    end
+    return nil
+end
+
+local function getItemTierLabel(itemDef)
+    if type(itemDef) ~= "table" then
+        return "T1"
+    end
+    local tierNum = tonumber(itemDef.tier)
+    if not tierNum and itemDef.like then
+        local baseDef = resolveItemDef(itemDef.like)
+        if type(baseDef) == "table" then
+            tierNum = tonumber(baseDef.tier)
+        end
+    end
+    tierNum = math.clamp(math.round(tierNum or 1), 1, 4)
+    return "T" .. tostring(tierNum)
+end
+
+local function getItemRarityLabel(itemDef)
+    if type(itemDef) ~= "table" or itemDef.rarity == nil then
+        return "Common"
+    end
+    return RARITY_LABELS[itemDef.rarity] or "Common"
+end
+
 local function getWhitelistIdSet()
     local raw = Config.get("s_whitelist")
     local set = {}
+    local count = 0
     if type(raw) ~= "table" then
-        return set
+        return set, 0
     end
     for k, v in pairs(raw) do
         local candidate = nil
@@ -125,34 +162,54 @@ local function getWhitelistIdSet()
         if candidate then
             local extracted = string.match(candidate, "%[([^%]]+)%]$")
             set[extracted or candidate] = true
+            count = count + 1
         end
     end
-    return set
+    return set, count
 end
 
-local function matchesFilter(itemId, itemDef, mode, whitelistSet)
-    if mode == "All Discounted" then
-        return true
-    elseif mode == "Mahakarya Ingredients" then
-        return mahakaryaIngredients[itemId] == true
-    elseif mode == "Whitelist Only" then
-        return whitelistSet[itemId] == true
+local function hasAnySelected(tbl)
+    if type(tbl) ~= "table" then
+        return false
     end
-
-    if itemDef.town == true then
-        return true
-    end
-    if itemDef.rarity ~= nil and itemDef.rarity ~= "biasa" then
-        return true
+    for _, v in pairs(tbl) do
+        if v == true then
+            return true
+        end
     end
     return false
 end
 
-local function resolveItemDef(itemId)
-    if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
-        return Catalog.BY_ID[itemId]
+local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+    if Config.get("s_select_all") == true then
+        return true
     end
-    return nil
+
+    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] ~= true then
+        return false
+    end
+
+    if whitelistCount > 0 and not whitelistSet[itemId] then
+        return false
+    end
+
+    local tierSet = Config.get("s_tiers")
+    if hasAnySelected(tierSet) then
+        local tierLabel = getItemTierLabel(itemDef)
+        if tierSet[tierLabel] ~= true then
+            return false
+        end
+    end
+
+    local raritySet = Config.get("s_rarities")
+    if hasAnySelected(raritySet) then
+        local rarityLabel = getItemRarityLabel(itemDef)
+        if raritySet[rarityLabel] ~= true then
+            return false
+        end
+    end
+
+    return true
 end
 
 local function isNotableItem(itemId, itemDef)
@@ -162,6 +219,109 @@ local function isNotableItem(itemId, itemDef)
     return (itemDef.town == true)
         or (itemDef.rarity ~= nil and itemDef.rarity ~= "biasa")
         or (mahakaryaIngredients[itemId] == true)
+end
+
+local function buyBatchInStore(storeId, batchItems, now)
+    if #batchItems == 0 then
+        return 0
+    end
+
+    local door = Blink.findStoreDoor(storeId)
+    local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local needBlink = door ~= nil and (not root or (root.Position - door.Position).Magnitude > 14)
+    local boughtCount = 0
+
+    local function executeBuys()
+        for idx, entry in ipairs(batchItems) do
+            if idx > 1 then
+                task.wait(0.15)
+            end
+            if State.send("storeBuy", { store = storeId, item = entry.id }, 0.05) then
+                itemCooldowns[entry.cdKey] = now
+                boughtCount = boughtCount + 1
+                local itemName = tostring(entry.def.name or entry.id)
+                State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
+                if notifier and isNotableItem(entry.id, entry.def) then
+                    pcall(
+                        notifier,
+                        "Store Snipe",
+                        string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
+                        4,
+                        "shopping-bag"
+                    )
+                end
+            end
+        end
+    end
+
+    if needBlink and door then
+        local targetCf = CFrame.new(door.Position + Vector3.new(0, 2, 0))
+        Blink.at(targetCf, executeBuys, 0.30, 0.20)
+    else
+        executeBuys()
+    end
+
+    return boughtCount
+end
+
+local function runStorePass(ignoreFilter, ignoreCooldown)
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.shops) ~= "table" then
+        return 0
+    end
+
+    local shelves = snap.shops.shelves
+    if type(shelves) ~= "table" then
+        return 0
+    end
+
+    local whitelistSet, whitelistCount = getWhitelistIdSet()
+    local level = State.getLevel()
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local now = os.clock()
+    local runningSpend = 0
+    local totalBought = 0
+
+    for _, storeId in ipairs(STORE_ORDER) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+            local discount = getStoreDiscount(snap, storeId)
+            local batchItems = {}
+
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    if type(itemDef) == "table" and not itemDef.retired then
+                        local plusBlocked = (itemDef.plus == true and not snap.plus)
+                        local reqLevel = tonumber(itemDef.level) or 1
+                        local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+                        if not plusBlocked and level >= reqLevel and filterOk then
+                            local basePrice = tonumber(itemDef.price) or 0
+                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                            local cdKey = storeId .. ":" .. tostring(itemId)
+                            local lastBuy = itemCooldowns[cdKey]
+                            local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.0)
+                            if cdOk and State.canAfford(runningSpend + finalPrice, reserve) then
+                                runningSpend = runningSpend + finalPrice
+                                table.insert(batchItems, {
+                                    id = itemId,
+                                    def = itemDef,
+                                    price = finalPrice,
+                                    cdKey = cdKey,
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+
+            if #batchItems > 0 then
+                totalBought = totalBought + buyBatchInStore(storeId, batchItems, now)
+            end
+        end
+    end
+
+    return totalBought
 end
 
 function StoreService.setNotifier(fn)
@@ -175,7 +335,9 @@ function StoreService.getWhitelistChoices()
     end
     for _, item in ipairs(Catalog.ITEMS) do
         if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
-            local label = string.format("%s [%s]", tostring(item.name or item.id), tostring(item.id))
+            local tierLabel = getItemTierLabel(item)
+            local rarityLabel = getItemRarityLabel(item)
+            local label = string.format("%s (%s/%s) [%s]", tostring(item.name or item.id), tierLabel, rarityLabel, tostring(item.id))
             table.insert(choices, label)
         end
     end
@@ -211,13 +373,7 @@ function StoreService.getSummaryText()
             for itemId, qty in pairs(shelf) do
                 if type(qty) == "number" and qty > 0 then
                     local itemDef = resolveItemDef(itemId)
-                    local isNotable = false
-                    if type(itemDef) == "table" then
-                        isNotable = (itemDef.town == true)
-                            or (itemDef.rarity ~= nil and itemDef.rarity ~= "biasa")
-                            or (mahakaryaIngredients[itemId] == true)
-                    end
-                    if isNotable then
+                    if isNotableItem(itemId, itemDef) then
                         local itemName = (itemDef and itemDef.name) or itemId
                         table.insert(rareEntries, string.format("[%s%s] %s x%d", storeId, tag, itemName, qty))
                     end
@@ -243,79 +399,15 @@ function StoreService.getSummaryText()
     return table.concat(lines, "\n")
 end
 
+function StoreService.buyAllNow()
+    return runStorePass(true, true)
+end
+
 function StoreService.step()
     if State.paused or not Config.get("s_enabled") then
         return
     end
-
-    local snap = State.snap
-    if type(snap) ~= "table" or type(snap.shops) ~= "table" then
-        return
-    end
-
-    local shelves = snap.shops.shelves
-    if type(shelves) ~= "table" then
-        return
-    end
-
-    local mode = Config.get("s_mode") or "Rare / Town-Exclusive Only"
-    local whitelistSet = (mode == "Whitelist Only") and getWhitelistIdSet() or {}
-    local level = State.getLevel()
-    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-    local now = os.clock()
-
-    for _, storeId in ipairs(STORE_ORDER) do
-        local shelf = shelves[storeId]
-        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
-            local discount = getStoreDiscount(snap, storeId)
-            for itemId, qty in pairs(shelf) do
-                if type(qty) == "number" and qty > 0 then
-                    local itemDef = resolveItemDef(itemId)
-                    if type(itemDef) == "table" and not itemDef.retired then
-                        local plusBlocked = (itemDef.plus == true and not snap.plus)
-                        local reqLevel = tonumber(itemDef.level) or 1
-                        if not plusBlocked and level >= reqLevel and matchesFilter(itemId, itemDef, mode, whitelistSet) then
-                            local basePrice = tonumber(itemDef.price) or 0
-                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
-                            local cdKey = storeId .. ":" .. tostring(itemId)
-                            local lastBuy = itemCooldowns[cdKey]
-                            if (not lastBuy or (now - lastBuy) >= 1.0) and State.canAfford(finalPrice, reserve) then
-                                local door = Blink.findStoreDoor(storeId)
-                                local sent = false
-                                local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                                local needBlink = door ~= nil and (not root or (root.Position - door.Position).Magnitude > 14)
-
-                                if needBlink and door then
-                                    local targetCf = CFrame.new(door.Position + Vector3.new(0, 2, 0))
-                                    Blink.at(targetCf, function()
-                                        sent = State.send("storeBuy", { store = storeId, item = itemId }, 0.35)
-                                    end)
-                                else
-                                    sent = State.send("storeBuy", { store = storeId, item = itemId }, 0.35)
-                                end
-
-                                if sent then
-                                    itemCooldowns[cdKey] = now
-                                    local itemName = tostring(itemDef.name or itemId)
-                                    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
-                                    if notifier and isNotableItem(itemId, itemDef) then
-                                        pcall(
-                                            notifier,
-                                            "Store Snipe",
-                                            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(finalPrice)),
-                                            4,
-                                            "shopping-bag"
-                                        )
-                                    end
-                                    return
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
+    runStorePass(false, false)
 end
 
 function StoreService.destroy()

@@ -765,7 +765,7 @@ function Blink.findStoreDoor(storeId)
     return nil
 end
 
-function Blink.at(targetCFrame, actionFn, settleSec)
+function Blink.at(targetCFrame, actionFn, settleSec, postSec)
     if type(actionFn) ~= "function" then
         return false, "missing actionFn"
     end
@@ -775,7 +775,7 @@ function Blink.at(targetCFrame, actionFn, settleSec)
         return false, "invalid targetCFrame"
     end
 
-    local deadline = os.clock() + 0.5
+    local deadline = os.clock() + 3.0
     while blinkBusy and os.clock() < deadline do
         task.wait()
     end
@@ -790,16 +790,19 @@ function Blink.at(targetCFrame, actionFn, settleSec)
 
     blinkBusy = true
     local savedCFrame = root.CFrame
-    local settle = math.clamp(tonumber(settleSec) or 0.08, 0.02, 0.11)
+    local wasAnchored = root.Anchored
+    local settle = math.clamp(tonumber(settleSec) or 0.28, 0.05, 1.5)
+    local post = math.clamp(tonumber(postSec) or 0.20, 0.05, 2.5)
 
     local actionOk, actionResult = false, nil
     local outerOk, outerErr = pcall(function()
         root.AssemblyLinearVelocity = Vector3.zero
         root.AssemblyAngularVelocity = Vector3.zero
+        root.Anchored = true
         root.CFrame = targetCf
         task.wait(settle)
         actionOk, actionResult = pcall(actionFn)
-        task.wait(0.02)
+        task.wait(post)
     end)
 
     pcall(function()
@@ -808,6 +811,7 @@ function Blink.at(targetCFrame, actionFn, settleSec)
             currentRoot.AssemblyLinearVelocity = Vector3.zero
             currentRoot.AssemblyAngularVelocity = Vector3.zero
             currentRoot.CFrame = savedCFrame
+            currentRoot.Anchored = wasAnchored
         end
     end)
 
@@ -816,6 +820,35 @@ function Blink.at(targetCFrame, actionFn, settleSec)
         return false, outerErr
     end
     return actionOk, actionResult
+end
+
+function Blink.triggerPrompt(prompt, extraPostSec)
+    if not fireproximityprompt or not prompt or not prompt.Parent or not prompt.Enabled then
+        return false
+    end
+
+    pcall(function()
+        prompt.HoldDuration = 0
+    end)
+
+    local pos = Blink.getPromptPosition(prompt)
+    local root = getRootPart()
+    if not pos or not root then
+        return false
+    end
+
+    local dist = (pos - root.Position).Magnitude
+    local maxAct = tonumber(prompt.MaxActivationDistance) or 10
+    if dist <= maxAct then
+        local ok = pcall(fireproximityprompt, prompt)
+        return ok
+    end
+
+    local post = math.max(0.30, tonumber(extraPostSec) or 0)
+    local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
+        fireproximityprompt(prompt)
+    end, 0.25, post)
+    return ok == true
 end
 
 function Blink.clearCache()
@@ -864,7 +897,11 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_select_all = true,
     s_mode = "Rare / Town-Exclusive Only",
+    s_tiers = { T1 = true, T2 = true, T3 = true, T4 = true },
+    s_rarities = { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
+    s_mahakarya_only = false,
     s_whitelist = {},
     s_computer = true,
     s_furniture = true,
@@ -894,13 +931,20 @@ Config.Defaults = {
     p_render3d = false,
 }
 
+local function cloneValue(val)
+    if type(val) ~= "table" then
+        return val
+    end
+    local copy = {}
+    for k, v in pairs(val) do
+        copy[k] = v
+    end
+    return copy
+end
+
 Config.State = {}
 for k, v in pairs(Config.Defaults) do
-    if type(v) == "table" then
-        Config.State[k] = {}
-    else
-        Config.State[k] = v
-    end
+    Config.State[k] = cloneValue(v)
 end
 
 function Config.set(key, value)
@@ -947,11 +991,7 @@ end
 
 function Config.reset()
     for k, v in pairs(Config.Defaults) do
-        if type(v) == "table" then
-            Config.State[k] = {}
-        else
-            Config.State[k] = v
-        end
+        Config.State[k] = cloneValue(v)
     end
     Config.save()
 end
@@ -1001,6 +1041,7 @@ _G.GenesisUnload = unload
 Config.load()
 State.init()
 State.setPaused(Config.get("pause_all") == true)
+CafeService.init()
 CustomerService.init()
 PlayerService.init()
 UI.init(unload)
@@ -1330,6 +1371,17 @@ local function matchesKeyword(text, keywords)
     return false
 end
 
+local function handleDayReportData(_data)
+    if State.paused or not Config.get("f_day") then
+        return
+    end
+    if State.send("dayContinue", {}, 1.0) then
+        State.lastDayReport = nil
+        task.defer(State.dismissDayReportModal)
+        State.setDoing("Continued to next day")
+    end
+end
+
 local function triggerMatchingPrompts(keywords, doingLabel)
     if not fireproximityprompt then
         return
@@ -1356,23 +1408,11 @@ local function triggerMatchingPrompts(keywords, doingLabel)
                         local lotId = inst:GetAttribute("LotId")
                         local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
                         if onLotOrNear then
-                            local maxAct = tonumber(inst.MaxActivationDistance) or 10
-                            if dist <= maxAct then
-                                promptCooldowns[inst] = now
-                                pcall(fireproximityprompt, inst)
-                                if doingLabel then
-                                    State.setDoing(doingLabel)
-                                end
-                            else
-                                promptCooldowns[inst] = now
-                                local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-                                    fireproximityprompt(inst)
-                                end)
-                                if ok and doingLabel then
-                                    State.setDoing(doingLabel)
-                                end
-                                return
+                            promptCooldowns[inst] = now
+                            if Blink.triggerPrompt(inst, 0.35) and doingLabel then
+                                State.setDoing(doingLabel)
                             end
+                            return
                         end
                     end
                 end
@@ -1381,7 +1421,15 @@ local function triggerMatchingPrompts(keywords, doingLabel)
     end
 end
 
+function CafeService.init()
+    State.setDayReportHandler(handleDayReportData)
+    State.setDayReportSuppress(Config.get("f_day") == true)
+end
+
 function CafeService.step()
+    local dayEnabled = Config.get("f_day") == true
+    State.setDayReportSuppress(dayEnabled)
+
     if State.paused then
         return
     end
@@ -1398,11 +1446,8 @@ function CafeService.step()
         end
     end
 
-    if Config.get("f_day") and State.lastDayReport ~= nil then
-        if State.send("dayContinue", {}, 2) then
-            State.lastDayReport = nil
-            State.setDoing("Continued to next day")
-        end
+    if dayEnabled and State.lastDayReport ~= nil then
+        handleDayReportData(State.lastDayReport)
     end
 
     if Config.get("f_offline") and type(snap.offline) == "table" and (snap.offline.amount or 0) > 0 then
@@ -1438,6 +1483,8 @@ end
 
 function CafeService.destroy()
     promptCooldowns = {}
+    State.setDayReportHandler(nil)
+    State.setDayReportSuppress(false)
 end
 
 return CafeService
@@ -1538,21 +1585,11 @@ local function triggerKitchenPrompts()
                         local lotId = inst:GetAttribute("LotId")
                         local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
                         if onLotOrNear then
-                            local maxAct = tonumber(inst.MaxActivationDistance) or 10
-                            if dist <= maxAct then
-                                promptCooldowns[inst] = now
-                                pcall(fireproximityprompt, inst)
+                            promptCooldowns[inst] = now
+                            if Blink.triggerPrompt(inst, 0.35) then
                                 State.setDoing("Serving food order")
-                            else
-                                promptCooldowns[inst] = now
-                                local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-                                    fireproximityprompt(inst)
-                                end)
-                                if ok then
-                                    State.setDoing("Serving food order")
-                                end
-                                return
                             end
+                            return
                         end
                     end
                 end
@@ -1613,6 +1650,7 @@ end
 -- ================= MODULE: services/player_service =================
 __modules["services/player_service"] = function(require)
 -- ================= SERVICES =================
+local CoreGui = game:GetService("CoreGui")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -1622,32 +1660,121 @@ local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
+local State = require("state")
 
 local PlayerService = {
     connections = {},
     lowGfxApplied = false,
+    lowGfxConn = nil,
     render3dDisabled = false,
+    afkOverlay = nil,
+    afkOverlayLabel = nil,
+    noclipParts = {},
+    noclipWasOn = false,
     flyBodyVel = nil,
     flyBodyGyro = nil,
 }
 
 local LocalPlayer = Players.LocalPlayer
 
+local function getUiContainer()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            return hui
+        end
+    end
+    return CoreGui
+end
+
+local function applyLowGfxToInstance(inst)
+    if not inst then
+        return
+    end
+    if inst:IsA("BasePart") then
+        pcall(function()
+            inst.CastShadow = false
+            inst.Material = Enum.Material.Plastic
+            inst.Reflectance = 0
+        end)
+    elseif inst:IsA("Decal") or inst:IsA("Texture") then
+        pcall(function()
+            inst.Transparency = 1
+        end)
+    elseif inst:IsA("ParticleEmitter")
+        or inst:IsA("Trail")
+        or inst:IsA("Beam")
+        or inst:IsA("Sparkles")
+        or inst:IsA("Smoke")
+        or inst:IsA("Fire")
+    then
+        pcall(function()
+            inst.Enabled = false
+        end)
+    end
+end
+
 local function applyLowGfx()
     if PlayerService.lowGfxApplied then
         return
     end
     PlayerService.lowGfxApplied = true
+
+    pcall(function()
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            terrain.WaterWaveSize = 0
+            terrain.WaterWaveSpeed = 0
+            terrain.WaterReflectance = 0
+            terrain.WaterTransparency = 1
+        end
+    end)
+
     pcall(function()
         Lighting.GlobalShadows = false
         Lighting.FogEnd = 9e9
+        Lighting.FogStart = 9e9
+        for _, child in ipairs(Lighting:GetChildren()) do
+            if child:IsA("PostEffect") then
+                child.Enabled = false
+            end
+        end
         settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
     end)
+
     for _, inst in ipairs(Workspace:GetDescendants()) do
-        if inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam") then
-            inst.Enabled = false
+        applyLowGfxToInstance(inst)
+    end
+
+    if not PlayerService.lowGfxConn then
+        PlayerService.lowGfxConn = Workspace.DescendantAdded:Connect(function(inst)
+            if Config.get("p_lowgfx") then
+                applyLowGfxToInstance(inst)
+            end
+        end)
+    end
+end
+
+local function disableLowGfx()
+    if PlayerService.lowGfxConn then
+        pcall(function()
+            PlayerService.lowGfxConn:Disconnect()
+        end)
+        PlayerService.lowGfxConn = nil
+    end
+    PlayerService.lowGfxApplied = false
+end
+
+local function restoreNoclipParts()
+    for part in pairs(PlayerService.noclipParts) do
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = true
+            end)
         end
     end
+    PlayerService.noclipParts = {}
+    PlayerService.noclipWasOn = false
 end
 
 local function clearFlyInstances()
@@ -1736,6 +1863,61 @@ local function updateFly(char, hum, root)
     end
 end
 
+local function formatAfkStats()
+    local snap = State.snap
+    local cashStr = State.formatMoney(State.getMoney())
+    local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+    local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+    return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+end
+
+local function showAfkOverlay()
+    if PlayerService.afkOverlay and PlayerService.afkOverlay.Parent then
+        if PlayerService.afkOverlayLabel then
+            PlayerService.afkOverlayLabel.Text = formatAfkStats()
+        end
+        return
+    end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisAfkBlackscreen"
+    gui.DisplayOrder = 1
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+
+    local bg = Instance.new("Frame")
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.Position = UDim2.fromScale(0, 0)
+    bg.BackgroundColor3 = Color3.new(0, 0, 0)
+    bg.BorderSizePixel = 0
+    bg.Parent = gui
+
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(0.8, 0, 0, 80)
+    label.Position = UDim2.fromScale(0.5, 0.5)
+    label.AnchorPoint = Vector2.new(0.5, 0.5)
+    label.BackgroundTransparency = 1
+    label.Font = Enum.Font.Code
+    label.TextSize = 18
+    label.TextColor3 = Color3.fromRGB(212, 175, 55)
+    label.Text = formatAfkStats()
+    label.Parent = bg
+
+    gui.Parent = getUiContainer()
+    PlayerService.afkOverlay = gui
+    PlayerService.afkOverlayLabel = label
+end
+
+local function destroyAfkOverlay()
+    if PlayerService.afkOverlay then
+        pcall(function()
+            PlayerService.afkOverlay:Destroy()
+        end)
+        PlayerService.afkOverlay = nil
+        PlayerService.afkOverlayLabel = nil
+    end
+end
+
 function PlayerService.applyRender3d()
     local turnOff = Config.get("p_render3d") == true
     if turnOff ~= PlayerService.render3dDisabled then
@@ -1743,6 +1925,19 @@ function PlayerService.applyRender3d()
         pcall(function()
             RunService:Set3dRenderingEnabled(not turnOff)
         end)
+        if turnOff then
+            showAfkOverlay()
+            if type(setfpscap) == "function" then
+                pcall(setfpscap, 15)
+            end
+        else
+            destroyAfkOverlay()
+            if type(setfpscap) == "function" then
+                pcall(setfpscap, 60)
+            end
+        end
+    elseif turnOff and PlayerService.afkOverlayLabel then
+        PlayerService.afkOverlayLabel.Text = formatAfkStats()
     end
 end
 
@@ -1817,16 +2012,16 @@ function PlayerService.init()
 
         updateFly(char, hum, root)
 
-        if Config.get("p_noclip") and root then
-            local isFalling = hum and hum:GetState() == Enum.HumanoidStateType.Freefall
-            local moving = hum and hum.MoveDirection.Magnitude > 0.05
-            if moving or not isFalling then
-                for _, part in ipairs(char:GetDescendants()) do
-                    if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-                        part.CanCollide = false
-                    end
+        if Config.get("p_noclip") then
+            PlayerService.noclipWasOn = true
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                    PlayerService.noclipParts[part] = true
                 end
             end
+        elseif PlayerService.noclipWasOn then
+            restoreNoclipParts()
         end
     end)
     table.insert(PlayerService.connections, stepConn)
@@ -1837,6 +2032,8 @@ end
 function PlayerService.step()
     if Config.get("p_lowgfx") then
         applyLowGfx()
+    elseif PlayerService.lowGfxApplied then
+        disableLowGfx()
     end
     PlayerService.applyRender3d()
 end
@@ -1849,12 +2046,18 @@ function PlayerService.destroy()
     end
     PlayerService.connections = {}
 
+    disableLowGfx()
+    restoreNoclipParts()
     clearFlyInstances()
 
     PlayerService.render3dDisabled = false
     pcall(function()
         RunService:Set3dRenderingEnabled(true)
     end)
+    destroyAfkOverlay()
+    if type(setfpscap) == "function" then
+        pcall(setfpscap, 60)
+    end
 
     local char = LocalPlayer and LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1910,6 +2113,13 @@ local STORE_CONFIG_KEYS = {
 }
 
 local STORE_ORDER = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
+
+local RARITY_LABELS = {
+    biasa = "Common",
+    langka = "Rare",
+    sangat_langka = "Very Rare",
+    eksklusif = "Exclusive",
+}
 
 local mahakaryaIngredients = {}
 if type(CatalogMahakarya) == "table" then
@@ -1979,11 +2189,41 @@ local function isStoreAccessible(snap, storeId)
     return true
 end
 
+local function resolveItemDef(itemId)
+    if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
+        return Catalog.BY_ID[itemId]
+    end
+    return nil
+end
+
+local function getItemTierLabel(itemDef)
+    if type(itemDef) ~= "table" then
+        return "T1"
+    end
+    local tierNum = tonumber(itemDef.tier)
+    if not tierNum and itemDef.like then
+        local baseDef = resolveItemDef(itemDef.like)
+        if type(baseDef) == "table" then
+            tierNum = tonumber(baseDef.tier)
+        end
+    end
+    tierNum = math.clamp(math.round(tierNum or 1), 1, 4)
+    return "T" .. tostring(tierNum)
+end
+
+local function getItemRarityLabel(itemDef)
+    if type(itemDef) ~= "table" or itemDef.rarity == nil then
+        return "Common"
+    end
+    return RARITY_LABELS[itemDef.rarity] or "Common"
+end
+
 local function getWhitelistIdSet()
     local raw = Config.get("s_whitelist")
     local set = {}
+    local count = 0
     if type(raw) ~= "table" then
-        return set
+        return set, 0
     end
     for k, v in pairs(raw) do
         local candidate = nil
@@ -1995,34 +2235,54 @@ local function getWhitelistIdSet()
         if candidate then
             local extracted = string.match(candidate, "%[([^%]]+)%]$")
             set[extracted or candidate] = true
+            count = count + 1
         end
     end
-    return set
+    return set, count
 end
 
-local function matchesFilter(itemId, itemDef, mode, whitelistSet)
-    if mode == "All Discounted" then
-        return true
-    elseif mode == "Mahakarya Ingredients" then
-        return mahakaryaIngredients[itemId] == true
-    elseif mode == "Whitelist Only" then
-        return whitelistSet[itemId] == true
+local function hasAnySelected(tbl)
+    if type(tbl) ~= "table" then
+        return false
     end
-
-    if itemDef.town == true then
-        return true
-    end
-    if itemDef.rarity ~= nil and itemDef.rarity ~= "biasa" then
-        return true
+    for _, v in pairs(tbl) do
+        if v == true then
+            return true
+        end
     end
     return false
 end
 
-local function resolveItemDef(itemId)
-    if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
-        return Catalog.BY_ID[itemId]
+local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+    if Config.get("s_select_all") == true then
+        return true
     end
-    return nil
+
+    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] ~= true then
+        return false
+    end
+
+    if whitelistCount > 0 and not whitelistSet[itemId] then
+        return false
+    end
+
+    local tierSet = Config.get("s_tiers")
+    if hasAnySelected(tierSet) then
+        local tierLabel = getItemTierLabel(itemDef)
+        if tierSet[tierLabel] ~= true then
+            return false
+        end
+    end
+
+    local raritySet = Config.get("s_rarities")
+    if hasAnySelected(raritySet) then
+        local rarityLabel = getItemRarityLabel(itemDef)
+        if raritySet[rarityLabel] ~= true then
+            return false
+        end
+    end
+
+    return true
 end
 
 local function isNotableItem(itemId, itemDef)
@@ -2032,6 +2292,109 @@ local function isNotableItem(itemId, itemDef)
     return (itemDef.town == true)
         or (itemDef.rarity ~= nil and itemDef.rarity ~= "biasa")
         or (mahakaryaIngredients[itemId] == true)
+end
+
+local function buyBatchInStore(storeId, batchItems, now)
+    if #batchItems == 0 then
+        return 0
+    end
+
+    local door = Blink.findStoreDoor(storeId)
+    local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+    local needBlink = door ~= nil and (not root or (root.Position - door.Position).Magnitude > 14)
+    local boughtCount = 0
+
+    local function executeBuys()
+        for idx, entry in ipairs(batchItems) do
+            if idx > 1 then
+                task.wait(0.15)
+            end
+            if State.send("storeBuy", { store = storeId, item = entry.id }, 0.05) then
+                itemCooldowns[entry.cdKey] = now
+                boughtCount = boughtCount + 1
+                local itemName = tostring(entry.def.name or entry.id)
+                State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
+                if notifier and isNotableItem(entry.id, entry.def) then
+                    pcall(
+                        notifier,
+                        "Store Snipe",
+                        string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
+                        4,
+                        "shopping-bag"
+                    )
+                end
+            end
+        end
+    end
+
+    if needBlink and door then
+        local targetCf = CFrame.new(door.Position + Vector3.new(0, 2, 0))
+        Blink.at(targetCf, executeBuys, 0.30, 0.20)
+    else
+        executeBuys()
+    end
+
+    return boughtCount
+end
+
+local function runStorePass(ignoreFilter, ignoreCooldown)
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.shops) ~= "table" then
+        return 0
+    end
+
+    local shelves = snap.shops.shelves
+    if type(shelves) ~= "table" then
+        return 0
+    end
+
+    local whitelistSet, whitelistCount = getWhitelistIdSet()
+    local level = State.getLevel()
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local now = os.clock()
+    local runningSpend = 0
+    local totalBought = 0
+
+    for _, storeId in ipairs(STORE_ORDER) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+            local discount = getStoreDiscount(snap, storeId)
+            local batchItems = {}
+
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    if type(itemDef) == "table" and not itemDef.retired then
+                        local plusBlocked = (itemDef.plus == true and not snap.plus)
+                        local reqLevel = tonumber(itemDef.level) or 1
+                        local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+                        if not plusBlocked and level >= reqLevel and filterOk then
+                            local basePrice = tonumber(itemDef.price) or 0
+                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                            local cdKey = storeId .. ":" .. tostring(itemId)
+                            local lastBuy = itemCooldowns[cdKey]
+                            local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.0)
+                            if cdOk and State.canAfford(runningSpend + finalPrice, reserve) then
+                                runningSpend = runningSpend + finalPrice
+                                table.insert(batchItems, {
+                                    id = itemId,
+                                    def = itemDef,
+                                    price = finalPrice,
+                                    cdKey = cdKey,
+                                })
+                            end
+                        end
+                    end
+                end
+            end
+
+            if #batchItems > 0 then
+                totalBought = totalBought + buyBatchInStore(storeId, batchItems, now)
+            end
+        end
+    end
+
+    return totalBought
 end
 
 function StoreService.setNotifier(fn)
@@ -2045,7 +2408,9 @@ function StoreService.getWhitelistChoices()
     end
     for _, item in ipairs(Catalog.ITEMS) do
         if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
-            local label = string.format("%s [%s]", tostring(item.name or item.id), tostring(item.id))
+            local tierLabel = getItemTierLabel(item)
+            local rarityLabel = getItemRarityLabel(item)
+            local label = string.format("%s (%s/%s) [%s]", tostring(item.name or item.id), tierLabel, rarityLabel, tostring(item.id))
             table.insert(choices, label)
         end
     end
@@ -2081,13 +2446,7 @@ function StoreService.getSummaryText()
             for itemId, qty in pairs(shelf) do
                 if type(qty) == "number" and qty > 0 then
                     local itemDef = resolveItemDef(itemId)
-                    local isNotable = false
-                    if type(itemDef) == "table" then
-                        isNotable = (itemDef.town == true)
-                            or (itemDef.rarity ~= nil and itemDef.rarity ~= "biasa")
-                            or (mahakaryaIngredients[itemId] == true)
-                    end
-                    if isNotable then
+                    if isNotableItem(itemId, itemDef) then
                         local itemName = (itemDef and itemDef.name) or itemId
                         table.insert(rareEntries, string.format("[%s%s] %s x%d", storeId, tag, itemName, qty))
                     end
@@ -2113,79 +2472,15 @@ function StoreService.getSummaryText()
     return table.concat(lines, "\n")
 end
 
+function StoreService.buyAllNow()
+    return runStorePass(true, true)
+end
+
 function StoreService.step()
     if State.paused or not Config.get("s_enabled") then
         return
     end
-
-    local snap = State.snap
-    if type(snap) ~= "table" or type(snap.shops) ~= "table" then
-        return
-    end
-
-    local shelves = snap.shops.shelves
-    if type(shelves) ~= "table" then
-        return
-    end
-
-    local mode = Config.get("s_mode") or "Rare / Town-Exclusive Only"
-    local whitelistSet = (mode == "Whitelist Only") and getWhitelistIdSet() or {}
-    local level = State.getLevel()
-    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-    local now = os.clock()
-
-    for _, storeId in ipairs(STORE_ORDER) do
-        local shelf = shelves[storeId]
-        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
-            local discount = getStoreDiscount(snap, storeId)
-            for itemId, qty in pairs(shelf) do
-                if type(qty) == "number" and qty > 0 then
-                    local itemDef = resolveItemDef(itemId)
-                    if type(itemDef) == "table" and not itemDef.retired then
-                        local plusBlocked = (itemDef.plus == true and not snap.plus)
-                        local reqLevel = tonumber(itemDef.level) or 1
-                        if not plusBlocked and level >= reqLevel and matchesFilter(itemId, itemDef, mode, whitelistSet) then
-                            local basePrice = tonumber(itemDef.price) or 0
-                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
-                            local cdKey = storeId .. ":" .. tostring(itemId)
-                            local lastBuy = itemCooldowns[cdKey]
-                            if (not lastBuy or (now - lastBuy) >= 1.0) and State.canAfford(finalPrice, reserve) then
-                                local door = Blink.findStoreDoor(storeId)
-                                local sent = false
-                                local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                                local needBlink = door ~= nil and (not root or (root.Position - door.Position).Magnitude > 14)
-
-                                if needBlink and door then
-                                    local targetCf = CFrame.new(door.Position + Vector3.new(0, 2, 0))
-                                    Blink.at(targetCf, function()
-                                        sent = State.send("storeBuy", { store = storeId, item = itemId }, 0.35)
-                                    end)
-                                else
-                                    sent = State.send("storeBuy", { store = storeId, item = itemId }, 0.35)
-                                end
-
-                                if sent then
-                                    itemCooldowns[cdKey] = now
-                                    local itemName = tostring(itemDef.name or itemId)
-                                    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
-                                    if notifier and isNotableItem(itemId, itemDef) then
-                                        pcall(
-                                            notifier,
-                                            "Store Snipe",
-                                            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(finalPrice)),
-                                            4,
-                                            "shopping-bag"
-                                        )
-                                    end
-                                    return
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
+    runStorePass(false, false)
 end
 
 function StoreService.destroy()
@@ -2225,6 +2520,7 @@ end
 
 local SharedConfig = safeRequire(Shared and Shared:FindFirstChild("Config"))
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
+local LifeSpots = safeRequire(DataFolder and DataFolder:FindFirstChild("LifeSpots"))
 
 local function getScale()
     if type(SharedConfig) == "table" and type(SharedConfig.S) == "number" then
@@ -2236,6 +2532,120 @@ end
 local function getRootPart()
     local char = LocalPlayer and LocalPlayer.Character
     return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function getInstancePosition(inst)
+    if not inst then
+        return nil
+    end
+    if inst:IsA("BasePart") then
+        return inst.Position
+    end
+    if inst:IsA("Model") then
+        local ok, pivot = pcall(function()
+            return inst:GetPivot()
+        end)
+        if ok and typeof(pivot) == "CFrame" then
+            return pivot.Position
+        end
+        if inst.PrimaryPart then
+            return inst.PrimaryPart.Position
+        end
+        local part = inst:FindFirstChildWhichIsA("BasePart")
+        if part then
+            return part.Position
+        end
+    end
+    return nil
+end
+
+local function findClientLifePosition(kind, idValue)
+    local clientLife = Workspace:FindFirstChild("ClientLife")
+    if not clientLife then
+        return nil
+    end
+    local targetStr = idValue ~= nil and tostring(idValue) or nil
+    for _, child in ipairs(clientLife:GetChildren()) do
+        local nameLower = string.lower(child.Name)
+        local attrId = child:GetAttribute("Id") or child:GetAttribute("GiftId") or child:GetAttribute("CardId")
+        if kind == "cat" then
+            if string.find(nameLower, "cat", 1, true) or child:GetAttribute("Type") == "cat" then
+                local pos = getInstancePosition(child)
+                if pos then
+                    return pos
+                end
+            end
+        elseif targetStr and (tostring(attrId) == targetStr or string.find(nameLower, string.lower(targetStr), 1, true)) then
+            local pos = getInstancePosition(child)
+            if pos then
+                return pos
+            end
+        end
+    end
+    return nil
+end
+
+local function spotToWorld(spotTable, idx)
+    if type(spotTable) ~= "table" or type(idx) ~= "number" then
+        return nil
+    end
+    local spot = spotTable[idx + 1] or spotTable[idx]
+    if type(spot) ~= "table" or not spot.x or not spot.z then
+        return nil
+    end
+    local scale = getScale()
+    local y = type(spot.y) == "number" and (spot.y * scale) or 3
+    return Vector3.new(spot.x * scale, y, spot.z * scale)
+end
+
+local function resolveGiftPosition(entry)
+    local clientPos = findClientLifePosition("gift", entry.id)
+    if clientPos then
+        return clientPos
+    end
+    local hideSpots = (type(LifeSpots) == "table" and LifeSpots.HIDE_SPOTS)
+        or (type(LifeData) == "table" and LifeData.HIDE_SPOTS)
+    return spotToWorld(hideSpots, entry.spot)
+end
+
+local function resolveCardPosition(entry)
+    local clientPos = findClientLifePosition("card", entry.card)
+    if clientPos then
+        return clientPos
+    end
+    local hideSpots = (type(LifeSpots) == "table" and LifeSpots.HIDE_SPOTS)
+        or (type(LifeData) == "table" and LifeData.HIDE_SPOTS)
+    return spotToWorld(hideSpots, entry.spot)
+end
+
+local function resolveCatPosition(life)
+    local clientPos = findClientLifePosition("cat", nil)
+    if clientPos then
+        return clientPos
+    end
+    local catSpot = nil
+    if type(life.active) == "table" and type(life.active.catSpot) == "number" then
+        catSpot = life.active.catSpot
+    elseif type(life.catSpot) == "number" then
+        catSpot = life.catSpot
+    elseif type(life.cat) == "table" and type(life.cat.spot) == "number" then
+        catSpot = life.cat.spot
+    end
+    local catSpots = (type(LifeSpots) == "table" and LifeSpots.CAT_SPOTS)
+        or (type(LifeData) == "table" and LifeData.CAT_SPOTS)
+    return spotToWorld(catSpots, catSpot)
+end
+
+local function sendWithProximity(targetPos, actionName, payload, cooldownSec)
+    local root = getRootPart()
+    if targetPos and (not root or (root.Position - targetPos).Magnitude > 12) then
+        local sent = false
+        Blink.at(CFrame.new(targetPos + Vector3.new(0, 2, 0)), function()
+            sent = State.send(actionName, payload, cooldownSec)
+        end, 0.30, 0.18)
+        return sent
+    end
+    return State.send(actionName, payload, cooldownSec)
 end
 
 local function hasLostCat(life)
@@ -2322,7 +2732,8 @@ local function stepQuests(snap, life)
     end
 
     if active.type == "cat" and active.stage == "find" then
-        if State.send("catchCat", {}, 2.0) then
+        local catPos = resolveCatPosition(life)
+        if sendWithProximity(catPos, "catchCat", {}, 2.0) then
             State.setDoing("Caught quest cat")
             return
         end
@@ -2334,20 +2745,9 @@ local function stepQuests(snap, life)
             local cdKey = "deliver:" .. tostring(active.id or active.door)
             local now = os.clock()
             if not collectCooldowns[cdKey] or (now - collectCooldowns[cdKey]) >= 2.0 then
-                local pos = Blink.getPromptPosition(prompt)
-                local root = getRootPart()
-                if pos and root then
-                    local dist = (pos - root.Position).Magnitude
-                    collectCooldowns[cdKey] = now
-                    if dist <= (tonumber(prompt.MaxActivationDistance) or 10) then
-                        pcall(fireproximityprompt, prompt)
-                        State.setDoing("Delivered quest parcel")
-                    else
-                        Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-                            fireproximityprompt(prompt)
-                        end)
-                        State.setDoing("Delivered quest parcel")
-                    end
+                collectCooldowns[cdKey] = now
+                if Blink.triggerPrompt(prompt, 0.35) then
+                    State.setDoing("Delivered quest parcel")
                     return
                 end
             end
@@ -2362,7 +2762,7 @@ local function stepQuests(snap, life)
         if needBlink and npcPos then
             Blink.at(CFrame.new(npcPos), function()
                 sent = State.send("handIn", { id = active.id }, 2.0)
-            end)
+            end, 0.30, 0.18)
         else
             sent = State.send("handIn", { id = active.id }, 2.0)
         end
@@ -2370,6 +2770,35 @@ local function stepQuests(snap, life)
             State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
         end
     end
+end
+
+local function buildSortedTargets(entries, idField, resolver, prefix, now)
+    local root = getRootPart()
+    local rootPos = root and root.Position or Vector3.zero
+    local targets = {}
+
+    for _, entry in ipairs(entries) do
+        if type(entry) == "table" and entry[idField] ~= nil then
+            local idVal = entry[idField]
+            local cdKey = prefix .. ":" .. tostring(idVal)
+            local last = collectCooldowns[cdKey]
+            if not last or (now - last) >= 1.5 then
+                local pos = resolver(entry)
+                local dist = pos and (pos - rootPos).Magnitude or 999999
+                table.insert(targets, {
+                    id = idVal,
+                    cdKey = cdKey,
+                    pos = pos,
+                    dist = dist,
+                })
+            end
+        end
+    end
+
+    table.sort(targets, function(a, b)
+        return a.dist < b.dist
+    end)
+    return targets
 end
 
 function TownService.getSummaryText()
@@ -2416,41 +2845,30 @@ function TownService.step()
     local now = os.clock()
 
     if Config.get("t_gifts") and type(life.gifts) == "table" then
-        for _, entry in ipairs(life.gifts) do
-            local giftId = type(entry) == "table" and entry.id or nil
-            if giftId ~= nil then
-                local cdKey = "gift:" .. tostring(giftId)
-                local last = collectCooldowns[cdKey]
-                if not last or (now - last) >= 1.5 then
-                    if State.send("gift", { id = giftId }, 0.5) then
-                        collectCooldowns[cdKey] = now
-                        State.setDoing("Collected town gift #" .. tostring(giftId))
-                        return
-                    end
-                end
+        local targets = buildSortedTargets(life.gifts, "id", resolveGiftPosition, "gift", now)
+        for _, target in ipairs(targets) do
+            if sendWithProximity(target.pos, "gift", { id = target.id }, 0.5) then
+                collectCooldowns[target.cdKey] = now
+                State.setDoing("Collected town gift #" .. tostring(target.id))
+                return
             end
         end
     end
 
     if Config.get("t_cards") and type(life.cardsOut) == "table" then
-        for _, entry in ipairs(life.cardsOut) do
-            local cardId = type(entry) == "table" and entry.card or nil
-            if cardId ~= nil then
-                local cdKey = "card:" .. tostring(cardId)
-                local last = collectCooldowns[cdKey]
-                if not last or (now - last) >= 1.5 then
-                    if State.send("card", { id = cardId }, 0.5) then
-                        collectCooldowns[cdKey] = now
-                        State.setDoing("Collected rare card " .. tostring(cardId))
-                        return
-                    end
-                end
+        local targets = buildSortedTargets(life.cardsOut, "card", resolveCardPosition, "card", now)
+        for _, target in ipairs(targets) do
+            if sendWithProximity(target.pos, "card", { id = target.id }, 0.5) then
+                collectCooldowns[target.cdKey] = now
+                State.setDoing("Collected rare card " .. tostring(target.id))
+                return
             end
         end
     end
 
     if Config.get("t_cat") and hasLostCat(life) then
-        if State.send("catchCat", {}, 2.0) then
+        local catPos = resolveCatPosition(life)
+        if sendWithProximity(catPos, "catchCat", {}, 2.0) then
             State.setDoing("Caught lost town cat")
         end
     end
@@ -2693,28 +3111,42 @@ local function stepKitchen(snap, reserve)
     end
 end
 
-local function stepFoodStock(snap, reserve)
-    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" or type(snap.menu) ~= "table" then
-        return
+local function stepFoodStock(snap, reserve, buyAllLow)
+    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+        return 0
     end
 
     local level = State.getLevel()
     local minStock = math.max(1, tonumber(Config.get("u_stock_min")) or 5)
-    local stockMap = type(snap.stock) == "table" and snap.stock or nil
+    local stockMap = type(snap.stock) == "table" and snap.stock or {}
 
-    for _, menuEntry in ipairs(snap.menu) do
-        if type(menuEntry) == "table" and menuEntry.hasAppliance and menuEntry.id then
-            local foodId = menuEntry.id
-            local curStock = stockMap and (tonumber(stockMap[foodId]) or 0) or (tonumber(menuEntry.stock) or 0)
-            if curStock < minStock then
-                for _, item in ipairs(Catalog.ITEMS) do
-                    if type(item) == "table" and item.place == "stock" and item.food == foodId then
-                        local reqLevel = tonumber(item.level) or 1
-                        local price = tonumber(item.price) or 0
-                        if level >= reqLevel and State.canAfford(price, reserve) then
-                            if State.send("buy", { id = item.id }, 1.0) then
-                                State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
-                                return
+    local hasFoodAppliance = {}
+    if type(snap.menu) == "table" then
+        for _, menuEntry in ipairs(snap.menu) do
+            if type(menuEntry) == "table" and menuEntry.id and menuEntry.hasAppliance then
+                hasFoodAppliance[menuEntry.id] = true
+            end
+        end
+    end
+
+    local bought = 0
+    local runningSpend = 0
+    for _, item in ipairs(Catalog.ITEMS) do
+        if type(item) == "table" and item.place == "stock" and item.food then
+            local foodId = item.food
+            local available = hasFoodAppliance[foodId] or (stockMap[foodId] ~= nil)
+            if available then
+                local curStock = tonumber(stockMap[foodId]) or 0
+                if curStock < minStock then
+                    local reqLevel = tonumber(item.level) or 1
+                    local price = tonumber(item.price) or 0
+                    if level >= reqLevel and State.canAfford(runningSpend + price, reserve) then
+                        if State.send("buy", { id = item.id }, buyAllLow and 0.10 or 0.50) then
+                            runningSpend = runningSpend + price
+                            bought = bought + 1
+                            State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
+                            if not buyAllLow then
+                                return bought
                             end
                         end
                     end
@@ -2722,6 +3154,16 @@ local function stepFoodStock(snap, reserve)
             end
         end
     end
+    return bought
+end
+
+function UpgradeService.restockFoodNow()
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return 0
+    end
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    return stepFoodStock(snap, reserve, true)
 end
 
 local function buildWorldState(snap)
@@ -2849,6 +3291,10 @@ local State = {
     suppressedAssignConns = {},
     ownAssignFn = nil,
     assignHandler = nil,
+    dayReportSuppressed = false,
+    suppressedDayReportConns = {},
+    ownDayReportFn = nil,
+    dayReportHandler = nil,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -2868,14 +3314,68 @@ local function bindRemote(name, handler)
     return nil
 end
 
-local function isOwnAssignConnection(conn)
+local function isOwnConnection(conn, ownFn)
     if not conn then
         return false
     end
     local ok, fn = pcall(function()
         return conn.Function
     end)
-    return ok and fn ~= nil and fn == State.ownAssignFn
+    return ok and fn ~= nil and fn == ownFn
+end
+
+local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
+    local want = enabled == true
+    local remote = Remotes and Remotes:FindFirstChild(remoteName)
+    if want then
+        if State[flagKey] then
+            return
+        end
+        State[flagKey] = true
+        if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
+            local ok, conns = pcall(getconnections, remote.OnClientEvent)
+            if ok and type(conns) == "table" then
+                for _, conn in ipairs(conns) do
+                    if not isOwnConnection(conn, ownFn) then
+                        pcall(function()
+                            if conn.Enabled ~= false and type(conn.Disable) == "function" then
+                                conn:Disable()
+                                table.insert(State[listKey], conn)
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+        return
+    end
+
+    if not State[flagKey] and #State[listKey] == 0 then
+        return
+    end
+    State[flagKey] = false
+    for _, conn in ipairs(State[listKey]) do
+        pcall(function()
+            if type(conn.Enable) == "function" then
+                conn:Enable()
+            end
+        end)
+    end
+    State[listKey] = {}
+    if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
+        local ok, conns = pcall(getconnections, remote.OnClientEvent)
+        if ok and type(conns) == "table" then
+            for _, conn in ipairs(conns) do
+                if not isOwnConnection(conn, ownFn) then
+                    pcall(function()
+                        if type(conn.Enable) == "function" then
+                            conn:Enable()
+                        end
+                    end)
+                end
+            end
+        end
+    end
 end
 
 local function isAssignModalFrame(modal)
@@ -2897,62 +3397,37 @@ local function isAssignModalFrame(modal)
     return false
 end
 
+local function isDayReportModalFrame(modal)
+    for _, desc in ipairs(modal:GetDescendants()) do
+        if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+            local lower = string.lower(desc.Text or "")
+            if string.find(lower, "day report", 1, true)
+                or string.find(lower, "laporan hari", 1, true)
+                or string.find(lower, "next day", 1, true)
+                or string.find(lower, "hari berikutnya", 1, true)
+                or string.find(lower, "lanjut", 1, true)
+            then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function State.setAssignHandler(fn)
     State.assignHandler = type(fn) == "function" and fn or nil
 end
 
 function State.setAssignSuppress(enabled)
-    local want = enabled == true
-    local openAssignRemote = Remotes and Remotes:FindFirstChild("OpenAssign")
-    if want then
-        if State.assignSuppressed then
-            return
-        end
-        State.assignSuppressed = true
-        if openAssignRemote and openAssignRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
-            local ok, conns = pcall(getconnections, openAssignRemote.OnClientEvent)
-            if ok and type(conns) == "table" then
-                for _, conn in ipairs(conns) do
-                    if not isOwnAssignConnection(conn) then
-                        pcall(function()
-                            if conn.Enabled ~= false and type(conn.Disable) == "function" then
-                                conn:Disable()
-                                table.insert(State.suppressedAssignConns, conn)
-                            end
-                        end)
-                    end
-                end
-            end
-        end
-        return
-    end
+    setRemoteSuppress("OpenAssign", enabled, "assignSuppressed", "suppressedAssignConns", State.ownAssignFn)
+end
 
-    if not State.assignSuppressed and #State.suppressedAssignConns == 0 then
-        return
-    end
-    State.assignSuppressed = false
-    for _, conn in ipairs(State.suppressedAssignConns) do
-        pcall(function()
-            if type(conn.Enable) == "function" then
-                conn:Enable()
-            end
-        end)
-    end
-    State.suppressedAssignConns = {}
-    if openAssignRemote and openAssignRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
-        local ok, conns = pcall(getconnections, openAssignRemote.OnClientEvent)
-        if ok and type(conns) == "table" then
-            for _, conn in ipairs(conns) do
-                if not isOwnAssignConnection(conn) then
-                    pcall(function()
-                        if type(conn.Enable) == "function" then
-                            conn:Enable()
-                        end
-                    end)
-                end
-            end
-        end
-    end
+function State.setDayReportHandler(fn)
+    State.dayReportHandler = type(fn) == "function" and fn or nil
+end
+
+function State.setDayReportSuppress(enabled)
+    setRemoteSuppress("DayReport", enabled, "dayReportSuppressed", "suppressedDayReportConns", State.ownDayReportFn)
 end
 
 function State.init()
@@ -2973,9 +3448,13 @@ function State.init()
     end
     bindRemote("OpenAssign", State.ownAssignFn)
 
-    bindRemote("DayReport", function(data)
+    State.ownDayReportFn = function(data)
         State.lastDayReport = data
-    end)
+        if State.dayReportHandler then
+            pcall(State.dayReportHandler, data)
+        end
+    end
+    bindRemote("DayReport", State.ownDayReportFn)
 
     bindRemote("PlaceResult", function(data)
         State.lastPlaceResult = data
@@ -3034,6 +3513,44 @@ function State.dismissAssignModal()
 
     for _, gui in ipairs(playerGui:GetChildren()) do
         if gui:IsA("ScreenGui") and gui.Name == "OpenAssign" then
+            gui.Enabled = false
+            pcall(function()
+                gui:Destroy()
+            end)
+            dismissed = true
+        end
+    end
+
+    return dismissed
+end
+
+function State.dismissDayReportModal()
+    if not LocalPlayer then
+        return false
+    end
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then
+        return false
+    end
+
+    local dismissed = false
+    local warnetUi = playerGui:FindFirstChild("WarnetopiaUI")
+    if warnetUi then
+        for _, child in ipairs(warnetUi:GetChildren()) do
+            if child.Name == "Modal" and isDayReportModalFrame(child) then
+                if child:IsA("GuiObject") then
+                    child.Visible = false
+                end
+                pcall(function()
+                    child:Destroy()
+                end)
+                dismissed = true
+            end
+        end
+    end
+
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and (gui.Name == "DayReport" or gui.Name == "DayReportGui") then
             gui.Enabled = false
             pcall(function()
                 gui:Destroy()
@@ -3184,7 +3701,9 @@ end
 function State.destroy()
     State.running = false
     State.assignHandler = nil
+    State.dayReportHandler = nil
     State.setAssignSuppress(false)
+    State.setDayReportSuppress(false)
     for _, conn in ipairs(State.connections) do
         pcall(function()
             conn:Disconnect()
@@ -3205,6 +3724,7 @@ local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
+local UpgradeService = require("services/upgrade_service")
 local PlayerService = require("services/player_service")
 local UIHub = require("ui_hub")
 
@@ -3254,13 +3774,13 @@ local function formatWatermark()
     local cashStr = State.formatMoney(State.getMoney())
     local lv = State.getLevel()
     local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v3 | %s | Lv %d | %s", cashStr, lv, doing)
+    return string.format("Warnetopia v4 | %s | Lv %d | %s", cashStr, lv, doing)
 end
 
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v3 | Genesis Gold",
+        footer = "Warnetopia v4 | Genesis Gold",
         floatingIcon = "zap",
         watermark = formatWatermark(),
         watermarkIcon = "zap",
@@ -3293,7 +3813,9 @@ function UI.init(onUnload)
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
         State.setAssignSuppress(val)
     end)
-    addToggle(custBox, "f_day", "Auto Next Day", "Dismiss end-of-day report automatically")
+    addToggle(custBox, "f_day", "Auto Next Day", "Dismiss end-of-day report automatically with zero flash", function(val)
+        State.setDayReportSuppress(val)
+    end)
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
     local workBox = hub:addLeftGroupbox(cafeTab, "Work", "wrench")
@@ -3343,6 +3865,15 @@ function UI.init(onUnload)
             stockDep:SetupDependencies({ { stockToggle, true } })
         end
     end
+    if kitchenBox then
+        kitchenBox:AddButton({
+            Text = "Restock Food Now (PC)",
+            Func = function()
+                local count = UpgradeService.restockFoodNow()
+                hub:notify("Kitchen", count > 0 and ("Restocked " .. tostring(count) .. " food item(s)") or "All food stocks meet minimum or reserve limit", 3, "coffee")
+            end,
+        })
+    end
 
     local budgetBox = hub:addRightGroupbox(growTab, "Budget", "wallet")
     if budgetBox then
@@ -3364,7 +3895,16 @@ function UI.init(onUnload)
 
     local storesTab = hub:addTab("Stores", "shopping-bag")
     local storeTogglesBox = hub:addLeftGroupbox(storesTab, "Auto-Buy Stores", "store")
-    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Blink to StoreDoor and auto-buy rotating 5-min stock")
+    local storeMasterToggle = addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Batch Blink to StoreDoor and auto-buy rotating 5-min stock")
+    if storeTogglesBox then
+        storeTogglesBox:AddButton({
+            Text = "Buy All Current Stock Now",
+            Func = function()
+                local count = StoreService.buyAllNow()
+                hub:notify("Stores", count > 0 and ("Bought " .. tostring(count) .. " item(s)") or "No affordable stock in enabled stores", 3, "shopping-bag")
+            end,
+        })
+    end
     local storesDep = hub:addDependencyBox(storeTogglesBox)
     local storesContainer = storesDep or storeTogglesBox
     addToggle(storesContainer, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
@@ -3378,23 +3918,30 @@ function UI.init(onUnload)
     end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    local modeDropdown = hub:addDropdown(filterBox, "s_mode", {
-        Text = "Filter Mode",
-        Values = {
-            "Rare / Town-Exclusive Only",
-            "Mahakarya Ingredients",
-            "Whitelist Only",
-            "All Discounted",
-        },
-        Default = Config.get("s_mode") or "Rare / Town-Exclusive Only",
-        Multi = false,
+    local selectAllToggle = addToggle(filterBox, "s_select_all", "Select All on Restock", "Buy all affordable level-eligible stock in enabled stores")
+    local filterDep = hub:addDependencyBox(filterBox)
+    local filterContainer = filterDep or filterBox
+    hub:addDropdown(filterContainer, "s_tiers", {
+        Text = "Tier Filter",
+        Values = { "T1", "T2", "T3", "T4" },
+        Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
+        Multi = true,
         Callback = function(val)
-            Config.set("s_mode", val)
+            Config.set("s_tiers", type(val) == "table" and val or {})
         end,
     })
-    local whitelistDep = hub:addDependencyBox(filterBox)
-    hub:addDropdown(whitelistDep or filterBox, "s_whitelist", {
-        Text = "Item Whitelist",
+    hub:addDropdown(filterContainer, "s_rarities", {
+        Text = "Rarity Filter",
+        Values = { "Common", "Rare", "Very Rare", "Exclusive" },
+        Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
+        Multi = true,
+        Callback = function(val)
+            Config.set("s_rarities", type(val) == "table" and val or {})
+        end,
+    })
+    addToggle(filterContainer, "s_mahakarya_only", "Mahakarya Ingredients", "Only buy items used in Mahakarya recipes")
+    hub:addDropdown(filterContainer, "s_whitelist", {
+        Text = "Custom Item Picker",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
         Multi = true,
@@ -3403,8 +3950,8 @@ function UI.init(onUnload)
             Config.set("s_whitelist", type(val) == "table" and val or {})
         end,
     })
-    if whitelistDep and modeDropdown and type(whitelistDep.SetupDependencies) == "function" then
-        whitelistDep:SetupDependencies({ { modeDropdown, "Whitelist Only" } })
+    if filterDep and selectAllToggle and type(filterDep.SetupDependencies) == "function" then
+        filterDep:SetupDependencies({ { selectAllToggle, false } })
     end
     if filterBox and type(filterBox.AddDivider) == "function" then
         filterBox:AddDivider()
@@ -3591,7 +4138,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v3 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v4 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

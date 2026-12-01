@@ -91,21 +91,11 @@ local function triggerKitchenPrompts()
                         local lotId = inst:GetAttribute("LotId")
                         local onLotOrNear = (myLotId ~= nil and lotId == myLotId) or (dist <= 80)
                         if onLotOrNear then
-                            local maxAct = tonumber(inst.MaxActivationDistance) or 10
-                            if dist <= maxAct then
-                                promptCooldowns[inst] = now
-                                pcall(fireproximityprompt, inst)
+                            promptCooldowns[inst] = now
+                            if Blink.triggerPrompt(inst, 0.35) then
                                 State.setDoing("Serving food order")
-                            else
-                                promptCooldowns[inst] = now
-                                local ok = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-                                    fireproximityprompt(inst)
-                                end)
-                                if ok then
-                                    State.setDoing("Serving food order")
-                                end
-                                return
                             end
+                            return
                         end
                     end
                 end

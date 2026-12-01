@@ -24,6 +24,10 @@ local State = {
     suppressedAssignConns = {},
     ownAssignFn = nil,
     assignHandler = nil,
+    dayReportSuppressed = false,
+    suppressedDayReportConns = {},
+    ownDayReportFn = nil,
+    dayReportHandler = nil,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -43,14 +47,68 @@ local function bindRemote(name, handler)
     return nil
 end
 
-local function isOwnAssignConnection(conn)
+local function isOwnConnection(conn, ownFn)
     if not conn then
         return false
     end
     local ok, fn = pcall(function()
         return conn.Function
     end)
-    return ok and fn ~= nil and fn == State.ownAssignFn
+    return ok and fn ~= nil and fn == ownFn
+end
+
+local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
+    local want = enabled == true
+    local remote = Remotes and Remotes:FindFirstChild(remoteName)
+    if want then
+        if State[flagKey] then
+            return
+        end
+        State[flagKey] = true
+        if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
+            local ok, conns = pcall(getconnections, remote.OnClientEvent)
+            if ok and type(conns) == "table" then
+                for _, conn in ipairs(conns) do
+                    if not isOwnConnection(conn, ownFn) then
+                        pcall(function()
+                            if conn.Enabled ~= false and type(conn.Disable) == "function" then
+                                conn:Disable()
+                                table.insert(State[listKey], conn)
+                            end
+                        end)
+                    end
+                end
+            end
+        end
+        return
+    end
+
+    if not State[flagKey] and #State[listKey] == 0 then
+        return
+    end
+    State[flagKey] = false
+    for _, conn in ipairs(State[listKey]) do
+        pcall(function()
+            if type(conn.Enable) == "function" then
+                conn:Enable()
+            end
+        end)
+    end
+    State[listKey] = {}
+    if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
+        local ok, conns = pcall(getconnections, remote.OnClientEvent)
+        if ok and type(conns) == "table" then
+            for _, conn in ipairs(conns) do
+                if not isOwnConnection(conn, ownFn) then
+                    pcall(function()
+                        if type(conn.Enable) == "function" then
+                            conn:Enable()
+                        end
+                    end)
+                end
+            end
+        end
+    end
 end
 
 local function isAssignModalFrame(modal)
@@ -72,62 +130,37 @@ local function isAssignModalFrame(modal)
     return false
 end
 
+local function isDayReportModalFrame(modal)
+    for _, desc in ipairs(modal:GetDescendants()) do
+        if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+            local lower = string.lower(desc.Text or "")
+            if string.find(lower, "day report", 1, true)
+                or string.find(lower, "laporan hari", 1, true)
+                or string.find(lower, "next day", 1, true)
+                or string.find(lower, "hari berikutnya", 1, true)
+                or string.find(lower, "lanjut", 1, true)
+            then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function State.setAssignHandler(fn)
     State.assignHandler = type(fn) == "function" and fn or nil
 end
 
 function State.setAssignSuppress(enabled)
-    local want = enabled == true
-    local openAssignRemote = Remotes and Remotes:FindFirstChild("OpenAssign")
-    if want then
-        if State.assignSuppressed then
-            return
-        end
-        State.assignSuppressed = true
-        if openAssignRemote and openAssignRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
-            local ok, conns = pcall(getconnections, openAssignRemote.OnClientEvent)
-            if ok and type(conns) == "table" then
-                for _, conn in ipairs(conns) do
-                    if not isOwnAssignConnection(conn) then
-                        pcall(function()
-                            if conn.Enabled ~= false and type(conn.Disable) == "function" then
-                                conn:Disable()
-                                table.insert(State.suppressedAssignConns, conn)
-                            end
-                        end)
-                    end
-                end
-            end
-        end
-        return
-    end
+    setRemoteSuppress("OpenAssign", enabled, "assignSuppressed", "suppressedAssignConns", State.ownAssignFn)
+end
 
-    if not State.assignSuppressed and #State.suppressedAssignConns == 0 then
-        return
-    end
-    State.assignSuppressed = false
-    for _, conn in ipairs(State.suppressedAssignConns) do
-        pcall(function()
-            if type(conn.Enable) == "function" then
-                conn:Enable()
-            end
-        end)
-    end
-    State.suppressedAssignConns = {}
-    if openAssignRemote and openAssignRemote:IsA("RemoteEvent") and type(getconnections) == "function" then
-        local ok, conns = pcall(getconnections, openAssignRemote.OnClientEvent)
-        if ok and type(conns) == "table" then
-            for _, conn in ipairs(conns) do
-                if not isOwnAssignConnection(conn) then
-                    pcall(function()
-                        if type(conn.Enable) == "function" then
-                            conn:Enable()
-                        end
-                    end)
-                end
-            end
-        end
-    end
+function State.setDayReportHandler(fn)
+    State.dayReportHandler = type(fn) == "function" and fn or nil
+end
+
+function State.setDayReportSuppress(enabled)
+    setRemoteSuppress("DayReport", enabled, "dayReportSuppressed", "suppressedDayReportConns", State.ownDayReportFn)
 end
 
 function State.init()
@@ -148,9 +181,13 @@ function State.init()
     end
     bindRemote("OpenAssign", State.ownAssignFn)
 
-    bindRemote("DayReport", function(data)
+    State.ownDayReportFn = function(data)
         State.lastDayReport = data
-    end)
+        if State.dayReportHandler then
+            pcall(State.dayReportHandler, data)
+        end
+    end
+    bindRemote("DayReport", State.ownDayReportFn)
 
     bindRemote("PlaceResult", function(data)
         State.lastPlaceResult = data
@@ -209,6 +246,44 @@ function State.dismissAssignModal()
 
     for _, gui in ipairs(playerGui:GetChildren()) do
         if gui:IsA("ScreenGui") and gui.Name == "OpenAssign" then
+            gui.Enabled = false
+            pcall(function()
+                gui:Destroy()
+            end)
+            dismissed = true
+        end
+    end
+
+    return dismissed
+end
+
+function State.dismissDayReportModal()
+    if not LocalPlayer then
+        return false
+    end
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then
+        return false
+    end
+
+    local dismissed = false
+    local warnetUi = playerGui:FindFirstChild("WarnetopiaUI")
+    if warnetUi then
+        for _, child in ipairs(warnetUi:GetChildren()) do
+            if child.Name == "Modal" and isDayReportModalFrame(child) then
+                if child:IsA("GuiObject") then
+                    child.Visible = false
+                end
+                pcall(function()
+                    child:Destroy()
+                end)
+                dismissed = true
+            end
+        end
+    end
+
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and (gui.Name == "DayReport" or gui.Name == "DayReportGui") then
             gui.Enabled = false
             pcall(function()
                 gui:Destroy()
@@ -359,7 +434,9 @@ end
 function State.destroy()
     State.running = false
     State.assignHandler = nil
+    State.dayReportHandler = nil
     State.setAssignSuppress(false)
+    State.setDayReportSuppress(false)
     for _, conn in ipairs(State.connections) do
         pcall(function()
             conn:Disconnect()
