@@ -250,9 +250,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         return false, "missing Humanoid"
     end
 
-    local deadline = os.clock() + timeoutSec
+    local dist = (root.Position - targetPos).Magnitude
+    local walkTimeout = math.clamp((dist / 10) + 12, 18, 65)
+    local deadline = os.clock() + walkTimeout
     local retries = 0
-    local maxRetries = 2
+    local maxRetries = 5
 
     while os.clock() < deadline and not isAborted() do
         local _, curHum, curRoot = getCharacterParts()
@@ -332,6 +334,13 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
                             loopHum.Jump = true
                             loopHum:MoveTo(wp.Position)
                             if stuckCount >= 2 then
+                                local toWp = Vector3.new(wp.Position.X - loopRoot.Position.X, 0, wp.Position.Z - loopRoot.Position.Z)
+                                local dir = toWp.Magnitude > 0.1 and toWp.Unit or loopRoot.CFrame.LookVector
+                                local sideSign = (retries % 2 == 0) and 1 or -1
+                                local sideVec = Vector3.new(-dir.Z * sideSign, 0, dir.X * sideSign)
+                                loopHum.Jump = true
+                                loopHum:MoveTo(loopRoot.Position + sideVec * 3)
+                                task.wait(0.35)
                                 recompute = true
                                 break
                             end
@@ -372,11 +381,14 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
 
         retries = retries + 1
         if retries > maxRetries then
-            local _, _, finalRoot = getCharacterParts()
+            local _, finalHum, finalRoot = getCharacterParts()
             if finalRoot and (finalRoot.Position - targetPos).Magnitude <= arriveDist + 2 then
+                if finalHum then
+                    finalHum:MoveTo(finalRoot.Position)
+                end
                 return true
             end
-            return travelSafeSlide(targetPos, arriveDist, math.max(3, deadline - os.clock()))
+            return false, "walk pathfind failed"
         end
         task.wait(0.1)
     end
@@ -496,6 +508,24 @@ function Movement.getMyLotCenter()
         return cf.Position + Vector3.new(0, 2, 0)
     end
     return nil
+end
+
+function Movement.isInsideMyLot()
+    local _, _, root = getCharacterParts()
+    if not root or not root.Parent then
+        return false
+    end
+    local lot = Movement.getMyLotFolder()
+    if not lot then
+        return false
+    end
+    local center = Movement.getMyLotCenter()
+    if not center then
+        return false
+    end
+    local dx = root.Position.X - center.X
+    local dz = root.Position.Z - center.Z
+    return (dx * dx + dz * dz) <= (45 * 45)
 end
 
 function Movement.findSpot(kind, id)

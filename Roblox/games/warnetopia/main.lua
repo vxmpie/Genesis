@@ -1437,9 +1437,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         return false, "missing Humanoid"
     end
 
-    local deadline = os.clock() + timeoutSec
+    local dist = (root.Position - targetPos).Magnitude
+    local walkTimeout = math.clamp((dist / 10) + 12, 18, 65)
+    local deadline = os.clock() + walkTimeout
     local retries = 0
-    local maxRetries = 2
+    local maxRetries = 5
 
     while os.clock() < deadline and not isAborted() do
         local _, curHum, curRoot = getCharacterParts()
@@ -1519,6 +1521,13 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
                             loopHum.Jump = true
                             loopHum:MoveTo(wp.Position)
                             if stuckCount >= 2 then
+                                local toWp = Vector3.new(wp.Position.X - loopRoot.Position.X, 0, wp.Position.Z - loopRoot.Position.Z)
+                                local dir = toWp.Magnitude > 0.1 and toWp.Unit or loopRoot.CFrame.LookVector
+                                local sideSign = (retries % 2 == 0) and 1 or -1
+                                local sideVec = Vector3.new(-dir.Z * sideSign, 0, dir.X * sideSign)
+                                loopHum.Jump = true
+                                loopHum:MoveTo(loopRoot.Position + sideVec * 3)
+                                task.wait(0.35)
                                 recompute = true
                                 break
                             end
@@ -1559,11 +1568,14 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
 
         retries = retries + 1
         if retries > maxRetries then
-            local _, _, finalRoot = getCharacterParts()
+            local _, finalHum, finalRoot = getCharacterParts()
             if finalRoot and (finalRoot.Position - targetPos).Magnitude <= arriveDist + 2 then
+                if finalHum then
+                    finalHum:MoveTo(finalRoot.Position)
+                end
                 return true
             end
-            return travelSafeSlide(targetPos, arriveDist, math.max(3, deadline - os.clock()))
+            return false, "walk pathfind failed"
         end
         task.wait(0.1)
     end
@@ -1683,6 +1695,24 @@ function Movement.getMyLotCenter()
         return cf.Position + Vector3.new(0, 2, 0)
     end
     return nil
+end
+
+function Movement.isInsideMyLot()
+    local _, _, root = getCharacterParts()
+    if not root or not root.Parent then
+        return false
+    end
+    local lot = Movement.getMyLotFolder()
+    if not lot then
+        return false
+    end
+    local center = Movement.getMyLotCenter()
+    if not center then
+        return false
+    end
+    local dx = root.Position.X - center.X
+    local dz = root.Position.Z - center.Z
+    return (dx * dx + dz * dz) <= (45 * 45)
 end
 
 function Movement.findSpot(kind, id)
@@ -3303,7 +3333,7 @@ end
 
 local function getItemTierLabel(itemDef)
     if type(itemDef) ~= "table" then
-        return "T1"
+        return nil
     end
     local tierNum = tonumber(itemDef.tier)
     if not tierNum and itemDef.like then
@@ -3312,7 +3342,10 @@ local function getItemTierLabel(itemDef)
             tierNum = tonumber(baseDef.tier)
         end
     end
-    tierNum = math.clamp(math.round(tierNum or 1), 1, 4)
+    if not tierNum then
+        return nil
+    end
+    tierNum = math.clamp(math.round(tierNum), 1, 4)
     return "T" .. tostring(tierNum)
 end
 
@@ -3346,48 +3379,36 @@ local function getWhitelistIdSet()
     return set, count
 end
 
-local function hasAnySelected(tbl)
-    if type(tbl) ~= "table" then
-        return false
-    end
-    for _, v in pairs(tbl) do
-        if v == true then
-            return true
-        end
-    end
-    return false
-end
-
 local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
     if Config.get("s_select_all") == true then
         return true
     end
 
-    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] ~= true then
-        return false
-    end
-
-    if whitelistCount > 0 and not whitelistSet[itemId] then
-        return false
+    if whitelistCount > 0 and whitelistSet[itemId] == true then
+        return true
     end
 
     local tierSet = Config.get("s_tiers")
-    if hasAnySelected(tierSet) then
+    if type(tierSet) == "table" then
         local tierLabel = getItemTierLabel(itemDef)
-        if tierSet[tierLabel] ~= true then
-            return false
+        if tierLabel ~= nil and tierSet[tierLabel] == true then
+            return true
         end
     end
 
     local raritySet = Config.get("s_rarities")
-    if hasAnySelected(raritySet) then
+    if type(raritySet) == "table" then
         local rarityLabel = getItemRarityLabel(itemDef)
-        if raritySet[rarityLabel] ~= true then
-            return false
+        if raritySet[rarityLabel] == true then
+            return true
         end
     end
 
-    return true
+    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] == true then
+        return true
+    end
+
+    return false
 end
 
 local function isNotableItem(itemId, itemDef)
@@ -3636,7 +3657,8 @@ function StoreService.getWhitelistChoices()
         if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
             local tierLabel = getItemTierLabel(item)
             local rarityLabel = getItemRarityLabel(item)
-            local label = string.format("%s (%s/%s) [%s]", tostring(item.name or item.id), tierLabel, rarityLabel, tostring(item.id))
+            local meta = tierLabel and (tierLabel .. "/" .. rarityLabel) or rarityLabel
+            local label = string.format("%s (%s) [%s]", tostring(item.name or item.id), meta, tostring(item.id))
             table.insert(choices, label)
         end
     end
@@ -4198,8 +4220,10 @@ local function stepQuests(snap, life, scanned, travelMode)
             if Movement.goTo(targetPos, travelMode, 8, 20) then
                 if State.send("handIn", { id = active.id }, 1.5) then
                     State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
-                    local _, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
-                    if completed and State.running and not State.paused then
+                    local changed, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
+                    local curSnap = State.snap
+                    local curActive = type(curSnap) == "table" and type(curSnap.life) == "table" and curSnap.life.active or nil
+                    if (changed or completed or curActive == nil) and State.running and not State.paused then
                         Movement.returnToCafe(travelMode)
                     end
                 end
@@ -4293,6 +4317,26 @@ function TownService.step()
     end
 
     stepQuests(snap, life, scanned, travelMode)
+
+    local latestSnap = State.snap
+    local latestLife = type(latestSnap) == "table" and type(latestSnap.life) == "table" and latestSnap.life or life
+    if Config.get("m_return_cafe") == true
+        and State.running
+        and not State.paused
+        and latestLife.active == nil
+        and not Movement.isInsideMyLot()
+    then
+        local hasPendingGifts = Config.get("t_gifts") and #buildCollectTargets("gift", latestLife.gifts, "id", scanned, now) > 0
+        local hasPendingCards = Config.get("t_cards") and #buildCollectTargets("card", latestLife.cardsOut, "card", scanned, now) > 0
+        if not hasPendingGifts and not hasPendingCards then
+            local lastReturn = collectCooldowns["idle:return_cafe"]
+            if not lastReturn or (now - lastReturn) >= 5.0 then
+                collectCooldowns["idle:return_cafe"] = now
+                State.setDoing("Returning to cafe (idle)")
+                Movement.returnToCafe(travelMode)
+            end
+        end
+    end
 end
 
 function TownService.destroy()
@@ -5341,11 +5385,17 @@ function UI.init(onUnload)
     end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    local selectAllToggle = addToggle(filterBox, "s_select_all", "Select All on Restock", "Buy all affordable level-eligible stock in enabled stores")
+    local selectAllToggle = addToggle(filterBox, "s_select_all", "Buy All in Enabled Stores", "Buy all affordable level-eligible stock in every enabled store")
     local filterDep = hub:addDependencyBox(filterBox)
     local filterContainer = filterDep or filterBox
+    if filterContainer and type(filterContainer.AddLabel) == "function" then
+        filterContainer:AddLabel({
+            Text = "Rules below use OR Match (any checked rule buys the item)",
+            DoesWrap = true,
+        })
+    end
     hub:addDropdown(filterContainer, "s_tiers", {
-        Text = "Tier Filter",
+        Text = "Tier Filter (PC / Tiered)",
         Values = { "T1", "T2", "T3", "T4" },
         Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
         Multi = true,
@@ -5354,7 +5404,7 @@ function UI.init(onUnload)
         end,
     })
     hub:addDropdown(filterContainer, "s_rarities", {
-        Text = "Rarity Filter",
+        Text = "Rarity Filter (All Stores)",
         Values = { "Common", "Rare", "Very Rare", "Exclusive" },
         Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
         Multi = true,
@@ -5362,9 +5412,9 @@ function UI.init(onUnload)
             Config.set("s_rarities", type(val) == "table" and val or {})
         end,
     })
-    addToggle(filterContainer, "s_mahakarya_only", "Mahakarya Ingredients", "Only buy items used in Mahakarya recipes")
+    addToggle(filterContainer, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
     hub:addDropdown(filterContainer, "s_whitelist", {
-        Text = "Custom Item Picker",
+        Text = "Custom Item Picker (Whitelist)",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
         Multi = true,

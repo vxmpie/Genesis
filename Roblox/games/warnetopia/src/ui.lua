@@ -200,11 +200,17 @@ function UI.init(onUnload)
     end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    local selectAllToggle = addToggle(filterBox, "s_select_all", "Select All on Restock", "Buy all affordable level-eligible stock in enabled stores")
+    local selectAllToggle = addToggle(filterBox, "s_select_all", "Buy All in Enabled Stores", "Buy all affordable level-eligible stock in every enabled store")
     local filterDep = hub:addDependencyBox(filterBox)
     local filterContainer = filterDep or filterBox
+    if filterContainer and type(filterContainer.AddLabel) == "function" then
+        filterContainer:AddLabel({
+            Text = "Rules below use OR Match (any checked rule buys the item)",
+            DoesWrap = true,
+        })
+    end
     hub:addDropdown(filterContainer, "s_tiers", {
-        Text = "Tier Filter",
+        Text = "Tier Filter (PC / Tiered)",
         Values = { "T1", "T2", "T3", "T4" },
         Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
         Multi = true,
@@ -213,7 +219,7 @@ function UI.init(onUnload)
         end,
     })
     hub:addDropdown(filterContainer, "s_rarities", {
-        Text = "Rarity Filter",
+        Text = "Rarity Filter (All Stores)",
         Values = { "Common", "Rare", "Very Rare", "Exclusive" },
         Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
         Multi = true,
@@ -221,9 +227,9 @@ function UI.init(onUnload)
             Config.set("s_rarities", type(val) == "table" and val or {})
         end,
     })
-    addToggle(filterContainer, "s_mahakarya_only", "Mahakarya Ingredients", "Only buy items used in Mahakarya recipes")
+    addToggle(filterContainer, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
     hub:addDropdown(filterContainer, "s_whitelist", {
-        Text = "Custom Item Picker",
+        Text = "Custom Item Picker (Whitelist)",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
         Multi = true,

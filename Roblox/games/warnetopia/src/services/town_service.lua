@@ -475,8 +475,10 @@ local function stepQuests(snap, life, scanned, travelMode)
             if Movement.goTo(targetPos, travelMode, 8, 20) then
                 if State.send("handIn", { id = active.id }, 1.5) then
                     State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
-                    local _, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
-                    if completed and State.running and not State.paused then
+                    local changed, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
+                    local curSnap = State.snap
+                    local curActive = type(curSnap) == "table" and type(curSnap.life) == "table" and curSnap.life.active or nil
+                    if (changed or completed or curActive == nil) and State.running and not State.paused then
                         Movement.returnToCafe(travelMode)
                     end
                 end
@@ -570,6 +572,26 @@ function TownService.step()
     end
 
     stepQuests(snap, life, scanned, travelMode)
+
+    local latestSnap = State.snap
+    local latestLife = type(latestSnap) == "table" and type(latestSnap.life) == "table" and latestSnap.life or life
+    if Config.get("m_return_cafe") == true
+        and State.running
+        and not State.paused
+        and latestLife.active == nil
+        and not Movement.isInsideMyLot()
+    then
+        local hasPendingGifts = Config.get("t_gifts") and #buildCollectTargets("gift", latestLife.gifts, "id", scanned, now) > 0
+        local hasPendingCards = Config.get("t_cards") and #buildCollectTargets("card", latestLife.cardsOut, "card", scanned, now) > 0
+        if not hasPendingGifts and not hasPendingCards then
+            local lastReturn = collectCooldowns["idle:return_cafe"]
+            if not lastReturn or (now - lastReturn) >= 5.0 then
+                collectCooldowns["idle:return_cafe"] = now
+                State.setDoing("Returning to cafe (idle)")
+                Movement.returnToCafe(travelMode)
+            end
+        end
+    end
 end
 
 function TownService.destroy()

@@ -129,7 +129,7 @@ end
 
 local function getItemTierLabel(itemDef)
     if type(itemDef) ~= "table" then
-        return "T1"
+        return nil
     end
     local tierNum = tonumber(itemDef.tier)
     if not tierNum and itemDef.like then
@@ -138,7 +138,10 @@ local function getItemTierLabel(itemDef)
             tierNum = tonumber(baseDef.tier)
         end
     end
-    tierNum = math.clamp(math.round(tierNum or 1), 1, 4)
+    if not tierNum then
+        return nil
+    end
+    tierNum = math.clamp(math.round(tierNum), 1, 4)
     return "T" .. tostring(tierNum)
 end
 
@@ -172,48 +175,36 @@ local function getWhitelistIdSet()
     return set, count
 end
 
-local function hasAnySelected(tbl)
-    if type(tbl) ~= "table" then
-        return false
-    end
-    for _, v in pairs(tbl) do
-        if v == true then
-            return true
-        end
-    end
-    return false
-end
-
 local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
     if Config.get("s_select_all") == true then
         return true
     end
 
-    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] ~= true then
-        return false
-    end
-
-    if whitelistCount > 0 and not whitelistSet[itemId] then
-        return false
+    if whitelistCount > 0 and whitelistSet[itemId] == true then
+        return true
     end
 
     local tierSet = Config.get("s_tiers")
-    if hasAnySelected(tierSet) then
+    if type(tierSet) == "table" then
         local tierLabel = getItemTierLabel(itemDef)
-        if tierSet[tierLabel] ~= true then
-            return false
+        if tierLabel ~= nil and tierSet[tierLabel] == true then
+            return true
         end
     end
 
     local raritySet = Config.get("s_rarities")
-    if hasAnySelected(raritySet) then
+    if type(raritySet) == "table" then
         local rarityLabel = getItemRarityLabel(itemDef)
-        if raritySet[rarityLabel] ~= true then
-            return false
+        if raritySet[rarityLabel] == true then
+            return true
         end
     end
 
-    return true
+    if Config.get("s_mahakarya_only") == true and mahakaryaIngredients[itemId] == true then
+        return true
+    end
+
+    return false
 end
 
 local function isNotableItem(itemId, itemDef)
@@ -462,7 +453,8 @@ function StoreService.getWhitelistChoices()
         if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
             local tierLabel = getItemTierLabel(item)
             local rarityLabel = getItemRarityLabel(item)
-            local label = string.format("%s (%s/%s) [%s]", tostring(item.name or item.id), tierLabel, rarityLabel, tostring(item.id))
+            local meta = tierLabel and (tierLabel .. "/" .. rarityLabel) or rarityLabel
+            local label = string.format("%s (%s) [%s]", tostring(item.name or item.id), meta, tostring(item.id))
             table.insert(choices, label)
         end
     end
