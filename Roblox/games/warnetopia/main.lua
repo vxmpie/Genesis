@@ -34,6 +34,11 @@ local OBSIDIAN_BASE = "https://raw.githubusercontent.com/deividcomsono/Obsidian/
 local LIBRARY_URL = OBSIDIAN_BASE .. "Library.lua"
 local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
+local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
+local LOGO_DIR = "GenesisHub/assets"
+local LOGO_PATH = "GenesisHub/assets/genesis_logo.png"
+local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png"
+local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
 local GENESIS_GOLD_HEX = {
     FontColor = "f3f3f5",
@@ -84,6 +89,106 @@ local function safeLoadUrl(url)
         return nil, loadErr
     end
     return safeCall(fn)
+end
+
+local function ensureDir(path)
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(makefolder, path)
+end
+
+local function resolveGenesisLogo()
+    if type(getcustomasset) ~= "function" then
+        return "zap"
+    end
+
+    ensureDir("GenesisHub")
+    ensureDir(LOGO_DIR)
+
+    local hasFile = false
+    if type(isfile) == "function" then
+        local okExists, exists = pcall(isfile, LOGO_PATH)
+        hasFile = okExists and exists == true
+    end
+
+    if not hasFile and type(writefile) == "function" then
+        local okGet, bytes = pcall(function()
+            return game:HttpGet(LOGO_URL)
+        end)
+        if okGet and type(bytes) == "string" and #bytes > 64 then
+            local okWrite = pcall(writefile, LOGO_PATH, bytes)
+            if okWrite then
+                hasFile = true
+            end
+        end
+    end
+
+    if not hasFile then
+        return "zap"
+    end
+
+    local okAsset, assetId = pcall(getcustomasset, LOGO_PATH)
+    if okAsset and type(assetId) == "string" and #assetId > 0 then
+        return assetId
+    end
+    return "zap"
+end
+
+local function readAutoStartMode()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return "Off"
+    end
+    local okExists, exists = pcall(isfile, AUTOSTART_FILE)
+    if not okExists or not exists then
+        return "Off"
+    end
+    local okRead, raw = pcall(readfile, AUTOSTART_FILE)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return "Off"
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(decoded) ~= "table" then
+        return "Off"
+    end
+    if decoded.mode == "This Game" or decoded.mode == "All Games" then
+        return decoded.mode
+    end
+    return "Off"
+end
+
+local function writeAutoStartMode(mode)
+    local cleanMode = (mode == "This Game" or mode == "All Games") and mode or "Off"
+    if type(writefile) == "function" then
+        ensureDir("GenesisHub")
+        local okEnc, encoded = pcall(function()
+            return HttpService:JSONEncode({
+                mode = cleanMode,
+                placeId = game.PlaceId,
+            })
+        end)
+        if okEnc and type(encoded) == "string" then
+            pcall(writefile, AUTOSTART_FILE, encoded)
+        end
+    end
+
+    if cleanMode ~= "Off" and not _G.GenesisTeleportQueued then
+        pcall(function()
+            local qot = queue_on_teleport
+                or (syn and syn.queue_on_teleport)
+                or (fluxus and fluxus.queue_on_teleport)
+            if type(qot) ~= "function" then
+                return
+            end
+            _G.GenesisTeleportQueued = true
+            local code = '_G.GenesisFromTeleport=true;loadstring(game:HttpGet("'
+                .. LOADER_URL
+                .. '?t="..tostring(os.time())))()'
+            qot(code)
+        end)
+    end
 end
 
 local function applyGenesisGoldScheme(Library)
@@ -375,12 +480,27 @@ function UIHub.attachSettingsTab(window, opts)
         })
     end
 
+    local autoStartGroup = addGroupbox(settingsTab, 1, "Auto Start", "play", false)
+    if autoStartGroup then
+        safeCall(autoStartGroup.AddDropdown, autoStartGroup, "GenesisAutoStart", {
+            Text = "Auto Start",
+            Values = { "Off", "This Game", "All Games" },
+            Default = readAutoStartMode(),
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    writeAutoStartMode(val)
+                end
+            end,
+        })
+    end
+
     if SaveManager and Library then
         pcall(function()
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark" })
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark", "GenesisAutoStart" })
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -484,10 +604,13 @@ function UIHub.create(opts)
     local ThemeManager = safeLoadUrl(THEME_MANAGER_URL)
     local SaveManager = safeLoadUrl(SAVE_MANAGER_URL)
 
+    local logoAsset = opts.icon or resolveGenesisLogo()
+    local floatingAsset = opts.floatingIcon or logoAsset
+
     local Window = safeCall(Library.CreateWindow, Library, {
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
-        Icon = opts.icon,
+        Icon = logoAsset,
         CornerRadius = 8,
         Snapping = true,
         NotifySide = "Right",
@@ -523,8 +646,8 @@ function UIHub.create(opts)
     local floatingToggle = nil
     if type(Library.AddDraggableImageButton) == "function" then
         floatingToggle = safeCall(Library.AddDraggableImageButton, Library, {
-            Icon = opts.floatingIcon or "zap",
-            IconSize = 22,
+            Icon = floatingAsset,
+            IconSize = 26,
             ExcludeScaling = true,
             Callback = function()
                 if type(Library.Toggle) == "function" then
@@ -997,18 +1120,23 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
-    s_select_all = true,
-    s_mode = "Rare / Town-Exclusive Only",
     s_tiers = { T1 = true, T2 = true, T3 = true, T4 = true },
     s_rarities = { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
     s_mahakarya_only = false,
     s_whitelist = {},
-    s_computer = true,
-    s_furniture = true,
-    s_decor = true,
-    s_kitchen = false,
-    s_minimart = false,
-    s_home = true,
+    s_mode_computer = "Smart Filter",
+    s_mode_furniture = "Smart Filter",
+    s_mode_decor = "Smart Filter",
+    s_mode_kitchen = "Off",
+    s_mode_minimart = "Off",
+    s_mode_home = "Smart Filter",
+
+    sell_auto = false,
+    sell_tiers = { T1 = true, T2 = false, T3 = false, T4 = false },
+    sell_cats = { furniture = false, decor = false, kitchen = false, home = false },
+    sell_protect_rare = true,
+    sell_protect_mk = true,
+    sell_keep_qty = 0,
 
     t_cards = true,
     t_gifts = true,
@@ -1119,6 +1247,10 @@ end
 
 -- ================= MODULE: init =================
 __modules["init"] = function(require)
+-- ================= SINGLETON SESSION GUARD =================
+_G.GenesisSessionToken = (_G.GenesisSessionToken or 0) + 1
+local sessionToken = _G.GenesisSessionToken
+
 -- ================= MODULES =================
 local Blink = require("blink")
 local Config = require("config")
@@ -1128,6 +1260,7 @@ local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
 local CafeService = require("services/cafe_service")
 local CustomerService = require("services/customer_service")
+local SellService = require("services/sell_service")
 local UpgradeService = require("services/upgrade_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
@@ -1147,12 +1280,15 @@ local function unload()
     StoreService.destroy()
     TownService.destroy()
     ByteService.destroy()
+    SellService.destroy()
     PlayerService.destroy()
     Watcher.destroy()
     Movement.clearCache()
     Blink.clearCache()
     UI.destroy()
-    _G.GenesisUnload = nil
+    if _G.GenesisUnload == unload then
+        _G.GenesisUnload = nil
+    end
 end
 
 _G.GenesisUnload = unload
@@ -1166,18 +1302,36 @@ CustomerService.init()
 PlayerService.init()
 UI.init(unload)
 
--- ================= MAIN LOOP =================
+if _G.GenesisSessionToken ~= sessionToken then
+    pcall(unload)
+    return
+end
+
+-- ================= FAST REMOTE LOOP =================
 task.spawn(function()
-    while State.running do
+    while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            pcall(CafeService.step)
-            pcall(CustomerService.step)
+            pcall(CafeService.stepFast)
+            pcall(CustomerService.stepFast)
             pcall(UpgradeService.step)
-            pcall(StoreService.step)
-            pcall(TownService.step)
             pcall(ByteService.step)
+            pcall(SellService.step)
+            pcall(TownService.stepFast)
         end
         pcall(PlayerService.step)
+        task.wait(0.35)
+    end
+end)
+
+-- ================= WORLD MOVEMENT LOOP =================
+task.spawn(function()
+    while State.running and _G.GenesisSessionToken == sessionToken do
+        if not State.paused then
+            pcall(CafeService.stepWorld)
+            pcall(CustomerService.stepWorld)
+            pcall(StoreService.step)
+            pcall(TownService.stepWorld)
+        end
         task.wait(0.35)
     end
 end)
@@ -2248,7 +2402,7 @@ function CafeService.init()
     State.setDayReportSuppress(Config.get("f_day") == true)
 end
 
-function CafeService.step()
+function CafeService.stepFast()
     local dayEnabled = Config.get("f_day") == true
     State.setDayReportSuppress(dayEnabled)
 
@@ -2293,6 +2447,17 @@ function CafeService.step()
     if Config.get("f_price") then
         State.send("priceFairAll", {}, 15)
     end
+end
+
+function CafeService.stepWorld()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return
+    end
 
     if Config.get("f_repair") then
         if triggerLotPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station") then
@@ -2303,6 +2468,11 @@ function CafeService.step()
     if Config.get("f_clean") then
         triggerLotPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
     end
+end
+
+function CafeService.step()
+    CafeService.stepFast()
+    CafeService.stepWorld()
 end
 
 function CafeService.destroy()
@@ -2630,7 +2800,7 @@ function CustomerService.init()
     State.setAssignSuppress(Config.get("f_serve") == true)
 end
 
-function CustomerService.step()
+function CustomerService.stepFast()
     local serveEnabled = Config.get("f_serve") == true
     State.setAssignSuppress(serveEnabled)
 
@@ -2646,10 +2816,26 @@ function CustomerService.step()
     if serveEnabled then
         stepServeCustomers(snap)
     end
+end
+
+function CustomerService.stepWorld()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return
+    end
 
     if Config.get("f_food") then
         stepFoodOrders(snap)
     end
+end
+
+function CustomerService.step()
+    CustomerService.stepFast()
+    CustomerService.stepWorld()
 end
 
 function CustomerService.destroy()
@@ -3200,6 +3386,308 @@ end
 return PlayerService
 end
 
+-- ================= MODULE: services/sell_service =================
+__modules["services/sell_service"] = function(require)
+-- ================= SERVICES =================
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- ================= MODULES =================
+local Config = require("config")
+local State = require("state")
+
+-- ================= SELL SERVICE =================
+local SellService = {}
+local notifier = nil
+local isSelling = false
+local lastAutoSellAt = 0
+
+local Shared = ReplicatedStorage:FindFirstChild("Shared")
+local DataFolder = Shared and Shared:FindFirstChild("Data")
+
+local function safeRequire(inst)
+    if not inst then
+        return nil
+    end
+    local ok, mod = pcall(require, inst)
+    return ok and mod or nil
+end
+
+local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
+local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("CatalogMahakarya"))
+
+local PROTECTED_RARITIES = {
+    langka = true,
+    sangat_langka = true,
+    eksklusif = true,
+    mahakarya = true,
+}
+
+local CATEGORY_ALIASES = {
+    furniture = "furniture",
+    mebel = "furniture",
+    decor = "decor",
+    decoration = "decor",
+    dekor = "decor",
+    kitchen = "kitchen",
+    kafe = "kitchen",
+    home = "home",
+    rumah = "home",
+}
+
+local mahakaryaProtected = {}
+if type(CatalogMahakarya) == "table" then
+    for _, entry in ipairs(CatalogMahakarya) do
+        if type(entry) == "table" then
+            if type(entry.id) == "string" then
+                mahakaryaProtected[entry.id] = true
+            end
+            if type(entry.recipe) == "table" then
+                for _, ingredientId in ipairs(entry.recipe) do
+                    if type(ingredientId) == "string" then
+                        mahakaryaProtected[ingredientId] = true
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ================= HELPERS =================
+local function resolveItemDef(itemId)
+    if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
+        return Catalog.BY_ID[itemId]
+    end
+    return nil
+end
+
+local function getItemTierLabel(itemDef)
+    if type(itemDef) ~= "table" then
+        return nil
+    end
+    local tierNum = tonumber(itemDef.tier)
+    if not tierNum and itemDef.like then
+        local baseDef = resolveItemDef(itemDef.like)
+        if type(baseDef) == "table" then
+            tierNum = tonumber(baseDef.tier)
+        end
+    end
+    if not tierNum then
+        return nil
+    end
+    tierNum = math.clamp(math.round(tierNum), 1, 4)
+    return "T" .. tostring(tierNum)
+end
+
+local function getItemCategory(itemDef)
+    if type(itemDef) ~= "table" then
+        return nil
+    end
+    for _, field in ipairs({ itemDef.cat, itemDef.category, itemDef.store }) do
+        if type(field) == "string" then
+            local mapped = CATEGORY_ALIASES[string.lower(field)]
+            if mapped then
+                return mapped
+            end
+        end
+    end
+    return nil
+end
+
+local function getUnitSellValue(itemId, itemDef)
+    if type(Catalog) == "table" and type(Catalog.sellValue) == "function" then
+        local okDef, valDef = pcall(Catalog.sellValue, itemDef)
+        if okDef and type(valDef) == "number" and valDef > 0 then
+            return valDef
+        end
+        local okId, valId = pcall(Catalog.sellValue, itemId)
+        if okId and type(valId) == "number" and valId > 0 then
+            return valId
+        end
+    end
+    local price = type(itemDef) == "table" and tonumber(itemDef.price) or 0
+    if price > 0 then
+        return math.floor(price * 0.5)
+    end
+    return 0
+end
+
+local function isProtectedItem(itemId, itemDef)
+    if type(itemDef) ~= "table" or itemDef.unsellable == true then
+        return true
+    end
+
+    if Config.get("sell_protect_rare") ~= false then
+        if itemDef.town == true or itemDef.mahakarya == true then
+            return true
+        end
+        if type(itemDef.rarity) == "string" then
+            local rarityLower = string.lower(itemDef.rarity)
+            if PROTECTED_RARITIES[rarityLower] or rarityLower ~= "biasa" then
+                return true
+            end
+        end
+    end
+
+    if Config.get("sell_protect_mk") ~= false then
+        if mahakaryaProtected[itemId] == true then
+            return true
+        end
+    end
+
+    return false
+end
+
+local function matchesSellRules(itemDef)
+    local tierLabel = getItemTierLabel(itemDef)
+    if tierLabel ~= nil then
+        local sellTiers = Config.get("sell_tiers")
+        return type(sellTiers) == "table" and sellTiers[tierLabel] == true
+    end
+
+    local cat = getItemCategory(itemDef)
+    if cat ~= nil then
+        local sellCats = Config.get("sell_cats")
+        return type(sellCats) == "table" and sellCats[cat] == true
+    end
+
+    return false
+end
+
+local function collectSellCandidates(snap)
+    local candidates = {}
+    local totalUnits = 0
+    local totalCash = 0
+
+    if type(snap) ~= "table" or type(snap.inventory) ~= "table" then
+        return candidates, 0, 0
+    end
+
+    local keepQty = math.max(0, math.floor(tonumber(Config.get("sell_keep_qty")) or 0))
+
+    for itemId, rawQty in pairs(snap.inventory) do
+        local qty = math.floor(tonumber(rawQty) or 0)
+        local sellQty = qty - keepQty
+        if sellQty > 0 then
+            local itemDef = resolveItemDef(itemId)
+            if itemDef and not isProtectedItem(itemId, itemDef) and matchesSellRules(itemDef) then
+                local unitVal = getUnitSellValue(itemId, itemDef)
+                if unitVal > 0 then
+                    local stackCash = unitVal * sellQty
+                    table.insert(candidates, {
+                        id = itemId,
+                        name = tostring(itemDef.name or itemId),
+                        qty = sellQty,
+                        unitVal = unitVal,
+                        cash = stackCash,
+                    })
+                    totalUnits = totalUnits + sellQty
+                    totalCash = totalCash + stackCash
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        return a.cash > b.cash
+    end)
+
+    return candidates, totalUnits, totalCash
+end
+
+-- ================= PUBLIC API =================
+function SellService.setNotifier(fn)
+    notifier = type(fn) == "function" and fn or nil
+end
+
+function SellService.getPreviewText()
+    local candidates, totalUnits, totalCash = collectSellCandidates(State.snap)
+    if totalUnits <= 0 then
+        return "Matched: 0 items | Est. Cash: $0"
+    end
+    return string.format(
+        "Matched: %d items (%d types) | Est. Cash: %s",
+        totalUnits,
+        #candidates,
+        State.formatMoney(totalCash)
+    )
+end
+
+function SellService.sellNow()
+    if isSelling then
+        return 0, 0
+    end
+
+    local candidates = collectSellCandidates(State.snap)
+    if #candidates == 0 then
+        return 0, 0
+    end
+
+    isSelling = true
+    local soldUnits = 0
+    local soldCash = 0
+
+    pcall(function()
+        for idx, entry in ipairs(candidates) do
+            if not State.running then
+                break
+            end
+            if idx > 1 then
+                task.wait(0.18)
+            end
+            if State.send("sellBag", { id = entry.id, qty = entry.qty }, 0.12) then
+                soldUnits = soldUnits + entry.qty
+                soldCash = soldCash + entry.cash
+                State.setDoing(string.format("Sold %s x%d", entry.name, entry.qty))
+            end
+        end
+    end)
+
+    isSelling = false
+
+    if soldUnits > 0 and notifier then
+        pcall(
+            notifier,
+            "Bulk Sell",
+            string.format("Sold %d item(s) for ~%s", soldUnits, State.formatMoney(soldCash)),
+            4,
+            "trash-2"
+        )
+    end
+
+    return soldUnits, soldCash
+end
+
+function SellService.step()
+    if State.paused or isSelling or not Config.get("sell_auto") then
+        return
+    end
+
+    local now = os.clock()
+    if (now - lastAutoSellAt) < 2.5 then
+        return
+    end
+
+    local candidates = collectSellCandidates(State.snap)
+    if #candidates == 0 then
+        return
+    end
+
+    local entry = candidates[1]
+    if State.send("sellBag", { id = entry.id, qty = entry.qty }, 0.6) then
+        lastAutoSellAt = now
+        State.setDoing(string.format("Auto-sold %s x%d", entry.name, entry.qty))
+    end
+end
+
+function SellService.destroy()
+    isSelling = false
+    lastAutoSellAt = 0
+    notifier = nil
+end
+
+return SellService
+end
+
 -- ================= MODULE: services/store_service =================
 __modules["services/store_service"] = function(require)
 -- ================= SERVICES =================
@@ -3238,14 +3726,16 @@ local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("C
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
 
-local STORE_CONFIG_KEYS = {
-    computer = "s_computer",
-    furniture = "s_furniture",
-    decor = "s_decor",
-    kitchen = "s_kitchen",
-    minimart = "s_minimart",
-    home = "s_home",
+local STORE_MODE_KEYS = {
+    computer = "s_mode_computer",
+    furniture = "s_mode_furniture",
+    decor = "s_mode_decor",
+    kitchen = "s_mode_kitchen",
+    minimart = "s_mode_minimart",
+    home = "s_mode_home",
 }
+
+StoreService.MODES = { "Off", "Buy All", "Smart Filter" }
 
 local STORE_ORDER = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
 
@@ -3308,20 +3798,32 @@ local function getStoreDiscount(snap, storeId)
     return discount, kind
 end
 
+local function getStoreMode(storeId)
+    local cfgKey = STORE_MODE_KEYS[storeId]
+    if not cfgKey then
+        return "Off"
+    end
+    local val = Config.get(cfgKey)
+    if val == "Buy All" or val == "Smart Filter" then
+        return val
+    end
+    return "Off"
+end
+
 local function isStoreAccessible(snap, storeId)
-    local cfgKey = STORE_CONFIG_KEYS[storeId]
-    if not cfgKey or not Config.get(cfgKey) then
-        return false
+    local mode = getStoreMode(storeId)
+    if mode == "Off" then
+        return false, "Off"
     end
     if storeId == "home" then
         if type(GameConfig) == "table" and type(GameConfig.homeShopOpen) == "function" then
             local ok, open = pcall(GameConfig.homeShopOpen, snap.zones)
             if ok and not open then
-                return false
+                return false, "Off"
             end
         end
     end
-    return true
+    return true, mode
 end
 
 local function resolveItemDef(itemId)
@@ -3380,10 +3882,6 @@ local function getWhitelistIdSet()
 end
 
 local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
-    if Config.get("s_select_all") == true then
-        return true
-    end
-
     if whitelistCount > 0 and whitelistSet[itemId] == true then
         return true
     end
@@ -3563,7 +4061,8 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
             end
 
             local shelf = shelves[storeId]
-            if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+            local accessible, storeMode = isStoreAccessible(snap, storeId)
+            if type(shelf) == "table" and accessible then
                 local discount = getStoreDiscount(snap, storeId)
                 local batchItems = {}
                 local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
@@ -3574,7 +4073,9 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
                         if type(itemDef) == "table" and not itemDef.retired then
                             local plusBlocked = (itemDef.plus == true and not snap.plus)
                             local reqLevel = tonumber(itemDef.level) or 1
-                            local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+                            local filterOk = ignoreFilter
+                                or storeMode == "Buy All"
+                                or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
                             if plusBlocked or level < reqLevel then
                                 skippedReq = skippedReq + 1
                             elseif not filterOk then
@@ -4140,18 +4641,21 @@ local function waitForQuestStageChange(prevId, prevStage, timeoutSec)
     return (type(active) ~= "table" or active.id ~= prevId or active.stage ~= prevStage), (type(active) ~= "table")
 end
 
-local function stepQuests(snap, life, scanned, travelMode)
+local function stepQuestAccept(life)
     if Config.get("q_accept") and not life.active and type(life.offers) == "table" then
         for _, offer in ipairs(life.offers) do
             if type(offer) == "table" and offer.id ~= nil then
                 if State.send("accept", { id = offer.id }, 2.0) then
                     State.setDoing("Accepted quest: " .. tostring(offer.name or offer.id))
-                    return
+                    return true
                 end
             end
         end
     end
+    return false
+end
 
+local function stepQuests(snap, life, scanned, travelMode)
     if not Config.get("q_complete") or type(life.active) ~= "table" then
         return
     end
@@ -4263,7 +4767,20 @@ function TownService.getSummaryText()
     )
 end
 
-function TownService.step()
+function TownService.stepFast()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    stepQuestAccept(snap.life)
+end
+
+function TownService.stepWorld()
     if State.paused then
         return
     end
@@ -4337,6 +4854,11 @@ function TownService.step()
             end
         end
     end
+end
+
+function TownService.step()
+    TownService.stepFast()
+    TownService.stepWorld()
 end
 
 function TownService.destroy()
@@ -5189,6 +5711,7 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
+local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
 local UpgradeService = require("services/upgrade_service")
@@ -5241,14 +5764,13 @@ local function formatWatermark()
     local cashStr = State.formatMoney(State.getMoney())
     local lv = State.getLevel()
     local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v6 | %s | Lv %d | %s", cashStr, lv, doing)
+    return string.format("Warnetopia v8 | %s | Lv %d | %s", cashStr, lv, doing)
 end
 
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v6 | Genesis Gold",
-        floatingIcon = "zap",
+        footer = "Warnetopia v8 | Genesis Gold",
         watermark = formatWatermark(),
         watermarkIcon = "zap",
         watermarkVisible = Config.get("ui_watermark") ~= false,
@@ -5266,6 +5788,7 @@ function UI.init(onUnload)
     end
     StoreService.setNotifier(notifyFn)
     ByteService.setNotifier(notifyFn)
+    SellService.setNotifier(notifyFn)
 
     if hub.isFallback then
         hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
@@ -5322,6 +5845,49 @@ function UI.init(onUnload)
     addToggle(expandBox, "u_rooms", "Auto Buy Rooms", "Unlock adjacent cafe zones within budget")
     addToggle(expandBox, "u_games", "Auto Game Licenses", "Purchase game licenses within budget")
 
+    local sellBox = hub:addLeftGroupbox(growTab, "Bulk Sell (Inventory)", "trash-2")
+    addToggle(sellBox, "sell_auto", "Auto Bulk Sell", "Automatically sell matching inventory stacks safely")
+    hub:addDropdown(sellBox, "sell_tiers", {
+        Text = "Sell Gear Tiers (PC / Console)",
+        Values = { "T1", "T2", "T3", "T4" },
+        Default = Config.get("sell_tiers") or { T1 = true },
+        Multi = true,
+        Callback = function(val)
+            Config.set("sell_tiers", type(val) == "table" and val or {})
+        end,
+    })
+    hub:addDropdown(sellBox, "sell_cats", {
+        Text = "Sell Categories",
+        Values = { "furniture", "decor", "kitchen", "home" },
+        Default = Config.get("sell_cats") or {},
+        Multi = true,
+        Callback = function(val)
+            Config.set("sell_cats", type(val) == "table" and val or {})
+        end,
+    })
+    addToggle(sellBox, "sell_protect_rare", "Protect Rare / Town Items", "Never sell Rare, Very Rare, Exclusive, Mahakarya, or town items")
+    addToggle(sellBox, "sell_protect_mk", "Protect Mahakarya Ingredients", "Never sell items required by Mahakarya recipes")
+    addSlider(sellBox, "sell_keep_qty", "Keep Min Qty", 0, 20, " pcs")
+    if sellBox and type(sellBox.AddDivider) == "function" then
+        sellBox:AddDivider()
+    end
+    local sellPreviewLabel = sellBox and sellBox:AddLabel({
+        Text = SellService.getPreviewText(),
+        DoesWrap = true,
+    })
+    if sellBox then
+        sellBox:AddButton({
+            Text = "Sell Matching Now",
+            Risky = true,
+            Func = function()
+                local count = SellService.sellNow()
+                if count <= 0 then
+                    hub:notify("Bulk Sell", "No matching sellable items in inventory", 3, "info")
+                end
+            end,
+        })
+    end
+
     local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen", "coffee")
     addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
     local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
@@ -5374,27 +5940,37 @@ function UI.init(onUnload)
     end
     local storesDep = hub:addDependencyBox(storeTogglesBox)
     local storesContainer = storesDep or storeTogglesBox
-    addToggle(storesContainer, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
-    addToggle(storesContainer, "s_furniture", "Mebel Jati (furniture)", "Buy from furniture store")
-    addToggle(storesContainer, "s_decor", "Galeri Dekorasi (decor)", "Buy from decor & exclusive store")
-    addToggle(storesContainer, "s_kitchen", "Toko Alat Kafe (kitchen)", "Buy from kitchen store")
-    addToggle(storesContainer, "s_minimart", "Minimart 24 (minimart)", "Buy from minimart food stock store")
-    addToggle(storesContainer, "s_home", "Rumah Idaman (home)", "Buy from home store when floor 3 is unlocked")
+    local function addStoreModeDropdown(idx, label)
+        hub:addDropdown(storesContainer, idx, {
+            Text = label,
+            Values = StoreService.MODES,
+            Default = Config.get(idx) or "Off",
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    Config.set(idx, val)
+                end
+            end,
+        })
+    end
+    addStoreModeDropdown("s_mode_computer", "Toko Komputer (computer)")
+    addStoreModeDropdown("s_mode_furniture", "Mebel Jati (furniture)")
+    addStoreModeDropdown("s_mode_decor", "Galeri Dekorasi (decor)")
+    addStoreModeDropdown("s_mode_kitchen", "Toko Alat Kafe (kitchen)")
+    addStoreModeDropdown("s_mode_minimart", "Minimart 24 (minimart)")
+    addStoreModeDropdown("s_mode_home", "Rumah Idaman (home)")
     if storesDep and storeMasterToggle and type(storesDep.SetupDependencies) == "function" then
         storesDep:SetupDependencies({ { storeMasterToggle, true } })
     end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    local selectAllToggle = addToggle(filterBox, "s_select_all", "Buy All in Enabled Stores", "Buy all affordable level-eligible stock in every enabled store")
-    local filterDep = hub:addDependencyBox(filterBox)
-    local filterContainer = filterDep or filterBox
-    if filterContainer and type(filterContainer.AddLabel) == "function" then
-        filterContainer:AddLabel({
-            Text = "Rules below use OR Match (any checked rule buys the item)",
+    if filterBox and type(filterBox.AddLabel) == "function" then
+        filterBox:AddLabel({
+            Text = "Applies to stores set to Smart Filter (OR Match: any checked rule buys the item)",
             DoesWrap = true,
         })
     end
-    hub:addDropdown(filterContainer, "s_tiers", {
+    hub:addDropdown(filterBox, "s_tiers", {
         Text = "Tier Filter (PC / Tiered)",
         Values = { "T1", "T2", "T3", "T4" },
         Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
@@ -5403,7 +5979,7 @@ function UI.init(onUnload)
             Config.set("s_tiers", type(val) == "table" and val or {})
         end,
     })
-    hub:addDropdown(filterContainer, "s_rarities", {
+    hub:addDropdown(filterBox, "s_rarities", {
         Text = "Rarity Filter (All Stores)",
         Values = { "Common", "Rare", "Very Rare", "Exclusive" },
         Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
@@ -5412,8 +5988,8 @@ function UI.init(onUnload)
             Config.set("s_rarities", type(val) == "table" and val or {})
         end,
     })
-    addToggle(filterContainer, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
-    hub:addDropdown(filterContainer, "s_whitelist", {
+    addToggle(filterBox, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
+    hub:addDropdown(filterBox, "s_whitelist", {
         Text = "Custom Item Picker (Whitelist)",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
@@ -5423,9 +5999,6 @@ function UI.init(onUnload)
             Config.set("s_whitelist", type(val) == "table" and val or {})
         end,
     })
-    if filterDep and selectAllToggle and type(filterDep.SetupDependencies) == "function" then
-        filterDep:SetupDependencies({ { selectAllToggle, false } })
-    end
     if filterBox and type(filterBox.AddDivider) == "function" then
         filterBox:AddDivider()
     end
@@ -5634,6 +6207,9 @@ function UI.init(onUnload)
             if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
                 pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getSummaryText())
             end
+            if sellPreviewLabel and type(sellPreviewLabel.SetText) == "function" then
+                pcall(sellPreviewLabel.SetText, sellPreviewLabel, SellService.getPreviewText())
+            end
             if townStatusLabel and type(townStatusLabel.SetText) == "function" then
                 pcall(townStatusLabel.SetText, townStatusLabel, TownService.getSummaryText())
             end
@@ -5647,13 +6223,14 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v6 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v8 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()
     UI.running = false
     StoreService.setNotifier(nil)
     ByteService.setNotifier(nil)
+    SellService.setNotifier(nil)
     if UI.hub and type(UI.hub.destroy) == "function" then
         pcall(function()
             UI.hub:destroy()

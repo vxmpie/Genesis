@@ -4,6 +4,7 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
+local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
 local UpgradeService = require("services/upgrade_service")
@@ -56,14 +57,13 @@ local function formatWatermark()
     local cashStr = State.formatMoney(State.getMoney())
     local lv = State.getLevel()
     local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v6 | %s | Lv %d | %s", cashStr, lv, doing)
+    return string.format("Warnetopia v8 | %s | Lv %d | %s", cashStr, lv, doing)
 end
 
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "Genesis | Warnetopia",
-        footer = "Warnetopia v6 | Genesis Gold",
-        floatingIcon = "zap",
+        footer = "Warnetopia v8 | Genesis Gold",
         watermark = formatWatermark(),
         watermarkIcon = "zap",
         watermarkVisible = Config.get("ui_watermark") ~= false,
@@ -81,6 +81,7 @@ function UI.init(onUnload)
     end
     StoreService.setNotifier(notifyFn)
     ByteService.setNotifier(notifyFn)
+    SellService.setNotifier(notifyFn)
 
     if hub.isFallback then
         hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
@@ -137,6 +138,49 @@ function UI.init(onUnload)
     addToggle(expandBox, "u_rooms", "Auto Buy Rooms", "Unlock adjacent cafe zones within budget")
     addToggle(expandBox, "u_games", "Auto Game Licenses", "Purchase game licenses within budget")
 
+    local sellBox = hub:addLeftGroupbox(growTab, "Bulk Sell (Inventory)", "trash-2")
+    addToggle(sellBox, "sell_auto", "Auto Bulk Sell", "Automatically sell matching inventory stacks safely")
+    hub:addDropdown(sellBox, "sell_tiers", {
+        Text = "Sell Gear Tiers (PC / Console)",
+        Values = { "T1", "T2", "T3", "T4" },
+        Default = Config.get("sell_tiers") or { T1 = true },
+        Multi = true,
+        Callback = function(val)
+            Config.set("sell_tiers", type(val) == "table" and val or {})
+        end,
+    })
+    hub:addDropdown(sellBox, "sell_cats", {
+        Text = "Sell Categories",
+        Values = { "furniture", "decor", "kitchen", "home" },
+        Default = Config.get("sell_cats") or {},
+        Multi = true,
+        Callback = function(val)
+            Config.set("sell_cats", type(val) == "table" and val or {})
+        end,
+    })
+    addToggle(sellBox, "sell_protect_rare", "Protect Rare / Town Items", "Never sell Rare, Very Rare, Exclusive, Mahakarya, or town items")
+    addToggle(sellBox, "sell_protect_mk", "Protect Mahakarya Ingredients", "Never sell items required by Mahakarya recipes")
+    addSlider(sellBox, "sell_keep_qty", "Keep Min Qty", 0, 20, " pcs")
+    if sellBox and type(sellBox.AddDivider) == "function" then
+        sellBox:AddDivider()
+    end
+    local sellPreviewLabel = sellBox and sellBox:AddLabel({
+        Text = SellService.getPreviewText(),
+        DoesWrap = true,
+    })
+    if sellBox then
+        sellBox:AddButton({
+            Text = "Sell Matching Now",
+            Risky = true,
+            Func = function()
+                local count = SellService.sellNow()
+                if count <= 0 then
+                    hub:notify("Bulk Sell", "No matching sellable items in inventory", 3, "info")
+                end
+            end,
+        })
+    end
+
     local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen", "coffee")
     addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
     local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
@@ -189,27 +233,37 @@ function UI.init(onUnload)
     end
     local storesDep = hub:addDependencyBox(storeTogglesBox)
     local storesContainer = storesDep or storeTogglesBox
-    addToggle(storesContainer, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
-    addToggle(storesContainer, "s_furniture", "Mebel Jati (furniture)", "Buy from furniture store")
-    addToggle(storesContainer, "s_decor", "Galeri Dekorasi (decor)", "Buy from decor & exclusive store")
-    addToggle(storesContainer, "s_kitchen", "Toko Alat Kafe (kitchen)", "Buy from kitchen store")
-    addToggle(storesContainer, "s_minimart", "Minimart 24 (minimart)", "Buy from minimart food stock store")
-    addToggle(storesContainer, "s_home", "Rumah Idaman (home)", "Buy from home store when floor 3 is unlocked")
+    local function addStoreModeDropdown(idx, label)
+        hub:addDropdown(storesContainer, idx, {
+            Text = label,
+            Values = StoreService.MODES,
+            Default = Config.get(idx) or "Off",
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    Config.set(idx, val)
+                end
+            end,
+        })
+    end
+    addStoreModeDropdown("s_mode_computer", "Toko Komputer (computer)")
+    addStoreModeDropdown("s_mode_furniture", "Mebel Jati (furniture)")
+    addStoreModeDropdown("s_mode_decor", "Galeri Dekorasi (decor)")
+    addStoreModeDropdown("s_mode_kitchen", "Toko Alat Kafe (kitchen)")
+    addStoreModeDropdown("s_mode_minimart", "Minimart 24 (minimart)")
+    addStoreModeDropdown("s_mode_home", "Rumah Idaman (home)")
     if storesDep and storeMasterToggle and type(storesDep.SetupDependencies) == "function" then
         storesDep:SetupDependencies({ { storeMasterToggle, true } })
     end
 
     local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
-    local selectAllToggle = addToggle(filterBox, "s_select_all", "Buy All in Enabled Stores", "Buy all affordable level-eligible stock in every enabled store")
-    local filterDep = hub:addDependencyBox(filterBox)
-    local filterContainer = filterDep or filterBox
-    if filterContainer and type(filterContainer.AddLabel) == "function" then
-        filterContainer:AddLabel({
-            Text = "Rules below use OR Match (any checked rule buys the item)",
+    if filterBox and type(filterBox.AddLabel) == "function" then
+        filterBox:AddLabel({
+            Text = "Applies to stores set to Smart Filter (OR Match: any checked rule buys the item)",
             DoesWrap = true,
         })
     end
-    hub:addDropdown(filterContainer, "s_tiers", {
+    hub:addDropdown(filterBox, "s_tiers", {
         Text = "Tier Filter (PC / Tiered)",
         Values = { "T1", "T2", "T3", "T4" },
         Default = Config.get("s_tiers") or { T1 = true, T2 = true, T3 = true, T4 = true },
@@ -218,7 +272,7 @@ function UI.init(onUnload)
             Config.set("s_tiers", type(val) == "table" and val or {})
         end,
     })
-    hub:addDropdown(filterContainer, "s_rarities", {
+    hub:addDropdown(filterBox, "s_rarities", {
         Text = "Rarity Filter (All Stores)",
         Values = { "Common", "Rare", "Very Rare", "Exclusive" },
         Default = Config.get("s_rarities") or { Common = true, Rare = true, ["Very Rare"] = true, Exclusive = true },
@@ -227,8 +281,8 @@ function UI.init(onUnload)
             Config.set("s_rarities", type(val) == "table" and val or {})
         end,
     })
-    addToggle(filterContainer, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
-    hub:addDropdown(filterContainer, "s_whitelist", {
+    addToggle(filterBox, "s_mahakarya_only", "Include Mahakarya Ingredients", "Also buy items used in Mahakarya recipes")
+    hub:addDropdown(filterBox, "s_whitelist", {
         Text = "Custom Item Picker (Whitelist)",
         Values = StoreService.getWhitelistChoices(),
         Default = Config.get("s_whitelist") or {},
@@ -238,9 +292,6 @@ function UI.init(onUnload)
             Config.set("s_whitelist", type(val) == "table" and val or {})
         end,
     })
-    if filterDep and selectAllToggle and type(filterDep.SetupDependencies) == "function" then
-        filterDep:SetupDependencies({ { selectAllToggle, false } })
-    end
     if filterBox and type(filterBox.AddDivider) == "function" then
         filterBox:AddDivider()
     end
@@ -449,6 +500,9 @@ function UI.init(onUnload)
             if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
                 pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getSummaryText())
             end
+            if sellPreviewLabel and type(sellPreviewLabel.SetText) == "function" then
+                pcall(sellPreviewLabel.SetText, sellPreviewLabel, SellService.getPreviewText())
+            end
             if townStatusLabel and type(townStatusLabel.SetText) == "function" then
                 pcall(townStatusLabel.SetText, townStatusLabel, TownService.getSummaryText())
             end
@@ -462,13 +516,14 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v6 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v8 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()
     UI.running = false
     StoreService.setNotifier(nil)
     ByteService.setNotifier(nil)
+    SellService.setNotifier(nil)
     if UI.hub and type(UI.hub.destroy) == "function" then
         pcall(function()
             UI.hub:destroy()

@@ -34,14 +34,16 @@ local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("C
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
 
-local STORE_CONFIG_KEYS = {
-    computer = "s_computer",
-    furniture = "s_furniture",
-    decor = "s_decor",
-    kitchen = "s_kitchen",
-    minimart = "s_minimart",
-    home = "s_home",
+local STORE_MODE_KEYS = {
+    computer = "s_mode_computer",
+    furniture = "s_mode_furniture",
+    decor = "s_mode_decor",
+    kitchen = "s_mode_kitchen",
+    minimart = "s_mode_minimart",
+    home = "s_mode_home",
 }
+
+StoreService.MODES = { "Off", "Buy All", "Smart Filter" }
 
 local STORE_ORDER = { "computer", "furniture", "decor", "kitchen", "minimart", "home" }
 
@@ -104,20 +106,32 @@ local function getStoreDiscount(snap, storeId)
     return discount, kind
 end
 
+local function getStoreMode(storeId)
+    local cfgKey = STORE_MODE_KEYS[storeId]
+    if not cfgKey then
+        return "Off"
+    end
+    local val = Config.get(cfgKey)
+    if val == "Buy All" or val == "Smart Filter" then
+        return val
+    end
+    return "Off"
+end
+
 local function isStoreAccessible(snap, storeId)
-    local cfgKey = STORE_CONFIG_KEYS[storeId]
-    if not cfgKey or not Config.get(cfgKey) then
-        return false
+    local mode = getStoreMode(storeId)
+    if mode == "Off" then
+        return false, "Off"
     end
     if storeId == "home" then
         if type(GameConfig) == "table" and type(GameConfig.homeShopOpen) == "function" then
             local ok, open = pcall(GameConfig.homeShopOpen, snap.zones)
             if ok and not open then
-                return false
+                return false, "Off"
             end
         end
     end
-    return true
+    return true, mode
 end
 
 local function resolveItemDef(itemId)
@@ -176,10 +190,6 @@ local function getWhitelistIdSet()
 end
 
 local function matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
-    if Config.get("s_select_all") == true then
-        return true
-    end
-
     if whitelistCount > 0 and whitelistSet[itemId] == true then
         return true
     end
@@ -359,7 +369,8 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
             end
 
             local shelf = shelves[storeId]
-            if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+            local accessible, storeMode = isStoreAccessible(snap, storeId)
+            if type(shelf) == "table" and accessible then
                 local discount = getStoreDiscount(snap, storeId)
                 local batchItems = {}
                 local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
@@ -370,7 +381,9 @@ local function runStoreTour(ignoreFilter, ignoreCooldown)
                         if type(itemDef) == "table" and not itemDef.retired then
                             local plusBlocked = (itemDef.plus == true and not snap.plus)
                             local reqLevel = tonumber(itemDef.level) or 1
-                            local filterOk = ignoreFilter or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
+                            local filterOk = ignoreFilter
+                                or storeMode == "Buy All"
+                                or matchesFilter(itemId, itemDef, whitelistSet, whitelistCount)
                             if plusBlocked or level < reqLevel then
                                 skippedReq = skippedReq + 1
                             elseif not filterOk then

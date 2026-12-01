@@ -98,7 +98,7 @@ function CafeService.init()
     State.setDayReportSuppress(Config.get("f_day") == true)
 end
 
-function CafeService.step()
+function CafeService.stepFast()
     local dayEnabled = Config.get("f_day") == true
     State.setDayReportSuppress(dayEnabled)
 
@@ -143,6 +143,17 @@ function CafeService.step()
     if Config.get("f_price") then
         State.send("priceFairAll", {}, 15)
     end
+end
+
+function CafeService.stepWorld()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return
+    end
 
     if Config.get("f_repair") then
         if triggerLotPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station") then
@@ -153,6 +164,11 @@ function CafeService.step()
     if Config.get("f_clean") then
         triggerLotPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
     end
+end
+
+function CafeService.step()
+    CafeService.stepFast()
+    CafeService.stepWorld()
 end
 
 function CafeService.destroy()

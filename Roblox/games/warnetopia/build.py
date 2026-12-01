@@ -7,7 +7,9 @@ from pathlib import Path
 ADB_BIN = r"C:\Program Files\Netease\MuMuPlayer\nx_main\adb.exe"
 ADB_DEVICE = "127.0.0.1:16416"
 REMOTE_HUB_DIR = "/storage/emulated/0/Delta/Workspace/GenesisHub"
+REMOTE_ASSETS_DIR = f"{REMOTE_HUB_DIR}/assets"
 REMOTE_DEV_PATH = f"{REMOTE_HUB_DIR}/warnetopia_dev.lua"
+REMOTE_LOGO_PATH = f"{REMOTE_ASSETS_DIR}/genesis_logo.png"
 STRAY_ROOT_FILES = (
     "/storage/emulated/0/Delta/Workspace/warnetopia_dev.lua",
     "/storage/emulated/0/Delta/Workspace/warnetopia_diag.json",
@@ -78,11 +80,11 @@ def build_bundle(base_dir: Path) -> Path:
     return out_file
 
 
-def push_to_device(bundle_path: Path) -> None:
+def push_to_device(bundle_path: Path, logo_path: Path) -> None:
     if not os.path.exists(ADB_BIN):
         raise FileNotFoundError(f"ADB binary not found: {ADB_BIN}")
 
-    mkdir_cmd = [ADB_BIN, "-s", ADB_DEVICE, "shell", "mkdir", "-p", REMOTE_HUB_DIR]
+    mkdir_cmd = [ADB_BIN, "-s", ADB_DEVICE, "shell", "mkdir", "-p", REMOTE_HUB_DIR, REMOTE_ASSETS_DIR]
     mkdir_res = subprocess.run(mkdir_cmd, capture_output=True, text=True, check=False)
     if mkdir_res.returncode != 0:
         raise RuntimeError(f"ADB mkdir failed ({mkdir_res.returncode}): {mkdir_res.stderr.strip()}")
@@ -96,25 +98,38 @@ def push_to_device(bundle_path: Path) -> None:
     if res.returncode != 0:
         raise RuntimeError(f"ADB push failed with exit code {res.returncode}")
 
+    if logo_path.is_file():
+        logo_cmd = [ADB_BIN, "-s", ADB_DEVICE, "push", str(logo_path), REMOTE_LOGO_PATH]
+        logo_res = subprocess.run(logo_cmd, capture_output=True, text=True, check=False)
+        if logo_res.stdout:
+            print(logo_res.stdout.strip())
+        if logo_res.stderr:
+            print(logo_res.stderr.strip(), file=sys.stderr)
+        if logo_res.returncode != 0:
+            raise RuntimeError(f"ADB logo push failed with exit code {logo_res.returncode}")
+    else:
+        raise FileNotFoundError(f"Missing Genesis logo asset: {logo_path}")
+
     rm_cmd = [ADB_BIN, "-s", ADB_DEVICE, "shell", "rm", "-f", *STRAY_ROOT_FILES]
     subprocess.run(rm_cmd, capture_output=True, text=True, check=False)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Bundle Warnetopia Luau modules into main.lua")
-    parser.add_argument("--push", action="store_true", help="Push built main.lua to MuMu Delta workspace via ADB")
+    parser.add_argument("--push", action="store_true", help="Push built main.lua and assets to MuMu Delta workspace via ADB")
     args = parser.parse_args()
 
     base_dir = Path(__file__).resolve().parent
     src_dir = base_dir / "src"
+    logo_path = base_dir.parent.parent / "assets" / "genesis_logo.png"
     modules = [name for name, _ in collect_modules(base_dir, src_dir)]
     bundle_path = build_bundle(base_dir)
     size_kb = bundle_path.stat().st_size / 1024.0
     print(f"[BUILD] Generated {bundle_path} ({size_kb:.1f} KB, {len(modules)} modules: {', '.join(modules)})")
 
     if args.push:
-        push_to_device(bundle_path)
-        print(f"[PUSH] Staged to {ADB_DEVICE}:{REMOTE_DEV_PATH}")
+        push_to_device(bundle_path, logo_path)
+        print(f"[PUSH] Staged to {ADB_DEVICE}:{REMOTE_DEV_PATH} and {REMOTE_LOGO_PATH}")
 
     return 0
 

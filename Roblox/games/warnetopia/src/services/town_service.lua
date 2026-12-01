@@ -395,18 +395,21 @@ local function waitForQuestStageChange(prevId, prevStage, timeoutSec)
     return (type(active) ~= "table" or active.id ~= prevId or active.stage ~= prevStage), (type(active) ~= "table")
 end
 
-local function stepQuests(snap, life, scanned, travelMode)
+local function stepQuestAccept(life)
     if Config.get("q_accept") and not life.active and type(life.offers) == "table" then
         for _, offer in ipairs(life.offers) do
             if type(offer) == "table" and offer.id ~= nil then
                 if State.send("accept", { id = offer.id }, 2.0) then
                     State.setDoing("Accepted quest: " .. tostring(offer.name or offer.id))
-                    return
+                    return true
                 end
             end
         end
     end
+    return false
+end
 
+local function stepQuests(snap, life, scanned, travelMode)
     if not Config.get("q_complete") or type(life.active) ~= "table" then
         return
     end
@@ -518,7 +521,20 @@ function TownService.getSummaryText()
     )
 end
 
-function TownService.step()
+function TownService.stepFast()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    stepQuestAccept(snap.life)
+end
+
+function TownService.stepWorld()
     if State.paused then
         return
     end
@@ -592,6 +608,11 @@ function TownService.step()
             end
         end
     end
+end
+
+function TownService.step()
+    TownService.stepFast()
+    TownService.stepWorld()
 end
 
 function TownService.destroy()

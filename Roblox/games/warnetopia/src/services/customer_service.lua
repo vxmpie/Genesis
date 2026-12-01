@@ -312,7 +312,7 @@ function CustomerService.init()
     State.setAssignSuppress(Config.get("f_serve") == true)
 end
 
-function CustomerService.step()
+function CustomerService.stepFast()
     local serveEnabled = Config.get("f_serve") == true
     State.setAssignSuppress(serveEnabled)
 
@@ -328,10 +328,26 @@ function CustomerService.step()
     if serveEnabled then
         stepServeCustomers(snap)
     end
+end
+
+function CustomerService.stepWorld()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return
+    end
 
     if Config.get("f_food") then
         stepFoodOrders(snap)
     end
+end
+
+function CustomerService.step()
+    CustomerService.stepFast()
+    CustomerService.stepWorld()
 end
 
 function CustomerService.destroy()

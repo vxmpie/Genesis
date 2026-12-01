@@ -1,3 +1,7 @@
+-- ================= SINGLETON SESSION GUARD =================
+_G.GenesisSessionToken = (_G.GenesisSessionToken or 0) + 1
+local sessionToken = _G.GenesisSessionToken
+
 -- ================= MODULES =================
 local Blink = require("blink")
 local Config = require("config")
@@ -7,6 +11,7 @@ local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
 local CafeService = require("services/cafe_service")
 local CustomerService = require("services/customer_service")
+local SellService = require("services/sell_service")
 local UpgradeService = require("services/upgrade_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
@@ -26,12 +31,15 @@ local function unload()
     StoreService.destroy()
     TownService.destroy()
     ByteService.destroy()
+    SellService.destroy()
     PlayerService.destroy()
     Watcher.destroy()
     Movement.clearCache()
     Blink.clearCache()
     UI.destroy()
-    _G.GenesisUnload = nil
+    if _G.GenesisUnload == unload then
+        _G.GenesisUnload = nil
+    end
 end
 
 _G.GenesisUnload = unload
@@ -45,18 +53,36 @@ CustomerService.init()
 PlayerService.init()
 UI.init(unload)
 
--- ================= MAIN LOOP =================
+if _G.GenesisSessionToken ~= sessionToken then
+    pcall(unload)
+    return
+end
+
+-- ================= FAST REMOTE LOOP =================
 task.spawn(function()
-    while State.running do
+    while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            pcall(CafeService.step)
-            pcall(CustomerService.step)
+            pcall(CafeService.stepFast)
+            pcall(CustomerService.stepFast)
             pcall(UpgradeService.step)
-            pcall(StoreService.step)
-            pcall(TownService.step)
             pcall(ByteService.step)
+            pcall(SellService.step)
+            pcall(TownService.stepFast)
         end
         pcall(PlayerService.step)
+        task.wait(0.35)
+    end
+end)
+
+-- ================= WORLD MOVEMENT LOOP =================
+task.spawn(function()
+    while State.running and _G.GenesisSessionToken == sessionToken do
+        if not State.paused then
+            pcall(CafeService.stepWorld)
+            pcall(CustomerService.stepWorld)
+            pcall(StoreService.step)
+            pcall(TownService.stepWorld)
+        end
         task.wait(0.35)
     end
 end)

@@ -10,6 +10,11 @@ local OBSIDIAN_BASE = "https://raw.githubusercontent.com/deividcomsono/Obsidian/
 local LIBRARY_URL = OBSIDIAN_BASE .. "Library.lua"
 local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
+local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
+local LOGO_DIR = "GenesisHub/assets"
+local LOGO_PATH = "GenesisHub/assets/genesis_logo.png"
+local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png"
+local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
 local GENESIS_GOLD_HEX = {
     FontColor = "f3f3f5",
@@ -60,6 +65,106 @@ local function safeLoadUrl(url)
         return nil, loadErr
     end
     return safeCall(fn)
+end
+
+local function ensureDir(path)
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(makefolder, path)
+end
+
+local function resolveGenesisLogo()
+    if type(getcustomasset) ~= "function" then
+        return "zap"
+    end
+
+    ensureDir("GenesisHub")
+    ensureDir(LOGO_DIR)
+
+    local hasFile = false
+    if type(isfile) == "function" then
+        local okExists, exists = pcall(isfile, LOGO_PATH)
+        hasFile = okExists and exists == true
+    end
+
+    if not hasFile and type(writefile) == "function" then
+        local okGet, bytes = pcall(function()
+            return game:HttpGet(LOGO_URL)
+        end)
+        if okGet and type(bytes) == "string" and #bytes > 64 then
+            local okWrite = pcall(writefile, LOGO_PATH, bytes)
+            if okWrite then
+                hasFile = true
+            end
+        end
+    end
+
+    if not hasFile then
+        return "zap"
+    end
+
+    local okAsset, assetId = pcall(getcustomasset, LOGO_PATH)
+    if okAsset and type(assetId) == "string" and #assetId > 0 then
+        return assetId
+    end
+    return "zap"
+end
+
+local function readAutoStartMode()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return "Off"
+    end
+    local okExists, exists = pcall(isfile, AUTOSTART_FILE)
+    if not okExists or not exists then
+        return "Off"
+    end
+    local okRead, raw = pcall(readfile, AUTOSTART_FILE)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return "Off"
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(decoded) ~= "table" then
+        return "Off"
+    end
+    if decoded.mode == "This Game" or decoded.mode == "All Games" then
+        return decoded.mode
+    end
+    return "Off"
+end
+
+local function writeAutoStartMode(mode)
+    local cleanMode = (mode == "This Game" or mode == "All Games") and mode or "Off"
+    if type(writefile) == "function" then
+        ensureDir("GenesisHub")
+        local okEnc, encoded = pcall(function()
+            return HttpService:JSONEncode({
+                mode = cleanMode,
+                placeId = game.PlaceId,
+            })
+        end)
+        if okEnc and type(encoded) == "string" then
+            pcall(writefile, AUTOSTART_FILE, encoded)
+        end
+    end
+
+    if cleanMode ~= "Off" and not _G.GenesisTeleportQueued then
+        pcall(function()
+            local qot = queue_on_teleport
+                or (syn and syn.queue_on_teleport)
+                or (fluxus and fluxus.queue_on_teleport)
+            if type(qot) ~= "function" then
+                return
+            end
+            _G.GenesisTeleportQueued = true
+            local code = '_G.GenesisFromTeleport=true;loadstring(game:HttpGet("'
+                .. LOADER_URL
+                .. '?t="..tostring(os.time())))()'
+            qot(code)
+        end)
+    end
 end
 
 local function applyGenesisGoldScheme(Library)
@@ -351,12 +456,27 @@ function UIHub.attachSettingsTab(window, opts)
         })
     end
 
+    local autoStartGroup = addGroupbox(settingsTab, 1, "Auto Start", "play", false)
+    if autoStartGroup then
+        safeCall(autoStartGroup.AddDropdown, autoStartGroup, "GenesisAutoStart", {
+            Text = "Auto Start",
+            Values = { "Off", "This Game", "All Games" },
+            Default = readAutoStartMode(),
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    writeAutoStartMode(val)
+                end
+            end,
+        })
+    end
+
     if SaveManager and Library then
         pcall(function()
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark" })
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark", "GenesisAutoStart" })
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -460,10 +580,13 @@ function UIHub.create(opts)
     local ThemeManager = safeLoadUrl(THEME_MANAGER_URL)
     local SaveManager = safeLoadUrl(SAVE_MANAGER_URL)
 
+    local logoAsset = opts.icon or resolveGenesisLogo()
+    local floatingAsset = opts.floatingIcon or logoAsset
+
     local Window = safeCall(Library.CreateWindow, Library, {
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
-        Icon = opts.icon,
+        Icon = logoAsset,
         CornerRadius = 8,
         Snapping = true,
         NotifySide = "Right",
@@ -499,8 +622,8 @@ function UIHub.create(opts)
     local floatingToggle = nil
     if type(Library.AddDraggableImageButton) == "function" then
         floatingToggle = safeCall(Library.AddDraggableImageButton, Library, {
-            Icon = opts.floatingIcon or "zap",
-            IconSize = 22,
+            Icon = floatingAsset,
+            IconSize = 26,
             ExcludeScaling = true,
             Callback = function()
                 if type(Library.Toggle) == "function" then
