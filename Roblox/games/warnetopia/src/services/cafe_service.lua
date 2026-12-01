@@ -28,7 +28,7 @@ local function matchesKeyword(text, keywords)
     return false
 end
 
-local function triggerMatchingPrompts(keywords, maxRange)
+local function triggerMatchingPrompts(keywords, maxRange, doingLabel)
     if not fireproximityprompt then
         return
     end
@@ -60,6 +60,9 @@ local function triggerMatchingPrompts(keywords, maxRange)
                     if pos and (pos - root.Position).Magnitude <= math.max(limit, inst.MaxActivationDistance + 8) then
                         promptCooldowns[inst] = now
                         pcall(fireproximityprompt, inst)
+                        if doingLabel then
+                            State.setDoing(doingLabel)
+                        end
                     end
                 end
             end
@@ -68,6 +71,10 @@ local function triggerMatchingPrompts(keywords, maxRange)
 end
 
 function CafeService.step()
+    if State.paused then
+        return
+    end
+
     local snap = State.snap
     if type(snap) ~= "table" then
         return
@@ -76,25 +83,33 @@ function CafeService.step()
     if Config.get("f_tut") and (State.lastTutorial ~= nil or snap.tutorial) then
         if State.send("tutSkip", {}, 5) then
             State.lastTutorial = nil
+            State.setDoing("Skipped tutorial")
         end
     end
 
     if Config.get("f_day") and State.lastDayReport ~= nil then
         if State.send("dayContinue", {}, 2) then
             State.lastDayReport = nil
+            State.setDoing("Continued to next day")
         end
     end
 
     if Config.get("f_offline") and type(snap.offline) == "table" and (snap.offline.amount or 0) > 0 then
-        State.send("offlineClaim", {}, 10)
+        if State.send("offlineClaim", {}, 10) then
+            State.setDoing("Claimed offline cash")
+        end
     end
 
-    if Config.get("f_group") then
-        State.send("groupClaim", {}, 30)
+    if Config.get("f_group") and snap.groupClaimed == false then
+        if State.send("groupClaim", {}, 30) then
+            State.setDoing("Claimed group reward")
+        end
     end
 
     if Config.get("f_open") and snap.open == false then
-        State.send("setOpen", { open = true }, 3)
+        if State.send("setOpen", { open = true }, 3) then
+            State.setDoing("Opened cafe")
+        end
     end
 
     if Config.get("f_price") then
@@ -102,11 +117,11 @@ function CafeService.step()
     end
 
     if Config.get("f_repair") then
-        triggerMatchingPrompts({ "repair", "fix", "perbaiki", "benerin", "rusak" }, 20)
+        triggerMatchingPrompts({ "repair", "fix", "perbaiki", "benerin", "rusak" }, 20, "Repairing station")
     end
 
     if Config.get("f_clean") then
-        triggerMatchingPrompts({ "clean", "trash", "mop", "sweep", "bersih", "sampah", "pel" }, 20)
+        triggerMatchingPrompts({ "clean", "trash", "mop", "sweep", "bersih", "sampah", "pel" }, 20, "Cleaning trash")
     end
 end
 

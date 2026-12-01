@@ -6,6 +6,8 @@ local Config = {}
 local CONFIG_FILE = "Genesis_Warnetopia_Config.json"
 
 Config.Defaults = {
+    pause_all = false,
+
     f_open = true,
     f_day = true,
     f_price = true,
@@ -29,6 +31,16 @@ Config.Defaults = {
     u_quality = "Best I Can Afford",
     u_keep = 0,
 
+    s_enabled = false,
+    s_mode = "Rare / Town-Exclusive Only",
+    s_whitelist = {},
+    s_computer = true,
+    s_furniture = true,
+    s_decor = true,
+    s_kitchen = false,
+    s_minimart = false,
+    s_home = true,
+
     t_cards = true,
     t_gifts = true,
     t_cat = true,
@@ -36,14 +48,21 @@ Config.Defaults = {
     p_afk = true,
     p_speed = false,
     p_speed_v = 24,
+    p_fly = false,
+    p_fly_v = 50,
     p_infjump = false,
     p_noclip = false,
     p_lowgfx = false,
+    p_render3d = false,
 }
 
 Config.State = {}
 for k, v in pairs(Config.Defaults) do
-    Config.State[k] = v
+    if type(v) == "table" then
+        Config.State[k] = {}
+    else
+        Config.State[k] = v
+    end
 end
 
 function Config.set(key, value)
@@ -90,7 +109,11 @@ end
 
 function Config.reset()
     for k, v in pairs(Config.Defaults) do
-        Config.State[k] = v
+        if type(v) == "table" then
+            Config.State[k] = {}
+        else
+            Config.State[k] = v
+        end
     end
     Config.save()
 end

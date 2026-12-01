@@ -56,6 +56,7 @@ local function triggerKitchenPrompts()
                     if pos and (pos - root.Position).Magnitude <= math.max(18, inst.MaxActivationDistance + 8) then
                         promptCooldowns[inst] = now
                         pcall(fireproximityprompt, inst)
+                        State.setDoing("Serving food order")
                     end
                 end
             end
@@ -67,14 +68,21 @@ local function stepServeCustomers(snap)
     if type(snap.queue) == "table" and #snap.queue > 0 then
         local first = snap.queue[1]
         if type(first) == "table" and first.id ~= nil then
-            State.send("serveQueued", { id = first.id }, 0.45)
+            if State.send("serveQueued", { id = first.id }, 0.45) then
+                State.setDoing("Serving queued customer")
+            end
         end
     end
 
     local assignData = State.lastAssign
     if type(assignData) == "table" and assignData.id ~= nil then
-        if State.send("assign", { id = assignData.id, desk = "auto" }, 0.45) then
-            State.lastAssign = nil
+        if type(assignData.options) == "table" and #assignData.options > 0 then
+            if State.send("assign", { id = assignData.id, desk = "auto" }, 0.45) then
+                State.lastAssign = nil
+                State.dismissAssignModal()
+                task.delay(0.05, State.dismissAssignModal)
+                State.setDoing("Checked in " .. tostring(assignData.name or "customer"))
+            end
         end
     end
 end
@@ -89,6 +97,7 @@ local function stepMissions(snap)
         for _, offer in ipairs(life.offers) do
             if type(offer) == "table" and offer.id ~= nil then
                 if State.send("accept", { id = offer.id }, 3) then
+                    State.setDoing("Accepted town mission")
                     break
                 end
             end
@@ -97,16 +106,25 @@ local function stepMissions(snap)
 
     if type(life.active) == "table" then
         local active = life.active
-        if active.needItem and not active.hasItem and State.canAfford(active.cost or 0, Config.get("u_keep")) then
-            State.send("questBuy", { item = active.needItem }, 3)
+        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+        if active.needItem and not active.hasItem and State.canAfford(active.cost or 0, reserve) then
+            if State.send("questBuy", { item = active.needItem }, 3) then
+                State.setDoing("Bought mission item")
+            end
         end
         if active.ready and active.npcId ~= nil then
-            State.send("handIn", { id = active.npcId }, 2)
+            if State.send("handIn", { id = active.npcId }, 2) then
+                State.setDoing("Handed in mission")
+            end
         end
     end
 end
 
 function CustomerService.step()
+    if State.paused then
+        return
+    end
+
     local snap = State.snap
     if type(snap) ~= "table" then
         return

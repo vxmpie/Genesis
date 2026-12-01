@@ -9,8 +9,13 @@ ADB_DEVICE = "127.0.0.1:16416"
 REMOTE_DEV_PATH = "/storage/emulated/0/Delta/Workspace/warnetopia_dev.lua"
 
 
-def collect_modules(src_dir: Path) -> list[tuple[str, str]]:
+def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
     modules: list[tuple[str, str]] = []
+    ui_hub_path = base_dir.parent.parent / "utils" / "ui_hub.lua"
+    if not ui_hub_path.is_file():
+        raise FileNotFoundError(f"Missing shared UI Hub module: {ui_hub_path}")
+    modules.append(("ui_hub", ui_hub_path.read_text(encoding="utf-8")))
+
     for path in sorted(src_dir.rglob("*.lua")):
         rel = path.relative_to(src_dir).as_posix()
         mod_name = rel[:-4]
@@ -25,7 +30,7 @@ def build_bundle(base_dir: Path) -> Path:
     if not src_dir.is_dir():
         raise FileNotFoundError(f"Missing src directory: {src_dir}")
 
-    modules = collect_modules(src_dir)
+    modules = collect_modules(base_dir, src_dir)
     if not any(name == "init" for name, _ in modules):
         raise FileNotFoundError("Missing entry module: src/init.lua")
 

@@ -4,6 +4,8 @@ local State = require("state")
 local CafeService = require("services/cafe_service")
 local CustomerService = require("services/customer_service")
 local UpgradeService = require("services/upgrade_service")
+local StoreService = require("services/store_service")
+local TownService = require("services/town_service")
 local PlayerService = require("services/player_service")
 local UI = require("ui")
 
@@ -17,6 +19,8 @@ local function unload()
     CafeService.destroy()
     CustomerService.destroy()
     UpgradeService.destroy()
+    StoreService.destroy()
+    TownService.destroy()
     PlayerService.destroy()
     UI.destroy()
     _G.GenesisUnload = nil
@@ -27,15 +31,20 @@ _G.GenesisUnload = unload
 -- ================= BOOTSTRAP =================
 Config.load()
 State.init()
+State.setPaused(Config.get("pause_all") == true)
 PlayerService.init()
 UI.init(unload)
 
 -- ================= MAIN LOOP =================
 task.spawn(function()
     while State.running do
-        pcall(CafeService.step)
-        pcall(CustomerService.step)
-        pcall(UpgradeService.step)
+        if not State.paused then
+            pcall(CafeService.step)
+            pcall(CustomerService.step)
+            pcall(UpgradeService.step)
+            pcall(StoreService.step)
+            pcall(TownService.step)
+        end
         pcall(PlayerService.step)
         task.wait(0.35)
     end

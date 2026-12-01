@@ -1,236 +1,278 @@
--- ================= SERVICES =================
-local CoreGui = game:GetService("CoreGui")
-local StarterGui = game:GetService("StarterGui")
-
--- ================= MODULE =================
+-- ================= MODULES =================
 local Config = require("config")
 local State = require("state")
+local StoreService = require("services/store_service")
+local TownService = require("services/town_service")
+local PlayerService = require("services/player_service")
+local UIHub = require("ui_hub")
 
 local UI = {
-    window = nil,
-    fallbackGui = nil,
+    hub = nil,
+    running = false,
 }
 
-local WINDUI_URL = "https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"
-
-local function notify(title, text)
-    pcall(function()
-        StarterGui:SetCore("SendNotification", {
-            Title = title or "GENESIS",
-            Text = text or "",
-            Duration = 3,
-        })
-    end)
-end
-
-local function createFallbackUi(onUnload)
-    local parentGui = CoreGui
-    if gethui then
-        local ok, hui = pcall(gethui)
-        if ok and hui then
-            parentGui = hui
-        end
+local function addToggle(groupbox, idx, text, tooltip, onChange)
+    if not groupbox then
+        return nil
     end
-
-    local old = parentGui:FindFirstChild("GenesisWarnetopiaFallback")
-    if old then
-        old:Destroy()
-    end
-
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "GenesisWarnetopiaFallback"
-    gui.ResetOnSpawn = false
-    gui.Parent = parentGui
-
-    local frame = Instance.new("Frame")
-    frame.Size = UDim2.new(0, 220, 0, 84)
-    frame.Position = UDim2.new(1, -236, 0, 16)
-    frame.BackgroundColor3 = Color3.fromRGB(22, 24, 30)
-    frame.BorderSizePixel = 0
-    frame.Active = true
-    frame.Draggable = true
-    frame.Parent = gui
-
-    local corner = Instance.new("UICorner")
-    corner.CornerRadius = UDim.new(0, 8)
-    corner.Parent = frame
-
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(1, -16, 0, 24)
-    label.Position = UDim2.new(0, 8, 0, 8)
-    label.BackgroundTransparency = 1
-    label.Text = "GENESIS WARNETOPIA"
-    label.TextColor3 = Color3.fromRGB(235, 240, 250)
-    label.Font = Enum.Font.GothamBold
-    label.TextSize = 12
-    label.TextXAlignment = Enum.TextXAlignment.Left
-    label.Parent = frame
-
-    local unloadBtn = Instance.new("TextButton")
-    unloadBtn.Size = UDim2.new(1, -16, 0, 30)
-    unloadBtn.Position = UDim2.new(0, 8, 1, -38)
-    unloadBtn.BackgroundColor3 = Color3.fromRGB(172, 52, 52)
-    unloadBtn.Text = "Unload Genesis"
-    unloadBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-    unloadBtn.Font = Enum.Font.GothamBold
-    unloadBtn.TextSize = 12
-    unloadBtn.Parent = frame
-
-    local btnCorner = Instance.new("UICorner")
-    btnCorner.CornerRadius = UDim.new(0, 6)
-    btnCorner.Parent = unloadBtn
-
-    unloadBtn.MouseButton1Click:Connect(function()
-        if onUnload then
-            onUnload()
-        end
-    end)
-
-    UI.fallbackGui = gui
-end
-
-local function addToggle(tab, title, desc, key)
-    tab:Toggle({
-        Title = title,
-        Desc = desc,
-        Default = Config.get(key),
+    return groupbox:AddToggle(idx, {
+        Text = text,
+        Default = Config.get(idx) == true,
+        Tooltip = tooltip,
         Callback = function(val)
-            Config.set(key, val)
+            Config.set(idx, val == true)
+            if onChange then
+                onChange(val == true)
+            end
+        end,
+    })
+end
+
+local function addSlider(groupbox, idx, text, minVal, maxVal, suffix)
+    if not groupbox then
+        return nil
+    end
+    local def = tonumber(Config.get(idx)) or minVal
+    def = math.clamp(def, minVal, maxVal)
+    return groupbox:AddSlider(idx, {
+        Text = text,
+        Default = def,
+        Min = minVal,
+        Max = maxVal,
+        Rounding = 0,
+        Suffix = suffix or "",
+        Compact = false,
+        Callback = function(val)
+            Config.set(idx, tonumber(val) or minVal)
         end,
     })
 end
 
 function UI.init(onUnload)
-    local ok, WindUI = pcall(function()
-        return loadstring(game:HttpGet(WINDUI_URL))()
-    end)
+    local hub = UIHub.create({
+        title = "Genesis | Warnetopia",
+        footer = "Warnetopia v2 | Genesis Gold",
+        folder = "GenesisHub",
+        subFolder = "Warnetopia",
+        onUnload = onUnload,
+    })
+    UI.hub = hub
 
-    if not ok or type(WindUI) ~= "table" then
-        createFallbackUi(onUnload)
-        notify("GENESIS", "WindUI unavailable, running headless with fallback controls")
+    if hub.isFallback then
+        hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
         return
     end
 
-    local win = WindUI:CreateWindow({
-        Title = "Genesis | Warnetopia",
-        Author = "Genesis Suite",
-        Folder = "GenesisWarnetopia",
-        Size = UDim2.fromOffset(520, 380),
-        Transparent = true,
-        Theme = "Dark",
-        SideBarWidth = 140,
+    UI.running = true
+
+    local cafeTab = hub:addTab("Cafe", "zap")
+    local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "users")
+    addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
+    addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue, auto-assign desks, and dismiss modal")
+    addToggle(custBox, "f_day", "Auto Next Day", "Dismiss end-of-day report automatically")
+    addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
+
+    local workBox = hub:addLeftGroupbox(cafeTab, "Work", "wrench")
+    addToggle(workBox, "f_clean", "Auto Clean Trash", "Trigger nearby clean and trash prompts")
+    addToggle(workBox, "f_repair", "Auto Repair PCs", "Trigger nearby repair prompts")
+    addToggle(workBox, "f_food", "Auto Food Orders", "Trigger nearby cooking and serving prompts")
+
+    local statusBox = hub:addRightGroupbox(cafeTab, "Status", "activity")
+    addToggle(statusBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
+        State.setPaused(val)
+    end)
+    local statusLabel = statusBox and statusBox:AddLabel({
+        Text = State.getStatusSummary(),
+        DoesWrap = true,
     })
-    UI.window = win
 
-    local cafeTab = win:Tab({ Title = "Cafe" })
-    addToggle(cafeTab, "Auto Open Shop", "Keep internet cafe open automatically", "f_open")
-    addToggle(cafeTab, "Auto Day Continue", "Dismiss end-of-day summary modal", "f_day")
-    addToggle(cafeTab, "Auto Fair Pricing", "Apply fair pricing across stations", "f_price")
-    addToggle(cafeTab, "Auto Offline Claim", "Claim offline earnings when available", "f_offline")
-    addToggle(cafeTab, "Auto Skip Tutorial", "Skip tutorial prompts automatically", "f_tut")
-    addToggle(cafeTab, "Auto Group Claim", "Attempt group reward claim", "f_group")
-    addToggle(cafeTab, "Auto Repair", "Trigger nearby repair prompts", "f_repair")
-    addToggle(cafeTab, "Auto Clean", "Trigger nearby clean and trash prompts", "f_clean")
+    local extrasBox = hub:addRightGroupbox(cafeTab, "Extras", "gift")
+    addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
+    addToggle(extrasBox, "f_mission", "Auto Missions", "Accept, buy quest items, and hand in quests")
+    addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
+    addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
 
-    local custTab = win:Tab({ Title = "Customers" })
-    addToggle(custTab, "Auto Serve & Assign", "Serve queued customers and auto-assign desks", "f_serve")
-    addToggle(custTab, "Auto Kitchen & Food", "Trigger cooking and food serving prompts", "f_food")
-    addToggle(custTab, "Auto Missions", "Accept, buy quest items, and hand in quests", "f_mission")
+    local growTab = hub:addTab("Grow", "trending-up")
+    local buildBox = hub:addLeftGroupbox(growTab, "Build", "cpu")
+    addToggle(buildBox, "u_build", "Auto Build PCs", "Place owned floor items via PlaceLogic")
 
-    local upgTab = win:Tab({ Title = "Upgrades" })
-    addToggle(upgTab, "Auto Buy Rooms", "Purchase unlocked cafe zones within budget", "u_rooms")
-    addToggle(upgTab, "Auto Internet Plan", "Upgrade internet plans within budget", "u_net")
-    addToggle(upgTab, "Auto Game Licenses", "Unlock new game licenses within budget", "u_games")
-    addToggle(upgTab, "Auto Hire Staff", "Hire available staff within budget", "u_staff")
-    addToggle(upgTab, "Auto Buy Stock & Gear", "Purchase minimart, PC, and furniture stock", "u_stock")
-    addToggle(upgTab, "Auto Buy Kitchen", "Purchase kitchen appliances within budget", "u_kitchen")
-    addToggle(upgTab, "Auto Place Builder", "Place owned inventory items using PlaceLogic", "u_build")
-    addToggle(upgTab, "Collect Town Cards", "Collect town cards automatically", "t_cards")
-    addToggle(upgTab, "Collect Town Gifts", "Collect town gifts automatically", "t_gifts")
-    addToggle(upgTab, "Catch Town Cat", "Catch town cat when spawned", "t_cat")
+    local expandBox = hub:addLeftGroupbox(growTab, "Expand", "layers")
+    addToggle(expandBox, "u_staff", "Auto Hire Staff", "Hire available staff slots within budget")
+    addToggle(expandBox, "u_net", "Auto Internet Upgrade", "Upgrade internet plan within budget")
+    addToggle(expandBox, "u_rooms", "Auto Buy Rooms", "Unlock adjacent cafe zones within budget")
+    addToggle(expandBox, "u_games", "Auto Game Licenses", "Purchase game licenses within budget")
 
-    upgTab:Dropdown({
-        Title = "Upgrade Quality Tier",
-        Values = { "Best I Can Afford", "Budget", "Max Tier" },
-        Value = Config.get("u_quality"),
+    local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen", "coffee")
+    addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
+    addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory automatically")
+
+    local budgetBox = hub:addRightGroupbox(growTab, "Budget", "wallet")
+    if budgetBox then
+        budgetBox:AddInput("u_keep", {
+            Default = tostring(Config.get("u_keep") or 0),
+            Numeric = true,
+            Finished = true,
+            Text = "Keep Cash Reserve",
+            Placeholder = "0",
+            Callback = function(val)
+                Config.set("u_keep", math.max(0, tonumber(val) or 0))
+            end,
+        })
+    end
+    local billLabel = budgetBox and budgetBox:AddLabel({
+        Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
+        DoesWrap = true,
+    })
+
+    local storesTab = hub:addTab("Stores", "shopping-bag")
+    local storeTogglesBox = hub:addLeftGroupbox(storesTab, "Auto-Buy Stores", "store")
+    addToggle(storeTogglesBox, "s_enabled", "Master Auto-Buy", "Enable rotating 5-minute store auto-buyer")
+    addToggle(storeTogglesBox, "s_computer", "Toko Komputer (computer)", "Buy from PC & console store")
+    addToggle(storeTogglesBox, "s_furniture", "Mebel Jati (furniture)", "Buy from furniture store")
+    addToggle(storeTogglesBox, "s_decor", "Galeri Dekorasi (decor)", "Buy from decor & exclusive store")
+    addToggle(storeTogglesBox, "s_kitchen", "Toko Alat Kafe (kitchen)", "Buy from kitchen store")
+    addToggle(storeTogglesBox, "s_minimart", "Minimart 24 (minimart)", "Buy from minimart food stock store")
+    addToggle(storeTogglesBox, "s_home", "Rumah Idaman (home)", "Buy from home store when floor 3 is unlocked")
+
+    local filterBox = hub:addRightGroupbox(storesTab, "Smart Filter", "filter")
+    hub:addDropdown(filterBox, "s_mode", {
+        Text = "Filter Mode",
+        Values = {
+            "Rare / Town-Exclusive Only",
+            "Mahakarya Ingredients",
+            "Whitelist Only",
+            "All Discounted",
+        },
+        Default = Config.get("s_mode") or "Rare / Town-Exclusive Only",
+        Multi = false,
         Callback = function(val)
-            Config.set("u_quality", val)
+            Config.set("s_mode", val)
         end,
     })
-
-    upgTab:Input({
-        Title = "Keep Money Reserve",
-        Placeholder = "0",
-        Value = tostring(Config.get("u_keep") or 0),
+    hub:addDropdown(filterBox, "s_whitelist", {
+        Text = "Item Whitelist",
+        Values = StoreService.getWhitelistChoices(),
+        Default = Config.get("s_whitelist") or {},
+        Multi = true,
+        Searchable = true,
         Callback = function(val)
-            Config.set("u_keep", tonumber(val) or 0)
+            Config.set("s_whitelist", type(val) == "table" and val or {})
         end,
     })
+    local storeStatusLabel = filterBox and filterBox:AddLabel({
+        Text = StoreService.getSummaryText(),
+        DoesWrap = true,
+    })
 
-    local playerTab = win:Tab({ Title = "Player" })
-    addToggle(playerTab, "Anti-AFK", "Prevent idle kick via VirtualUser", "p_afk")
-    addToggle(playerTab, "Custom WalkSpeed", "Override character walk speed", "p_speed")
-    playerTab:Slider({
-        Title = "WalkSpeed",
-        Step = 1,
-        Value = { Min = 16, Max = 80, Default = Config.get("p_speed_v") or 24 },
+    local townTab = hub:addTab("Town", "map")
+    local collectBox = hub:addLeftGroupbox(townTab, "Collect", "sparkles")
+    addToggle(collectBox, "t_gifts", "Collect Hidden Gifts", "Collect town gifts via pure remote")
+    addToggle(collectBox, "t_cards", "Collect Rare Cards", "Collect town rare cards via pure remote")
+    addToggle(collectBox, "t_cat", "Auto Catch Cat", "Catch lost town cat via pure remote")
+
+    local townStatusBox = hub:addRightGroupbox(townTab, "Town Status", "radar")
+    local townStatusLabel = townStatusBox and townStatusBox:AddLabel({
+        Text = TownService.getSummaryText(),
+        DoesWrap = true,
+    })
+
+    local playerTab = hub:addTab("Player", "user")
+    local moveBox = hub:addLeftGroupbox(playerTab, "Movement", "gauge")
+    addToggle(moveBox, "p_speed", "Speed", "Override character WalkSpeed")
+    addSlider(moveBox, "p_speed_v", "WalkSpeed", 16, 60, " ws")
+    addToggle(moveBox, "p_fly", "Fly", "Camera-relative flight (WASD / thumbstick)")
+    addSlider(moveBox, "p_fly_v", "FlySpeed", 20, 120, " spd")
+    addToggle(moveBox, "p_noclip", "Noclip", "Disable character collision safely")
+    addToggle(moveBox, "p_infjump", "Infinite Jump", "Allow jumping in mid-air")
+    addToggle(moveBox, "p_afk", "Anti-AFK", "Prevent idle kick via VirtualUser")
+
+    local lagBox = hub:addRightGroupbox(playerTab, "Lag Reducer", "cpu")
+    addToggle(lagBox, "p_lowgfx", "Low Graphics", "Disable shadows, fog, and particles")
+    addToggle(lagBox, "p_render3d", "Turn Off 3D (AFK)", "Disable 3D world rendering to save CPU/GPU", function()
+        PlayerService.applyRender3d()
+    end)
+
+    local playersBox = hub:addRightGroupbox(playerTab, "Players", "users")
+    local selectedPlayer = nil
+    local playerNames = PlayerService.getPlayerNames()
+    local playerDropdown = hub:addDropdown(playersBox, "PlayerTarget", {
+        Text = "Player",
+        Values = playerNames,
+        Default = playerNames[1],
+        Multi = false,
+        Searchable = true,
         Callback = function(val)
-            Config.set("p_speed_v", tonumber(val) or 24)
+            selectedPlayer = val
         end,
     })
-    addToggle(playerTab, "Infinite Jump", "Allow mid-air jumping", "p_infjump")
-    addToggle(playerTab, "Safe Noclip", "Disable part collision while moving", "p_noclip")
-    addToggle(playerTab, "Low GFX Optimizer", "Disable shadows and particles", "p_lowgfx")
+    if playersBox then
+        playersBox:AddButton({
+            Text = "Teleport",
+            Func = function()
+                if selectedPlayer then
+                    PlayerService.teleportTo(selectedPlayer)
+                end
+            end,
+        })
+        playersBox:AddButton({
+            Text = "Refresh",
+            Func = function()
+                local updated = PlayerService.getPlayerNames()
+                if playerDropdown and type(playerDropdown.SetValues) == "function" then
+                    pcall(function()
+                        playerDropdown:SetValues(updated)
+                        playerDropdown:SetValue(updated[1])
+                    end)
+                end
+            end,
+        })
+    end
 
-    local cfgTab = win:Tab({ Title = "Settings" })
-    cfgTab:Button({
-        Title = "Save Config",
-        Callback = function()
-            if Config.save() then
-                notify("GENESIS", "Config saved")
-            end
-        end,
-    })
-    cfgTab:Button({
-        Title = "Load Config",
-        Callback = function()
-            if Config.load() then
-                notify("GENESIS", "Config loaded")
-            end
-        end,
-    })
-    cfgTab:Button({
-        Title = "Reset Config",
-        Callback = function()
-            Config.reset()
-            notify("GENESIS", "Config reset to defaults")
-        end,
-    })
-    cfgTab:Button({
-        Title = "Unload Genesis",
-        Callback = function()
-            if onUnload then
-                onUnload()
-            end
-        end,
+    hub:attachSettingsTab({
+        folder = "GenesisHub",
+        subFolder = "Warnetopia",
+        onUnload = onUnload,
     })
 
-    notify("GENESIS", "Warnetopia suite loaded (Money: " .. tostring(State.getMoney()) .. ")")
+    task.spawn(function()
+        while UI.running and State.running do
+            if statusLabel and type(statusLabel.SetText) == "function" then
+                pcall(statusLabel.SetText, statusLabel, State.getStatusSummary())
+            end
+            if billLabel and type(billLabel.SetText) == "function" then
+                local bill = State.getTomorrowBill(State.snap)
+                local keep = tonumber(Config.get("u_keep")) or 0
+                pcall(
+                    billLabel.SetText,
+                    billLabel,
+                    string.format(
+                        "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
+                        State.formatMoney(bill),
+                        State.formatMoney(bill + keep)
+                    )
+                )
+            end
+            if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
+                pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getSummaryText())
+            end
+            if townStatusLabel and type(townStatusLabel.SetText) == "function" then
+                pcall(townStatusLabel.SetText, townStatusLabel, TownService.getSummaryText())
+            end
+            task.wait(0.75)
+        end
+    end)
+
+    hub:notify("GENESIS", "Warnetopia v2 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4)
 end
 
 function UI.destroy()
-    if UI.window and UI.window.Destroy then
+    UI.running = false
+    if UI.hub and type(UI.hub.destroy) == "function" then
         pcall(function()
-            UI.window:Destroy()
+            UI.hub:destroy()
         end)
     end
-    if UI.fallbackGui then
-        pcall(function()
-            UI.fallbackGui:Destroy()
-        end)
-    end
-    UI.window = nil
-    UI.fallbackGui = nil
+    UI.hub = nil
 end
 
 return UI

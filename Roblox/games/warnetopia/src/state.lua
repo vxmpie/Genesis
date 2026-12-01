@@ -1,10 +1,12 @@
 -- ================= SERVICES =================
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- ================= STATE MODULE =================
 local State = {
     snap = nil,
     lastAssign = nil,
+    lastAssignAt = 0,
     lastDayReport = nil,
     lastPlaceResult = nil,
     lastToast = nil,
@@ -12,8 +14,12 @@ local State = {
     connections = {},
     lastSent = {},
     running = true,
+    paused = false,
+    doingText = "Idle",
+    lastActionAt = 0,
 }
 
+local LocalPlayer = Players.LocalPlayer
 local Remotes = ReplicatedStorage:WaitForChild("Remotes", 15)
 local ActionRemote = Remotes and Remotes:WaitForChild("Action", 10)
 
@@ -28,6 +34,25 @@ local function bindRemote(name, handler)
     end
 end
 
+local function isAssignModalFrame(modal)
+    if (os.clock() - State.lastAssignAt) <= 3.0 then
+        return true
+    end
+    for _, desc in ipairs(modal:GetDescendants()) do
+        if desc:IsA("TextLabel") or desc:IsA("TextButton") then
+            local lower = string.lower(desc.Text or "")
+            if string.find(lower, "assign", 1, true)
+                or string.find(lower, "pilih", 1, true)
+                or string.find(lower, "station", 1, true)
+                or string.find(lower, "otomatis", 1, true)
+            then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function State.init()
     State.running = true
 
@@ -39,6 +64,7 @@ function State.init()
 
     bindRemote("OpenAssign", function(data)
         State.lastAssign = data
+        State.lastAssignAt = os.clock()
     end)
 
     bindRemote("DayReport", function(data)
@@ -56,6 +82,60 @@ function State.init()
     bindRemote("Tutorial", function(data)
         State.lastTutorial = data
     end)
+end
+
+function State.setPaused(paused)
+    State.paused = paused == true
+    if State.paused then
+        State.doingText = "Paused"
+    elseif State.doingText == "Paused" then
+        State.doingText = "Idle"
+    end
+end
+
+function State.setDoing(text)
+    if type(text) == "string" and #text > 0 then
+        State.doingText = text
+        State.lastActionAt = os.clock()
+    end
+end
+
+function State.dismissAssignModal()
+    if not LocalPlayer then
+        return false
+    end
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then
+        return false
+    end
+
+    local dismissed = false
+    local warnetUi = playerGui:FindFirstChild("WarnetopiaUI")
+    if warnetUi then
+        for _, child in ipairs(warnetUi:GetChildren()) do
+            if child.Name == "Modal" and isAssignModalFrame(child) then
+                if child:IsA("GuiObject") then
+                    child.Visible = false
+                end
+                pcall(function()
+                    child:Destroy()
+                end)
+                dismissed = true
+            end
+        end
+    end
+
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Name == "OpenAssign" then
+            gui.Enabled = false
+            pcall(function()
+                gui:Destroy()
+            end)
+            dismissed = true
+        end
+    end
+
+    return dismissed
 end
 
 function State.send(actionName, payload, cooldownSec)
@@ -93,11 +173,101 @@ function State.getLevel()
     return 1
 end
 
+function State.getTomorrowBill(snap)
+    local target = snap or State.snap
+    if type(target) ~= "table" or type(target.bills) ~= "table" then
+        return 0
+    end
+    local b = target.bills
+    return (tonumber(b.rent) or 0)
+        + (tonumber(b.internet) or 0)
+        + (tonumber(b.salaries) or 0)
+        + (tonumber(b.power) or 0)
+end
+
+function State.formatMoney(amount)
+    local n = math.round(tonumber(amount) or 0)
+    local neg = n < 0
+    local str = tostring(math.abs(n))
+    local rev = string.reverse(str)
+    local grouped = string.gsub(rev, "(%d%d%d)", "%1,")
+    local out = string.reverse(grouped)
+    if string.sub(out, 1, 1) == "," then
+        out = string.sub(out, 2)
+    end
+    return (neg and "-$" or "$") .. out
+end
+
 function State.canAfford(cost, keepReserve)
     local money = State.getMoney()
     local reserve = tonumber(keepReserve) or 0
     local price = tonumber(cost) or 0
     return (money - price) >= reserve
+end
+
+function State.getStatusSummary()
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return "Waiting for Warnetopia Snapshot..."
+    end
+
+    local cashStr = State.formatMoney(snap.money or 0)
+    local levelNum = tonumber(snap.level) or 1
+    local dayNum = tonumber(snap.day) or 1
+    local openStr = snap.open and "Open" or "Closed"
+    local queueCount = type(snap.queue) == "table" and #snap.queue or 0
+
+    local playingCount = 0
+    local stationCount = 0
+    if type(snap.stations) == "table" then
+        stationCount = #snap.stations
+        for _, st in ipairs(snap.stations) do
+            if type(st) == "table" and st.playing then
+                playingCount = playingCount + 1
+            end
+        end
+    end
+
+    local ratingNum = math.round((tonumber(snap.rep) or 0) * 10) / 10
+
+    local todayIncome = 0
+    local todayExpense = 0
+    if type(snap.today) == "table" then
+        if type(snap.today.income) == "table" then
+            for _, v in pairs(snap.today.income) do
+                if type(v) == "number" then
+                    todayIncome = todayIncome + v
+                end
+            end
+        end
+        if type(snap.today.expense) == "table" then
+            for _, v in pairs(snap.today.expense) do
+                if type(v) == "number" then
+                    todayExpense = todayExpense + v
+                end
+            end
+        end
+    end
+
+    local todayNet = todayIncome - todayExpense
+    local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
+    if not State.paused and State.lastActionAt > 0 and (os.clock() - State.lastActionAt) > 6 then
+        doing = "Idle"
+    end
+
+    return string.format(
+        "Cash: %s | Level: %d | Day: %d\nCafe: %s | Queue: %d | Playing: %d/%d\nRating: %.1f | Today Net: %s\nDoing: %s",
+        cashStr,
+        levelNum,
+        dayNum,
+        openStr,
+        queueCount,
+        playingCount,
+        stationCount,
+        ratingNum,
+        State.formatMoney(todayNet),
+        doing
+    )
 end
 
 function State.destroy()
