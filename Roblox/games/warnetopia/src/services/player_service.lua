@@ -9,6 +9,7 @@ local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 
 local PlayerService = {
@@ -477,7 +478,7 @@ function PlayerService.init()
 
         updateFly(char, hum, root)
 
-        if Config.get("p_noclip") then
+        if Config.get("p_noclip") and not Movement.isWalkingPath() then
             PlayerService.noclipWasOn = true
             for _, part in ipairs(char:GetDescendants()) do
                 if part:IsA("BasePart") then

@@ -53,23 +53,10 @@ local function addSlider(groupbox, idx, text, minVal, maxVal, suffix)
     })
 end
 
-local function formatWatermark()
-    local cashStr = State.formatMoney(State.getMoney())
-    local lv = State.getLevel()
-    local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v9 | %s | Lv %d | %s", cashStr, lv, doing)
-end
-
 function UI.init(onUnload)
     local hub = UIHub.create({
-        title = "Genesis | Warnetopia",
-        footer = "Warnetopia v9 | Genesis Gold",
-        watermark = formatWatermark(),
-        watermarkIcon = "zap",
-        watermarkVisible = Config.get("ui_watermark") ~= false,
-        onWatermarkToggle = function(val)
-            Config.set("ui_watermark", val == true)
-        end,
+        title = "GENESIS",
+        footer = "Warnetopia - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
@@ -237,18 +224,35 @@ function UI.init(onUnload)
         })
     end
 
-    local rulesTabbox = hub:addLeftTabbox(storesTab, "Store Rules")
-    local STORE_TABS = {
-        { id = "computer", label = "PC", icon = "cpu" },
-        { id = "decor", label = "Decor", icon = "sparkles" },
-        { id = "furniture", label = "Furn", icon = "armchair" },
-        { id = "kitchen", label = "Cafe", icon = "coffee" },
-        { id = "minimart", label = "Mart", icon = "shopping-cart" },
-        { id = "home", label = "Home", icon = "home" },
+    local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders-horizontal")
+    local STORE_DEFS = {
+        { id = "computer", label = "Toko Komputer (computer)" },
+        { id = "decor", label = "Galeri Dekorasi (decor)" },
+        { id = "furniture", label = "Mebel Jati (furniture)" },
+        { id = "kitchen", label = "Toko Alat Kafe (kitchen)" },
+        { id = "minimart", label = "Minimart 24 (minimart)" },
+        { id = "home", label = "Rumah Idaman (home)" },
     }
-    for _, def in ipairs(STORE_TABS) do
-        local sub = rulesTabbox and type(rulesTabbox.AddTab) == "function" and rulesTabbox:AddTab(def.label, def.icon) or nil
-        if sub then
+    local storeLabels = {}
+    for _, def in ipairs(STORE_DEFS) do
+        table.insert(storeLabels, def.label)
+    end
+    local editStoreDropdown = hub:addDropdown(rulesBox, "s_edit_store", {
+        Text = "Configure Store",
+        Values = storeLabels,
+        Default = Config.get("s_edit_store") or "Toko Komputer (computer)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("s_edit_store", val)
+            end
+        end,
+    })
+    local editStoreOpt = (hub.Options and hub.Options.s_edit_store) or editStoreDropdown
+
+    for _, def in ipairs(STORE_DEFS) do
+        local dep = hub:addDependencyBox(rulesBox)
+        if dep then
             local modeKey = "s_mode_" .. def.id
             local rarityKey = "s_rarity_" .. def.id
             local mkKey = "s_mk_" .. def.id
@@ -256,7 +260,7 @@ function UI.init(onUnload)
             local wlKey = "s_whitelist_" .. def.id
             local storeChoices = StoreService.getStoreChoices(def.id)
 
-            hub:addDropdown(sub, modeKey, {
+            hub:addDropdown(dep, modeKey, {
                 Text = "Mode",
                 Values = StoreService.MODES,
                 Default = Config.get(modeKey) or "Off",
@@ -267,7 +271,7 @@ function UI.init(onUnload)
                     end
                 end,
             })
-            hub:addDropdown(sub, rarityKey, {
+            hub:addDropdown(dep, rarityKey, {
                 Text = "Min Rarity",
                 Values = StoreService.RARITY_THRESHOLDS,
                 Default = Config.get(rarityKey) or "Rare+",
@@ -279,7 +283,7 @@ function UI.init(onUnload)
                 end,
             })
             if def.id == "computer" then
-                hub:addDropdown(sub, "s_tiers_computer", {
+                hub:addDropdown(dep, "s_tiers_computer", {
                     Text = "PC Tiers",
                     Values = { "T1", "T2", "T3", "T4" },
                     Default = Config.get("s_tiers_computer") or { T4 = true },
@@ -289,8 +293,8 @@ function UI.init(onUnload)
                     end,
                 })
             end
-            addToggle(sub, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
-            hub:addDropdown(sub, blKey, {
+            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
+            hub:addDropdown(dep, blKey, {
                 Text = "Blacklist (Skip)",
                 Values = storeChoices,
                 Default = Config.get(blKey) or {},
@@ -300,7 +304,7 @@ function UI.init(onUnload)
                     Config.set(blKey, type(val) == "table" and val or {})
                 end,
             })
-            hub:addDropdown(sub, wlKey, {
+            hub:addDropdown(dep, wlKey, {
                 Text = "Whitelist (Always Buy)",
                 Values = storeChoices,
                 Default = Config.get(wlKey) or {},
@@ -310,6 +314,10 @@ function UI.init(onUnload)
                     Config.set(wlKey, type(val) == "table" and val or {})
                 end,
             })
+
+            if editStoreOpt and type(dep.SetupDependencies) == "function" then
+                dep:SetupDependencies({ { editStoreOpt, def.label } })
+            end
         end
     end
 
@@ -598,8 +606,6 @@ function UI.init(onUnload)
 
     task.spawn(function()
         while UI.running and State.running do
-            hub:setWatermark(formatWatermark())
-
             if statusLabel and type(statusLabel.SetText) == "function" then
                 pcall(statusLabel.SetText, statusLabel, State.getStatusSummary())
             end
@@ -633,7 +639,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v9 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v10 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

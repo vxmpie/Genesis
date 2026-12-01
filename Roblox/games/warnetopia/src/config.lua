@@ -43,6 +43,7 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_edit_store = "Toko Komputer (computer)",
     s_dash_view = "All Stores",
     s_tiers_computer = { T4 = true },
 
@@ -96,8 +97,6 @@ Config.Defaults = {
     b_claim = true,
     b_craft = false,
     b_resume = false,
-
-    ui_watermark = true,
 
     p_afk = true,
     p_speed = false,

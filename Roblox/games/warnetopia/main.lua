@@ -401,7 +401,6 @@ function UIHub.attachSettingsTab(window, opts)
     local Library = opts.library or (window and window._genesisLibrary)
     local ThemeManager = opts.themeManager or (window and window._genesisThemeManager)
     local SaveManager = opts.saveManager or (window and window._genesisSaveManager)
-    local watermarkLabel = opts.watermarkLabel or (window and window._genesisWatermarkLabel)
     local folder = opts.folder or "GenesisHub"
     local subFolder = opts.subFolder
 
@@ -430,21 +429,6 @@ function UIHub.attachSettingsTab(window, opts)
                 end
             end,
         })
-
-        if watermarkLabel then
-            safeCall(menuGroup.AddToggle, menuGroup, "UIWatermark", {
-                Text = "Watermark HUD",
-                Default = opts.watermarkVisible ~= false,
-                Callback = function(val)
-                    if type(watermarkLabel.SetVisible) == "function" then
-                        pcall(watermarkLabel.SetVisible, watermarkLabel, val == true)
-                    end
-                    if type(opts.onWatermarkToggle) == "function" then
-                        pcall(opts.onWatermarkToggle, val == true)
-                    end
-                end,
-            })
-        end
 
         if type(menuGroup.AddDivider) == "function" then
             safeCall(menuGroup.AddDivider, menuGroup)
@@ -517,7 +501,7 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark", "GenesisAutoStart" })
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "GenesisAutoStart" })
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -593,10 +577,6 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         addDropdown = function()
             return nil
-        end,
-        setWatermark = function()
-        end,
-        setWatermarkVisible = function()
         end,
         attachSettingsTab = function()
             return nil
@@ -680,29 +660,9 @@ function UIHub.create(opts)
         })
     end
 
-    local watermarkLabel = nil
-    if type(Library.AddDraggableLabel) == "function" then
-        watermarkLabel = safeCall(Library.AddDraggableLabel, Library, {
-            Text = opts.watermark or (opts.title or "Genesis Hub"),
-            Icon = opts.watermarkIcon or "zap",
-            IconPosition = "left",
-        })
-        if watermarkLabel then
-            if watermarkLabel.Label and floatingToggle then
-                pcall(function()
-                    watermarkLabel.Label.Position = UDim2.fromOffset(52, 6)
-                end)
-            end
-            if type(watermarkLabel.SetVisible) == "function" then
-                pcall(watermarkLabel.SetVisible, watermarkLabel, opts.watermarkVisible ~= false)
-            end
-        end
-    end
-
     Window._genesisLibrary = Library
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
-    Window._genesisWatermarkLabel = watermarkLabel
 
     local hub = {
         isFallback = false,
@@ -713,7 +673,6 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
-        watermarkLabel = watermarkLabel,
     }
 
     function hub:addTab(name, icon)
@@ -757,18 +716,6 @@ function UIHub.create(opts)
         return safeCall(groupbox.AddDropdown, groupbox, idx, info)
     end
 
-    function hub:setWatermark(text)
-        if self.watermarkLabel and type(self.watermarkLabel.SetText) == "function" then
-            pcall(self.watermarkLabel.SetText, self.watermarkLabel, tostring(text or ""))
-        end
-    end
-
-    function hub:setWatermarkVisible(visible)
-        if self.watermarkLabel and type(self.watermarkLabel.SetVisible) == "function" then
-            pcall(self.watermarkLabel.SetVisible, self.watermarkLabel, visible == true)
-        end
-    end
-
     function hub:attachSettingsTab(settingsOpts)
         local merged = {}
         for k, v in pairs(opts) do
@@ -782,7 +729,6 @@ function UIHub.create(opts)
         merged.library = self.Library
         merged.themeManager = self.ThemeManager
         merged.saveManager = self.SaveManager
-        merged.watermarkLabel = self.watermarkLabel
         return UIHub.attachSettingsTab(self.Window, merged)
     end
 
@@ -791,9 +737,6 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
-        if self.watermarkLabel and type(self.watermarkLabel.Destroy) == "function" then
-            pcall(self.watermarkLabel.Destroy, self.watermarkLabel)
-        end
         if self.floatingToggle then
             pcall(function()
                 if type(self.floatingToggle.Destroy) == "function" then
@@ -1151,6 +1094,7 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_edit_store = "Toko Komputer (computer)",
     s_dash_view = "All Stores",
     s_tiers_computer = { T4 = true },
 
@@ -1204,8 +1148,6 @@ Config.Defaults = {
     b_claim = true,
     b_craft = false,
     b_resume = false,
-
-    ui_watermark = true,
 
     p_afk = true,
     p_speed = false,
@@ -1419,11 +1361,31 @@ local Movement = {
 
 local LocalPlayer = Players.LocalPlayer
 local moveBusy = false
+local walkingPath = false
 local spotCache = {}
 local storeDoorCache = {}
 
 local SLIDE_SPEED = 60
 local TP_SETTLE_SEC = 0.30
+local MAIN_ROAD_Z = -24
+local SOUTH_FACADE_Z = -0.88
+local NORTH_FACADE_Z = -48.83
+local FACADE_Z_TOL = 3.5
+local SIDEWALK_OFFSET = 4.5
+local CORRIDOR_DIST_THRESHOLD = 70
+local PATH_AGENT_PARAMS = {
+    AgentRadius = 2.5,
+    AgentHeight = 5,
+    AgentCanJump = true,
+    AgentCanClimb = false,
+    WaypointSpacing = 4,
+}
+local SIDEWALK_OFFSETS = {
+    Vector3.new(4, 0, 0),
+    Vector3.new(-4, 0, 0),
+    Vector3.new(0, 0, 4),
+    Vector3.new(0, 0, -4),
+}
 
 local function getCharacterParts()
     local char = LocalPlayer and LocalPlayer.Character
@@ -1644,15 +1606,74 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     return false, isAborted() and "aborted" or "slide timeout"
 end
 
-local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
-    local _, hum, root = getCharacterParts()
-    if not hum or not root or not root.Parent then
-        return false, "missing Humanoid"
+local function flatDistance(a, b)
+    local dx = a.X - b.X
+    local dz = a.Z - b.Z
+    return math.sqrt(dx * dx + dz * dz)
+end
+
+local function snapGroundY(x, z, refY)
+    local char = LocalPlayer and LocalPlayer.Character
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    if char then
+        rayParams.FilterDescendantsInstances = { char }
+    end
+    local hit = Workspace:Raycast(Vector3.new(x, refY + 6, z), Vector3.new(0, -14, 0), rayParams)
+    if hit and hit.Position then
+        return hit.Position.Y
+    end
+    return refY
+end
+
+local function resolveWalkablePos(pos)
+    local x = pos.X
+    local z = pos.Z
+    if math.abs(z - SOUTH_FACADE_Z) < FACADE_Z_TOL then
+        z = z - SIDEWALK_OFFSET
+    elseif math.abs(z - NORTH_FACADE_Z) < FACADE_Z_TOL then
+        z = z + SIDEWALK_OFFSET
+    end
+    local groundY = snapGroundY(x, z, pos.Y)
+    return Vector3.new(x, groundY, z)
+end
+
+local function computePathWithOffsets(startPos, goalPos)
+    local path = PathfindingService:CreatePath(PATH_AGENT_PARAMS)
+    local computeOk = pcall(function()
+        path:ComputeAsync(startPos, goalPos)
+    end)
+    if computeOk and path.Status == Enum.PathStatus.Success then
+        return path
     end
 
-    local dist = (root.Position - targetPos).Magnitude
-    local walkTimeout = math.clamp((dist / 10) + 12, 18, 65)
-    local deadline = os.clock() + walkTimeout
+    for _, offset in ipairs(SIDEWALK_OFFSETS) do
+        local cx = goalPos.X + offset.X
+        local cz = goalPos.Z + offset.Z
+        local candidate = Vector3.new(cx, snapGroundY(cx, cz, goalPos.Y), cz)
+        local altPath = PathfindingService:CreatePath(PATH_AGENT_PARAMS)
+        local altOk = pcall(function()
+            altPath:ComputeAsync(startPos, candidate)
+        end)
+        if altOk and altPath.Status == Enum.PathStatus.Success then
+            return altPath
+        end
+    end
+
+    return nil
+end
+
+local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg)
+    if (curPos - finalTargetPos).Magnitude <= finalArriveDist then
+        return true
+    end
+    if isFinalLeg then
+        return flatDistance(curPos, finalGoal) <= math.max(2.5, math.min(finalArriveDist, 3.5))
+    end
+    return flatDistance(curPos, legGoal) <= legArriveDist
+end
+
+local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg, deadline)
     local retries = 0
     local maxRetries = 5
 
@@ -1665,22 +1686,15 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
             curHum.Sit = false
         end
 
-        if (curRoot.Position - targetPos).Magnitude <= arriveDist then
-            curHum:MoveTo(curRoot.Position)
+        if hasReachedLeg(curRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+            if isFinalLeg then
+                curHum:MoveTo(curRoot.Position)
+            end
             return true
         end
 
-        local path = PathfindingService:CreatePath({
-            AgentRadius = 2,
-            AgentHeight = 5,
-            AgentCanJump = true,
-        })
-
-        local computeOk = pcall(function()
-            path:ComputeAsync(curRoot.Position, targetPos)
-        end)
-
-        if computeOk and path.Status == Enum.PathStatus.Success then
+        local path = computePathWithOffsets(curRoot.Position, legGoal)
+        if path then
             local waypoints = path:GetWaypoints()
             local recompute = false
 
@@ -1693,8 +1707,10 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
                 if not stepHum or not stepRoot then
                     return false, "lost Humanoid"
                 end
-                if (stepRoot.Position - targetPos).Magnitude <= arriveDist then
-                    stepHum:MoveTo(stepRoot.Position)
+                if hasReachedLeg(stepRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+                    if isFinalLeg then
+                        stepHum:MoveTo(stepRoot.Position)
+                    end
                     return true
                 end
 
@@ -1714,13 +1730,14 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
                     if not loopHum or not loopRoot then
                         return false, "lost Humanoid"
                     end
-                    if (loopRoot.Position - targetPos).Magnitude <= arriveDist then
-                        loopHum:MoveTo(loopRoot.Position)
+                    if hasReachedLeg(loopRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+                        if isFinalLeg then
+                            loopHum:MoveTo(loopRoot.Position)
+                        end
                         return true
                     end
 
-                    local flatWp = Vector3.new(wp.Position.X - loopRoot.Position.X, 0, wp.Position.Z - loopRoot.Position.Z)
-                    if flatWp.Magnitude <= 2.5 then
+                    if flatDistance(wp.Position, loopRoot.Position) <= 2.5 then
                         break
                     end
 
@@ -1756,44 +1773,80 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
 
             if not recompute then
                 local _, endHum, endRoot = getCharacterParts()
-                if endRoot and (endRoot.Position - targetPos).Magnitude <= arriveDist + 2 then
-                    if endHum then
-                        endHum:MoveTo(endRoot.Position)
+                if endRoot then
+                    if hasReachedLeg(endRoot.Position, legGoal, legArriveDist + 2, finalTargetPos, finalGoal, finalArriveDist + 2, isFinalLeg) then
+                        if isFinalLeg and endHum then
+                            endHum:MoveTo(endRoot.Position)
+                        end
+                        return true
                     end
-                    return true
                 end
-            end
-        else
-            curHum:MoveTo(targetPos)
-            local directDeadline = math.min(deadline, os.clock() + 1.5)
-            while os.clock() < directDeadline and not isAborted() do
-                local _, loopHum, loopRoot = getCharacterParts()
-                if not loopHum or not loopRoot then
-                    return false, "lost Humanoid"
-                end
-                if (loopRoot.Position - targetPos).Magnitude <= arriveDist then
-                    loopHum:MoveTo(loopRoot.Position)
-                    return true
-                end
-                task.wait(0.1)
             end
         end
 
         retries = retries + 1
         if retries > maxRetries then
             local _, finalHum, finalRoot = getCharacterParts()
-            if finalRoot and (finalRoot.Position - targetPos).Magnitude <= arriveDist + 2 then
-                if finalHum then
+            if finalRoot and hasReachedLeg(finalRoot.Position, legGoal, legArriveDist + 2, finalTargetPos, finalGoal, finalArriveDist + 2, isFinalLeg) then
+                if isFinalLeg and finalHum then
                     finalHum:MoveTo(finalRoot.Position)
                 end
                 return true
             end
             return false, "walk pathfind failed"
         end
-        task.wait(0.1)
+        task.wait(0.2)
     end
 
     return false, isAborted() and "aborted" or "walk timeout"
+end
+
+local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
+    local _, hum, root = getCharacterParts()
+    if not hum or not root or not root.Parent then
+        return false, "missing Humanoid"
+    end
+
+    walkingPath = true
+    local ok, reached, reason = pcall(function()
+        local finalGoal = resolveWalkablePos(targetPos)
+        local startPos = root.Position
+        local horizDist = flatDistance(startPos, finalGoal)
+        local legs = {}
+
+        if horizDist > CORRIDOR_DIST_THRESHOLD then
+            local leg1 = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+            local leg2 = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, finalGoal.Y), MAIN_ROAD_Z)
+            table.insert(legs, { goal = leg1, tol = 6, isFinal = false })
+            table.insert(legs, { goal = leg2, tol = 6, isFinal = false })
+        end
+        table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
+
+        local totalDist = 0
+        local prev = startPos
+        for _, leg in ipairs(legs) do
+            totalDist = totalDist + flatDistance(prev, leg.goal)
+            prev = leg.goal
+        end
+
+        local walkTimeout = math.clamp((totalDist / 10) + 15, 20, 90)
+        local deadline = os.clock() + walkTimeout
+
+        for _, leg in ipairs(legs) do
+            local legOk, legErr = walkSingleLeg(leg.goal, leg.tol, targetPos, finalGoal, arriveDist, leg.isFinal, deadline)
+            if not legOk then
+                return false, legErr
+            end
+        end
+
+        return true
+    end)
+    walkingPath = false
+
+    if not ok then
+        return false, tostring(reached)
+    end
+    return reached, reason
 end
 
 local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
@@ -1827,6 +1880,10 @@ end
 -- ================= PUBLIC API =================
 function Movement.isBusy()
     return moveBusy
+end
+
+function Movement.isWalkingPath()
+    return walkingPath == true
 end
 
 function Movement.getInstancePosition(inst)
@@ -2920,6 +2977,7 @@ local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
+local Movement = require("movement")
 local State = require("state")
 
 local PlayerService = {
@@ -3388,7 +3446,7 @@ function PlayerService.init()
 
         updateFly(char, hum, root)
 
-        if Config.get("p_noclip") then
+        if Config.get("p_noclip") and not Movement.isWalkingPath() then
             PlayerService.noclipWasOn = true
             for _, part in ipairs(char:GetDescendants()) do
                 if part:IsA("BasePart") then
@@ -6081,23 +6139,10 @@ local function addSlider(groupbox, idx, text, minVal, maxVal, suffix)
     })
 end
 
-local function formatWatermark()
-    local cashStr = State.formatMoney(State.getMoney())
-    local lv = State.getLevel()
-    local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
-    return string.format("Warnetopia v9 | %s | Lv %d | %s", cashStr, lv, doing)
-end
-
 function UI.init(onUnload)
     local hub = UIHub.create({
-        title = "Genesis | Warnetopia",
-        footer = "Warnetopia v9 | Genesis Gold",
-        watermark = formatWatermark(),
-        watermarkIcon = "zap",
-        watermarkVisible = Config.get("ui_watermark") ~= false,
-        onWatermarkToggle = function(val)
-            Config.set("ui_watermark", val == true)
-        end,
+        title = "GENESIS",
+        footer = "Warnetopia - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
@@ -6265,18 +6310,35 @@ function UI.init(onUnload)
         })
     end
 
-    local rulesTabbox = hub:addLeftTabbox(storesTab, "Store Rules")
-    local STORE_TABS = {
-        { id = "computer", label = "PC", icon = "cpu" },
-        { id = "decor", label = "Decor", icon = "sparkles" },
-        { id = "furniture", label = "Furn", icon = "armchair" },
-        { id = "kitchen", label = "Cafe", icon = "coffee" },
-        { id = "minimart", label = "Mart", icon = "shopping-cart" },
-        { id = "home", label = "Home", icon = "home" },
+    local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders-horizontal")
+    local STORE_DEFS = {
+        { id = "computer", label = "Toko Komputer (computer)" },
+        { id = "decor", label = "Galeri Dekorasi (decor)" },
+        { id = "furniture", label = "Mebel Jati (furniture)" },
+        { id = "kitchen", label = "Toko Alat Kafe (kitchen)" },
+        { id = "minimart", label = "Minimart 24 (minimart)" },
+        { id = "home", label = "Rumah Idaman (home)" },
     }
-    for _, def in ipairs(STORE_TABS) do
-        local sub = rulesTabbox and type(rulesTabbox.AddTab) == "function" and rulesTabbox:AddTab(def.label, def.icon) or nil
-        if sub then
+    local storeLabels = {}
+    for _, def in ipairs(STORE_DEFS) do
+        table.insert(storeLabels, def.label)
+    end
+    local editStoreDropdown = hub:addDropdown(rulesBox, "s_edit_store", {
+        Text = "Configure Store",
+        Values = storeLabels,
+        Default = Config.get("s_edit_store") or "Toko Komputer (computer)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("s_edit_store", val)
+            end
+        end,
+    })
+    local editStoreOpt = (hub.Options and hub.Options.s_edit_store) or editStoreDropdown
+
+    for _, def in ipairs(STORE_DEFS) do
+        local dep = hub:addDependencyBox(rulesBox)
+        if dep then
             local modeKey = "s_mode_" .. def.id
             local rarityKey = "s_rarity_" .. def.id
             local mkKey = "s_mk_" .. def.id
@@ -6284,7 +6346,7 @@ function UI.init(onUnload)
             local wlKey = "s_whitelist_" .. def.id
             local storeChoices = StoreService.getStoreChoices(def.id)
 
-            hub:addDropdown(sub, modeKey, {
+            hub:addDropdown(dep, modeKey, {
                 Text = "Mode",
                 Values = StoreService.MODES,
                 Default = Config.get(modeKey) or "Off",
@@ -6295,7 +6357,7 @@ function UI.init(onUnload)
                     end
                 end,
             })
-            hub:addDropdown(sub, rarityKey, {
+            hub:addDropdown(dep, rarityKey, {
                 Text = "Min Rarity",
                 Values = StoreService.RARITY_THRESHOLDS,
                 Default = Config.get(rarityKey) or "Rare+",
@@ -6307,7 +6369,7 @@ function UI.init(onUnload)
                 end,
             })
             if def.id == "computer" then
-                hub:addDropdown(sub, "s_tiers_computer", {
+                hub:addDropdown(dep, "s_tiers_computer", {
                     Text = "PC Tiers",
                     Values = { "T1", "T2", "T3", "T4" },
                     Default = Config.get("s_tiers_computer") or { T4 = true },
@@ -6317,8 +6379,8 @@ function UI.init(onUnload)
                     end,
                 })
             end
-            addToggle(sub, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
-            hub:addDropdown(sub, blKey, {
+            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
+            hub:addDropdown(dep, blKey, {
                 Text = "Blacklist (Skip)",
                 Values = storeChoices,
                 Default = Config.get(blKey) or {},
@@ -6328,7 +6390,7 @@ function UI.init(onUnload)
                     Config.set(blKey, type(val) == "table" and val or {})
                 end,
             })
-            hub:addDropdown(sub, wlKey, {
+            hub:addDropdown(dep, wlKey, {
                 Text = "Whitelist (Always Buy)",
                 Values = storeChoices,
                 Default = Config.get(wlKey) or {},
@@ -6338,6 +6400,10 @@ function UI.init(onUnload)
                     Config.set(wlKey, type(val) == "table" and val or {})
                 end,
             })
+
+            if editStoreOpt and type(dep.SetupDependencies) == "function" then
+                dep:SetupDependencies({ { editStoreOpt, def.label } })
+            end
         end
     end
 
@@ -6626,8 +6692,6 @@ function UI.init(onUnload)
 
     task.spawn(function()
         while UI.running and State.running do
-            hub:setWatermark(formatWatermark())
-
             if statusLabel and type(statusLabel.SetText) == "function" then
                 pcall(statusLabel.SetText, statusLabel, State.getStatusSummary())
             end
@@ -6661,7 +6725,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v9 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v10 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

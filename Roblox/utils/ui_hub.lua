@@ -377,7 +377,6 @@ function UIHub.attachSettingsTab(window, opts)
     local Library = opts.library or (window and window._genesisLibrary)
     local ThemeManager = opts.themeManager or (window and window._genesisThemeManager)
     local SaveManager = opts.saveManager or (window and window._genesisSaveManager)
-    local watermarkLabel = opts.watermarkLabel or (window and window._genesisWatermarkLabel)
     local folder = opts.folder or "GenesisHub"
     local subFolder = opts.subFolder
 
@@ -406,21 +405,6 @@ function UIHub.attachSettingsTab(window, opts)
                 end
             end,
         })
-
-        if watermarkLabel then
-            safeCall(menuGroup.AddToggle, menuGroup, "UIWatermark", {
-                Text = "Watermark HUD",
-                Default = opts.watermarkVisible ~= false,
-                Callback = function(val)
-                    if type(watermarkLabel.SetVisible) == "function" then
-                        pcall(watermarkLabel.SetVisible, watermarkLabel, val == true)
-                    end
-                    if type(opts.onWatermarkToggle) == "function" then
-                        pcall(opts.onWatermarkToggle, val == true)
-                    end
-                end,
-            })
-        end
 
         if type(menuGroup.AddDivider) == "function" then
             safeCall(menuGroup.AddDivider, menuGroup)
@@ -493,7 +477,7 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "UIWatermark", "GenesisAutoStart" })
+            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "GenesisAutoStart" })
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -569,10 +553,6 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         addDropdown = function()
             return nil
-        end,
-        setWatermark = function()
-        end,
-        setWatermarkVisible = function()
         end,
         attachSettingsTab = function()
             return nil
@@ -656,29 +636,9 @@ function UIHub.create(opts)
         })
     end
 
-    local watermarkLabel = nil
-    if type(Library.AddDraggableLabel) == "function" then
-        watermarkLabel = safeCall(Library.AddDraggableLabel, Library, {
-            Text = opts.watermark or (opts.title or "Genesis Hub"),
-            Icon = opts.watermarkIcon or "zap",
-            IconPosition = "left",
-        })
-        if watermarkLabel then
-            if watermarkLabel.Label and floatingToggle then
-                pcall(function()
-                    watermarkLabel.Label.Position = UDim2.fromOffset(52, 6)
-                end)
-            end
-            if type(watermarkLabel.SetVisible) == "function" then
-                pcall(watermarkLabel.SetVisible, watermarkLabel, opts.watermarkVisible ~= false)
-            end
-        end
-    end
-
     Window._genesisLibrary = Library
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
-    Window._genesisWatermarkLabel = watermarkLabel
 
     local hub = {
         isFallback = false,
@@ -689,7 +649,6 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
-        watermarkLabel = watermarkLabel,
     }
 
     function hub:addTab(name, icon)
@@ -733,18 +692,6 @@ function UIHub.create(opts)
         return safeCall(groupbox.AddDropdown, groupbox, idx, info)
     end
 
-    function hub:setWatermark(text)
-        if self.watermarkLabel and type(self.watermarkLabel.SetText) == "function" then
-            pcall(self.watermarkLabel.SetText, self.watermarkLabel, tostring(text or ""))
-        end
-    end
-
-    function hub:setWatermarkVisible(visible)
-        if self.watermarkLabel and type(self.watermarkLabel.SetVisible) == "function" then
-            pcall(self.watermarkLabel.SetVisible, self.watermarkLabel, visible == true)
-        end
-    end
-
     function hub:attachSettingsTab(settingsOpts)
         local merged = {}
         for k, v in pairs(opts) do
@@ -758,7 +705,6 @@ function UIHub.create(opts)
         merged.library = self.Library
         merged.themeManager = self.ThemeManager
         merged.saveManager = self.SaveManager
-        merged.watermarkLabel = self.watermarkLabel
         return UIHub.attachSettingsTab(self.Window, merged)
     end
 
@@ -767,9 +713,6 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
-        if self.watermarkLabel and type(self.watermarkLabel.Destroy) == "function" then
-            pcall(self.watermarkLabel.Destroy, self.watermarkLabel)
-        end
         if self.floatingToggle then
             pcall(function()
                 if type(self.floatingToggle.Destroy) == "function" then

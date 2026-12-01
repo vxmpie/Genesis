@@ -19,11 +19,31 @@ local Movement = {
 
 local LocalPlayer = Players.LocalPlayer
 local moveBusy = false
+local walkingPath = false
 local spotCache = {}
 local storeDoorCache = {}
 
 local SLIDE_SPEED = 60
 local TP_SETTLE_SEC = 0.30
+local MAIN_ROAD_Z = -24
+local SOUTH_FACADE_Z = -0.88
+local NORTH_FACADE_Z = -48.83
+local FACADE_Z_TOL = 3.5
+local SIDEWALK_OFFSET = 4.5
+local CORRIDOR_DIST_THRESHOLD = 70
+local PATH_AGENT_PARAMS = {
+    AgentRadius = 2.5,
+    AgentHeight = 5,
+    AgentCanJump = true,
+    AgentCanClimb = false,
+    WaypointSpacing = 4,
+}
+local SIDEWALK_OFFSETS = {
+    Vector3.new(4, 0, 0),
+    Vector3.new(-4, 0, 0),
+    Vector3.new(0, 0, 4),
+    Vector3.new(0, 0, -4),
+}
 
 local function getCharacterParts()
     local char = LocalPlayer and LocalPlayer.Character
@@ -244,15 +264,74 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     return false, isAborted() and "aborted" or "slide timeout"
 end
 
-local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
-    local _, hum, root = getCharacterParts()
-    if not hum or not root or not root.Parent then
-        return false, "missing Humanoid"
+local function flatDistance(a, b)
+    local dx = a.X - b.X
+    local dz = a.Z - b.Z
+    return math.sqrt(dx * dx + dz * dz)
+end
+
+local function snapGroundY(x, z, refY)
+    local char = LocalPlayer and LocalPlayer.Character
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    if char then
+        rayParams.FilterDescendantsInstances = { char }
+    end
+    local hit = Workspace:Raycast(Vector3.new(x, refY + 6, z), Vector3.new(0, -14, 0), rayParams)
+    if hit and hit.Position then
+        return hit.Position.Y
+    end
+    return refY
+end
+
+local function resolveWalkablePos(pos)
+    local x = pos.X
+    local z = pos.Z
+    if math.abs(z - SOUTH_FACADE_Z) < FACADE_Z_TOL then
+        z = z - SIDEWALK_OFFSET
+    elseif math.abs(z - NORTH_FACADE_Z) < FACADE_Z_TOL then
+        z = z + SIDEWALK_OFFSET
+    end
+    local groundY = snapGroundY(x, z, pos.Y)
+    return Vector3.new(x, groundY, z)
+end
+
+local function computePathWithOffsets(startPos, goalPos)
+    local path = PathfindingService:CreatePath(PATH_AGENT_PARAMS)
+    local computeOk = pcall(function()
+        path:ComputeAsync(startPos, goalPos)
+    end)
+    if computeOk and path.Status == Enum.PathStatus.Success then
+        return path
     end
 
-    local dist = (root.Position - targetPos).Magnitude
-    local walkTimeout = math.clamp((dist / 10) + 12, 18, 65)
-    local deadline = os.clock() + walkTimeout
+    for _, offset in ipairs(SIDEWALK_OFFSETS) do
+        local cx = goalPos.X + offset.X
+        local cz = goalPos.Z + offset.Z
+        local candidate = Vector3.new(cx, snapGroundY(cx, cz, goalPos.Y), cz)
+        local altPath = PathfindingService:CreatePath(PATH_AGENT_PARAMS)
+        local altOk = pcall(function()
+            altPath:ComputeAsync(startPos, candidate)
+        end)
+        if altOk and altPath.Status == Enum.PathStatus.Success then
+            return altPath
+        end
+    end
+
+    return nil
+end
+
+local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg)
+    if (curPos - finalTargetPos).Magnitude <= finalArriveDist then
+        return true
+    end
+    if isFinalLeg then
+        return flatDistance(curPos, finalGoal) <= math.max(2.5, math.min(finalArriveDist, 3.5))
+    end
+    return flatDistance(curPos, legGoal) <= legArriveDist
+end
+
+local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg, deadline)
     local retries = 0
     local maxRetries = 5
 
@@ -265,22 +344,15 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
             curHum.Sit = false
         end
 
-        if (curRoot.Position - targetPos).Magnitude <= arriveDist then
-            curHum:MoveTo(curRoot.Position)
+        if hasReachedLeg(curRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+            if isFinalLeg then
+                curHum:MoveTo(curRoot.Position)
+            end
             return true
         end
 
-        local path = PathfindingService:CreatePath({
-            AgentRadius = 2,
-            AgentHeight = 5,
-            AgentCanJump = true,
-        })
-
-        local computeOk = pcall(function()
-            path:ComputeAsync(curRoot.Position, targetPos)
-        end)
-
-        if computeOk and path.Status == Enum.PathStatus.Success then
+        local path = computePathWithOffsets(curRoot.Position, legGoal)
+        if path then
             local waypoints = path:GetWaypoints()
             local recompute = false
 
@@ -293,8 +365,10 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
                 if not stepHum or not stepRoot then
                     return false, "lost Humanoid"
                 end
-                if (stepRoot.Position - targetPos).Magnitude <= arriveDist then
-                    stepHum:MoveTo(stepRoot.Position)
+                if hasReachedLeg(stepRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+                    if isFinalLeg then
+                        stepHum:MoveTo(stepRoot.Position)
+                    end
                     return true
                 end
 
@@ -314,13 +388,14 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
                     if not loopHum or not loopRoot then
                         return false, "lost Humanoid"
                     end
-                    if (loopRoot.Position - targetPos).Magnitude <= arriveDist then
-                        loopHum:MoveTo(loopRoot.Position)
+                    if hasReachedLeg(loopRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+                        if isFinalLeg then
+                            loopHum:MoveTo(loopRoot.Position)
+                        end
                         return true
                     end
 
-                    local flatWp = Vector3.new(wp.Position.X - loopRoot.Position.X, 0, wp.Position.Z - loopRoot.Position.Z)
-                    if flatWp.Magnitude <= 2.5 then
+                    if flatDistance(wp.Position, loopRoot.Position) <= 2.5 then
                         break
                     end
 
@@ -356,44 +431,80 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
 
             if not recompute then
                 local _, endHum, endRoot = getCharacterParts()
-                if endRoot and (endRoot.Position - targetPos).Magnitude <= arriveDist + 2 then
-                    if endHum then
-                        endHum:MoveTo(endRoot.Position)
+                if endRoot then
+                    if hasReachedLeg(endRoot.Position, legGoal, legArriveDist + 2, finalTargetPos, finalGoal, finalArriveDist + 2, isFinalLeg) then
+                        if isFinalLeg and endHum then
+                            endHum:MoveTo(endRoot.Position)
+                        end
+                        return true
                     end
-                    return true
                 end
-            end
-        else
-            curHum:MoveTo(targetPos)
-            local directDeadline = math.min(deadline, os.clock() + 1.5)
-            while os.clock() < directDeadline and not isAborted() do
-                local _, loopHum, loopRoot = getCharacterParts()
-                if not loopHum or not loopRoot then
-                    return false, "lost Humanoid"
-                end
-                if (loopRoot.Position - targetPos).Magnitude <= arriveDist then
-                    loopHum:MoveTo(loopRoot.Position)
-                    return true
-                end
-                task.wait(0.1)
             end
         end
 
         retries = retries + 1
         if retries > maxRetries then
             local _, finalHum, finalRoot = getCharacterParts()
-            if finalRoot and (finalRoot.Position - targetPos).Magnitude <= arriveDist + 2 then
-                if finalHum then
+            if finalRoot and hasReachedLeg(finalRoot.Position, legGoal, legArriveDist + 2, finalTargetPos, finalGoal, finalArriveDist + 2, isFinalLeg) then
+                if isFinalLeg and finalHum then
                     finalHum:MoveTo(finalRoot.Position)
                 end
                 return true
             end
             return false, "walk pathfind failed"
         end
-        task.wait(0.1)
+        task.wait(0.2)
     end
 
     return false, isAborted() and "aborted" or "walk timeout"
+end
+
+local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
+    local _, hum, root = getCharacterParts()
+    if not hum or not root or not root.Parent then
+        return false, "missing Humanoid"
+    end
+
+    walkingPath = true
+    local ok, reached, reason = pcall(function()
+        local finalGoal = resolveWalkablePos(targetPos)
+        local startPos = root.Position
+        local horizDist = flatDistance(startPos, finalGoal)
+        local legs = {}
+
+        if horizDist > CORRIDOR_DIST_THRESHOLD then
+            local leg1 = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+            local leg2 = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, finalGoal.Y), MAIN_ROAD_Z)
+            table.insert(legs, { goal = leg1, tol = 6, isFinal = false })
+            table.insert(legs, { goal = leg2, tol = 6, isFinal = false })
+        end
+        table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
+
+        local totalDist = 0
+        local prev = startPos
+        for _, leg in ipairs(legs) do
+            totalDist = totalDist + flatDistance(prev, leg.goal)
+            prev = leg.goal
+        end
+
+        local walkTimeout = math.clamp((totalDist / 10) + 15, 20, 90)
+        local deadline = os.clock() + walkTimeout
+
+        for _, leg in ipairs(legs) do
+            local legOk, legErr = walkSingleLeg(leg.goal, leg.tol, targetPos, finalGoal, arriveDist, leg.isFinal, deadline)
+            if not legOk then
+                return false, legErr
+            end
+        end
+
+        return true
+    end)
+    walkingPath = false
+
+    if not ok then
+        return false, tostring(reached)
+    end
+    return reached, reason
 end
 
 local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
@@ -427,6 +538,10 @@ end
 -- ================= PUBLIC API =================
 function Movement.isBusy()
     return moveBusy
+end
+
+function Movement.isWalkingPath()
+    return walkingPath == true
 end
 
 function Movement.getInstancePosition(inst)
