@@ -270,11 +270,6 @@ local function runCollectTour(kind, listKey, actionName, targets, travelMode)
         end
     end
 
-    if traveled and State.running and not State.paused then
-        State.setDoing("Returning to cafe after " .. kind .. " tour")
-        Movement.returnToCafe(travelMode)
-    end
-
     return traveled
 end
 
@@ -478,12 +473,7 @@ local function stepQuests(snap, life, scanned, travelMode)
             if Movement.goTo(targetPos, travelMode, 8, 20) then
                 if State.send("handIn", { id = active.id }, 1.5) then
                     State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
-                    local changed, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
-                    local curSnap = State.snap
-                    local curActive = type(curSnap) == "table" and type(curSnap.life) == "table" and curSnap.life.active or nil
-                    if (changed or completed or curActive == nil) and State.running and not State.paused then
-                        Movement.returnToCafe(travelMode)
-                    end
+                    waitForQuestStageChange(active.id, active.stage, 2.0)
                 end
             end
         end
@@ -580,7 +570,6 @@ function TownService.stepWorld()
                     State.send("catchCat", {}, 1.5)
                     State.setDoing("Caught lost town cat")
                     task.wait(0.6)
-                    Movement.returnToCafe(travelMode)
                 end
                 return
             end
@@ -588,26 +577,61 @@ function TownService.stepWorld()
     end
 
     stepQuests(snap, life, scanned, travelMode)
+end
 
-    local latestSnap = State.snap
-    local latestLife = type(latestSnap) == "table" and type(latestSnap.life) == "table" and latestSnap.life or life
-    if Config.get("m_return_cafe") == true
-        and State.running
-        and not State.paused
-        and latestLife.active == nil
-        and not Movement.isInsideMyLot()
-    then
-        local hasPendingGifts = Config.get("t_gifts") and #buildCollectTargets("gift", latestLife.gifts, "id", scanned, now) > 0
-        local hasPendingCards = Config.get("t_cards") and #buildCollectTargets("card", latestLife.cardsOut, "card", scanned, now) > 0
-        if not hasPendingGifts and not hasPendingCards then
-            local lastReturn = collectCooldowns["idle:return_cafe"]
-            if not lastReturn or (now - lastReturn) >= 5.0 then
-                collectCooldowns["idle:return_cafe"] = now
-                State.setDoing("Returning to cafe (idle)")
-                Movement.returnToCafe(travelMode)
+function TownService.hasPendingWork()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return false
+    end
+    local life = snap.life
+    local now = os.clock()
+    local scanned = scanClientLife()
+
+    if Config.get("t_gifts") and #buildCollectTargets("gift", life.gifts, "id", scanned, now) > 0 then
+        return true
+    end
+    if Config.get("t_cards") and #buildCollectTargets("card", life.cardsOut, "card", scanned, now) > 0 then
+        return true
+    end
+    if Config.get("t_cat") then
+        local catPos, catPrompt = resolveCatPosition(life, scanned)
+        if (hasLostCat(life) or catPrompt ~= nil) and catPos then
+            local last = collectCooldowns["cat:town"]
+            if not last or (now - last) >= 2.5 then
+                return true
             end
         end
     end
+
+    if Config.get("q_complete") and type(life.active) == "table" then
+        local active = life.active
+        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+        if active.type == "fetch" and active.stage == "buy" and active.item then
+            local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
+            if State.canAfford(cost, reserve) then
+                return true
+            end
+        elseif active.type == "cat" and active.stage == "find" then
+            local catPos = resolveCatPosition(life, scanned)
+            if (scanned and scanned.questMarkerPos) or catPos then
+                return true
+            end
+        elseif active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
+            if (scanned and scanned.questMarkerPos) or findDeliverPrompt(active.door + 7) then
+                return true
+            end
+        elseif (active.stage == "return" or active.ready == true) and active.id ~= nil then
+            if (scanned and scanned.questMarkerPos) or getNpcPosition(active, scanned) then
+                return true
+            end
+        end
+    end
+
+    return false
 end
 
 function TownService.step()

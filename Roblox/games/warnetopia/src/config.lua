@@ -44,6 +44,7 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_mk_max_qty = 3,
     s_edit_store = "Toko Komputer (computer)",
     s_dash_view = "All Stores",
     s_tiers_computer = { T4 = true },

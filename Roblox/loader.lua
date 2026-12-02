@@ -88,25 +88,14 @@ local games = {
     [10774759040] = "warnetopia/main.lua",
 }
 
-local file = games[game.PlaceId] or games[game.GameId] or games[game.CreatorId]
+local file = games[game.PlaceId] or games[game.GameId] or games[game.CreatorId] or "universal/main.lua"
 
-if file then
-    local url = BASE .. file .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
-    local code = game:HttpGet(url)
-    if _G.GenesisSessionToken ~= myToken then
-        return
-    end
-    local fn = loadstring(code)
-    if fn then
-        fn()
-    end
-else
-    warn("[GENESIS] Game not supported! PlaceId:", game.PlaceId, "GameId:", game.GameId)
-    pcall(function()
-        game:GetService("StarterGui"):SetCore("SendNotification", {
-            Title = "GENESIS",
-            Text = "Game not supported (" .. tostring(game.PlaceId) .. ")",
-            Duration = 5,
-        })
-    end)
+local url = BASE .. file .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+local code = game:HttpGet(url)
+if _G.GenesisSessionToken ~= myToken then
+    return
+end
+local fn = loadstring(code)
+if fn then
+    fn()
 end

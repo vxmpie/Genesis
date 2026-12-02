@@ -50,7 +50,6 @@ State.init()
 State.setPaused(Config.get("pause_all") == true)
 CafeService.init()
 CustomerService.init()
-PlayerService.init()
 UI.init(unload)
 
 if _G.GenesisSessionToken ~= sessionToken then
@@ -68,13 +67,13 @@ task.spawn(function()
             pcall(SellService.step)
             pcall(TownService.stepFast)
         end
-        pcall(PlayerService.step)
         task.wait(0.35)
     end
 end)
 
 -- ================= WORLD MOVEMENT LOOP =================
 task.spawn(function()
+    local lastReturnCafeAt = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
             pcall(CafeService.stepWorld)
@@ -82,6 +81,22 @@ task.spawn(function()
             pcall(StoreService.step)
             pcall(ByteService.step)
             pcall(TownService.stepWorld)
+
+            if Config.get("m_return_cafe") == true
+                and State.running
+                and not State.paused
+                and not Movement.isInsideMyLot()
+                and not StoreService.hasPendingWork()
+                and not TownService.hasPendingWork()
+                and not ByteService.hasPendingWork()
+            then
+                local now = os.clock()
+                if (now - lastReturnCafeAt) >= 4.0 then
+                    lastReturnCafeAt = now
+                    State.setDoing("Returning to cafe (all outdoor tasks complete)")
+                    pcall(Movement.returnToCafe, Config.get("m_town"))
+                end
+            end
         end
         task.wait(0.35)
     end

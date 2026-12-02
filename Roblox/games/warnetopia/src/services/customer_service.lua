@@ -1,5 +1,6 @@
 -- ================= SERVICES =================
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- ================= MODULES =================
 local Config = require("config")
@@ -20,6 +21,36 @@ local FOOD_TO_APPLIANCE = {
     tea = "fridge",
     soda = "fridge",
 }
+
+local function loadDynamicAppliances()
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local dataFolder = shared and shared:FindFirstChild("Data")
+    local catalogInst = dataFolder and dataFolder:FindFirstChild("Catalog")
+    if not catalogInst then
+        return
+    end
+    local ok, catalog = pcall(require, catalogInst)
+    if not ok or type(catalog) ~= "table" or type(catalog.ITEMS) ~= "table" then
+        return
+    end
+    for _, item in ipairs(catalog.ITEMS) do
+        if type(item) == "table" and type(item.id) == "string" and item.makes ~= nil then
+            if type(item.makes) == "string" then
+                FOOD_TO_APPLIANCE[item.makes] = item.id
+            elseif type(item.makes) == "table" then
+                for k, v in pairs(item.makes) do
+                    if type(v) == "string" then
+                        FOOD_TO_APPLIANCE[v] = item.id
+                    elseif type(k) == "string" and v == true then
+                        FOOD_TO_APPLIANCE[k] = item.id
+                    end
+                end
+            end
+        end
+    end
+end
+
+loadDynamicAppliances()
 
 local FOOD_KEYWORDS = {
     snack = { "snack" },

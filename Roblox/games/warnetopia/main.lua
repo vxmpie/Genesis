@@ -758,6 +758,2087 @@ end
 return UIHub
 end
 
+-- ================= MODULE: universal_dumper =================
+__modules["universal_dumper"] = function(require)
+-- ================= SERVICES =================
+local CollectionService = game:GetService("CollectionService")
+local HttpService = game:GetService("HttpService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterGui = game:GetService("StarterGui")
+local Stats = game:GetService("Stats")
+local Workspace = game:GetService("Workspace")
+
+-- ================= CONSTANTS =================
+local HUB_DIR = "GenesisHub"
+local DUMPS_ROOT = "GenesisHub/dumps"
+local MAX_SPY_DEPTH = 4
+local MAX_SPY_TABLE_ENTRIES = 50
+local MAX_SPY_STRING_LEN = 512
+local MAX_SAMPLES_PER_REMOTE = 8
+local MAX_CALLS_PER_SEC = 30
+local MAX_TOTAL_LOGGED = 600
+
+-- ================= MODULE =================
+local UniversalDumper = {}
+local LocalPlayer = Players.LocalPlayer
+
+local cachedGameName = nil
+local cachedCleanName = nil
+local dumpRunning = false
+local blockBindToClose = false
+local namecallHookInstalled = false
+
+local spyEnabled = false
+local spyTotalSeen = 0
+local spyTotalLogged = 0
+local spyRemotes = {}
+local spyRateWindowStart = os.clock()
+local spyRateWindowCount = 0
+
+-- ================= HELPERS =================
+local function ensureDir(path)
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(makefolder, path)
+end
+
+local function safeFullName(inst)
+    local ok, res = pcall(function()
+        return inst:GetFullName()
+    end)
+    return ok and res or tostring(inst)
+end
+
+local function resolveGameNames()
+    if cachedGameName and cachedCleanName then
+        return cachedGameName, cachedCleanName
+    end
+
+    local rawName = "Place_" .. tostring(game.PlaceId)
+    pcall(function()
+        local info = MarketplaceService:GetProductInfo(game.PlaceId)
+        if type(info) == "table" and type(info.Name) == "string" and #info.Name > 0 then
+            rawName = info.Name
+        end
+    end)
+
+    local clean = string.gsub(rawName, "[^%w_%- ]", "")
+    clean = string.gsub(clean, "%s+", "_")
+    clean = string.gsub(clean, "_+", "_")
+    clean = string.gsub(clean, "^_+", "")
+    clean = string.gsub(clean, "_+$", "")
+    if #clean == 0 then
+        clean = "Place_" .. tostring(game.PlaceId)
+    end
+    if #clean > 48 then
+        clean = string.sub(clean, 1, 48)
+    end
+
+    cachedGameName = rawName
+    cachedCleanName = clean
+    return cachedGameName, cachedCleanName
+end
+
+function UniversalDumper.getGameInfo()
+    local rawName, cleanName = resolveGameNames()
+    local execName = "Unknown"
+    if type(identifyexecutor) == "function" then
+        local ok, name = pcall(identifyexecutor)
+        if ok and type(name) == "string" and #name > 0 then
+            execName = name
+        end
+    end
+    return {
+        gameName = rawName,
+        cleanName = cleanName,
+        placeId = game.PlaceId,
+        gameId = game.GameId,
+        jobId = game.JobId,
+        executor = execName,
+        dumpDir = DUMPS_ROOT .. "/" .. cleanName,
+    }
+end
+
+function UniversalDumper.getDumpDir()
+    local _, cleanName = resolveGameNames()
+    ensureDir(HUB_DIR)
+    ensureDir(DUMPS_ROOT)
+    local dir = DUMPS_ROOT .. "/" .. cleanName
+    ensureDir(dir)
+    return dir
+end
+
+local function saveJson(path, tbl)
+    if type(writefile) ~= "function" then
+        return false, 0
+    end
+    local okEnc, encoded = pcall(function()
+        return HttpService:JSONEncode(tbl)
+    end)
+    if not okEnc or type(encoded) ~= "string" then
+        return false, 0
+    end
+    local okWrite = pcall(writefile, path, encoded)
+    if not okWrite then
+        return false, 0
+    end
+    return true, #encoded
+end
+
+local function deepSerialize(val, maxDepth, currentDepth, seen, maxTableEntries, maxStringLen)
+    currentDepth = currentDepth or 0
+    seen = seen or {}
+    local limitDepth = maxDepth or 4
+    local limitEntries = maxTableEntries or 300
+    local limitStr = maxStringLen or 2048
+
+    if currentDepth > limitDepth then
+        return "<MaxDepthReached>"
+    end
+
+    local t = typeof(val)
+    if t == "nil" or t == "boolean" then
+        return val
+    elseif t == "number" then
+        if val ~= val then
+            return "<NaN>"
+        elseif val == math.huge then
+            return "<Infinity>"
+        elseif val == -math.huge then
+            return "<-Infinity>"
+        end
+        return val
+    elseif t == "string" then
+        if #val > limitStr then
+            return string.sub(val, 1, limitStr) .. "...[truncated]"
+        end
+        return val
+    elseif t == "Vector3" then
+        return {
+            X = math.floor(val.X * 100) / 100,
+            Y = math.floor(val.Y * 100) / 100,
+            Z = math.floor(val.Z * 100) / 100,
+        }
+    elseif t == "Vector2" then
+        return {
+            X = math.floor(val.X * 100) / 100,
+            Y = math.floor(val.Y * 100) / 100,
+        }
+    elseif t == "CFrame" then
+        local p = val.Position
+        local lv = val.LookVector
+        return {
+            Pos = {
+                X = math.floor(p.X * 100) / 100,
+                Y = math.floor(p.Y * 100) / 100,
+                Z = math.floor(p.Z * 100) / 100,
+            },
+            Look = {
+                X = math.floor(lv.X * 100) / 100,
+                Y = math.floor(lv.Y * 100) / 100,
+                Z = math.floor(lv.Z * 100) / 100,
+            },
+        }
+    elseif t == "Color3" then
+        return {
+            R = math.floor(val.R * 255),
+            G = math.floor(val.G * 255),
+            B = math.floor(val.B * 255),
+        }
+    elseif t == "EnumItem" or t == "UDim2" then
+        return tostring(val)
+    elseif t == "Instance" then
+        local instInfo = {
+            Name = val.Name,
+            Class = val.ClassName,
+            Path = safeFullName(val),
+        }
+        if val:IsA("BasePart") then
+            instInfo.Size = {
+                X = math.floor(val.Size.X * 10) / 10,
+                Y = math.floor(val.Size.Y * 10) / 10,
+                Z = math.floor(val.Size.Z * 10) / 10,
+            }
+            instInfo.Transparency = val.Transparency
+            instInfo.CanCollide = val.CanCollide
+            instInfo.Material = tostring(val.Material)
+        end
+        return instInfo
+    elseif t == "table" then
+        if seen[val] then
+            return "<CyclicRef>"
+        end
+        seen[val] = true
+        local clean = {}
+        local count = 0
+        for k, v in pairs(val) do
+            count = count + 1
+            if count > limitEntries then
+                clean["__truncated__"] = "...more items truncated"
+                break
+            end
+            clean[tostring(k)] = deepSerialize(v, limitDepth, currentDepth + 1, seen, limitEntries, limitStr)
+        end
+        seen[val] = nil
+        return clean
+    else
+        return tostring(val)
+    end
+end
+
+local function serializeSpyArgs(...)
+    local n = select("#", ...)
+    local args = {}
+    for i = 1, n do
+        args[i] = deepSerialize(select(i, ...), MAX_SPY_DEPTH, 0, {}, MAX_SPY_TABLE_ENTRIES, MAX_SPY_STRING_LEN)
+    end
+    return args
+end
+
+-- ================= SAFE NAMECALL HOOK =================
+local function ensureNamecallHook()
+    if namecallHookInstalled then
+        return true
+    end
+    if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(getnamecallmethod) ~= "function" then
+        return false
+    end
+
+    local ok = pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
+                return nil
+            end
+
+            if spyEnabled and (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+                local isEvent = (method == "FireServer" and self:IsA("RemoteEvent"))
+                local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
+                if isEvent or isFunc then
+                    spyTotalSeen = spyTotalSeen + 1
+                    local path = safeFullName(self)
+                    local key = path .. "|" .. method
+                    local entry = spyRemotes[key]
+                    if not entry then
+                        entry = {
+                            name = self.Name,
+                            className = self.ClassName,
+                            method = method,
+                            path = path,
+                            count = 0,
+                            samples = {},
+                        }
+                        spyRemotes[key] = entry
+                    end
+                    entry.count = entry.count + 1
+
+                    local now = os.clock()
+                    if now - spyRateWindowStart >= 1 then
+                        spyRateWindowStart = now
+                        spyRateWindowCount = 0
+                    end
+
+                    if spyTotalLogged < MAX_TOTAL_LOGGED
+                        and #entry.samples < MAX_SAMPLES_PER_REMOTE
+                        and spyRateWindowCount < MAX_CALLS_PER_SEC
+                    then
+                        spyRateWindowCount = spyRateWindowCount + 1
+                        spyTotalLogged = spyTotalLogged + 1
+                        local isExec = false
+                        if type(checkcaller) == "function" then
+                            local okCaller, res = pcall(checkcaller)
+                            if okCaller then
+                                isExec = res == true
+                            end
+                        end
+                        table.insert(entry.samples, {
+                            t = math.floor(now * 1000) / 1000,
+                            isExecutor = isExec,
+                            args = serializeSpyArgs(...),
+                        })
+                    end
+                end
+            end
+
+            return oldNamecall(self, ...)
+        end))
+    end)
+
+    if ok then
+        namecallHookInstalled = true
+    end
+    return ok
+end
+
+-- ================= REMOTE SPY API =================
+function UniversalDumper.setSpyEnabled(enabled)
+    local want = enabled == true
+    if want then
+        if not ensureNamecallHook() then
+            spyEnabled = false
+            return false, "hookmetamethod unavailable"
+        end
+        spyEnabled = true
+        return true, "Remote Spy active"
+    end
+    spyEnabled = false
+    return true, "Remote Spy paused"
+end
+
+function UniversalDumper.isSpyEnabled()
+    return spyEnabled
+end
+
+function UniversalDumper.getSpyStats()
+    local unique = 0
+    for _ in pairs(spyRemotes) do
+        unique = unique + 1
+    end
+    return {
+        enabled = spyEnabled,
+        seen = spyTotalSeen,
+        logged = spyTotalLogged,
+        unique = unique,
+    }
+end
+
+function UniversalDumper.clearSpy()
+    spyTotalSeen = 0
+    spyTotalLogged = 0
+    spyRemotes = {}
+end
+
+function UniversalDumper.flushSpy()
+    local dir = UniversalDumper.getDumpDir()
+    local info = UniversalDumper.getGameInfo()
+    local outPath = dir .. "/RemoteSpy.json"
+    local ok, bytes = saveJson(outPath, {
+        gameName = info.gameName,
+        placeId = info.placeId,
+        gameId = info.gameId,
+        jobId = info.jobId,
+        capturedAt = os.time(),
+        enabled = spyEnabled,
+        totalSeen = spyTotalSeen,
+        totalLogged = spyTotalLogged,
+        remotes = spyRemotes,
+    })
+    return ok, outPath, bytes
+end
+
+-- ================= FULL GAME DUMP =================
+local function safeRequireModule(modScript)
+    local lowerName = string.lower(modScript.Name)
+    local lowerPath = string.lower(safeFullName(modScript))
+    if string.find(lowerName, "server", 1, true)
+        or string.find(lowerPath, "server", 1, true)
+        or string.find(lowerName, "datastore", 1, true)
+        or string.find(lowerPath, "datastore", 1, true)
+        or string.find(lowerName, "backend", 1, true)
+        or string.find(lowerPath, "backend", 1, true)
+        or string.find(lowerName, "savemanager", 1, true)
+        or string.find(lowerPath, "savemanager", 1, true)
+        or string.find(lowerName, "bindtoclose", 1, true)
+    then
+        return false, "<Skipped_ServerOnlyModule>"
+    end
+
+    local result = nil
+    local finished = false
+    local err = nil
+
+    local th = task.spawn(function()
+        local ok, res = pcall(function()
+            return require(modScript)
+        end)
+        if ok then
+            result = res
+        else
+            err = res
+        end
+        finished = true
+    end)
+
+    local t0 = os.clock()
+    while not finished and (os.clock() - t0 < 0.25) do
+        task.wait(0.01)
+    end
+
+    if not finished then
+        pcall(task.cancel, th)
+        return false, "<TimedOut>"
+    end
+    if err then
+        return false, tostring(err)
+    end
+    return true, result
+end
+
+local function inspectWorkspaceNode(inst, depth, maxD)
+    depth = depth or 0
+    if depth > (maxD or 3) then
+        return { Name = inst.Name, Class = inst.ClassName }
+    end
+
+    local node = {
+        Name = inst.Name,
+        Class = inst.ClassName,
+        Attributes = inst:GetAttributes(),
+    }
+
+    local tags = CollectionService:GetTags(inst)
+    if tags and #tags > 0 then
+        node.Tags = tags
+    end
+
+    if inst:IsA("BasePart") then
+        node.Position = {
+            X = math.floor(inst.Position.X * 100) / 100,
+            Y = math.floor(inst.Position.Y * 100) / 100,
+            Z = math.floor(inst.Position.Z * 100) / 100,
+        }
+        node.Size = {
+            X = math.floor(inst.Size.X * 100) / 100,
+            Y = math.floor(inst.Size.Y * 100) / 100,
+            Z = math.floor(inst.Size.Z * 100) / 100,
+        }
+        node.Transparency = inst.Transparency
+        node.CanCollide = inst.CanCollide
+        node.Material = tostring(inst.Material)
+    elseif inst:IsA("Model") then
+        local pp = inst.PrimaryPart or inst:FindFirstChild("HumanoidRootPart") or inst:FindFirstChild("Torso")
+        if pp and pp:IsA("BasePart") then
+            node.Position = {
+                X = math.floor(pp.Position.X * 100) / 100,
+                Y = math.floor(pp.Position.Y * 100) / 100,
+                Z = math.floor(pp.Position.Z * 100) / 100,
+            }
+        end
+        local hum = inst:FindFirstChildOfClass("Humanoid")
+        if hum then
+            node.Humanoid = {
+                Health = hum.Health,
+                MaxHealth = hum.MaxHealth,
+                WalkSpeed = hum.WalkSpeed,
+            }
+        end
+    end
+
+    local prompt = inst:FindFirstChildOfClass("ProximityPrompt")
+    if prompt then
+        node.Prompt = {
+            Action = prompt.ActionText,
+            Object = prompt.ObjectText,
+            HoldDuration = prompt.HoldDuration,
+            MaxDistance = prompt.MaxActivationDistance,
+        }
+    end
+
+    local children = inst:GetChildren()
+    if #children > 0 and depth < (maxD or 3) then
+        node.Children = {}
+        for idx, child in ipairs(children) do
+            if idx > 80 then
+                table.insert(node.Children, { Name = "...truncated " .. tostring(#children - 80) .. " children" })
+                break
+            end
+            table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, maxD))
+        end
+    end
+
+    return node
+end
+
+function UniversalDumper.isDumping()
+    return dumpRunning
+end
+
+function UniversalDumper.runFullDump(onStatus)
+    if dumpRunning then
+        return false, "Dump already running"
+    end
+    if type(writefile) ~= "function" then
+        return false, "writefile unavailable"
+    end
+
+    dumpRunning = true
+    local function report(msg)
+        if type(onStatus) == "function" then
+            pcall(onStatus, msg)
+        end
+    end
+
+    local okRun, outDirOrErr = pcall(function()
+        ensureNamecallHook()
+        blockBindToClose = true
+
+        local info = UniversalDumper.getGameInfo()
+        local dumpDir = UniversalDumper.getDumpDir()
+        report("Scanning memory & remotes...")
+
+        local totalRAM = 0
+        local luaHeap = 0
+        pcall(function()
+            totalRAM = Stats:GetTotalMemoryUsageMb()
+        end)
+        pcall(function()
+            luaHeap = Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
+        end)
+
+        local remotesTree = {}
+        local remoteCount = 0
+        local targetServices = { ReplicatedStorage, StarterGui, Players, Workspace }
+        for _, svc in ipairs(targetServices) do
+            if svc then
+                for _, obj in ipairs(svc:GetDescendants()) do
+                    if obj:IsA("RemoteEvent")
+                        or obj:IsA("RemoteFunction")
+                        or obj:IsA("BindableEvent")
+                        or obj:IsA("BindableFunction")
+                    then
+                        remoteCount = remoteCount + 1
+                        local category = (obj.Parent and obj.Parent.Name) or "Root"
+                        remotesTree[category] = remotesTree[category] or {}
+                        table.insert(remotesTree[category], {
+                            Name = obj.Name,
+                            Type = obj.ClassName,
+                            Path = safeFullName(obj),
+                            Attributes = obj:GetAttributes(),
+                        })
+                    end
+                end
+            end
+        end
+
+        report("Scanning ModuleScripts...")
+        local moduleCandidates = {}
+        local seenModules = {}
+        local function addModuleCandidate(obj)
+            if obj:IsA("ModuleScript") and not seenModules[obj] then
+                seenModules[obj] = true
+                table.insert(moduleCandidates, obj)
+            end
+        end
+
+        for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+            addModuleCandidate(obj)
+        end
+        local playerScripts = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+        if playerScripts then
+            for _, obj in ipairs(playerScripts:GetDescendants()) do
+                addModuleCandidate(obj)
+            end
+        end
+        if type(getloadedmodules) == "function" then
+            pcall(function()
+                local loaded = getloadedmodules()
+                if type(loaded) == "table" then
+                    for _, mod in ipairs(loaded) do
+                        if typeof(mod) == "Instance" then
+                            addModuleCandidate(mod)
+                        end
+                    end
+                end
+            end)
+        end
+
+        local allModules = {}
+        for idx, mod in ipairs(moduleCandidates) do
+            local modPath = safeFullName(mod)
+            local okReq, res = safeRequireModule(mod)
+            if okReq and res ~= nil then
+                if type(res) == "table" then
+                    allModules[mod.Name] = {
+                        Path = modPath,
+                        Type = "table",
+                        KeysCount = #res > 0 and #res or nil,
+                        Data = deepSerialize(res, 3, 0, {}),
+                    }
+                else
+                    allModules[mod.Name] = {
+                        Path = modPath,
+                        Type = typeof(res),
+                        Value = tostring(res),
+                    }
+                end
+            elseif not okReq and res == "<Skipped_ServerOnlyModule>" then
+                allModules[mod.Name] = {
+                    Path = modPath,
+                    Type = "ServerModule_Skipped",
+                }
+            end
+            if idx % 15 == 0 then
+                task.wait()
+            end
+        end
+
+        report("Scanning Workspace & PlayerGui...")
+        local wsTree = {}
+        for _, child in ipairs(Workspace:GetChildren()) do
+            if child ~= (LocalPlayer and LocalPlayer.Character) and child.Name ~= "Camera" and child.Name ~= "Terrain" then
+                wsTree[child.Name] = inspectWorkspaceNode(child, 0, 3)
+            end
+        end
+
+        local guiTree = {}
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            for _, screen in ipairs(pg:GetChildren()) do
+                if screen:IsA("ScreenGui") and not string.find(screen.Name, "Genesis", 1, true) then
+                    local elements = {}
+                    for _, desc in ipairs(screen:GetDescendants()) do
+                        if desc:IsA("GuiButton") or desc:IsA("TextBox") or desc:IsA("TextLabel") then
+                            local elem = {
+                                Name = desc.Name,
+                                Class = desc.ClassName,
+                                Path = safeFullName(desc),
+                            }
+                            if desc:IsA("TextLabel") and desc.Text and #desc.Text > 0 and #desc.Text < 80 then
+                                elem.Text = desc.Text
+                            end
+                            table.insert(elements, elem)
+                        end
+                    end
+                    guiTree[screen.Name] = {
+                        Enabled = screen.Enabled,
+                        ElementsCount = #elements,
+                        Elements = elements,
+                    }
+                end
+            end
+        end
+
+        report("Decompiling client scripts...")
+        local decompileData = {
+            gameName = info.gameName,
+            placeId = info.placeId,
+            gameId = info.gameId,
+            available = type(decompile) == "function",
+            scanned = 0,
+            succeeded = 0,
+            scripts = {},
+        }
+        if type(decompile) == "function" then
+            local roots = { ReplicatedStorage }
+            if playerScripts then
+                table.insert(roots, playerScripts)
+            end
+            for _, root in ipairs(roots) do
+                for _, inst in ipairs(root:GetDescendants()) do
+                    if inst:IsA("ModuleScript") or inst:IsA("LocalScript") then
+                        decompileData.scanned = decompileData.scanned + 1
+                        local okDec, src = pcall(decompile, inst)
+                        local valid = okDec and type(src) == "string"
+                        if valid then
+                            decompileData.succeeded = decompileData.succeeded + 1
+                        end
+                        table.insert(decompileData.scripts, {
+                            name = inst.Name,
+                            className = inst.ClassName,
+                            path = safeFullName(inst),
+                            ok = valid,
+                            source = valid and src or tostring(src),
+                        })
+                        if decompileData.scanned % 10 == 0 then
+                            task.wait()
+                        end
+                    end
+                end
+            end
+        end
+
+        local masterDump = {
+            DumpInfo = {
+                Timestamp = os.date("%Y-%m-%d %X"),
+                GameName = info.gameName,
+                CleanGameName = info.cleanName,
+                PlaceId = info.placeId,
+                GameId = info.gameId,
+                JobId = info.jobId,
+                PlayerName = LocalPlayer and LocalPlayer.Name or "Unknown",
+                UserId = LocalPlayer and LocalPlayer.UserId or 0,
+                Executor = info.executor,
+                RemoteCount = remoteCount,
+                DecompiledCount = decompileData.succeeded,
+            },
+            SystemMemory = {
+                TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
+                LuaHeap_MB = math.floor(luaHeap * 100) / 100,
+            },
+            RemotesHierarchy = remotesTree,
+            ModulesDatabase = allModules,
+            WorkspaceMap = wsTree,
+            PlayerGuiSummary = guiTree,
+        }
+
+        report("Writing JSON files to " .. dumpDir .. "...")
+        saveJson(dumpDir .. "/MasterDump.json", masterDump)
+        saveJson(dumpDir .. "/Remotes.json", remotesTree)
+        saveJson(dumpDir .. "/Modules.json", allModules)
+        saveJson(dumpDir .. "/Workspace.json", wsTree)
+        saveJson(dumpDir .. "/Decompile.json", decompileData)
+        UniversalDumper.flushSpy()
+
+        return dumpDir
+    end)
+
+    blockBindToClose = false
+    dumpRunning = false
+
+    if not okRun then
+        return false, tostring(outDirOrErr)
+    end
+    return true, outDirOrErr
+end
+
+function UniversalDumper.destroy()
+    spyEnabled = false
+    blockBindToClose = false
+    if spyTotalLogged > 0 then
+        pcall(UniversalDumper.flushSpy)
+    end
+end
+
+return UniversalDumper
+end
+
+-- ================= MODULE: universal_tab =================
+__modules["universal_tab"] = function(require)
+-- ================= SERVICES =================
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local SoundService = game:GetService("SoundService")
+local TeleportService = game:GetService("TeleportService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local Workspace = game:GetService("Workspace")
+
+-- ================= CONSTANTS =================
+local HUB_DIR = "GenesisHub"
+local FPS_CAP_MAP = {
+    ["Unlimited"] = 0,
+    ["15"] = 15,
+    ["30"] = 30,
+    ["60"] = 60,
+    ["120"] = 120,
+    ["144"] = 144,
+    ["240"] = 240,
+}
+
+-- ================= MODULE =================
+local UniversalTab = {}
+local LocalPlayer = Players.LocalPlayer
+
+local function getUiContainer()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            return hui
+        end
+    end
+    return CoreGui
+end
+
+local function copyText(str)
+    local fn = setclipboard or toclipboard or (syn and syn.write_clipboard)
+    if type(fn) == "function" then
+        local ok = pcall(fn, tostring(str))
+        return ok
+    end
+    return false
+end
+
+local function ensureHubDir()
+    if type(makefolder) == "function" then
+        pcall(makefolder, HUB_DIR)
+    end
+end
+
+local function getWaypointsPath()
+    return HUB_DIR .. "/waypoints_" .. tostring(game.PlaceId) .. ".json"
+end
+
+local function loadWaypoints()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return {}
+    end
+    local path = getWaypointsPath()
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return {}
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return {}
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(decoded) ~= "table" then
+        return {}
+    end
+    return decoded
+end
+
+local function saveWaypoints(tbl)
+    if type(writefile) ~= "function" then
+        return false
+    end
+    ensureHubDir()
+    local okEnc, encoded = pcall(function()
+        return HttpService:JSONEncode(tbl)
+    end)
+    if not okEnc or type(encoded) ~= "string" then
+        return false
+    end
+    return pcall(writefile, getWaypointsPath(), encoded)
+end
+
+local function getWaypointNames(tbl)
+    local names = {}
+    for name in pairs(tbl) do
+        table.insert(names, name)
+    end
+    table.sort(names)
+    return names
+end
+
+local function getOtherPlayerNames()
+    local names = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            table.insert(names, plr.Name)
+        end
+    end
+    table.sort(names)
+    return names
+end
+
+function UniversalTab.attach(hub, opts)
+    opts = opts or {}
+    if not hub or hub.isFallback then
+        return nil
+    end
+
+    local Dumper = opts.dumper
+    if not Dumper then
+        local okReq, mod = pcall(require, "universal_dumper")
+        if okReq and type(mod) == "table" then
+            Dumper = mod
+        end
+    end
+
+    local state = {
+        running = true,
+        speed = false,
+        speedVal = 24,
+        jump = false,
+        jumpVal = 65,
+        fly = false,
+        flyVal = 50,
+        noclip = false,
+        infJump = false,
+        antiAfk = true,
+        lowGfx = false,
+        render3dOff = false,
+        fullbright = false,
+        fpsCap = "60",
+        fov = 70,
+        unlockZoom = false,
+        muteAudio = false,
+        spectateTarget = nil,
+        tpTarget = nil,
+        joinJobId = "",
+        waypointName = "",
+        selectedWaypoint = nil,
+    }
+
+    local connections = {}
+    local noclipParts = {}
+    local noclipWasOn = false
+    local flyBodyVel = nil
+    local flyBodyGyro = nil
+
+    local lowGfxApplied = false
+    local lowGfxConn = nil
+    local savedGfx = {
+        lighting = nil,
+        terrain = nil,
+        quality = nil,
+        postEffects = {},
+        parts = {},
+        decals = {},
+        effects = {},
+    }
+
+    local fullbrightApplied = false
+    local savedFullbright = nil
+
+    local savedMaxZoom = nil
+    local savedFov = nil
+    local mutedSounds = {}
+    local muteConn = nil
+    local afkOverlay = nil
+    local afkOverlayLabel = nil
+    local waypoints = loadWaypoints()
+
+    -- ================= ENGINE HELPERS =================
+    local function applyFpsCap()
+        if type(setfpscap) ~= "function" then
+            return
+        end
+        if state.render3dOff then
+            pcall(setfpscap, 15)
+            return
+        end
+        local cap = FPS_CAP_MAP[state.fpsCap]
+        if cap ~= nil then
+            pcall(setfpscap, cap)
+        end
+    end
+
+    local function formatDefaultAfkText()
+        local info = Dumper and Dumper.getGameInfo() or { gameName = "Roblox" }
+        return string.format(
+            "GENESIS AFK MODE\n%s | PlaceId: %d | Players: %d",
+            tostring(info.gameName),
+            game.PlaceId,
+            #Players:GetPlayers()
+        )
+    end
+
+    local function getAfkText()
+        if type(opts.getAfkText) == "function" then
+            local ok, txt = pcall(opts.getAfkText)
+            if ok and type(txt) == "string" and #txt > 0 then
+                return txt
+            end
+        end
+        return formatDefaultAfkText()
+    end
+
+    local function showAfkOverlay()
+        if afkOverlay and afkOverlay.Parent then
+            if afkOverlayLabel then
+                afkOverlayLabel.Text = getAfkText()
+            end
+            return
+        end
+
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "GenesisAfkBlackscreen"
+        gui.DisplayOrder = 1
+        gui.IgnoreGuiInset = true
+        gui.ResetOnSpawn = false
+
+        local bg = Instance.new("Frame")
+        bg.Size = UDim2.fromScale(1, 1)
+        bg.Position = UDim2.fromScale(0, 0)
+        bg.BackgroundColor3 = Color3.new(0, 0, 0)
+        bg.BorderSizePixel = 0
+        bg.Parent = gui
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0.8, 0, 0, 96)
+        label.Position = UDim2.fromScale(0.5, 0.5)
+        label.AnchorPoint = Vector2.new(0.5, 0.5)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.Code
+        label.TextSize = 18
+        label.TextColor3 = Color3.fromRGB(229, 160, 13)
+        label.Text = getAfkText()
+        label.Parent = bg
+
+        gui.Parent = getUiContainer()
+        afkOverlay = gui
+        afkOverlayLabel = label
+    end
+
+    local function destroyAfkOverlay()
+        if afkOverlay then
+            pcall(function()
+                afkOverlay:Destroy()
+            end)
+            afkOverlay = nil
+            afkOverlayLabel = nil
+        end
+    end
+
+    local function applyRender3d(turnOff)
+        state.render3dOff = turnOff == true
+        pcall(function()
+            RunService:Set3dRenderingEnabled(not state.render3dOff)
+        end)
+        if state.render3dOff then
+            showAfkOverlay()
+        else
+            destroyAfkOverlay()
+        end
+        applyFpsCap()
+    end
+
+    local function applyLowGfxToInstance(inst)
+        if not inst then
+            return
+        end
+        if inst:IsA("BasePart") then
+            pcall(function()
+                if savedGfx.parts[inst] == nil then
+                    savedGfx.parts[inst] = {
+                        CastShadow = inst.CastShadow,
+                        Material = inst.Material,
+                        Reflectance = inst.Reflectance,
+                    }
+                end
+                inst.CastShadow = false
+                inst.Material = Enum.Material.Plastic
+                inst.Reflectance = 0
+            end)
+        elseif inst:IsA("Decal") or inst:IsA("Texture") then
+            pcall(function()
+                if savedGfx.decals[inst] == nil then
+                    savedGfx.decals[inst] = inst.Transparency
+                end
+                inst.Transparency = 1
+            end)
+        elseif inst:IsA("ParticleEmitter")
+            or inst:IsA("Trail")
+            or inst:IsA("Beam")
+            or inst:IsA("Sparkles")
+            or inst:IsA("Smoke")
+            or inst:IsA("Fire")
+        then
+            pcall(function()
+                if savedGfx.effects[inst] == nil then
+                    savedGfx.effects[inst] = inst.Enabled
+                end
+                inst.Enabled = false
+            end)
+        end
+    end
+
+    local function applyLowGfx()
+        if lowGfxApplied then
+            return
+        end
+        lowGfxApplied = true
+        pcall(function()
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                if savedGfx.terrain == nil then
+                    savedGfx.terrain = {
+                        WaterWaveSize = terrain.WaterWaveSize,
+                        WaterWaveSpeed = terrain.WaterWaveSpeed,
+                        WaterReflectance = terrain.WaterReflectance,
+                        WaterTransparency = terrain.WaterTransparency,
+                    }
+                end
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 1
+            end
+        end)
+
+        pcall(function()
+            if savedGfx.lighting == nil then
+                savedGfx.lighting = {
+                    GlobalShadows = Lighting.GlobalShadows,
+                    FogEnd = Lighting.FogEnd,
+                    FogStart = Lighting.FogStart,
+                }
+            end
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 9e9
+            Lighting.FogStart = 9e9
+            for _, child in ipairs(Lighting:GetChildren()) do
+                if child:IsA("PostEffect") then
+                    if savedGfx.postEffects[child] == nil then
+                        savedGfx.postEffects[child] = child.Enabled
+                    end
+                    child.Enabled = false
+                end
+            end
+            if savedGfx.quality == nil then
+                savedGfx.quality = settings().Rendering.QualityLevel
+            end
+            settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        end)
+
+        for _, inst in ipairs(Workspace:GetDescendants()) do
+            applyLowGfxToInstance(inst)
+        end
+
+        if not lowGfxConn then
+            lowGfxConn = Workspace.DescendantAdded:Connect(function(inst)
+                if state.lowGfx then
+                    applyLowGfxToInstance(inst)
+                end
+            end)
+        end
+    end
+
+    local function restoreLowGfx()
+        if lowGfxConn then
+            pcall(function()
+                lowGfxConn:Disconnect()
+            end)
+            lowGfxConn = nil
+        end
+        if not lowGfxApplied then
+            return
+        end
+        if savedGfx.terrain then
+            pcall(function()
+                local terrain = Workspace:FindFirstChildOfClass("Terrain")
+                if terrain then
+                    terrain.WaterWaveSize = savedGfx.terrain.WaterWaveSize
+                    terrain.WaterWaveSpeed = savedGfx.terrain.WaterWaveSpeed
+                    terrain.WaterReflectance = savedGfx.terrain.WaterReflectance
+                    terrain.WaterTransparency = savedGfx.terrain.WaterTransparency
+                end
+            end)
+        end
+        if savedGfx.lighting and not fullbrightApplied then
+            pcall(function()
+                Lighting.GlobalShadows = savedGfx.lighting.GlobalShadows
+                Lighting.FogEnd = savedGfx.lighting.FogEnd
+                Lighting.FogStart = savedGfx.lighting.FogStart
+            end)
+        end
+        if savedGfx.quality ~= nil then
+            pcall(function()
+                settings().Rendering.QualityLevel = savedGfx.quality
+            end)
+        end
+        for inst, origEnabled in pairs(savedGfx.postEffects) do
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.Enabled = origEnabled
+                end)
+            end
+        end
+        for inst, props in pairs(savedGfx.parts) do
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.CastShadow = props.CastShadow
+                    inst.Material = props.Material
+                    inst.Reflectance = props.Reflectance
+                end)
+            end
+        end
+        for inst, origTransp in pairs(savedGfx.decals) do
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.Transparency = origTransp
+                end)
+            end
+        end
+        for inst, origEnabled in pairs(savedGfx.effects) do
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.Enabled = origEnabled
+                end)
+            end
+        end
+        savedGfx = {
+            lighting = nil,
+            terrain = nil,
+            quality = nil,
+            postEffects = {},
+            parts = {},
+            decals = {},
+            effects = {},
+        }
+        lowGfxApplied = false
+    end
+
+    local function applyFullbright(enabled)
+        state.fullbright = enabled == true
+        if state.fullbright then
+            if not fullbrightApplied then
+                fullbrightApplied = true
+                savedFullbright = {
+                    Brightness = Lighting.Brightness,
+                    ClockTime = Lighting.ClockTime,
+                    FogEnd = Lighting.FogEnd,
+                    FogStart = Lighting.FogStart,
+                    GlobalShadows = Lighting.GlobalShadows,
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                }
+            end
+            pcall(function()
+                Lighting.Brightness = 2
+                Lighting.ClockTime = 14
+                Lighting.FogEnd = 1e6
+                Lighting.FogStart = 1e6
+                Lighting.GlobalShadows = false
+                Lighting.Ambient = Color3.fromRGB(178, 178, 178)
+                Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
+            end)
+        elseif fullbrightApplied and savedFullbright then
+            pcall(function()
+                Lighting.Brightness = savedFullbright.Brightness
+                Lighting.ClockTime = savedFullbright.ClockTime
+                Lighting.FogEnd = savedFullbright.FogEnd
+                Lighting.FogStart = savedFullbright.FogStart
+                Lighting.GlobalShadows = savedFullbright.GlobalShadows
+                Lighting.Ambient = savedFullbright.Ambient
+                Lighting.OutdoorAmbient = savedFullbright.OutdoorAmbient
+            end)
+            savedFullbright = nil
+            fullbrightApplied = false
+        end
+    end
+
+    local function applyMuteAudio(enabled)
+        state.muteAudio = enabled == true
+        if state.muteAudio then
+            local function muteOne(inst)
+                if inst:IsA("Sound") then
+                    pcall(function()
+                        if mutedSounds[inst] == nil then
+                            mutedSounds[inst] = inst.Volume
+                        end
+                        inst.Volume = 0
+                    end)
+                end
+            end
+            for _, inst in ipairs(Workspace:GetDescendants()) do
+                muteOne(inst)
+            end
+            for _, inst in ipairs(SoundService:GetDescendants()) do
+                muteOne(inst)
+            end
+            if not muteConn then
+                muteConn = Workspace.DescendantAdded:Connect(function(inst)
+                    if state.muteAudio then
+                        muteOne(inst)
+                    end
+                end)
+            end
+        else
+            if muteConn then
+                pcall(function()
+                    muteConn:Disconnect()
+                end)
+                muteConn = nil
+            end
+            for inst, vol in pairs(mutedSounds) do
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.Volume = vol
+                    end)
+                end
+            end
+            mutedSounds = {}
+        end
+    end
+
+    local function applyUnlockZoom(enabled)
+        state.unlockZoom = enabled == true
+        if not LocalPlayer then
+            return
+        end
+        if state.unlockZoom then
+            if savedMaxZoom == nil then
+                savedMaxZoom = LocalPlayer.CameraMaxZoomDistance
+            end
+            pcall(function()
+                LocalPlayer.CameraMaxZoomDistance = 10000
+            end)
+        elseif savedMaxZoom ~= nil then
+            pcall(function()
+                LocalPlayer.CameraMaxZoomDistance = savedMaxZoom
+            end)
+            savedMaxZoom = nil
+        end
+    end
+
+    local function fixCamera()
+        state.spectateTarget = nil
+        local cam = Workspace.CurrentCamera
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if cam then
+            cam.CameraType = Enum.CameraType.Custom
+            if hum then
+                cam.CameraSubject = hum
+            end
+        end
+    end
+
+    local function spectatePlayer(playerName)
+        if type(playerName) ~= "string" or #playerName == 0 then
+            fixCamera()
+            return false
+        end
+        local target = Players:FindFirstChild(playerName)
+        local hum = target and target.Character and target.Character:FindFirstChildOfClass("Humanoid")
+        local cam = Workspace.CurrentCamera
+        if hum and cam then
+            state.spectateTarget = playerName
+            cam.CameraType = Enum.CameraType.Custom
+            cam.CameraSubject = hum
+            return true
+        end
+        return false
+    end
+
+    local function restoreNoclipParts()
+        for part in pairs(noclipParts) do
+            if part and part.Parent then
+                pcall(function()
+                    part.CanCollide = true
+                end)
+            end
+        end
+        noclipParts = {}
+        noclipWasOn = false
+    end
+
+    local function clearFlyInstances()
+        if flyBodyVel then
+            pcall(function()
+                flyBodyVel:Destroy()
+            end)
+            flyBodyVel = nil
+        end
+        if flyBodyGyro then
+            pcall(function()
+                flyBodyGyro:Destroy()
+            end)
+            flyBodyGyro = nil
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum and hum.PlatformStand then
+            hum.PlatformStand = false
+        end
+    end
+
+    local function updateFly(hum, root)
+        if not state.fly or not root or not hum then
+            clearFlyInstances()
+            return
+        end
+        local cam = Workspace.CurrentCamera
+        if not cam then
+            return
+        end
+
+        if not flyBodyGyro or flyBodyGyro.Parent ~= root then
+            clearFlyInstances()
+            local gyro = Instance.new("BodyGyro")
+            gyro.P = 9e4
+            gyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
+            gyro.CFrame = root.CFrame
+            gyro.Parent = root
+            flyBodyGyro = gyro
+
+            local bv = Instance.new("BodyVelocity")
+            bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
+            bv.Velocity = Vector3.zero
+            bv.Parent = root
+            flyBodyVel = bv
+        end
+
+        hum.PlatformStand = true
+        flyBodyGyro.CFrame = cam.CFrame
+
+        local moveVec = Vector3.zero
+        if UserInputService:IsKeyDown(Enum.KeyCode.W) then
+            moveVec = moveVec + cam.CFrame.LookVector
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.S) then
+            moveVec = moveVec - cam.CFrame.LookVector
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.A) then
+            moveVec = moveVec - cam.CFrame.RightVector
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.D) then
+            moveVec = moveVec + cam.CFrame.RightVector
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+            moveVec = moveVec + Vector3.new(0, 1, 0)
+        end
+        if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
+            moveVec = moveVec - Vector3.new(0, 1, 0)
+        end
+
+        if moveVec.Magnitude < 0.05 and hum.MoveDirection.Magnitude > 0.05 then
+            local flatForward = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+            local flatRight = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
+            local forwardDot = flatForward.Magnitude > 0.01 and flatForward.Unit:Dot(hum.MoveDirection) or 0
+            local rightDot = flatRight.Magnitude > 0.01 and flatRight.Unit:Dot(hum.MoveDirection) or 0
+            moveVec = (cam.CFrame.LookVector * forwardDot) + (cam.CFrame.RightVector * rightDot)
+        end
+
+        if moveVec.Magnitude > 0.05 then
+            flyBodyVel.Velocity = moveVec.Unit * state.flyVal
+        else
+            flyBodyVel.Velocity = Vector3.zero
+        end
+    end
+
+    local function formatGameInfoText()
+        local info = Dumper and Dumper.getGameInfo() or {
+            gameName = "Roblox",
+            placeId = game.PlaceId,
+            gameId = game.GameId,
+            jobId = game.JobId,
+            executor = "Unknown",
+            dumpDir = "GenesisHub/dumps",
+        }
+        local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
+        local shortJob = #tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId)
+        return string.format(
+            "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (Seen: %d | Logged: %d)\nDump Dir: %s",
+            tostring(info.gameName),
+            info.placeId,
+            info.gameId,
+            shortJob,
+            #Players:GetPlayers(),
+            tostring(info.executor),
+            spy.enabled and "ACTIVE" or "OFF",
+            spy.seen,
+            spy.logged,
+            tostring(info.dumpDir)
+        )
+    end
+
+    -- ================= UI CONSTRUCTION =================
+    local uTab = hub:addTab("Universal", "globe")
+    if not uTab then
+        return nil
+    end
+
+    local inspBox = hub:addLeftGroupbox(uTab, "Game Inspector & Dumper", "database")
+    local infoLabel = nil
+    if inspBox then
+        inspBox:AddButton({
+            Text = "Run Full Game Dump",
+            Func = function()
+                if not Dumper then
+                    hub:notify("Universal Dumper", "Dumper module unavailable", 4, "alert-triangle")
+                    return
+                end
+                if Dumper.isDumping() then
+                    hub:notify("Universal Dumper", "Dump is already running", 3, "info")
+                    return
+                end
+                hub:notify("Universal Dumper", "Starting Full Game Dump + Decompile...", 3, "database")
+                task.spawn(function()
+                    local ok, outOrErr = Dumper.runFullDump()
+                    hub:notify(
+                        "Universal Dumper",
+                        ok and ("Saved to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
+                        6,
+                        ok and "check" or "alert-triangle"
+                    )
+                end)
+            end,
+        })
+
+        inspBox:AddToggle("u_remote_spy", {
+            Text = "Remote Spy (Safe)",
+            Default = false,
+            Tooltip = "Log FireServer/InvokeServer calls safely without touching _G or getgenv metatables",
+            Callback = function(val)
+                if not Dumper then
+                    return
+                end
+                local ok, msg = Dumper.setSpyEnabled(val == true)
+                hub:notify("Remote Spy", msg, 3, ok and "radio" or "alert-triangle")
+            end,
+        })
+
+        inspBox:AddButton({
+            Text = "Flush Spy Log",
+            Func = function()
+                if not Dumper then
+                    return
+                end
+                local ok, outPath = Dumper.flushSpy()
+                hub:notify(
+                    "Remote Spy",
+                    ok and ("Saved " .. tostring(outPath)) or "Failed to write RemoteSpy.json",
+                    4,
+                    ok and "check" or "alert-triangle"
+                )
+            end,
+        })
+
+        if type(inspBox.AddDivider) == "function" then
+            inspBox:AddDivider("Game Info")
+        end
+        infoLabel = inspBox:AddLabel({
+            Text = formatGameInfoText(),
+            DoesWrap = true,
+        })
+
+        inspBox:AddButton({
+            Text = "Copy PlaceId",
+            Func = function()
+                local ok = copyText(game.PlaceId)
+                hub:notify("Clipboard", ok and ("Copied PlaceId: " .. tostring(game.PlaceId)) or "Clipboard unavailable", 2, "copy")
+            end,
+        })
+        inspBox:AddButton({
+            Text = "Copy GameId",
+            Func = function()
+                local ok = copyText(game.GameId)
+                hub:notify("Clipboard", ok and ("Copied GameId: " .. tostring(game.GameId)) or "Clipboard unavailable", 2, "copy")
+            end,
+        })
+        inspBox:AddButton({
+            Text = "Copy JobId",
+            Func = function()
+                local ok = copyText(game.JobId)
+                hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
+            end,
+        })
+    end
+
+    local moveBox = hub:addLeftGroupbox(uTab, "Movement & Waypoints", "compass")
+    if moveBox then
+        local speedToggle = moveBox:AddToggle("u_speed", {
+            Text = "Speed",
+            Default = false,
+            Callback = function(val)
+                state.speed = val == true
+            end,
+        })
+        local speedDep = hub:addDependencyBox(moveBox)
+        if speedDep then
+            speedDep:AddSlider("u_speed_v", {
+                Text = "WalkSpeed",
+                Default = 24,
+                Min = 16,
+                Max = 200,
+                Rounding = 0,
+                Suffix = " ws",
+                Callback = function(val)
+                    state.speedVal = tonumber(val) or 24
+                end,
+            })
+            if speedToggle and type(speedDep.SetupDependencies) == "function" then
+                speedDep:SetupDependencies({ { speedToggle, true } })
+            end
+        end
+
+        local jumpToggle = moveBox:AddToggle("u_jump", {
+            Text = "JumpPower",
+            Default = false,
+            Callback = function(val)
+                state.jump = val == true
+            end,
+        })
+        local jumpDep = hub:addDependencyBox(moveBox)
+        if jumpDep then
+            jumpDep:AddSlider("u_jump_v", {
+                Text = "JumpPower",
+                Default = 65,
+                Min = 50,
+                Max = 250,
+                Rounding = 0,
+                Suffix = " jp",
+                Callback = function(val)
+                    state.jumpVal = tonumber(val) or 65
+                end,
+            })
+            if jumpToggle and type(jumpDep.SetupDependencies) == "function" then
+                jumpDep:SetupDependencies({ { jumpToggle, true } })
+            end
+        end
+
+        local flyToggle = moveBox:AddToggle("u_fly", {
+            Text = "Fly",
+            Default = false,
+            Callback = function(val)
+                state.fly = val == true
+                if not state.fly then
+                    clearFlyInstances()
+                end
+            end,
+        })
+        local flyDep = hub:addDependencyBox(moveBox)
+        if flyDep then
+            flyDep:AddSlider("u_fly_v", {
+                Text = "FlySpeed",
+                Default = 50,
+                Min = 20,
+                Max = 200,
+                Rounding = 0,
+                Suffix = " spd",
+                Callback = function(val)
+                    state.flyVal = tonumber(val) or 50
+                end,
+            })
+            if flyToggle and type(flyDep.SetupDependencies) == "function" then
+                flyDep:SetupDependencies({ { flyToggle, true } })
+            end
+        end
+
+        moveBox:AddToggle("u_noclip", {
+            Text = "Noclip",
+            Default = false,
+            Callback = function(val)
+                state.noclip = val == true
+                if not state.noclip then
+                    restoreNoclipParts()
+                end
+            end,
+        })
+        moveBox:AddToggle("u_infjump", {
+            Text = "Infinite Jump",
+            Default = false,
+            Callback = function(val)
+                state.infJump = val == true
+            end,
+        })
+        moveBox:AddToggle("u_antiafk", {
+            Text = "Anti-AFK",
+            Default = true,
+            Callback = function(val)
+                state.antiAfk = val == true
+            end,
+        })
+        moveBox:AddButton({
+            Text = "Refresh Character",
+            Func = function()
+                local char = LocalPlayer and LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    hum.Health = 0
+                    hub:notify("Movement", "Respawning character...", 2, "refresh-cw")
+                end
+            end,
+        })
+
+        if type(moveBox.AddDivider) == "function" then
+            moveBox:AddDivider("Waypoints")
+        end
+
+        local wpNames = getWaypointNames(waypoints)
+        state.selectedWaypoint = wpNames[1]
+        moveBox:AddInput("u_wp_name", {
+            Default = "",
+            Text = "Waypoint Name",
+            Placeholder = "e.g. Spawn / Farm",
+            Callback = function(val)
+                state.waypointName = tostring(val or "")
+            end,
+        })
+        local wpDropdown = hub:addDropdown(moveBox, "u_wp_select", {
+            Text = "Saved Waypoints",
+            Values = wpNames,
+            Default = wpNames[1],
+            Multi = false,
+            Callback = function(val)
+                state.selectedWaypoint = val
+            end,
+        })
+
+        local function refreshWpDropdown(preferName)
+            local updated = getWaypointNames(waypoints)
+            local pick = (preferName and waypoints[preferName]) and preferName or updated[1]
+            state.selectedWaypoint = pick
+            if wpDropdown and type(wpDropdown.SetValues) == "function" then
+                pcall(wpDropdown.SetValues, wpDropdown, updated)
+            end
+            if wpDropdown and type(wpDropdown.SetValue) == "function" then
+                pcall(wpDropdown.SetValue, wpDropdown, pick)
+            end
+        end
+
+        moveBox:AddButton({
+            Text = "Save Waypoint",
+            Func = function()
+                local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if not root then
+                    hub:notify("Waypoints", "Character not ready", 2, "alert-triangle")
+                    return
+                end
+                local name = string.gsub(state.waypointName or "", "^%s+", "")
+                name = string.gsub(name, "%s+$", "")
+                if #name == 0 then
+                    name = "WP_" .. tostring(os.time() % 10000)
+                end
+                local p = root.Position
+                waypoints[name] = {
+                    x = math.floor(p.X * 100) / 100,
+                    y = math.floor(p.Y * 100) / 100,
+                    z = math.floor(p.Z * 100) / 100,
+                }
+                saveWaypoints(waypoints)
+                refreshWpDropdown(name)
+                hub:notify("Waypoints", "Saved waypoint: " .. name, 2, "map-pin")
+            end,
+        })
+        moveBox:AddButton({
+            Text = "TP to Waypoint",
+            Func = function()
+                local wp = state.selectedWaypoint and waypoints[state.selectedWaypoint]
+                local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if wp and root then
+                    root.CFrame = CFrame.new(tonumber(wp.x) or 0, (tonumber(wp.y) or 0) + 2, tonumber(wp.z) or 0)
+                    hub:notify("Waypoints", "Teleported to " .. tostring(state.selectedWaypoint), 2, "navigation")
+                else
+                    hub:notify("Waypoints", "Select a saved waypoint first", 2, "info")
+                end
+            end,
+        })
+        moveBox:AddButton({
+            Text = "Delete Waypoint",
+            Risky = true,
+            Func = function()
+                local target = state.selectedWaypoint
+                if target and waypoints[target] then
+                    waypoints[target] = nil
+                    saveWaypoints(waypoints)
+                    refreshWpDropdown(nil)
+                    hub:notify("Waypoints", "Deleted waypoint: " .. tostring(target), 2, "trash-2")
+                end
+            end,
+        })
+    end
+
+    local perfBox = hub:addRightGroupbox(uTab, "Performance & Visuals", "cpu")
+    if perfBox then
+        perfBox:AddToggle("u_lowgfx", {
+            Text = "Low Graphics",
+            Default = false,
+            Tooltip = "Reversible low-graphics mode (shadows, particles, textures, terrain)",
+            Callback = function(val)
+                state.lowGfx = val == true
+                if state.lowGfx then
+                    applyLowGfx()
+                else
+                    restoreLowGfx()
+                end
+            end,
+        })
+        perfBox:AddToggle("u_render3d", {
+            Text = "Turn Off 3D (AFK Blackscreen)",
+            Default = false,
+            Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
+            Callback = function(val)
+                applyRender3d(val == true)
+            end,
+        })
+        perfBox:AddToggle("u_fullbright", {
+            Text = "Fullbright & No-Fog",
+            Default = false,
+            Tooltip = "Reversible fullbright lighting and fog removal",
+            Callback = function(val)
+                applyFullbright(val == true)
+            end,
+        })
+        hub:addDropdown(perfBox, "u_fps_cap", {
+            Text = "FPS Cap",
+            Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
+            Default = "60",
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    state.fpsCap = val
+                    applyFpsCap()
+                end
+            end,
+        })
+    end
+
+    local camBox = hub:addRightGroupbox(uTab, "Camera & Audio", "eye")
+    local spectateDropdown = nil
+    if camBox then
+        camBox:AddSlider("u_fov", {
+            Text = "FOV",
+            Default = 70,
+            Min = 50,
+            Max = 120,
+            Rounding = 0,
+            Suffix = " deg",
+            Callback = function(val)
+                state.fov = tonumber(val) or 70
+                local cam = Workspace.CurrentCamera
+                if cam then
+                    if savedFov == nil then
+                        savedFov = cam.FieldOfView
+                    end
+                    cam.FieldOfView = state.fov
+                end
+            end,
+        })
+        camBox:AddToggle("u_unlock_zoom", {
+            Text = "Unlock Max Zoom",
+            Default = false,
+            Callback = function(val)
+                applyUnlockZoom(val == true)
+            end,
+        })
+        local specNames = getOtherPlayerNames()
+        spectateDropdown = hub:addDropdown(camBox, "u_spectate", {
+            Text = "Spectate Player",
+            Values = specNames,
+            Default = nil,
+            Multi = false,
+            Searchable = true,
+            Callback = function(val)
+                if type(val) == "string" and #val > 0 then
+                    spectatePlayer(val)
+                end
+            end,
+        })
+        camBox:AddButton({
+            Text = "Fix Camera",
+            Func = function()
+                fixCamera()
+                hub:notify("Camera", "Restored camera to local player", 2, "eye")
+            end,
+        })
+        camBox:AddToggle("u_mute_audio", {
+            Text = "Mute Workspace Sounds",
+            Default = false,
+            Callback = function(val)
+                applyMuteAudio(val == true)
+            end,
+        })
+    end
+
+    local serverBox = hub:addRightGroupbox(uTab, "Players & Server", "users")
+    local tpDropdown = nil
+    if serverBox then
+        local playerNames = getOtherPlayerNames()
+        state.tpTarget = playerNames[1]
+        tpDropdown = hub:addDropdown(serverBox, "u_player_tp", {
+            Text = "Player TP",
+            Values = playerNames,
+            Default = playerNames[1],
+            Multi = false,
+            Searchable = true,
+            Callback = function(val)
+                state.tpTarget = val
+            end,
+        })
+        serverBox:AddButton({
+            Text = "Teleport to Player",
+            Func = function()
+                local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
+                local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+                local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if targetRoot and myRoot then
+                    myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
+                    hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
+                else
+                    hub:notify("Players", "Target player not found", 2, "alert-triangle")
+                end
+            end,
+        })
+        serverBox:AddButton({
+            Text = "Refresh Players",
+            Func = function()
+                local updated = getOtherPlayerNames()
+                state.tpTarget = updated[1]
+                if tpDropdown and type(tpDropdown.SetValues) == "function" then
+                    pcall(tpDropdown.SetValues, tpDropdown, updated)
+                    pcall(tpDropdown.SetValue, tpDropdown, updated[1])
+                end
+                if spectateDropdown and type(spectateDropdown.SetValues) == "function" then
+                    pcall(spectateDropdown.SetValues, spectateDropdown, updated)
+                end
+            end,
+        })
+
+        if type(serverBox.AddDivider) == "function" then
+            serverBox:AddDivider("Server")
+        end
+        serverBox:AddInput("u_job_id", {
+            Default = "",
+            Text = "Join JobId",
+            Placeholder = "Paste JobId here",
+            Callback = function(val)
+                state.joinJobId = tostring(val or "")
+            end,
+        })
+        serverBox:AddButton({
+            Text = "Join JobId",
+            Func = function()
+                local jid = string.gsub(state.joinJobId or "", "%s+", "")
+                if #jid == 0 then
+                    hub:notify("Server", "Enter a JobId first", 2, "info")
+                    return
+                end
+                hub:notify("Server", "Joining instance...", 3, "server")
+                pcall(function()
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, jid, LocalPlayer)
+                end)
+            end,
+        })
+    end
+
+    -- ================= RUNTIME LOOPS =================
+    if LocalPlayer then
+        table.insert(connections, LocalPlayer.Idled:Connect(function()
+            if state.antiAfk then
+                pcall(function()
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton2(Vector2.new())
+                end)
+            end
+        end))
+    end
+
+    table.insert(connections, UserInputService.JumpRequest:Connect(function()
+        if not state.infJump then
+            return
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end))
+
+    table.insert(connections, RunService.Stepped:Connect(function()
+        if not state.running then
+            return
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        if not char then
+            clearFlyInstances()
+            return
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        local root = char:FindFirstChild("HumanoidRootPart")
+
+        if hum then
+            local extWalking = false
+            local extSpeed = 16
+            if type(opts.isExternalWalk) == "function" then
+                local okExt, w, spd = pcall(opts.isExternalWalk)
+                if okExt and w == true then
+                    extWalking = true
+                    extSpeed = tonumber(spd) or 36
+                end
+            end
+
+            if extWalking then
+                local baseSpd = state.speed and state.speedVal or 16
+                hum.WalkSpeed = math.max(baseSpd, extSpeed)
+            elseif state.speed then
+                hum.WalkSpeed = state.speedVal
+            end
+
+            if state.jump then
+                if hum.UseJumpPower then
+                    hum.JumpPower = state.jumpVal
+                else
+                    hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                end
+            end
+        end
+
+        updateFly(hum, root)
+
+        if state.noclip then
+            noclipWasOn = true
+            for _, part in ipairs(char:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.CanCollide = false
+                    noclipParts[part] = true
+                end
+            end
+        elseif noclipWasOn then
+            restoreNoclipParts()
+        end
+    end))
+
+    task.spawn(function()
+        while state.running do
+            if infoLabel and type(infoLabel.SetText) == "function" then
+                pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+            end
+            if state.render3dOff and afkOverlayLabel then
+                afkOverlayLabel.Text = getAfkText()
+            end
+            if state.fullbright then
+                pcall(function()
+                    Lighting.ClockTime = 14
+                    Lighting.FogEnd = 1e6
+                end)
+            end
+            task.wait(1)
+        end
+    end)
+
+    local controller = {
+        tab = uTab,
+    }
+
+    function controller:destroy()
+        state.running = false
+        for _, conn in ipairs(connections) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        connections = {}
+
+        if Dumper and type(Dumper.destroy) == "function" then
+            pcall(Dumper.destroy)
+        end
+
+        restoreLowGfx()
+        applyFullbright(false)
+        applyMuteAudio(false)
+        applyUnlockZoom(false)
+        restoreNoclipParts()
+        clearFlyInstances()
+        fixCamera()
+
+        if savedFov ~= nil then
+            local cam = Workspace.CurrentCamera
+            if cam then
+                pcall(function()
+                    cam.FieldOfView = savedFov
+                end)
+            end
+            savedFov = nil
+        end
+
+        state.render3dOff = false
+        pcall(function()
+            RunService:Set3dRenderingEnabled(true)
+        end)
+        destroyAfkOverlay()
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, 60)
+        end
+
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                hum.WalkSpeed = 16
+            end)
+        end
+    end
+
+    return controller
+end
+
+return UniversalTab
+end
+
 -- ================= MODULE: blink =================
 __modules["blink"] = function(require)
 -- ================= SERVICES =================
@@ -1095,6 +3176,7 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_mk_max_qty = 3,
     s_edit_store = "Toko Komputer (computer)",
     s_dash_view = "All Stores",
     s_tiers_computer = { T4 = true },
@@ -1301,7 +3383,6 @@ State.init()
 State.setPaused(Config.get("pause_all") == true)
 CafeService.init()
 CustomerService.init()
-PlayerService.init()
 UI.init(unload)
 
 if _G.GenesisSessionToken ~= sessionToken then
@@ -1319,13 +3400,13 @@ task.spawn(function()
             pcall(SellService.step)
             pcall(TownService.stepFast)
         end
-        pcall(PlayerService.step)
         task.wait(0.35)
     end
 end)
 
 -- ================= WORLD MOVEMENT LOOP =================
 task.spawn(function()
+    local lastReturnCafeAt = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
             pcall(CafeService.stepWorld)
@@ -1333,6 +3414,22 @@ task.spawn(function()
             pcall(StoreService.step)
             pcall(ByteService.step)
             pcall(TownService.stepWorld)
+
+            if Config.get("m_return_cafe") == true
+                and State.running
+                and not State.paused
+                and not Movement.isInsideMyLot()
+                and not StoreService.hasPendingWork()
+                and not TownService.hasPendingWork()
+                and not ByteService.hasPendingWork()
+            then
+                local now = os.clock()
+                if (now - lastReturnCafeAt) >= 4.0 then
+                    lastReturnCafeAt = now
+                    State.setDoing("Returning to cafe (all outdoor tasks complete)")
+                    pcall(Movement.returnToCafe, Config.get("m_town"))
+                end
+            end
         end
         task.wait(0.35)
     end
@@ -2444,9 +4541,6 @@ function ByteService.claimNow()
 
     local curSnap = State.snap
     if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true then
-        if traveled and State.running and not State.paused then
-            Movement.returnToCafe(Config.get("m_town"))
-        end
         return false
     end
 
@@ -2462,9 +4556,6 @@ function ByteService.claimNow()
         end
     end
 
-    if traveled and State.running and not State.paused then
-        Movement.returnToCafe(Config.get("m_town"))
-    end
     return confirmed
 end
 
@@ -2499,9 +4590,6 @@ function ByteService.craftAvailable()
 
                 local curSnap = State.snap
                 if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or curSnap.byte.order ~= nil then
-                    if traveled and State.running and not State.paused then
-                        Movement.returnToCafe(Config.get("m_town"))
-                    end
                     return false
                 end
 
@@ -2520,9 +4608,6 @@ function ByteService.craftAvailable()
                     end
                 end
 
-                if traveled and State.running and not State.paused then
-                    Movement.returnToCafe(Config.get("m_town"))
-                end
                 return confirmed
             end
         end
@@ -2608,6 +4693,44 @@ function ByteService.getSummaryText()
     end
 
     return table.concat(lines, "\n")
+end
+
+function ByteService.hasPendingWork()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+        return false
+    end
+    local byte = snap.byte
+    local now = Workspace:GetServerTimeNow()
+
+    if Config.get("b_claim") and type(byte.order) == "table" and byte.order.t1 ~= nil then
+        if now >= (tonumber(byte.order.t1) or 0) then
+            return true
+        end
+    end
+
+    if Config.get("b_craft") and byte.order == nil then
+        local mahakarya = type(GameConfig) == "table" and GameConfig.MAHAKARYA or nil
+        local minLevel = (type(mahakarya) == "table" and tonumber(mahakarya.minLevel)) or 8
+        if State.getLevel() >= minLevel then
+            local nowClock = os.clock()
+            local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+            for slot, itemId in ipairs(byte.offers or {}) do
+                local backoffUntil = slotBackoff[slot]
+                if not (backoffUntil and nowClock < backoffUntil) then
+                    local ok = evaluateOffer(snap, byte, slot, itemId, reserve)
+                    if ok then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    return false
 end
 
 function ByteService.step()
@@ -2827,6 +4950,7 @@ end
 __modules["services/customer_service"] = function(require)
 -- ================= SERVICES =================
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- ================= MODULES =================
 local Config = require("config")
@@ -2847,6 +4971,36 @@ local FOOD_TO_APPLIANCE = {
     tea = "fridge",
     soda = "fridge",
 }
+
+local function loadDynamicAppliances()
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local dataFolder = shared and shared:FindFirstChild("Data")
+    local catalogInst = dataFolder and dataFolder:FindFirstChild("Catalog")
+    if not catalogInst then
+        return
+    end
+    local ok, catalog = pcall(require, catalogInst)
+    if not ok or type(catalog) ~= "table" or type(catalog.ITEMS) ~= "table" then
+        return
+    end
+    for _, item in ipairs(catalog.ITEMS) do
+        if type(item) == "table" and type(item.id) == "string" and item.makes ~= nil then
+            if type(item.makes) == "string" then
+                FOOD_TO_APPLIANCE[item.makes] = item.id
+            elseif type(item.makes) == "table" then
+                for k, v in pairs(item.makes) do
+                    if type(v) == "string" then
+                        FOOD_TO_APPLIANCE[v] = item.id
+                    elseif type(k) == "string" and v == true then
+                        FOOD_TO_APPLIANCE[k] = item.id
+                    end
+                end
+            end
+        end
+    end
+end
+
+loadDynamicAppliances()
 
 local FOOD_KEYWORDS = {
     snack = { "snack" },
@@ -4070,24 +6224,60 @@ local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("C
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
 
-local STORE_MODE_KEYS = {
-    computer = "s_mode_computer",
-    decor = "s_mode_decor",
-    furniture = "s_mode_furniture",
-    kitchen = "s_mode_kitchen",
-    minimart = "s_mode_minimart",
-    home = "s_mode_home",
+local PREFERRED_STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
+local DEFAULT_STORE_LABELS = {
+    computer = "Toko Komputer (computer)",
+    decor = "Galeri Dekorasi (decor)",
+    furniture = "Mebel Jati (furniture)",
+    kitchen = "Toko Alat Kafe (kitchen)",
+    minimart = "Minimart 24 (minimart)",
+    home = "Rumah Idaman (home)",
 }
 
 StoreService.MODES = { "Off", "Buy All", "Smart Filter" }
 StoreService.RARITY_THRESHOLDS = { "Any (Common+)", "Rare+", "Very Rare+", "Exclusive Only" }
-StoreService.STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
 
-local STORE_ORDER = StoreService.STORE_ORDER
+local STORE_ORDER = {}
+local STORE_MODE_KEYS = {}
 local STORE_INDEX = {}
-for i, sid in ipairs(STORE_ORDER) do
-    STORE_INDEX[sid] = i
+local seenStores = {}
+
+local function registerStoreId(sid)
+    if type(sid) ~= "string" or #sid == 0 or seenStores[sid] then
+        return
+    end
+    seenStores[sid] = true
+    table.insert(STORE_ORDER, sid)
+    STORE_MODE_KEYS[sid] = "s_mode_" .. sid
+    STORE_INDEX[sid] = #STORE_ORDER
 end
+
+for _, sid in ipairs(PREFERRED_STORE_ORDER) do
+    if type(StoresData) ~= "table" or StoresData[sid] ~= nil then
+        registerStoreId(sid)
+    end
+end
+
+if type(StoresData) == "table" then
+    local extraStores = {}
+    for sid, def in pairs(StoresData) do
+        if type(sid) == "string" and type(def) == "table" and not seenStores[sid] then
+            table.insert(extraStores, sid)
+        end
+    end
+    table.sort(extraStores)
+    for _, sid in ipairs(extraStores) do
+        registerStoreId(sid)
+    end
+end
+
+if #STORE_ORDER == 0 then
+    for _, sid in ipairs(PREFERRED_STORE_ORDER) do
+        registerStoreId(sid)
+    end
+end
+
+StoreService.STORE_ORDER = STORE_ORDER
 
 local RARITY_LABELS = {
     biasa = "Common",
@@ -4115,12 +6305,18 @@ local THRESHOLD_RANKS = {
 }
 
 local mahakaryaIngredients = {}
+local mahakaryaReqQty = {}
 if type(CatalogMahakarya) == "table" then
+    local qtyByDiff = type(GameConfig) == "table" and type(GameConfig.MAHAKARYA) == "table" and GameConfig.MAHAKARYA.qty or nil
     for _, entry in ipairs(CatalogMahakarya) do
         if type(entry) == "table" and type(entry.recipe) == "table" then
+            local req = (type(qtyByDiff) == "table" and tonumber(qtyByDiff[entry.diff])) or 1
             for _, ingredientId in ipairs(entry.recipe) do
                 if type(ingredientId) == "string" then
                     mahakaryaIngredients[ingredientId] = true
+                    if req > (mahakaryaReqQty[ingredientId] or 0) then
+                        mahakaryaReqQty[ingredientId] = req
+                    end
                 end
             end
         end
@@ -4362,6 +6558,24 @@ local function iterSelectedLabels(selectedMap)
     return labels
 end
 
+local function getOwnedQty(itemId)
+    local snap = State.snap
+    local inv = type(snap) == "table" and type(snap.inventory) == "table" and snap.inventory or nil
+    if not inv then
+        return 0
+    end
+    return tonumber(inv[itemId]) or 0
+end
+
+local function getMahakaryaCap(itemId)
+    local cfgCap = math.max(1, tonumber(Config.get("s_mk_max_qty")) or 3)
+    local recipeReq = mahakaryaReqQty[itemId] or 0
+    if recipeReq > 0 then
+        return math.min(recipeReq, cfgCap)
+    end
+    return cfgCap
+end
+
 -- ================= FILTER EVALUATION =================
 function StoreService.evaluateItem(storeId, itemId, itemDef)
     local mode = getStoreMode(storeId)
@@ -4384,19 +6598,36 @@ function StoreService.evaluateItem(storeId, itemId, itemDef)
     end
 
     if Config.get("s_mk_" .. tostring(storeId)) == true and mahakaryaIngredients[itemId] == true then
-        return true, "Mahakarya"
-    end
-
-    if storeId == "computer" then
-        local tierLabel = getItemTierLabel(itemDef)
-        local tierSet = Config.get("s_tiers_computer")
-        if tierLabel ~= nil and type(tierSet) == "table" and tierSet[tierLabel] == true then
-            return true, "Tier " .. tierLabel
+        local owned = getOwnedQty(itemId)
+        local cap = getMahakaryaCap(itemId)
+        if owned < cap then
+            return true, "Mahakarya"
         end
     end
 
     local rank = getItemRarityRank(itemDef)
     local minRank = getMinRarityRank(Config.get("s_rarity_" .. tostring(storeId)))
+
+    if storeId == "computer" then
+        local tierSet = Config.get("s_tiers_computer")
+        local hasSelectedTier = false
+        if type(tierSet) == "table" then
+            for _, v in pairs(tierSet) do
+                if v == true then
+                    hasSelectedTier = true
+                    break
+                end
+            end
+        end
+        if hasSelectedTier then
+            local tierLabel = getItemTierLabel(itemDef)
+            if tierLabel ~= nil and tierSet[tierLabel] == true and rank >= minRank then
+                return true, "Tier " .. tierLabel .. "/" .. getItemRarityLabel(itemDef)
+            end
+            return false, "Filter"
+        end
+    end
+
     if rank >= minRank then
         return true, getItemRarityLabel(itemDef)
     end
@@ -4532,10 +6763,12 @@ local function runStoreTour(ignoreCooldown, specificMap)
                             local plusBlocked = (itemDef.plus == true and not snap.plus)
                             local reqLevel = tonumber(itemDef.level) or 1
                             local allowed = false
+                            local matchReason = nil
                             if specificMap then
                                 allowed = wantedIds[itemId] == true
+                                matchReason = "Specific"
                             else
-                                allowed = StoreService.evaluateItem(storeId, itemId, itemDef)
+                                allowed, matchReason = StoreService.evaluateItem(storeId, itemId, itemDef)
                             end
 
                             if plusBlocked or level < reqLevel then
@@ -4543,14 +6776,19 @@ local function runStoreTour(ignoreCooldown, specificMap)
                             elseif not allowed then
                                 skippedFilter = skippedFilter + 1
                             else
+                                local maxUnits = qty
+                                if matchReason == "Mahakarya" then
+                                    local need = math.max(0, getMahakaryaCap(itemId) - getOwnedQty(itemId))
+                                    maxUnits = math.min(maxUnits, need)
+                                end
                                 local basePrice = tonumber(itemDef.price) or 0
                                 local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
                                 local cdKey = storeId .. ":" .. tostring(itemId)
                                 local lastBuy = itemCooldowns[cdKey]
                                 local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.5)
-                                if cdOk then
+                                if cdOk and maxUnits > 0 then
                                     local affordableUnits = 0
-                                    for _ = 1, qty do
+                                    for _ = 1, maxUnits do
                                         if State.canAfford(runningSpend + finalPrice, reserve) then
                                             runningSpend = runningSpend + finalPrice
                                             affordableUnits = affordableUnits + 1
@@ -4591,11 +6829,6 @@ local function runStoreTour(ignoreCooldown, specificMap)
                     )
                 end
             end
-        end
-
-        if visitedAnyStore and State.running and not State.paused then
-            State.setDoing("Returning to cafe after store tour")
-            Movement.returnToCafe(travelMode)
         end
     end)
 
@@ -4812,6 +7045,88 @@ function StoreService.addEntriesToStoreList(selectedMap, listPrefix)
     end
 
     return affected
+end
+
+function StoreService.clearStoreList(storeId, listPrefix)
+    if (listPrefix ~= "s_blacklist_" and listPrefix ~= "s_whitelist_") or type(storeId) ~= "string" then
+        return {}
+    end
+    local empty = {}
+    Config.set(listPrefix .. storeId, empty)
+    return empty
+end
+
+function StoreService.getStoreDefs()
+    local defs = {}
+    for _, storeId in ipairs(STORE_ORDER) do
+        local storeDef = type(StoresData) == "table" and StoresData[storeId] or nil
+        local label = DEFAULT_STORE_LABELS[storeId]
+        if not label then
+            local displayName = (type(storeDef) == "table" and (storeDef.name or storeDef.title)) or storeId
+            label = string.format("%s (%s)", tostring(displayName), storeId)
+        end
+        table.insert(defs, {
+            id = storeId,
+            label = label,
+        })
+    end
+    return defs
+end
+
+function StoreService.hasPendingWork()
+    if State.paused or not Config.get("s_enabled") then
+        return false
+    end
+    if tourRunning then
+        return true
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.shops) ~= "table" or type(snap.shops.shelves) ~= "table" then
+        return false
+    end
+
+    local shelves = snap.shops.shelves
+    local level = State.getLevel()
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local now = os.clock()
+
+    for _, storeId in ipairs(STORE_ORDER) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+            local discount = getStoreDiscount(snap, storeId)
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    if type(itemDef) == "table" and not itemDef.retired then
+                        local plusBlocked = (itemDef.plus == true and not snap.plus)
+                        local reqLevel = tonumber(itemDef.level) or 1
+                        if not plusBlocked and level >= reqLevel then
+                            local allowed, matchReason = StoreService.evaluateItem(storeId, itemId, itemDef)
+                            if allowed then
+                                local maxUnits = qty
+                                if matchReason == "Mahakarya" then
+                                    local need = math.max(0, getMahakaryaCap(itemId) - getOwnedQty(itemId))
+                                    maxUnits = math.min(maxUnits, need)
+                                end
+                                local cdKey = storeId .. ":" .. tostring(itemId)
+                                local lastBuy = itemCooldowns[cdKey]
+                                if maxUnits > 0 and (not lastBuy or (now - lastBuy) >= 1.5) then
+                                    local basePrice = tonumber(itemDef.price) or 0
+                                    local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                                    if State.canAfford(finalPrice, reserve) then
+                                        return true
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return false
 end
 
 -- ================= PUBLIC API =================
@@ -5122,11 +7437,6 @@ local function runCollectTour(kind, listKey, actionName, targets, travelMode)
         end
     end
 
-    if traveled and State.running and not State.paused then
-        State.setDoing("Returning to cafe after " .. kind .. " tour")
-        Movement.returnToCafe(travelMode)
-    end
-
     return traveled
 end
 
@@ -5330,12 +7640,7 @@ local function stepQuests(snap, life, scanned, travelMode)
             if Movement.goTo(targetPos, travelMode, 8, 20) then
                 if State.send("handIn", { id = active.id }, 1.5) then
                     State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
-                    local changed, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
-                    local curSnap = State.snap
-                    local curActive = type(curSnap) == "table" and type(curSnap.life) == "table" and curSnap.life.active or nil
-                    if (changed or completed or curActive == nil) and State.running and not State.paused then
-                        Movement.returnToCafe(travelMode)
-                    end
+                    waitForQuestStageChange(active.id, active.stage, 2.0)
                 end
             end
         end
@@ -5432,7 +7737,6 @@ function TownService.stepWorld()
                     State.send("catchCat", {}, 1.5)
                     State.setDoing("Caught lost town cat")
                     task.wait(0.6)
-                    Movement.returnToCafe(travelMode)
                 end
                 return
             end
@@ -5440,26 +7744,61 @@ function TownService.stepWorld()
     end
 
     stepQuests(snap, life, scanned, travelMode)
+end
 
-    local latestSnap = State.snap
-    local latestLife = type(latestSnap) == "table" and type(latestSnap.life) == "table" and latestSnap.life or life
-    if Config.get("m_return_cafe") == true
-        and State.running
-        and not State.paused
-        and latestLife.active == nil
-        and not Movement.isInsideMyLot()
-    then
-        local hasPendingGifts = Config.get("t_gifts") and #buildCollectTargets("gift", latestLife.gifts, "id", scanned, now) > 0
-        local hasPendingCards = Config.get("t_cards") and #buildCollectTargets("card", latestLife.cardsOut, "card", scanned, now) > 0
-        if not hasPendingGifts and not hasPendingCards then
-            local lastReturn = collectCooldowns["idle:return_cafe"]
-            if not lastReturn or (now - lastReturn) >= 5.0 then
-                collectCooldowns["idle:return_cafe"] = now
-                State.setDoing("Returning to cafe (idle)")
-                Movement.returnToCafe(travelMode)
+function TownService.hasPendingWork()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return false
+    end
+    local life = snap.life
+    local now = os.clock()
+    local scanned = scanClientLife()
+
+    if Config.get("t_gifts") and #buildCollectTargets("gift", life.gifts, "id", scanned, now) > 0 then
+        return true
+    end
+    if Config.get("t_cards") and #buildCollectTargets("card", life.cardsOut, "card", scanned, now) > 0 then
+        return true
+    end
+    if Config.get("t_cat") then
+        local catPos, catPrompt = resolveCatPosition(life, scanned)
+        if (hasLostCat(life) or catPrompt ~= nil) and catPos then
+            local last = collectCooldowns["cat:town"]
+            if not last or (now - last) >= 2.5 then
+                return true
             end
         end
     end
+
+    if Config.get("q_complete") and type(life.active) == "table" then
+        local active = life.active
+        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+        if active.type == "fetch" and active.stage == "buy" and active.item then
+            local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
+            if State.canAfford(cost, reserve) then
+                return true
+            end
+        elseif active.type == "cat" and active.stage == "find" then
+            local catPos = resolveCatPosition(life, scanned)
+            if (scanned and scanned.questMarkerPos) or catPos then
+                return true
+            end
+        elseif active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
+            if (scanned and scanned.questMarkerPos) or findDeliverPrompt(active.door + 7) then
+                return true
+            end
+        elseif (active.stage == "return" or active.ready == true) and active.id ~= nil then
+            if (scanned and scanned.questMarkerPos) or getNpcPosition(active, scanned) then
+                return true
+            end
+        end
+    end
+
+    return false
 end
 
 function TownService.step()
@@ -6321,13 +8660,30 @@ local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
 local UpgradeService = require("services/upgrade_service")
-local PlayerService = require("services/player_service")
 local UIHub = require("ui_hub")
+local UniversalDumper = require("universal_dumper")
+local UniversalTab = require("universal_tab")
 
 local UI = {
     hub = nil,
+    universalCtrl = nil,
     running = false,
 }
+
+local function cleanMultiMap(val)
+    local clean = {}
+    if type(val) ~= "table" then
+        return clean
+    end
+    for k, v in pairs(val) do
+        if type(k) == "string" and v == true then
+            clean[k] = true
+        elseif type(k) == "number" and type(v) == "string" then
+            clean[v] = true
+        end
+    end
+    return clean
+end
 
 local function addToggle(groupbox, idx, text, tooltip, onChange)
     if not groupbox then
@@ -6390,6 +8746,20 @@ function UI.init(onUnload)
 
     UI.running = true
 
+    UI.universalCtrl = UniversalTab.attach(hub, {
+        dumper = UniversalDumper,
+        getAfkText = function()
+            local snap = State.snap
+            local cashStr = State.formatMoney(State.getMoney())
+            local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+            local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+            return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+        end,
+        isExternalWalk = function()
+            return Movement.isWalkingPath(), tonumber(Config.get("m_walk_speed")) or 36
+        end,
+    })
+
     local cafeTab = hub:addTab("Cafe", "zap")
     local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "users")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
@@ -6428,6 +8798,43 @@ function UI.init(onUnload)
     addToggle(extrasBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
     addToggle(extrasBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
 
+    local travelBox = hub:addRightGroupbox(cafeTab, "Travel / Movement Method", "navigation")
+    hub:addDropdown(travelBox, "m_cafe", {
+        Text = "Cafe Tasks Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_cafe") or "Walk (Pathfind)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_cafe", val)
+            end
+        end,
+    })
+    hub:addDropdown(travelBox, "m_stores", {
+        Text = "Store Tour Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_stores", val)
+            end
+        end,
+    })
+    hub:addDropdown(travelBox, "m_town", {
+        Text = "Town & Quests Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_town") or "Safe Slide (Noclip)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_town", val)
+            end
+        end,
+    })
+    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot once all Store, Town, Quest, and Byte tasks finish")
+    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
+
     local growTab = hub:addTab("Grow", "trending-up")
     local buildBox = hub:addLeftGroupbox(growTab, "Build", "cpu")
     addToggle(buildBox, "u_build", "Auto Build PCs", "Place owned floor items via PlaceLogic")
@@ -6446,7 +8853,7 @@ function UI.init(onUnload)
         Default = Config.get("sell_tiers") or { T1 = true },
         Multi = true,
         Callback = function(val)
-            Config.set("sell_tiers", type(val) == "table" and val or {})
+            Config.set("sell_tiers", cleanMultiMap(val))
         end,
     })
     hub:addDropdown(sellBox, "sell_cats", {
@@ -6455,7 +8862,7 @@ function UI.init(onUnload)
         Default = Config.get("sell_cats") or {},
         Multi = true,
         Callback = function(val)
-            Config.set("sell_cats", type(val) == "table" and val or {})
+            Config.set("sell_cats", cleanMultiMap(val))
         end,
     })
     addToggle(sellBox, "sell_protect_rare", "Protect Rare / Town Items", "Never sell Rare, Very Rare, Exclusive, Mahakarya, or town items")
@@ -6522,6 +8929,7 @@ function UI.init(onUnload)
     local storesTab = hub:addTab("Stores", "shopping-bag")
     local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "store")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
+    addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 10, " pcs")
     if storeAutoBox then
         storeAutoBox:AddButton({
             Text = "Buy Matching Now",
@@ -6538,22 +8946,17 @@ function UI.init(onUnload)
     end
 
     local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders-horizontal")
-    local STORE_DEFS = {
-        { id = "computer", label = "Toko Komputer (computer)" },
-        { id = "decor", label = "Galeri Dekorasi (decor)" },
-        { id = "furniture", label = "Mebel Jati (furniture)" },
-        { id = "kitchen", label = "Toko Alat Kafe (kitchen)" },
-        { id = "minimart", label = "Minimart 24 (minimart)" },
-        { id = "home", label = "Rumah Idaman (home)" },
-    }
+    local STORE_DEFS = StoreService.getStoreDefs()
     local storeLabels = {}
+    local viewStoreValues = { "All Stores" }
     for _, def in ipairs(STORE_DEFS) do
         table.insert(storeLabels, def.label)
+        table.insert(viewStoreValues, def.id)
     end
     local editStoreDropdown = hub:addDropdown(rulesBox, "s_edit_store", {
         Text = "Configure Store",
         Values = storeLabels,
-        Default = Config.get("s_edit_store") or "Toko Komputer (computer)",
+        Default = Config.get("s_edit_store") or storeLabels[1] or "Toko Komputer (computer)",
         Multi = false,
         Callback = function(val)
             if type(val) == "string" then
@@ -6602,29 +9005,51 @@ function UI.init(onUnload)
                     Default = Config.get("s_tiers_computer") or { T4 = true },
                     Multi = true,
                     Callback = function(val)
-                        Config.set("s_tiers_computer", type(val) == "table" and val or {})
+                        Config.set("s_tiers_computer", cleanMultiMap(val))
                     end,
                 })
             end
-            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
-            hub:addDropdown(dep, blKey, {
+            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Buy needed Mahakarya recipe ingredients up to recipe cap")
+            local blDropdown = hub:addDropdown(dep, blKey, {
                 Text = "Blacklist (Skip)",
                 Values = storeChoices,
-                Default = Config.get(blKey) or {},
+                Default = cleanMultiMap(Config.get(blKey)),
                 Multi = true,
                 Searchable = true,
                 Callback = function(val)
-                    Config.set(blKey, type(val) == "table" and val or {})
+                    Config.set(blKey, cleanMultiMap(val))
                 end,
             })
-            hub:addDropdown(dep, wlKey, {
+            local wlDropdown = hub:addDropdown(dep, wlKey, {
                 Text = "Whitelist (Always Buy)",
                 Values = storeChoices,
-                Default = Config.get(wlKey) or {},
+                Default = cleanMultiMap(Config.get(wlKey)),
                 Multi = true,
                 Searchable = true,
                 Callback = function(val)
-                    Config.set(wlKey, type(val) == "table" and val or {})
+                    Config.set(wlKey, cleanMultiMap(val))
+                end,
+            })
+            dep:AddButton({
+                Text = "Clear Blacklist",
+                Func = function()
+                    local empty = StoreService.clearStoreList(def.id, "s_blacklist_")
+                    local opt = (hub.Options and hub.Options[blKey]) or blDropdown
+                    if opt and type(opt.SetValue) == "function" then
+                        pcall(opt.SetValue, opt, empty)
+                    end
+                    hub:notify("Store Rules", "Cleared Blacklist for " .. def.id, 2, "trash-2")
+                end,
+            })
+            dep:AddButton({
+                Text = "Clear Whitelist",
+                Func = function()
+                    local empty = StoreService.clearStoreList(def.id, "s_whitelist_")
+                    local opt = (hub.Options and hub.Options[wlKey]) or wlDropdown
+                    if opt and type(opt.SetValue) == "function" then
+                        pcall(opt.SetValue, opt, empty)
+                    end
+                    hub:notify("Store Rules", "Cleared Whitelist for " .. def.id, 2, "trash-2")
                 end,
             })
 
@@ -6669,7 +9094,7 @@ function UI.init(onUnload)
 
     hub:addDropdown(liveDashBox, "s_dash_view", {
         Text = "View Store",
-        Values = { "All Stores", "computer", "decor", "furniture", "kitchen", "minimart", "home" },
+        Values = viewStoreValues,
         Default = Config.get("s_dash_view") or "All Stores",
         Multi = false,
         Callback = function(val)
@@ -6784,108 +9209,6 @@ function UI.init(onUnload)
         DoesWrap = true,
     })
 
-    local playerTab = hub:addTab("Player", "user")
-    local moveBox = hub:addLeftGroupbox(playerTab, "Movement", "gauge")
-    local speedToggle = addToggle(moveBox, "p_speed", "Speed", "Override character WalkSpeed")
-    local speedDep = hub:addDependencyBox(moveBox)
-    addSlider(speedDep or moveBox, "p_speed_v", "WalkSpeed", 16, 60, " ws")
-    if speedDep and speedToggle and type(speedDep.SetupDependencies) == "function" then
-        speedDep:SetupDependencies({ { speedToggle, true } })
-    end
-
-    local flyToggle = addToggle(moveBox, "p_fly", "Fly", "Camera-relative flight (WASD / thumbstick)")
-    local flyDep = hub:addDependencyBox(moveBox)
-    addSlider(flyDep or moveBox, "p_fly_v", "FlySpeed", 20, 120, " spd")
-    if flyDep and flyToggle and type(flyDep.SetupDependencies) == "function" then
-        flyDep:SetupDependencies({ { flyToggle, true } })
-    end
-
-    if moveBox and type(moveBox.AddDivider) == "function" then
-        moveBox:AddDivider()
-    end
-    addToggle(moveBox, "p_noclip", "Noclip", "Disable character collision safely")
-    addToggle(moveBox, "p_infjump", "Infinite Jump", "Allow jumping in mid-air")
-    addToggle(moveBox, "p_afk", "Anti-AFK", "Prevent idle kick via VirtualUser")
-
-    local travelBox = hub:addLeftGroupbox(playerTab, "Travel / Movement Method", "navigation")
-    hub:addDropdown(travelBox, "m_cafe", {
-        Text = "Cafe Tasks Mode",
-        Values = Movement.MODES,
-        Default = Config.get("m_cafe") or "Walk (Pathfind)",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("m_cafe", val)
-            end
-        end,
-    })
-    hub:addDropdown(travelBox, "m_stores", {
-        Text = "Store Tour Mode",
-        Values = Movement.MODES,
-        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("m_stores", val)
-            end
-        end,
-    })
-    hub:addDropdown(travelBox, "m_town", {
-        Text = "Town & Quests Mode",
-        Values = Movement.MODES,
-        Default = Config.get("m_town") or "Safe Slide (Noclip)",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("m_town", val)
-            end
-        end,
-    })
-    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot after Store Tour or Town collection")
-    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
-
-    local lagBox = hub:addRightGroupbox(playerTab, "Lag Reducer", "cpu")
-    addToggle(lagBox, "p_lowgfx", "Low Graphics", "Disable shadows, fog, and particles")
-    addToggle(lagBox, "p_render3d", "Turn Off 3D (AFK)", "Disable 3D world rendering to save CPU/GPU", function()
-        PlayerService.applyRender3d()
-    end)
-
-    local playersBox = hub:addRightGroupbox(playerTab, "Players", "users")
-    local selectedPlayer = nil
-    local playerNames = PlayerService.getPlayerNames()
-    local playerDropdown = hub:addDropdown(playersBox, "PlayerTarget", {
-        Text = "Player",
-        Values = playerNames,
-        Default = playerNames[1],
-        Multi = false,
-        Searchable = true,
-        Callback = function(val)
-            selectedPlayer = val
-        end,
-    })
-    if playersBox then
-        playersBox:AddButton({
-            Text = "Teleport",
-            Func = function()
-                if selectedPlayer then
-                    PlayerService.teleportTo(selectedPlayer)
-                end
-            end,
-        })
-        playersBox:AddButton({
-            Text = "Refresh",
-            Func = function()
-                local updated = PlayerService.getPlayerNames()
-                if playerDropdown and type(playerDropdown.SetValues) == "function" then
-                    pcall(function()
-                        playerDropdown:SetValues(updated)
-                        playerDropdown:SetValue(updated[1])
-                    end)
-                end
-            end,
-        })
-    end
-
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "Warnetopia",
@@ -6953,7 +9276,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v10 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v13 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()
@@ -6961,6 +9284,12 @@ function UI.destroy()
     StoreService.setNotifier(nil)
     ByteService.setNotifier(nil)
     SellService.setNotifier(nil)
+    if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
+        pcall(function()
+            UI.universalCtrl:destroy()
+        end)
+    end
+    UI.universalCtrl = nil
     if UI.hub and type(UI.hub.destroy) == "function" then
         pcall(function()
             UI.hub:destroy()

@@ -225,9 +225,6 @@ function ByteService.claimNow()
 
     local curSnap = State.snap
     if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true then
-        if traveled and State.running and not State.paused then
-            Movement.returnToCafe(Config.get("m_town"))
-        end
         return false
     end
 
@@ -243,9 +240,6 @@ function ByteService.claimNow()
         end
     end
 
-    if traveled and State.running and not State.paused then
-        Movement.returnToCafe(Config.get("m_town"))
-    end
     return confirmed
 end
 
@@ -280,9 +274,6 @@ function ByteService.craftAvailable()
 
                 local curSnap = State.snap
                 if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or curSnap.byte.order ~= nil then
-                    if traveled and State.running and not State.paused then
-                        Movement.returnToCafe(Config.get("m_town"))
-                    end
                     return false
                 end
 
@@ -301,9 +292,6 @@ function ByteService.craftAvailable()
                     end
                 end
 
-                if traveled and State.running and not State.paused then
-                    Movement.returnToCafe(Config.get("m_town"))
-                end
                 return confirmed
             end
         end
@@ -389,6 +377,44 @@ function ByteService.getSummaryText()
     end
 
     return table.concat(lines, "\n")
+end
+
+function ByteService.hasPendingWork()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+        return false
+    end
+    local byte = snap.byte
+    local now = Workspace:GetServerTimeNow()
+
+    if Config.get("b_claim") and type(byte.order) == "table" and byte.order.t1 ~= nil then
+        if now >= (tonumber(byte.order.t1) or 0) then
+            return true
+        end
+    end
+
+    if Config.get("b_craft") and byte.order == nil then
+        local mahakarya = type(GameConfig) == "table" and GameConfig.MAHAKARYA or nil
+        local minLevel = (type(mahakarya) == "table" and tonumber(mahakarya.minLevel)) or 8
+        if State.getLevel() >= minLevel then
+            local nowClock = os.clock()
+            local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+            for slot, itemId in ipairs(byte.offers or {}) do
+                local backoffUntil = slotBackoff[slot]
+                if not (backoffUntil and nowClock < backoffUntil) then
+                    local ok = evaluateOffer(snap, byte, slot, itemId, reserve)
+                    if ok then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    return false
 end
 
 function ByteService.step()

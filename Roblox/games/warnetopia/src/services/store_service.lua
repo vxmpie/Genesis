@@ -34,24 +34,60 @@ local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("C
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
 
-local STORE_MODE_KEYS = {
-    computer = "s_mode_computer",
-    decor = "s_mode_decor",
-    furniture = "s_mode_furniture",
-    kitchen = "s_mode_kitchen",
-    minimart = "s_mode_minimart",
-    home = "s_mode_home",
+local PREFERRED_STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
+local DEFAULT_STORE_LABELS = {
+    computer = "Toko Komputer (computer)",
+    decor = "Galeri Dekorasi (decor)",
+    furniture = "Mebel Jati (furniture)",
+    kitchen = "Toko Alat Kafe (kitchen)",
+    minimart = "Minimart 24 (minimart)",
+    home = "Rumah Idaman (home)",
 }
 
 StoreService.MODES = { "Off", "Buy All", "Smart Filter" }
 StoreService.RARITY_THRESHOLDS = { "Any (Common+)", "Rare+", "Very Rare+", "Exclusive Only" }
-StoreService.STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
 
-local STORE_ORDER = StoreService.STORE_ORDER
+local STORE_ORDER = {}
+local STORE_MODE_KEYS = {}
 local STORE_INDEX = {}
-for i, sid in ipairs(STORE_ORDER) do
-    STORE_INDEX[sid] = i
+local seenStores = {}
+
+local function registerStoreId(sid)
+    if type(sid) ~= "string" or #sid == 0 or seenStores[sid] then
+        return
+    end
+    seenStores[sid] = true
+    table.insert(STORE_ORDER, sid)
+    STORE_MODE_KEYS[sid] = "s_mode_" .. sid
+    STORE_INDEX[sid] = #STORE_ORDER
 end
+
+for _, sid in ipairs(PREFERRED_STORE_ORDER) do
+    if type(StoresData) ~= "table" or StoresData[sid] ~= nil then
+        registerStoreId(sid)
+    end
+end
+
+if type(StoresData) == "table" then
+    local extraStores = {}
+    for sid, def in pairs(StoresData) do
+        if type(sid) == "string" and type(def) == "table" and not seenStores[sid] then
+            table.insert(extraStores, sid)
+        end
+    end
+    table.sort(extraStores)
+    for _, sid in ipairs(extraStores) do
+        registerStoreId(sid)
+    end
+end
+
+if #STORE_ORDER == 0 then
+    for _, sid in ipairs(PREFERRED_STORE_ORDER) do
+        registerStoreId(sid)
+    end
+end
+
+StoreService.STORE_ORDER = STORE_ORDER
 
 local RARITY_LABELS = {
     biasa = "Common",
@@ -79,12 +115,18 @@ local THRESHOLD_RANKS = {
 }
 
 local mahakaryaIngredients = {}
+local mahakaryaReqQty = {}
 if type(CatalogMahakarya) == "table" then
+    local qtyByDiff = type(GameConfig) == "table" and type(GameConfig.MAHAKARYA) == "table" and GameConfig.MAHAKARYA.qty or nil
     for _, entry in ipairs(CatalogMahakarya) do
         if type(entry) == "table" and type(entry.recipe) == "table" then
+            local req = (type(qtyByDiff) == "table" and tonumber(qtyByDiff[entry.diff])) or 1
             for _, ingredientId in ipairs(entry.recipe) do
                 if type(ingredientId) == "string" then
                     mahakaryaIngredients[ingredientId] = true
+                    if req > (mahakaryaReqQty[ingredientId] or 0) then
+                        mahakaryaReqQty[ingredientId] = req
+                    end
                 end
             end
         end
@@ -326,6 +368,24 @@ local function iterSelectedLabels(selectedMap)
     return labels
 end
 
+local function getOwnedQty(itemId)
+    local snap = State.snap
+    local inv = type(snap) == "table" and type(snap.inventory) == "table" and snap.inventory or nil
+    if not inv then
+        return 0
+    end
+    return tonumber(inv[itemId]) or 0
+end
+
+local function getMahakaryaCap(itemId)
+    local cfgCap = math.max(1, tonumber(Config.get("s_mk_max_qty")) or 3)
+    local recipeReq = mahakaryaReqQty[itemId] or 0
+    if recipeReq > 0 then
+        return math.min(recipeReq, cfgCap)
+    end
+    return cfgCap
+end
+
 -- ================= FILTER EVALUATION =================
 function StoreService.evaluateItem(storeId, itemId, itemDef)
     local mode = getStoreMode(storeId)
@@ -348,19 +408,36 @@ function StoreService.evaluateItem(storeId, itemId, itemDef)
     end
 
     if Config.get("s_mk_" .. tostring(storeId)) == true and mahakaryaIngredients[itemId] == true then
-        return true, "Mahakarya"
-    end
-
-    if storeId == "computer" then
-        local tierLabel = getItemTierLabel(itemDef)
-        local tierSet = Config.get("s_tiers_computer")
-        if tierLabel ~= nil and type(tierSet) == "table" and tierSet[tierLabel] == true then
-            return true, "Tier " .. tierLabel
+        local owned = getOwnedQty(itemId)
+        local cap = getMahakaryaCap(itemId)
+        if owned < cap then
+            return true, "Mahakarya"
         end
     end
 
     local rank = getItemRarityRank(itemDef)
     local minRank = getMinRarityRank(Config.get("s_rarity_" .. tostring(storeId)))
+
+    if storeId == "computer" then
+        local tierSet = Config.get("s_tiers_computer")
+        local hasSelectedTier = false
+        if type(tierSet) == "table" then
+            for _, v in pairs(tierSet) do
+                if v == true then
+                    hasSelectedTier = true
+                    break
+                end
+            end
+        end
+        if hasSelectedTier then
+            local tierLabel = getItemTierLabel(itemDef)
+            if tierLabel ~= nil and tierSet[tierLabel] == true and rank >= minRank then
+                return true, "Tier " .. tierLabel .. "/" .. getItemRarityLabel(itemDef)
+            end
+            return false, "Filter"
+        end
+    end
+
     if rank >= minRank then
         return true, getItemRarityLabel(itemDef)
     end
@@ -496,10 +573,12 @@ local function runStoreTour(ignoreCooldown, specificMap)
                             local plusBlocked = (itemDef.plus == true and not snap.plus)
                             local reqLevel = tonumber(itemDef.level) or 1
                             local allowed = false
+                            local matchReason = nil
                             if specificMap then
                                 allowed = wantedIds[itemId] == true
+                                matchReason = "Specific"
                             else
-                                allowed = StoreService.evaluateItem(storeId, itemId, itemDef)
+                                allowed, matchReason = StoreService.evaluateItem(storeId, itemId, itemDef)
                             end
 
                             if plusBlocked or level < reqLevel then
@@ -507,14 +586,19 @@ local function runStoreTour(ignoreCooldown, specificMap)
                             elseif not allowed then
                                 skippedFilter = skippedFilter + 1
                             else
+                                local maxUnits = qty
+                                if matchReason == "Mahakarya" then
+                                    local need = math.max(0, getMahakaryaCap(itemId) - getOwnedQty(itemId))
+                                    maxUnits = math.min(maxUnits, need)
+                                end
                                 local basePrice = tonumber(itemDef.price) or 0
                                 local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
                                 local cdKey = storeId .. ":" .. tostring(itemId)
                                 local lastBuy = itemCooldowns[cdKey]
                                 local cdOk = ignoreCooldown or (not lastBuy or (now - lastBuy) >= 1.5)
-                                if cdOk then
+                                if cdOk and maxUnits > 0 then
                                     local affordableUnits = 0
-                                    for _ = 1, qty do
+                                    for _ = 1, maxUnits do
                                         if State.canAfford(runningSpend + finalPrice, reserve) then
                                             runningSpend = runningSpend + finalPrice
                                             affordableUnits = affordableUnits + 1
@@ -555,11 +639,6 @@ local function runStoreTour(ignoreCooldown, specificMap)
                     )
                 end
             end
-        end
-
-        if visitedAnyStore and State.running and not State.paused then
-            State.setDoing("Returning to cafe after store tour")
-            Movement.returnToCafe(travelMode)
         end
     end)
 
@@ -776,6 +855,88 @@ function StoreService.addEntriesToStoreList(selectedMap, listPrefix)
     end
 
     return affected
+end
+
+function StoreService.clearStoreList(storeId, listPrefix)
+    if (listPrefix ~= "s_blacklist_" and listPrefix ~= "s_whitelist_") or type(storeId) ~= "string" then
+        return {}
+    end
+    local empty = {}
+    Config.set(listPrefix .. storeId, empty)
+    return empty
+end
+
+function StoreService.getStoreDefs()
+    local defs = {}
+    for _, storeId in ipairs(STORE_ORDER) do
+        local storeDef = type(StoresData) == "table" and StoresData[storeId] or nil
+        local label = DEFAULT_STORE_LABELS[storeId]
+        if not label then
+            local displayName = (type(storeDef) == "table" and (storeDef.name or storeDef.title)) or storeId
+            label = string.format("%s (%s)", tostring(displayName), storeId)
+        end
+        table.insert(defs, {
+            id = storeId,
+            label = label,
+        })
+    end
+    return defs
+end
+
+function StoreService.hasPendingWork()
+    if State.paused or not Config.get("s_enabled") then
+        return false
+    end
+    if tourRunning then
+        return true
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.shops) ~= "table" or type(snap.shops.shelves) ~= "table" then
+        return false
+    end
+
+    local shelves = snap.shops.shelves
+    local level = State.getLevel()
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local now = os.clock()
+
+    for _, storeId in ipairs(STORE_ORDER) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" and isStoreAccessible(snap, storeId) then
+            local discount = getStoreDiscount(snap, storeId)
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    if type(itemDef) == "table" and not itemDef.retired then
+                        local plusBlocked = (itemDef.plus == true and not snap.plus)
+                        local reqLevel = tonumber(itemDef.level) or 1
+                        if not plusBlocked and level >= reqLevel then
+                            local allowed, matchReason = StoreService.evaluateItem(storeId, itemId, itemDef)
+                            if allowed then
+                                local maxUnits = qty
+                                if matchReason == "Mahakarya" then
+                                    local need = math.max(0, getMahakaryaCap(itemId) - getOwnedQty(itemId))
+                                    maxUnits = math.min(maxUnits, need)
+                                end
+                                local cdKey = storeId .. ":" .. tostring(itemId)
+                                local lastBuy = itemCooldowns[cdKey]
+                                if maxUnits > 0 and (not lastBuy or (now - lastBuy) >= 1.5) then
+                                    local basePrice = tonumber(itemDef.price) or 0
+                                    local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                                    if State.canAfford(finalPrice, reserve) then
+                                        return true
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return false
 end
 
 -- ================= PUBLIC API =================

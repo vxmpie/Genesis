@@ -8,13 +8,30 @@ local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
 local UpgradeService = require("services/upgrade_service")
-local PlayerService = require("services/player_service")
 local UIHub = require("ui_hub")
+local UniversalDumper = require("universal_dumper")
+local UniversalTab = require("universal_tab")
 
 local UI = {
     hub = nil,
+    universalCtrl = nil,
     running = false,
 }
+
+local function cleanMultiMap(val)
+    local clean = {}
+    if type(val) ~= "table" then
+        return clean
+    end
+    for k, v in pairs(val) do
+        if type(k) == "string" and v == true then
+            clean[k] = true
+        elseif type(k) == "number" and type(v) == "string" then
+            clean[v] = true
+        end
+    end
+    return clean
+end
 
 local function addToggle(groupbox, idx, text, tooltip, onChange)
     if not groupbox then
@@ -77,6 +94,20 @@ function UI.init(onUnload)
 
     UI.running = true
 
+    UI.universalCtrl = UniversalTab.attach(hub, {
+        dumper = UniversalDumper,
+        getAfkText = function()
+            local snap = State.snap
+            local cashStr = State.formatMoney(State.getMoney())
+            local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+            local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+            return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+        end,
+        isExternalWalk = function()
+            return Movement.isWalkingPath(), tonumber(Config.get("m_walk_speed")) or 36
+        end,
+    })
+
     local cafeTab = hub:addTab("Cafe", "zap")
     local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "users")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
@@ -115,6 +146,43 @@ function UI.init(onUnload)
     addToggle(extrasBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
     addToggle(extrasBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
 
+    local travelBox = hub:addRightGroupbox(cafeTab, "Travel / Movement Method", "navigation")
+    hub:addDropdown(travelBox, "m_cafe", {
+        Text = "Cafe Tasks Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_cafe") or "Walk (Pathfind)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_cafe", val)
+            end
+        end,
+    })
+    hub:addDropdown(travelBox, "m_stores", {
+        Text = "Store Tour Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_stores", val)
+            end
+        end,
+    })
+    hub:addDropdown(travelBox, "m_town", {
+        Text = "Town & Quests Mode",
+        Values = Movement.MODES,
+        Default = Config.get("m_town") or "Safe Slide (Noclip)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_town", val)
+            end
+        end,
+    })
+    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot once all Store, Town, Quest, and Byte tasks finish")
+    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
+
     local growTab = hub:addTab("Grow", "trending-up")
     local buildBox = hub:addLeftGroupbox(growTab, "Build", "cpu")
     addToggle(buildBox, "u_build", "Auto Build PCs", "Place owned floor items via PlaceLogic")
@@ -133,7 +201,7 @@ function UI.init(onUnload)
         Default = Config.get("sell_tiers") or { T1 = true },
         Multi = true,
         Callback = function(val)
-            Config.set("sell_tiers", type(val) == "table" and val or {})
+            Config.set("sell_tiers", cleanMultiMap(val))
         end,
     })
     hub:addDropdown(sellBox, "sell_cats", {
@@ -142,7 +210,7 @@ function UI.init(onUnload)
         Default = Config.get("sell_cats") or {},
         Multi = true,
         Callback = function(val)
-            Config.set("sell_cats", type(val) == "table" and val or {})
+            Config.set("sell_cats", cleanMultiMap(val))
         end,
     })
     addToggle(sellBox, "sell_protect_rare", "Protect Rare / Town Items", "Never sell Rare, Very Rare, Exclusive, Mahakarya, or town items")
@@ -209,6 +277,7 @@ function UI.init(onUnload)
     local storesTab = hub:addTab("Stores", "shopping-bag")
     local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "store")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
+    addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 10, " pcs")
     if storeAutoBox then
         storeAutoBox:AddButton({
             Text = "Buy Matching Now",
@@ -225,22 +294,17 @@ function UI.init(onUnload)
     end
 
     local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders-horizontal")
-    local STORE_DEFS = {
-        { id = "computer", label = "Toko Komputer (computer)" },
-        { id = "decor", label = "Galeri Dekorasi (decor)" },
-        { id = "furniture", label = "Mebel Jati (furniture)" },
-        { id = "kitchen", label = "Toko Alat Kafe (kitchen)" },
-        { id = "minimart", label = "Minimart 24 (minimart)" },
-        { id = "home", label = "Rumah Idaman (home)" },
-    }
+    local STORE_DEFS = StoreService.getStoreDefs()
     local storeLabels = {}
+    local viewStoreValues = { "All Stores" }
     for _, def in ipairs(STORE_DEFS) do
         table.insert(storeLabels, def.label)
+        table.insert(viewStoreValues, def.id)
     end
     local editStoreDropdown = hub:addDropdown(rulesBox, "s_edit_store", {
         Text = "Configure Store",
         Values = storeLabels,
-        Default = Config.get("s_edit_store") or "Toko Komputer (computer)",
+        Default = Config.get("s_edit_store") or storeLabels[1] or "Toko Komputer (computer)",
         Multi = false,
         Callback = function(val)
             if type(val) == "string" then
@@ -289,29 +353,51 @@ function UI.init(onUnload)
                     Default = Config.get("s_tiers_computer") or { T4 = true },
                     Multi = true,
                     Callback = function(val)
-                        Config.set("s_tiers_computer", type(val) == "table" and val or {})
+                        Config.set("s_tiers_computer", cleanMultiMap(val))
                     end,
                 })
             end
-            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Always buy Mahakarya recipe ingredients in Smart Filter mode")
-            hub:addDropdown(dep, blKey, {
+            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Buy needed Mahakarya recipe ingredients up to recipe cap")
+            local blDropdown = hub:addDropdown(dep, blKey, {
                 Text = "Blacklist (Skip)",
                 Values = storeChoices,
-                Default = Config.get(blKey) or {},
+                Default = cleanMultiMap(Config.get(blKey)),
                 Multi = true,
                 Searchable = true,
                 Callback = function(val)
-                    Config.set(blKey, type(val) == "table" and val or {})
+                    Config.set(blKey, cleanMultiMap(val))
                 end,
             })
-            hub:addDropdown(dep, wlKey, {
+            local wlDropdown = hub:addDropdown(dep, wlKey, {
                 Text = "Whitelist (Always Buy)",
                 Values = storeChoices,
-                Default = Config.get(wlKey) or {},
+                Default = cleanMultiMap(Config.get(wlKey)),
                 Multi = true,
                 Searchable = true,
                 Callback = function(val)
-                    Config.set(wlKey, type(val) == "table" and val or {})
+                    Config.set(wlKey, cleanMultiMap(val))
+                end,
+            })
+            dep:AddButton({
+                Text = "Clear Blacklist",
+                Func = function()
+                    local empty = StoreService.clearStoreList(def.id, "s_blacklist_")
+                    local opt = (hub.Options and hub.Options[blKey]) or blDropdown
+                    if opt and type(opt.SetValue) == "function" then
+                        pcall(opt.SetValue, opt, empty)
+                    end
+                    hub:notify("Store Rules", "Cleared Blacklist for " .. def.id, 2, "trash-2")
+                end,
+            })
+            dep:AddButton({
+                Text = "Clear Whitelist",
+                Func = function()
+                    local empty = StoreService.clearStoreList(def.id, "s_whitelist_")
+                    local opt = (hub.Options and hub.Options[wlKey]) or wlDropdown
+                    if opt and type(opt.SetValue) == "function" then
+                        pcall(opt.SetValue, opt, empty)
+                    end
+                    hub:notify("Store Rules", "Cleared Whitelist for " .. def.id, 2, "trash-2")
                 end,
             })
 
@@ -356,7 +442,7 @@ function UI.init(onUnload)
 
     hub:addDropdown(liveDashBox, "s_dash_view", {
         Text = "View Store",
-        Values = { "All Stores", "computer", "decor", "furniture", "kitchen", "minimart", "home" },
+        Values = viewStoreValues,
         Default = Config.get("s_dash_view") or "All Stores",
         Multi = false,
         Callback = function(val)
@@ -471,108 +557,6 @@ function UI.init(onUnload)
         DoesWrap = true,
     })
 
-    local playerTab = hub:addTab("Player", "user")
-    local moveBox = hub:addLeftGroupbox(playerTab, "Movement", "gauge")
-    local speedToggle = addToggle(moveBox, "p_speed", "Speed", "Override character WalkSpeed")
-    local speedDep = hub:addDependencyBox(moveBox)
-    addSlider(speedDep or moveBox, "p_speed_v", "WalkSpeed", 16, 60, " ws")
-    if speedDep and speedToggle and type(speedDep.SetupDependencies) == "function" then
-        speedDep:SetupDependencies({ { speedToggle, true } })
-    end
-
-    local flyToggle = addToggle(moveBox, "p_fly", "Fly", "Camera-relative flight (WASD / thumbstick)")
-    local flyDep = hub:addDependencyBox(moveBox)
-    addSlider(flyDep or moveBox, "p_fly_v", "FlySpeed", 20, 120, " spd")
-    if flyDep and flyToggle and type(flyDep.SetupDependencies) == "function" then
-        flyDep:SetupDependencies({ { flyToggle, true } })
-    end
-
-    if moveBox and type(moveBox.AddDivider) == "function" then
-        moveBox:AddDivider()
-    end
-    addToggle(moveBox, "p_noclip", "Noclip", "Disable character collision safely")
-    addToggle(moveBox, "p_infjump", "Infinite Jump", "Allow jumping in mid-air")
-    addToggle(moveBox, "p_afk", "Anti-AFK", "Prevent idle kick via VirtualUser")
-
-    local travelBox = hub:addLeftGroupbox(playerTab, "Travel / Movement Method", "navigation")
-    hub:addDropdown(travelBox, "m_cafe", {
-        Text = "Cafe Tasks Mode",
-        Values = Movement.MODES,
-        Default = Config.get("m_cafe") or "Walk (Pathfind)",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("m_cafe", val)
-            end
-        end,
-    })
-    hub:addDropdown(travelBox, "m_stores", {
-        Text = "Store Tour Mode",
-        Values = Movement.MODES,
-        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("m_stores", val)
-            end
-        end,
-    })
-    hub:addDropdown(travelBox, "m_town", {
-        Text = "Town & Quests Mode",
-        Values = Movement.MODES,
-        Default = Config.get("m_town") or "Safe Slide (Noclip)",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("m_town", val)
-            end
-        end,
-    })
-    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot after Store Tour or Town collection")
-    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
-
-    local lagBox = hub:addRightGroupbox(playerTab, "Lag Reducer", "cpu")
-    addToggle(lagBox, "p_lowgfx", "Low Graphics", "Disable shadows, fog, and particles")
-    addToggle(lagBox, "p_render3d", "Turn Off 3D (AFK)", "Disable 3D world rendering to save CPU/GPU", function()
-        PlayerService.applyRender3d()
-    end)
-
-    local playersBox = hub:addRightGroupbox(playerTab, "Players", "users")
-    local selectedPlayer = nil
-    local playerNames = PlayerService.getPlayerNames()
-    local playerDropdown = hub:addDropdown(playersBox, "PlayerTarget", {
-        Text = "Player",
-        Values = playerNames,
-        Default = playerNames[1],
-        Multi = false,
-        Searchable = true,
-        Callback = function(val)
-            selectedPlayer = val
-        end,
-    })
-    if playersBox then
-        playersBox:AddButton({
-            Text = "Teleport",
-            Func = function()
-                if selectedPlayer then
-                    PlayerService.teleportTo(selectedPlayer)
-                end
-            end,
-        })
-        playersBox:AddButton({
-            Text = "Refresh",
-            Func = function()
-                local updated = PlayerService.getPlayerNames()
-                if playerDropdown and type(playerDropdown.SetValues) == "function" then
-                    pcall(function()
-                        playerDropdown:SetValues(updated)
-                        playerDropdown:SetValue(updated[1])
-                    end)
-                end
-            end,
-        })
-    end
-
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "Warnetopia",
@@ -640,7 +624,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v10 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v13 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()
@@ -648,6 +632,12 @@ function UI.destroy()
     StoreService.setNotifier(nil)
     ByteService.setNotifier(nil)
     SellService.setNotifier(nil)
+    if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
+        pcall(function()
+            UI.universalCtrl:destroy()
+        end)
+    end
+    UI.universalCtrl = nil
     if UI.hub and type(UI.hub.destroy) == "function" then
         pcall(function()
             UI.hub:destroy()

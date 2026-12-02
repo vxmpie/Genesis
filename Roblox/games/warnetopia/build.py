@@ -18,10 +18,16 @@ STRAY_ROOT_FILES = (
 
 def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
     modules: list[tuple[str, str]] = []
-    ui_hub_path = base_dir.parent.parent / "utils" / "ui_hub.lua"
-    if not ui_hub_path.is_file():
-        raise FileNotFoundError(f"Missing shared UI Hub module: {ui_hub_path}")
-    modules.append(("ui_hub", ui_hub_path.read_text(encoding="utf-8")))
+    utils_dir = base_dir.parent.parent / "utils"
+    for mod_name, filename in (
+        ("ui_hub", "ui_hub.lua"),
+        ("universal_dumper", "universal_dumper.lua"),
+        ("universal_tab", "universal_tab.lua"),
+    ):
+        util_path = utils_dir / filename
+        if not util_path.is_file():
+            raise FileNotFoundError(f"Missing shared utility module: {util_path}")
+        modules.append((mod_name, util_path.read_text(encoding="utf-8")))
 
     for path in sorted(src_dir.rglob("*.lua")):
         rel = path.relative_to(src_dir).as_posix()
