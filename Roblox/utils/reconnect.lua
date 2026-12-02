@@ -15,6 +15,7 @@ local Reconnect = {}
 local LocalPlayer = Players.LocalPlayer
 local isReconnecting = false
 local initialized = false
+local heartbeatInFlight = false
 
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
@@ -59,6 +60,9 @@ local function shouldAutoStart()
 end
 
 local function sendDashboardHeartbeat(status, extra)
+    if heartbeatInFlight then
+        return
+    end
     pcall(function()
         local req = (syn and syn.request) or (http and http.request) or http_request or request
         if not req then
@@ -75,6 +79,7 @@ local function sendDashboardHeartbeat(status, extra)
         }
 
         local body = HttpService:JSONEncode(payload)
+        heartbeatInFlight = true
 
         task.spawn(function()
             pcall(function()
@@ -86,6 +91,7 @@ local function sendDashboardHeartbeat(status, extra)
                     Timeout = 3,
                 })
             end)
+            heartbeatInFlight = false
         end)
     end)
 end

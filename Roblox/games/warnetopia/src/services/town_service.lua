@@ -12,6 +12,36 @@ local State = require("state")
 local TownService = {}
 local LocalPlayer = Players.LocalPlayer
 local collectCooldowns = {}
+local collectCooldownCount = 0
+local cachedClientLife = nil
+local cachedClientLifeAt = 0
+local cachedClientLifeChildCount = -1
+local cachedClientLifeFolder = nil
+
+local function invalidateClientLifeCache()
+    cachedClientLife = nil
+    cachedClientLifeAt = 0
+    cachedClientLifeChildCount = -1
+    cachedClientLifeFolder = nil
+end
+
+local function setCollectCooldown(cdKey, now)
+    if collectCooldowns[cdKey] == nil then
+        collectCooldownCount = collectCooldownCount + 1
+    end
+    collectCooldowns[cdKey] = now
+    if collectCooldownCount > 64 then
+        local remaining = 0
+        for k, ts in pairs(collectCooldowns) do
+            if (now - ts) > 60 then
+                collectCooldowns[k] = nil
+            else
+                remaining = remaining + 1
+            end
+        end
+        collectCooldownCount = remaining
+    end
+end
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -87,18 +117,30 @@ local function classifyClientLifeModel(model, prompt)
 end
 
 local function scanClientLife()
-    local results = { gift = {}, card = {}, cat = {}, questMarkerPos = nil, npcs = {} }
     local clientLife = Workspace:FindFirstChild("ClientLife")
     if not clientLife then
-        return results
+        invalidateClientLifeCache()
+        return { gift = {}, card = {}, cat = {}, questMarkerPos = nil, npcs = {} }
     end
 
+    local now = os.clock()
+    local children = clientLife:GetChildren()
+    local childCount = #children
+    if cachedClientLife ~= nil
+        and cachedClientLifeFolder == clientLife
+        and cachedClientLifeChildCount == childCount
+        and (now - cachedClientLifeAt) < 1.0
+    then
+        return cachedClientLife
+    end
+
+    local results = { gift = {}, card = {}, cat = {}, questMarkerPos = nil, npcs = {} }
     local marker = clientLife:FindFirstChild("QuestMarker")
     if marker then
         results.questMarkerPos = Movement.getInstancePosition(marker)
     end
 
-    for _, child in ipairs(clientLife:GetChildren()) do
+    for _, child in ipairs(children) do
         if child.Name ~= "QuestMarker" then
             local foundPrompt = nil
             for _, desc in ipairs(child:GetDescendants()) do
@@ -134,6 +176,10 @@ local function scanClientLife()
         end
     end
 
+    cachedClientLife = results
+    cachedClientLifeAt = now
+    cachedClientLifeChildCount = childCount
+    cachedClientLifeFolder = clientLife
     return results
 end
 
@@ -251,7 +297,8 @@ local function runCollectTour(kind, listKey, actionName, targets, travelMode)
             if arrived then
                 traveled = true
                 local countBefore = getLifeListCount(listKey)
-                collectCooldowns[target.cdKey] = os.clock()
+                setCollectCooldown(target.cdKey, os.clock())
+                invalidateClientLifeCache()
 
                 if target.prompt and target.prompt.Parent and target.prompt.Enabled then
                     Movement.firePromptDirect(target.prompt)
@@ -561,7 +608,8 @@ function TownService.stepWorld()
             local cdKey = "cat:town"
             local last = collectCooldowns[cdKey]
             if not last or (now - last) >= 2.5 then
-                collectCooldowns[cdKey] = now
+                setCollectCooldown(cdKey, now)
+                invalidateClientLifeCache()
                 State.setDoing("Traveling to lost town cat")
                 if Movement.goTo(catPos, travelMode, 7, 20) then
                     if catPrompt and catPrompt.Parent and catPrompt.Enabled then
@@ -641,6 +689,8 @@ end
 
 function TownService.destroy()
     collectCooldowns = {}
+    collectCooldownCount = 0
+    invalidateClientLifeCache()
 end
 
 return TownService

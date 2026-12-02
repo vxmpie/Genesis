@@ -439,6 +439,18 @@ function UI.init(onUnload)
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
     local storeStatusLabel = nil
+    local lastLabelTexts = {}
+
+    local function setLabelIfChanged(key, labelObj, nextText)
+        if not labelObj or type(labelObj.SetText) ~= "function" then
+            return
+        end
+        if lastLabelTexts[key] == nextText then
+            return
+        end
+        lastLabelTexts[key] = nextText
+        pcall(labelObj.SetText, labelObj, nextText)
+    end
 
     local function syncStoreListOptions(affected, listPrefix)
         local storeCount = 0
@@ -474,10 +486,9 @@ function UI.init(onUnload)
 
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
-        if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
-            pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getLiveDashboardText(view))
-        end
-        local choices, sig = StoreService.getLiveShelfChoices(view)
+        local items = StoreService.getLiveShelfItems(view)
+        setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
+        local choices, sig = StoreService.getLiveShelfChoices(view, items)
         if sig ~= lastLiveShelfSig then
             lastLiveShelfSig = sig
             local opt = hub.Options and hub.Options.s_live_picker
@@ -677,36 +688,38 @@ function UI.init(onUnload)
     hub:selectTab(cafeTab)
 
     -- ================= LIVE UI REFRESH LOOP =================
+    local lastDiagSeq = -1
     task.spawn(function()
         while UI.running and State.running do
-            if telemetryLabel and type(telemetryLabel.SetText) == "function" then
-                pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
-            end
-            if billLabel and type(billLabel.SetText) == "function" then
-                local bill = State.getTomorrowBill(State.snap)
-                local keep = tonumber(Config.get("u_keep")) or 0
-                pcall(
-                    billLabel.SetText,
-                    billLabel,
-                    string.format(
-                        "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
-                        State.formatMoney(bill),
-                        State.formatMoney(bill + keep)
+            local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
+            if visible then
+                setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                if billLabel then
+                    local bill = State.getTomorrowBill(State.snap)
+                    local keep = tonumber(Config.get("u_keep")) or 0
+                    setLabelIfChanged(
+                        "bill",
+                        billLabel,
+                        string.format(
+                            "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
+                            State.formatMoney(bill),
+                            State.formatMoney(bill + keep)
+                        )
                     )
-                )
+                end
+                refreshCatalogChoicesIfNeeded()
+                refreshLiveShelf()
+                setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                if diagFeedLabel then
+                    local curDiagSeq = Watcher.ringSeq
+                    if curDiagSeq == nil or curDiagSeq ~= lastDiagSeq then
+                        lastDiagSeq = curDiagSeq
+                        setLabelIfChanged("diagFeed", diagFeedLabel, Watcher.getFeedText(10))
+                    end
+                end
             end
-            refreshCatalogChoicesIfNeeded()
-            refreshLiveShelf()
-            if sellPreviewLabel and type(sellPreviewLabel.SetText) == "function" then
-                pcall(sellPreviewLabel.SetText, sellPreviewLabel, SellService.getPreviewText())
-            end
-            if townStatusLabel and type(townStatusLabel.SetText) == "function" then
-                pcall(townStatusLabel.SetText, townStatusLabel, formatTownRichText())
-            end
-            if diagFeedLabel and type(diagFeedLabel.SetText) == "function" then
-                pcall(diagFeedLabel.SetText, diagFeedLabel, Watcher.getFeedText(10))
-            end
-            task.wait(1)
+            task.wait(1.5)
         end
     end)
 

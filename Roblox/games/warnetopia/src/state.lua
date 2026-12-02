@@ -65,12 +65,12 @@ end
 
 local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
     local want = enabled == true
-    local remote = Remotes and Remotes:FindFirstChild(remoteName)
     if want then
         if State[flagKey] then
             return
         end
         State[flagKey] = true
+        local remote = Remotes and Remotes:FindFirstChild(remoteName)
         if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
             local ok, conns = pcall(getconnections, remote.OnClientEvent)
             if ok and type(conns) == "table" then
@@ -101,6 +101,7 @@ local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
         end)
     end
     State[listKey] = {}
+    local remote = Remotes and Remotes:FindFirstChild(remoteName)
     if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
         local ok, conns = pcall(getconnections, remote.OnClientEvent)
         if ok and type(conns) == "table" then

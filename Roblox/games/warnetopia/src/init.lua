@@ -71,10 +71,15 @@ task.spawn(function()
     local lastReturnCafeAt = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            local outdoorActive = (not Movement.isInsideMyLot())
-                and (StoreService.hasPendingWork() or ByteService.hasPendingWork() or TownService.hasPendingWork())
+            local insideLot = Movement.isInsideMyLot()
+            local hasOutdoorWork = false
+            if not insideLot then
+                hasOutdoorWork = StoreService.hasPendingWork()
+                    or ByteService.hasPendingWork()
+                    or TownService.hasPendingWork()
+            end
 
-            if not outdoorActive then
+            if insideLot or not hasOutdoorWork then
                 pcall(CafeService.stepWorld)
                 pcall(CustomerService.stepWorld)
             end
@@ -83,19 +88,26 @@ task.spawn(function()
             pcall(ByteService.step)
             pcall(TownService.stepWorld)
 
-            if Config.get("m_return_cafe") == true
-                and State.running
-                and not State.paused
-                and not Movement.isInsideMyLot()
-                and not StoreService.hasPendingWork()
-                and not TownService.hasPendingWork()
-                and not ByteService.hasPendingWork()
-            then
-                local now = os.clock()
-                if (now - lastReturnCafeAt) >= 4.0 then
-                    lastReturnCafeAt = now
-                    State.setDoing("Returning to cafe (all outdoor tasks complete)")
-                    pcall(Movement.returnToCafe, Config.get("m_town"))
+            if Config.get("m_return_cafe") == true and State.running and not State.paused then
+                local stillOutside = not insideLot
+                if insideLot then
+                    stillOutside = not Movement.isInsideMyLot()
+                end
+                if stillOutside then
+                    local pendingAfter = hasOutdoorWork
+                    if hasOutdoorWork or insideLot then
+                        pendingAfter = StoreService.hasPendingWork()
+                            or TownService.hasPendingWork()
+                            or ByteService.hasPendingWork()
+                    end
+                    if not pendingAfter then
+                        local now = os.clock()
+                        if (now - lastReturnCafeAt) >= 4.0 then
+                            lastReturnCafeAt = now
+                            State.setDoing("Returning to cafe (all outdoor tasks complete)")
+                            pcall(Movement.returnToCafe, Config.get("m_town"))
+                        end
+                    end
                 end
             end
         end

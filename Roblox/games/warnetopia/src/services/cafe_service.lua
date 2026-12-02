@@ -9,7 +9,78 @@ local State = require("state")
 -- ================= CAFE SERVICE =================
 local CafeService = {}
 local LocalPlayer = Players.LocalPlayer
-local promptCooldowns = {}
+
+local function newWeakKeyTable()
+    return setmetatable({}, { __mode = "k" })
+end
+
+local promptCooldowns = newWeakKeyTable()
+local lastCooldownPruneAt = 0
+local indexedLotFolder = nil
+local lotPrompts = newWeakKeyTable()
+local lotAddedConn = nil
+local lotRemovingConn = nil
+
+local function disconnectLotIndex()
+    if lotAddedConn then
+        pcall(function()
+            lotAddedConn:Disconnect()
+        end)
+        lotAddedConn = nil
+    end
+    if lotRemovingConn then
+        pcall(function()
+            lotRemovingConn:Disconnect()
+        end)
+        lotRemovingConn = nil
+    end
+    indexedLotFolder = nil
+    lotPrompts = newWeakKeyTable()
+end
+
+local function ensureLotPromptIndex(lotFolder)
+    if lotFolder == indexedLotFolder and lotFolder ~= nil and lotFolder.Parent ~= nil then
+        return lotPrompts
+    end
+
+    disconnectLotIndex()
+    if not lotFolder then
+        return lotPrompts
+    end
+
+    indexedLotFolder = lotFolder
+    for _, inst in ipairs(lotFolder:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") then
+            lotPrompts[inst] = true
+        end
+    end
+
+    lotAddedConn = lotFolder.DescendantAdded:Connect(function(inst)
+        if inst:IsA("ProximityPrompt") then
+            lotPrompts[inst] = true
+        end
+    end)
+
+    lotRemovingConn = lotFolder.DescendantRemoving:Connect(function(inst)
+        if lotPrompts[inst] then
+            lotPrompts[inst] = nil
+        end
+    end)
+
+    return lotPrompts
+end
+
+local function prunePromptCooldowns(now)
+    if (now - lastCooldownPruneAt) < 30 then
+        return
+    end
+    lastCooldownPruneAt = now
+    for inst, ts in pairs(promptCooldowns) do
+        if (now - ts) > 60 then
+            promptCooldowns[inst] = nil
+        end
+    end
+end
 
 local function getRootPart()
     local char = LocalPlayer and LocalPlayer.Character
@@ -51,10 +122,14 @@ local function triggerLotPrompts(keywords, doingLabel)
     end
 
     local now = os.clock()
+    prunePromptCooldowns(now)
+    local prompts = ensureLotPromptIndex(lotFolder)
     local candidates = {}
 
-    for _, inst in ipairs(lotFolder:GetDescendants()) do
-        if inst:IsA("ProximityPrompt") and inst.Enabled and inst:GetAttribute("Visitor") ~= true then
+    for inst in pairs(prompts) do
+        if not inst or not inst.Parent then
+            prompts[inst] = nil
+        elseif inst.Enabled and inst:GetAttribute("Visitor") ~= true then
             local last = promptCooldowns[inst]
             if not last or (now - last) >= 2.0 then
                 local textMatch = matchesKeyword(inst.ActionText, keywords)
@@ -172,7 +247,9 @@ function CafeService.step()
 end
 
 function CafeService.destroy()
-    promptCooldowns = {}
+    disconnectLotIndex()
+    promptCooldowns = newWeakKeyTable()
+    lastCooldownPruneAt = 0
     State.setDayReportHandler(nil)
     State.setDayReportSuppress(false)
 end

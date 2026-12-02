@@ -176,6 +176,7 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     end
 
     local dest = Vector3.new(targetPos.X, math.max(targetPos.Y + 1.0, 2.5), targetPos.Z)
+    local trackedChar = char
     local savedCollide = saveAndDisableCollision(char)
     local deadline = os.clock() + timeoutSec
     local arrived = false
@@ -203,12 +204,21 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
                 return
             end
 
-            for _, part in ipairs(curChar:GetDescendants()) do
-                if part:IsA("BasePart") and part.CanCollide then
-                    if savedCollide[part] == nil then
-                        savedCollide[part] = true
+            if curChar ~= trackedChar then
+                trackedChar = curChar
+                for _, part in ipairs(curChar:GetDescendants()) do
+                    if part:IsA("BasePart") then
+                        if savedCollide[part] == nil then
+                            savedCollide[part] = part.CanCollide
+                        end
+                        part.CanCollide = false
                     end
-                    part.CanCollide = false
+                end
+            else
+                for part in pairs(savedCollide) do
+                    if part and part.Parent and part.CanCollide then
+                        part.CanCollide = false
+                    end
                 end
             end
 

@@ -15,6 +15,13 @@ local StoreService = {}
 local LocalPlayer = Players.LocalPlayer
 local itemCooldowns = {}
 local telemetryCooldowns = {}
+local telemetryCooldownCount = 0
+local storeIdSetCache = {}
+local cachedCatalogSig = nil
+local cachedCatalogRef = nil
+local cachedCatalogLen = -1
+local cachedCatalogFirstName = nil
+local cachedCatalogLastName = nil
 local notifier = nil
 local tourRunning = false
 
@@ -297,7 +304,29 @@ local function extractIdSet(raw)
 end
 
 local function getStoreIdSet(prefix, storeId)
-    return extractIdSet(Config.get(prefix .. tostring(storeId)))
+    local cfgKey = prefix .. tostring(storeId)
+    local raw = Config.get(cfgKey)
+    local count = 0
+    if type(raw) == "table" then
+        for k, v in pairs(raw) do
+            if (type(k) == "string" and v == true) or (type(k) == "number" and type(v) == "string") then
+                count = count + 1
+            end
+        end
+    end
+
+    local cached = storeIdSetCache[cfgKey]
+    if cached and cached.raw == raw and cached.count == count then
+        return cached.set
+    end
+
+    local set = extractIdSet(raw)
+    storeIdSetCache[cfgKey] = {
+        raw = raw,
+        count = count,
+        set = set,
+    }
+    return set
 end
 
 local function getStoreCategorySet(storeId)
@@ -334,7 +363,21 @@ local function logStoreTelemetry(eventName, storeId, detail, now, throttleSec)
         if last and (now - last) < interval then
             return
         end
+        if last == nil then
+            telemetryCooldownCount = telemetryCooldownCount + 1
+        end
         telemetryCooldowns[key] = now
+        if telemetryCooldownCount > 64 then
+            local remaining = 0
+            for k, ts in pairs(telemetryCooldowns) do
+                if (now - ts) > 120 then
+                    telemetryCooldowns[k] = nil
+                else
+                    remaining = remaining + 1
+                end
+            end
+            telemetryCooldownCount = remaining
+        end
     end
     Watcher.recordAction(eventName, { store = storeId, detail = detail })
 end
@@ -688,13 +731,31 @@ function StoreService.getCatalogSignature()
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
         return "empty"
     end
+    local items = Catalog.ITEMS
+    local itemCount = #items
+    local firstName = type(items[1]) == "table" and items[1].name or nil
+    local lastName = itemCount > 0 and type(items[itemCount]) == "table" and items[itemCount].name or nil
+    if cachedCatalogSig ~= nil
+        and cachedCatalogRef == items
+        and cachedCatalogLen == itemCount
+        and cachedCatalogFirstName == firstName
+        and cachedCatalogLastName == lastName
+    then
+        return cachedCatalogSig
+    end
+
     local parts = {}
-    for _, item in ipairs(Catalog.ITEMS) do
+    for _, item in ipairs(items) do
         if isBuyableCatalogItem(item) then
             table.insert(parts, tostring(item.id) .. "=" .. tostring(item.name or ""))
         end
     end
-    return tostring(#parts) .. "|" .. table.concat(parts, ";")
+    cachedCatalogRef = items
+    cachedCatalogLen = itemCount
+    cachedCatalogFirstName = firstName
+    cachedCatalogLastName = lastName
+    cachedCatalogSig = tostring(#parts) .. "|" .. table.concat(parts, ";")
+    return cachedCatalogSig
 end
 
 function StoreService.getStoreChoices(storeId)
@@ -778,7 +839,7 @@ function StoreService.getLiveShelfItems(filterStoreId)
     return items
 end
 
-function StoreService.getLiveDashboardText(filterStoreId)
+function StoreService.getLiveDashboardText(filterStoreId, precomputedItems)
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.shops) ~= "table" then
         return '<font color="#F5B82E">Restock Timer: --:--</font>\nWaiting for shop snapshot...'
@@ -792,7 +853,7 @@ function StoreService.getLiveDashboardText(filterStoreId)
         string.format('<font color="#F5B82E"><b>Restock: %s</b></font> | View: %s', timerStr, viewLabel),
     }
 
-    local items = StoreService.getLiveShelfItems(viewLabel)
+    local items = type(precomputedItems) == "table" and precomputedItems or StoreService.getLiveShelfItems(viewLabel)
     if #items == 0 then
         table.insert(lines, '<font color="#9CA3AF">Live Stock: Empty</font>')
         return table.concat(lines, "\n")
@@ -835,9 +896,9 @@ function StoreService.getLiveDashboardText(filterStoreId)
     return table.concat(lines, "\n")
 end
 
-function StoreService.getLiveShelfChoices(filterStoreId)
+function StoreService.getLiveShelfChoices(filterStoreId, precomputedItems)
     local viewLabel = (type(filterStoreId) == "string" and filterStoreId ~= "") and filterStoreId or "All Stores"
-    local items = StoreService.getLiveShelfItems(viewLabel)
+    local items = type(precomputedItems) == "table" and precomputedItems or StoreService.getLiveShelfItems(viewLabel)
     local choices = {}
     for _, item in ipairs(items) do
         table.insert(
@@ -1051,6 +1112,13 @@ end
 function StoreService.destroy()
     itemCooldowns = {}
     telemetryCooldowns = {}
+    telemetryCooldownCount = 0
+    storeIdSetCache = {}
+    cachedCatalogSig = nil
+    cachedCatalogRef = nil
+    cachedCatalogLen = -1
+    cachedCatalogFirstName = nil
+    cachedCatalogLastName = nil
     tourRunning = false
     notifier = nil
     WebhookService.destroy()

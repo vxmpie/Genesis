@@ -799,6 +799,9 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         setPanicHidden = function()
         end,
+        isVisible = function(self)
+            return self.fallbackGui ~= nil and self.fallbackGui.Parent ~= nil
+        end,
         notify = function(self, title, text, duration, icon)
             UIHub.notify(self, title, text, duration, icon)
         end,
@@ -1032,6 +1035,13 @@ function UIHub.create(opts)
 
     function hub:notify(title, text, duration, icon)
         UIHub.notify(self, title, text, duration, icon)
+    end
+
+    function hub:isVisible()
+        return self.Library ~= nil
+            and self.Library.Toggled ~= false
+            and not self.Library.Unloaded
+            and not self.panicHidden
     end
 
     function hub:destroy()

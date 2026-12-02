@@ -21,6 +21,24 @@ end
 local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
 local Content = safeRequire(DataFolder and DataFolder:FindFirstChild("Content"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
+local cachedFoodStockItems = nil
+
+local function getFoodStockItems()
+    if cachedFoodStockItems ~= nil then
+        return cachedFoodStockItems
+    end
+    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+        return nil
+    end
+    local list = {}
+    for _, item in ipairs(Catalog.ITEMS) do
+        if type(item) == "table" and item.place == "stock" and item.food then
+            table.insert(list, item)
+        end
+    end
+    cachedFoodStockItems = list
+    return list
+end
 
 local function hasValue(list, target)
     if type(list) ~= "table" then
@@ -223,7 +241,8 @@ local function stepKitchen(snap, reserve)
 end
 
 local function stepFoodStock(snap, reserve, buyAllLow)
-    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+    local foodStockItems = getFoodStockItems()
+    if type(foodStockItems) ~= "table" or #foodStockItems == 0 then
         return 0
     end
 
@@ -242,23 +261,21 @@ local function stepFoodStock(snap, reserve, buyAllLow)
 
     local bought = 0
     local runningSpend = 0
-    for _, item in ipairs(Catalog.ITEMS) do
-        if type(item) == "table" and item.place == "stock" and item.food then
-            local foodId = item.food
-            local available = hasFoodAppliance[foodId] or (stockMap[foodId] ~= nil)
-            if available then
-                local curStock = tonumber(stockMap[foodId]) or 0
-                if curStock < minStock then
-                    local reqLevel = tonumber(item.level) or 1
-                    local price = tonumber(item.price) or 0
-                    if level >= reqLevel and State.canAfford(runningSpend + price, reserve) then
-                        if State.send("buy", { id = item.id }, buyAllLow and 0.10 or 0.50) then
-                            runningSpend = runningSpend + price
-                            bought = bought + 1
-                            State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
-                            if not buyAllLow then
-                                return bought
-                            end
+    for _, item in ipairs(foodStockItems) do
+        local foodId = item.food
+        local available = hasFoodAppliance[foodId] or (stockMap[foodId] ~= nil)
+        if available then
+            local curStock = tonumber(stockMap[foodId]) or 0
+            if curStock < minStock then
+                local reqLevel = tonumber(item.level) or 1
+                local price = tonumber(item.price) or 0
+                if level >= reqLevel and State.canAfford(runningSpend + price, reserve) then
+                    if State.send("buy", { id = item.id }, buyAllLow and 0.10 or 0.50) then
+                        runningSpend = runningSpend + price
+                        bought = bought + 1
+                        State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
+                        if not buyAllLow then
+                            return bought
                         end
                     end
                 end

@@ -823,6 +823,9 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         setPanicHidden = function()
         end,
+        isVisible = function(self)
+            return self.fallbackGui ~= nil and self.fallbackGui.Parent ~= nil
+        end,
         notify = function(self, title, text, duration, icon)
             UIHub.notify(self, title, text, duration, icon)
         end,
@@ -1056,6 +1059,13 @@ function UIHub.create(opts)
 
     function hub:notify(title, text, duration, icon)
         UIHub.notify(self, title, text, duration, icon)
+    end
+
+    function hub:isVisible()
+        return self.Library ~= nil
+            and self.Library.Toggled ~= false
+            and not self.Library.Unloaded
+            and not self.panicHidden
     end
 
     function hub:destroy()
@@ -1337,7 +1347,11 @@ local function ensureNamecallHook()
                 return nil
             end
 
-            if spyEnabled and (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+            if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+                return oldNamecall(self, ...)
+            end
+
+            if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
                 local isEvent = (method == "FireServer" and self:IsA("RemoteEvent"))
                 local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
                 if isEvent or isFunc then
@@ -1971,6 +1985,10 @@ local function getOtherPlayerNames()
     return names
 end
 
+local function newWeakKeyTable()
+    return setmetatable({}, { __mode = "k" })
+end
+
 function UniversalTab.attach(hub, opts)
     opts = opts or {}
     if not hub or hub.isFallback then
@@ -2017,7 +2035,7 @@ function UniversalTab.attach(hub, opts)
     }
 
     local connections = {}
-    local noclipParts = {}
+    local noclipParts = newWeakKeyTable()
     local noclipWasOn = false
     local flyBodyVel = nil
     local flyBodyGyro = nil
@@ -2027,6 +2045,74 @@ function UniversalTab.attach(hub, opts)
     local lastSafeCFrame = nil
     local detectedStaff = {}
     local staffStatusLabel = nil
+    local localChar = nil
+    local localHum = nil
+    local localRoot = nil
+    local localCharParts = newWeakKeyTable()
+    local localCharConns = {}
+    local spectateCharConn = nil
+    local lastAntiFlingScanAt = 0
+    local lastInfoText = nil
+    local lastAfkText = nil
+    local staticGameInfo = Dumper and Dumper.getGameInfo() or {
+        gameName = "Roblox",
+        placeId = game.PlaceId,
+        gameId = game.GameId,
+        jobId = game.JobId,
+        executor = "Unknown",
+        dumpDir = "GenesisHub/dumps",
+    }
+
+    local function disconnectLocalCharConns()
+        for _, conn in ipairs(localCharConns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        localCharConns = {}
+    end
+
+    local function bindLocalCharacter(char)
+        disconnectLocalCharConns()
+        localChar = char
+        localHum = nil
+        localRoot = nil
+        localCharParts = newWeakKeyTable()
+        noclipParts = newWeakKeyTable()
+        if not char then
+            return
+        end
+
+        localHum = char:FindFirstChildOfClass("Humanoid")
+        localRoot = char:FindFirstChild("HumanoidRootPart")
+        for _, desc in ipairs(char:GetDescendants()) do
+            if desc:IsA("BasePart") then
+                localCharParts[desc] = true
+            end
+        end
+
+        table.insert(localCharConns, char.DescendantAdded:Connect(function(desc)
+            if desc:IsA("BasePart") then
+                localCharParts[desc] = true
+                if desc.Name == "HumanoidRootPart" then
+                    localRoot = desc
+                end
+            elseif desc:IsA("Humanoid") then
+                localHum = desc
+            end
+        end))
+
+        table.insert(localCharConns, char.DescendantRemoving:Connect(function(desc)
+            if localCharParts[desc] then
+                localCharParts[desc] = nil
+            end
+            if desc == localRoot then
+                localRoot = nil
+            elseif desc == localHum then
+                localHum = nil
+            end
+        end))
+    end
 
     local function captureCharacterDefaults(char)
         if not char then
@@ -2035,6 +2121,12 @@ function UniversalTab.attach(hub, opts)
         local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
         if not hum then
             return
+        end
+        if char == localChar then
+            localHum = hum
+            if not localRoot then
+                localRoot = char:FindFirstChild("HumanoidRootPart")
+            end
         end
         if not state.speed and hum.WalkSpeed and hum.WalkSpeed > 0 then
             defaultWalkSpeed = hum.WalkSpeed
@@ -2060,6 +2152,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     if LocalPlayer and LocalPlayer.Character then
+        bindLocalCharacter(LocalPlayer.Character)
         captureCharacterDefaults(LocalPlayer.Character)
     end
 
@@ -2178,10 +2271,10 @@ function UniversalTab.attach(hub, opts)
         lighting = nil,
         terrain = nil,
         quality = nil,
-        postEffects = {},
-        parts = {},
-        decals = {},
-        effects = {},
+        postEffects = newWeakKeyTable(),
+        parts = newWeakKeyTable(),
+        decals = newWeakKeyTable(),
+        effects = newWeakKeyTable(),
     }
 
     local fullbrightApplied = false
@@ -2189,7 +2282,7 @@ function UniversalTab.attach(hub, opts)
 
     local savedMaxZoom = nil
     local savedFov = nil
-    local mutedSounds = {}
+    local mutedSounds = newWeakKeyTable()
     local muteConn = nil
     local afkOverlay = nil
     local afkOverlayLabel = nil
@@ -2211,11 +2304,10 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function formatDefaultAfkText()
-        local info = Dumper and Dumper.getGameInfo() or { gameName = "Roblox" }
         return string.format(
             "GENESIS AFK MODE\n%s | PlaceId: %d | Players: %d",
-            tostring(info.gameName),
-            game.PlaceId,
+            tostring(staticGameInfo.gameName),
+            staticGameInfo.placeId,
             #Players:GetPlayers()
         )
     end
@@ -2275,6 +2367,7 @@ function UniversalTab.attach(hub, opts)
             afkOverlay = nil
             afkOverlayLabel = nil
         end
+        lastAfkText = nil
     end
 
     local function applyRender3d(turnOff)
@@ -2458,10 +2551,10 @@ function UniversalTab.attach(hub, opts)
             lighting = nil,
             terrain = nil,
             quality = nil,
-            postEffects = {},
-            parts = {},
-            decals = {},
-            effects = {},
+            postEffects = newWeakKeyTable(),
+            parts = newWeakKeyTable(),
+            decals = newWeakKeyTable(),
+            effects = newWeakKeyTable(),
         }
         lowGfxApplied = false
     end
@@ -2545,7 +2638,7 @@ function UniversalTab.attach(hub, opts)
                     end)
                 end
             end
-            mutedSounds = {}
+            mutedSounds = newWeakKeyTable()
         end
     end
 
@@ -2569,7 +2662,17 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    local function disconnectSpectateCharConn()
+        if spectateCharConn then
+            pcall(function()
+                spectateCharConn:Disconnect()
+            end)
+            spectateCharConn = nil
+        end
+    end
+
     local function fixCamera()
+        disconnectSpectateCharConn()
         state.spectateTarget = nil
         local cam = Workspace.CurrentCamera
         local char = LocalPlayer and LocalPlayer.Character
@@ -2583,15 +2686,34 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function spectatePlayer(playerName)
+        disconnectSpectateCharConn()
         if type(playerName) ~= "string" or #playerName == 0 then
             fixCamera()
             return false
         end
         local target = Players:FindFirstChild(playerName)
-        local hum = target and target.Character and target.Character:FindFirstChildOfClass("Humanoid")
+        if not target then
+            fixCamera()
+            return false
+        end
+
+        state.spectateTarget = playerName
+        spectateCharConn = target.CharacterAdded:Connect(function(newChar)
+            task.spawn(function()
+                local newHum = newChar:FindFirstChildOfClass("Humanoid") or newChar:WaitForChild("Humanoid", 5)
+                if newHum and state.running and state.spectateTarget == playerName then
+                    local cam = Workspace.CurrentCamera
+                    if cam then
+                        cam.CameraType = Enum.CameraType.Custom
+                        cam.CameraSubject = newHum
+                    end
+                end
+            end)
+        end)
+
+        local hum = target.Character and target.Character:FindFirstChildOfClass("Humanoid")
         local cam = Workspace.CurrentCamera
         if hum and cam then
-            state.spectateTarget = playerName
             cam.CameraType = Enum.CameraType.Custom
             cam.CameraSubject = hum
             return true
@@ -2607,7 +2729,7 @@ function UniversalTab.attach(hub, opts)
                 end)
             end
         end
-        noclipParts = {}
+        noclipParts = newWeakKeyTable()
         noclipWasOn = false
     end
 
@@ -2633,7 +2755,9 @@ function UniversalTab.attach(hub, opts)
 
     local function updateFly(hum, root)
         if not state.fly or not root or not hum then
-            clearFlyInstances()
+            if flyBodyVel ~= nil or flyBodyGyro ~= nil then
+                clearFlyInstances()
+            end
             return
         end
         local cam = Workspace.CurrentCamera
@@ -2696,14 +2820,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function formatGameInfoText()
-        local info = Dumper and Dumper.getGameInfo() or {
-            gameName = "Roblox",
-            placeId = game.PlaceId,
-            gameId = game.GameId,
-            jobId = game.JobId,
-            executor = "Unknown",
-            dumpDir = "GenesisHub/dumps",
-        }
+        local info = staticGameInfo
         local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
         local shortJob = state.streamerMode
             and "HIDDEN"
@@ -3099,6 +3216,36 @@ function UniversalTab.attach(hub, opts)
     end
 
     local spectateDropdown = nil
+    local tpDropdown = nil
+
+    local function refreshPlayerLists(showNotify)
+        local updated = getOtherPlayerNames()
+        if spectateDropdown and type(spectateDropdown.SetValues) == "function" then
+            pcall(spectateDropdown.SetValues, spectateDropdown, updated)
+        end
+        if tpDropdown and type(tpDropdown.SetValues) == "function" then
+            pcall(tpDropdown.SetValues, tpDropdown, updated)
+        end
+
+        if state.spectateTarget and not Players:FindFirstChild(state.spectateTarget) then
+            fixCamera()
+            if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
+                pcall(spectateDropdown.SetValue, spectateDropdown, nil)
+            end
+        end
+
+        if not state.tpTarget or not Players:FindFirstChild(state.tpTarget) then
+            state.tpTarget = updated[1]
+            if tpDropdown and type(tpDropdown.SetValue) == "function" then
+                pcall(tpDropdown.SetValue, tpDropdown, state.tpTarget)
+            end
+        end
+
+        if showNotify then
+            hub:notify("Players", string.format("Refreshed player list (%d other)", #updated), 2, "users")
+        end
+    end
+
     if camTab then
         camTab:AddSlider("u_fov", {
             Text = "FOV",
@@ -3139,9 +3286,18 @@ function UniversalTab.attach(hub, opts)
             end,
         })
         camTab:AddButton({
+            Text = "Refresh Players",
+            Func = function()
+                refreshPlayerLists(true)
+            end,
+        })
+        camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
                 fixCamera()
+                if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
+                    pcall(spectateDropdown.SetValue, spectateDropdown, nil)
+                end
                 hub:notify("Camera", "Restored camera to local player", 2, "eye")
             end,
         })
@@ -3158,7 +3314,6 @@ function UniversalTab.attach(hub, opts)
     local serverTab = socialTabbox and socialTabbox:AddTab("Players & Server")
     local protectTab = socialTabbox and socialTabbox:AddTab("Protection & Streamer")
 
-    local tpDropdown = nil
     if serverTab then
         local playerNames = getOtherPlayerNames()
         state.tpTarget = playerNames[1]
@@ -3189,15 +3344,7 @@ function UniversalTab.attach(hub, opts)
         serverTab:AddButton({
             Text = "Refresh Players",
             Func = function()
-                local updated = getOtherPlayerNames()
-                state.tpTarget = updated[1]
-                if tpDropdown and type(tpDropdown.SetValues) == "function" then
-                    pcall(tpDropdown.SetValues, tpDropdown, updated)
-                    pcall(tpDropdown.SetValue, tpDropdown, updated[1])
-                end
-                if spectateDropdown and type(spectateDropdown.SetValues) == "function" then
-                    pcall(spectateDropdown.SetValues, spectateDropdown, updated)
-                end
+                refreshPlayerLists(true)
             end,
         })
 
@@ -3268,7 +3415,9 @@ function UniversalTab.attach(hub, opts)
                     hub:setPrivacyMode(state.streamerMode)
                 end
                 if infoLabel and type(infoLabel.SetText) == "function" then
-                    pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+                    local nextInfo = formatGameInfoText()
+                    lastInfoText = nextInfo
+                    pcall(infoLabel.SetText, infoLabel, nextInfo)
                 end
             end,
         })
@@ -3297,6 +3446,7 @@ function UniversalTab.attach(hub, opts)
         end))
 
         table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
+            bindLocalCharacter(char)
             task.spawn(function()
                 task.wait(0.1)
                 if state.running then
@@ -3307,6 +3457,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     table.insert(connections, Players.PlayerAdded:Connect(function(plr)
+        refreshPlayerLists(false)
         if state.staffDetect then
             task.spawn(function()
                 checkPlayerStaff(plr, true)
@@ -3315,10 +3466,21 @@ function UniversalTab.attach(hub, opts)
     end))
 
     table.insert(connections, Players.PlayerRemoving:Connect(function(plr)
+        if state.spectateTarget == plr.Name then
+            fixCamera()
+            if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
+                pcall(spectateDropdown.SetValue, spectateDropdown, nil)
+            end
+        end
         if detectedStaff[plr.Name] then
             detectedStaff[plr.Name] = nil
             updateStaffLabel()
         end
+        task.defer(function()
+            if state.running then
+                refreshPlayerLists(false)
+            end
+        end)
     end))
 
     table.insert(connections, UserInputService.JumpRequest:Connect(function()
@@ -3336,16 +3498,45 @@ function UniversalTab.attach(hub, opts)
         if not state.running then
             return
         end
-        local char = LocalPlayer and LocalPlayer.Character
-        if not char then
-            clearFlyInstances()
+
+        local extWalking, extSpeed = isExternalWalkActive()
+        if not state.speed
+            and not state.jump
+            and not state.antiVoid
+            and not state.antiFling
+            and not state.fly
+            and not state.noclip
+            and not noclipWasOn
+            and not extWalking
+            and flyBodyVel == nil
+            and flyBodyGyro == nil
+        then
             return
         end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        local root = char:FindFirstChild("HumanoidRootPart")
+
+        local char = LocalPlayer and LocalPlayer.Character
+        if char ~= localChar then
+            bindLocalCharacter(char)
+        end
+        if not localChar then
+            if flyBodyVel ~= nil or flyBodyGyro ~= nil then
+                clearFlyInstances()
+            end
+            return
+        end
+
+        local hum = localHum
+        if not hum or not hum.Parent then
+            hum = localChar:FindFirstChildOfClass("Humanoid")
+            localHum = hum
+        end
+        local root = localRoot
+        if not root or not root.Parent then
+            root = localChar:FindFirstChild("HumanoidRootPart")
+            localRoot = root
+        end
 
         if hum then
-            local extWalking, extSpeed = isExternalWalkActive()
             if extWalking then
                 local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
                 hum.WalkSpeed = math.max(baseSpd, extSpeed)
@@ -3381,11 +3572,15 @@ function UniversalTab.attach(hub, opts)
                     root.AssemblyAngularVelocity = Vector3.zero
                 end
             end
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character then
-                    for _, part in ipairs(plr.Character:GetDescendants()) do
-                        if part:IsA("BasePart") and part.CanCollide then
-                            part.CanCollide = false
+            local now = os.clock()
+            if (now - lastAntiFlingScanAt) >= 0.5 then
+                lastAntiFlingScanAt = now
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer and plr.Character then
+                        for _, part in ipairs(plr.Character:GetDescendants()) do
+                            if part:IsA("BasePart") and part.CanCollide then
+                                part.CanCollide = false
+                            end
                         end
                     end
                 end
@@ -3396,10 +3591,14 @@ function UniversalTab.attach(hub, opts)
 
         if state.noclip then
             noclipWasOn = true
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
+            for part in pairs(localCharParts) do
+                if part and part.Parent then
+                    if part.CanCollide then
+                        part.CanCollide = false
+                    end
                     noclipParts[part] = true
+                else
+                    localCharParts[part] = nil
                 end
             end
         elseif noclipWasOn then
@@ -3409,11 +3608,20 @@ function UniversalTab.attach(hub, opts)
 
     task.spawn(function()
         while state.running do
-            if infoLabel and type(infoLabel.SetText) == "function" then
-                pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+            local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
+            if visible and infoLabel and type(infoLabel.SetText) == "function" then
+                local nextInfo = formatGameInfoText()
+                if nextInfo ~= lastInfoText then
+                    lastInfoText = nextInfo
+                    pcall(infoLabel.SetText, infoLabel, nextInfo)
+                end
             end
             if state.render3dOff and afkOverlayLabel then
-                afkOverlayLabel.Text = getAfkText()
+                local nextAfk = getAfkText()
+                if nextAfk ~= lastAfkText then
+                    lastAfkText = nextAfk
+                    afkOverlayLabel.Text = nextAfk
+                end
             end
             if state.fullbright then
                 pcall(function()
@@ -3433,6 +3641,7 @@ function UniversalTab.attach(hub, opts)
         state.running = false
         liveNoclipActive = false
         _G.GenesisUniversalNoclip = false
+        disconnectLocalCharConns()
         for _, conn in ipairs(connections) do
             pcall(function()
                 conn:Disconnect()
@@ -3691,10 +3900,15 @@ task.spawn(function()
     local lastReturnCafeAt = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            local outdoorActive = (not Movement.isInsideMyLot())
-                and (StoreService.hasPendingWork() or ByteService.hasPendingWork() or TownService.hasPendingWork())
+            local insideLot = Movement.isInsideMyLot()
+            local hasOutdoorWork = false
+            if not insideLot then
+                hasOutdoorWork = StoreService.hasPendingWork()
+                    or ByteService.hasPendingWork()
+                    or TownService.hasPendingWork()
+            end
 
-            if not outdoorActive then
+            if insideLot or not hasOutdoorWork then
                 pcall(CafeService.stepWorld)
                 pcall(CustomerService.stepWorld)
             end
@@ -3703,19 +3917,26 @@ task.spawn(function()
             pcall(ByteService.step)
             pcall(TownService.stepWorld)
 
-            if Config.get("m_return_cafe") == true
-                and State.running
-                and not State.paused
-                and not Movement.isInsideMyLot()
-                and not StoreService.hasPendingWork()
-                and not TownService.hasPendingWork()
-                and not ByteService.hasPendingWork()
-            then
-                local now = os.clock()
-                if (now - lastReturnCafeAt) >= 4.0 then
-                    lastReturnCafeAt = now
-                    State.setDoing("Returning to cafe (all outdoor tasks complete)")
-                    pcall(Movement.returnToCafe, Config.get("m_town"))
+            if Config.get("m_return_cafe") == true and State.running and not State.paused then
+                local stillOutside = not insideLot
+                if insideLot then
+                    stillOutside = not Movement.isInsideMyLot()
+                end
+                if stillOutside then
+                    local pendingAfter = hasOutdoorWork
+                    if hasOutdoorWork or insideLot then
+                        pendingAfter = StoreService.hasPendingWork()
+                            or TownService.hasPendingWork()
+                            or ByteService.hasPendingWork()
+                    end
+                    if not pendingAfter then
+                        local now = os.clock()
+                        if (now - lastReturnCafeAt) >= 4.0 then
+                            lastReturnCafeAt = now
+                            State.setDoing("Returning to cafe (all outdoor tasks complete)")
+                            pcall(Movement.returnToCafe, Config.get("m_town"))
+                        end
+                    end
                 end
             end
         end
@@ -3904,6 +4125,7 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     end
 
     local dest = Vector3.new(targetPos.X, math.max(targetPos.Y + 1.0, 2.5), targetPos.Z)
+    local trackedChar = char
     local savedCollide = saveAndDisableCollision(char)
     local deadline = os.clock() + timeoutSec
     local arrived = false
@@ -3931,12 +4153,21 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
                 return
             end
 
-            for _, part in ipairs(curChar:GetDescendants()) do
-                if part:IsA("BasePart") and part.CanCollide then
-                    if savedCollide[part] == nil then
-                        savedCollide[part] = true
+            if curChar ~= trackedChar then
+                trackedChar = curChar
+                for _, part in ipairs(curChar:GetDescendants()) do
+                    if part:IsA("BasePart") then
+                        if savedCollide[part] == nil then
+                            savedCollide[part] = part.CanCollide
+                        end
+                        part.CanCollide = false
                     end
-                    part.CanCollide = false
+                end
+            else
+                for part in pairs(savedCollide) do
+                    if part and part.Parent and part.CanCollide then
+                        part.CanCollide = false
+                    end
                 end
             end
 
@@ -5063,7 +5294,78 @@ local State = require("state")
 -- ================= CAFE SERVICE =================
 local CafeService = {}
 local LocalPlayer = Players.LocalPlayer
-local promptCooldowns = {}
+
+local function newWeakKeyTable()
+    return setmetatable({}, { __mode = "k" })
+end
+
+local promptCooldowns = newWeakKeyTable()
+local lastCooldownPruneAt = 0
+local indexedLotFolder = nil
+local lotPrompts = newWeakKeyTable()
+local lotAddedConn = nil
+local lotRemovingConn = nil
+
+local function disconnectLotIndex()
+    if lotAddedConn then
+        pcall(function()
+            lotAddedConn:Disconnect()
+        end)
+        lotAddedConn = nil
+    end
+    if lotRemovingConn then
+        pcall(function()
+            lotRemovingConn:Disconnect()
+        end)
+        lotRemovingConn = nil
+    end
+    indexedLotFolder = nil
+    lotPrompts = newWeakKeyTable()
+end
+
+local function ensureLotPromptIndex(lotFolder)
+    if lotFolder == indexedLotFolder and lotFolder ~= nil and lotFolder.Parent ~= nil then
+        return lotPrompts
+    end
+
+    disconnectLotIndex()
+    if not lotFolder then
+        return lotPrompts
+    end
+
+    indexedLotFolder = lotFolder
+    for _, inst in ipairs(lotFolder:GetDescendants()) do
+        if inst:IsA("ProximityPrompt") then
+            lotPrompts[inst] = true
+        end
+    end
+
+    lotAddedConn = lotFolder.DescendantAdded:Connect(function(inst)
+        if inst:IsA("ProximityPrompt") then
+            lotPrompts[inst] = true
+        end
+    end)
+
+    lotRemovingConn = lotFolder.DescendantRemoving:Connect(function(inst)
+        if lotPrompts[inst] then
+            lotPrompts[inst] = nil
+        end
+    end)
+
+    return lotPrompts
+end
+
+local function prunePromptCooldowns(now)
+    if (now - lastCooldownPruneAt) < 30 then
+        return
+    end
+    lastCooldownPruneAt = now
+    for inst, ts in pairs(promptCooldowns) do
+        if (now - ts) > 60 then
+            promptCooldowns[inst] = nil
+        end
+    end
+end
 
 local function getRootPart()
     local char = LocalPlayer and LocalPlayer.Character
@@ -5105,10 +5407,14 @@ local function triggerLotPrompts(keywords, doingLabel)
     end
 
     local now = os.clock()
+    prunePromptCooldowns(now)
+    local prompts = ensureLotPromptIndex(lotFolder)
     local candidates = {}
 
-    for _, inst in ipairs(lotFolder:GetDescendants()) do
-        if inst:IsA("ProximityPrompt") and inst.Enabled and inst:GetAttribute("Visitor") ~= true then
+    for inst in pairs(prompts) do
+        if not inst or not inst.Parent then
+            prompts[inst] = nil
+        elseif inst.Enabled and inst:GetAttribute("Visitor") ~= true then
             local last = promptCooldowns[inst]
             if not last or (now - last) >= 2.0 then
                 local textMatch = matchesKeyword(inst.ActionText, keywords)
@@ -5226,7 +5532,9 @@ function CafeService.step()
 end
 
 function CafeService.destroy()
-    promptCooldowns = {}
+    disconnectLotIndex()
+    promptCooldowns = newWeakKeyTable()
+    lastCooldownPruneAt = 0
     State.setDayReportHandler(nil)
     State.setDayReportSuppress(false)
 end
@@ -5951,6 +6259,13 @@ local StoreService = {}
 local LocalPlayer = Players.LocalPlayer
 local itemCooldowns = {}
 local telemetryCooldowns = {}
+local telemetryCooldownCount = 0
+local storeIdSetCache = {}
+local cachedCatalogSig = nil
+local cachedCatalogRef = nil
+local cachedCatalogLen = -1
+local cachedCatalogFirstName = nil
+local cachedCatalogLastName = nil
 local notifier = nil
 local tourRunning = false
 
@@ -6233,7 +6548,29 @@ local function extractIdSet(raw)
 end
 
 local function getStoreIdSet(prefix, storeId)
-    return extractIdSet(Config.get(prefix .. tostring(storeId)))
+    local cfgKey = prefix .. tostring(storeId)
+    local raw = Config.get(cfgKey)
+    local count = 0
+    if type(raw) == "table" then
+        for k, v in pairs(raw) do
+            if (type(k) == "string" and v == true) or (type(k) == "number" and type(v) == "string") then
+                count = count + 1
+            end
+        end
+    end
+
+    local cached = storeIdSetCache[cfgKey]
+    if cached and cached.raw == raw and cached.count == count then
+        return cached.set
+    end
+
+    local set = extractIdSet(raw)
+    storeIdSetCache[cfgKey] = {
+        raw = raw,
+        count = count,
+        set = set,
+    }
+    return set
 end
 
 local function getStoreCategorySet(storeId)
@@ -6270,7 +6607,21 @@ local function logStoreTelemetry(eventName, storeId, detail, now, throttleSec)
         if last and (now - last) < interval then
             return
         end
+        if last == nil then
+            telemetryCooldownCount = telemetryCooldownCount + 1
+        end
         telemetryCooldowns[key] = now
+        if telemetryCooldownCount > 64 then
+            local remaining = 0
+            for k, ts in pairs(telemetryCooldowns) do
+                if (now - ts) > 120 then
+                    telemetryCooldowns[k] = nil
+                else
+                    remaining = remaining + 1
+                end
+            end
+            telemetryCooldownCount = remaining
+        end
     end
     Watcher.recordAction(eventName, { store = storeId, detail = detail })
 end
@@ -6624,13 +6975,31 @@ function StoreService.getCatalogSignature()
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
         return "empty"
     end
+    local items = Catalog.ITEMS
+    local itemCount = #items
+    local firstName = type(items[1]) == "table" and items[1].name or nil
+    local lastName = itemCount > 0 and type(items[itemCount]) == "table" and items[itemCount].name or nil
+    if cachedCatalogSig ~= nil
+        and cachedCatalogRef == items
+        and cachedCatalogLen == itemCount
+        and cachedCatalogFirstName == firstName
+        and cachedCatalogLastName == lastName
+    then
+        return cachedCatalogSig
+    end
+
     local parts = {}
-    for _, item in ipairs(Catalog.ITEMS) do
+    for _, item in ipairs(items) do
         if isBuyableCatalogItem(item) then
             table.insert(parts, tostring(item.id) .. "=" .. tostring(item.name or ""))
         end
     end
-    return tostring(#parts) .. "|" .. table.concat(parts, ";")
+    cachedCatalogRef = items
+    cachedCatalogLen = itemCount
+    cachedCatalogFirstName = firstName
+    cachedCatalogLastName = lastName
+    cachedCatalogSig = tostring(#parts) .. "|" .. table.concat(parts, ";")
+    return cachedCatalogSig
 end
 
 function StoreService.getStoreChoices(storeId)
@@ -6714,7 +7083,7 @@ function StoreService.getLiveShelfItems(filterStoreId)
     return items
 end
 
-function StoreService.getLiveDashboardText(filterStoreId)
+function StoreService.getLiveDashboardText(filterStoreId, precomputedItems)
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.shops) ~= "table" then
         return '<font color="#F5B82E">Restock Timer: --:--</font>\nWaiting for shop snapshot...'
@@ -6728,7 +7097,7 @@ function StoreService.getLiveDashboardText(filterStoreId)
         string.format('<font color="#F5B82E"><b>Restock: %s</b></font> | View: %s', timerStr, viewLabel),
     }
 
-    local items = StoreService.getLiveShelfItems(viewLabel)
+    local items = type(precomputedItems) == "table" and precomputedItems or StoreService.getLiveShelfItems(viewLabel)
     if #items == 0 then
         table.insert(lines, '<font color="#9CA3AF">Live Stock: Empty</font>')
         return table.concat(lines, "\n")
@@ -6771,9 +7140,9 @@ function StoreService.getLiveDashboardText(filterStoreId)
     return table.concat(lines, "\n")
 end
 
-function StoreService.getLiveShelfChoices(filterStoreId)
+function StoreService.getLiveShelfChoices(filterStoreId, precomputedItems)
     local viewLabel = (type(filterStoreId) == "string" and filterStoreId ~= "") and filterStoreId or "All Stores"
-    local items = StoreService.getLiveShelfItems(viewLabel)
+    local items = type(precomputedItems) == "table" and precomputedItems or StoreService.getLiveShelfItems(viewLabel)
     local choices = {}
     for _, item in ipairs(items) do
         table.insert(
@@ -6987,6 +7356,13 @@ end
 function StoreService.destroy()
     itemCooldowns = {}
     telemetryCooldowns = {}
+    telemetryCooldownCount = 0
+    storeIdSetCache = {}
+    cachedCatalogSig = nil
+    cachedCatalogRef = nil
+    cachedCatalogLen = -1
+    cachedCatalogFirstName = nil
+    cachedCatalogLastName = nil
     tourRunning = false
     notifier = nil
     WebhookService.destroy()
@@ -7011,6 +7387,36 @@ local State = require("state")
 local TownService = {}
 local LocalPlayer = Players.LocalPlayer
 local collectCooldowns = {}
+local collectCooldownCount = 0
+local cachedClientLife = nil
+local cachedClientLifeAt = 0
+local cachedClientLifeChildCount = -1
+local cachedClientLifeFolder = nil
+
+local function invalidateClientLifeCache()
+    cachedClientLife = nil
+    cachedClientLifeAt = 0
+    cachedClientLifeChildCount = -1
+    cachedClientLifeFolder = nil
+end
+
+local function setCollectCooldown(cdKey, now)
+    if collectCooldowns[cdKey] == nil then
+        collectCooldownCount = collectCooldownCount + 1
+    end
+    collectCooldowns[cdKey] = now
+    if collectCooldownCount > 64 then
+        local remaining = 0
+        for k, ts in pairs(collectCooldowns) do
+            if (now - ts) > 60 then
+                collectCooldowns[k] = nil
+            else
+                remaining = remaining + 1
+            end
+        end
+        collectCooldownCount = remaining
+    end
+end
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -7086,18 +7492,30 @@ local function classifyClientLifeModel(model, prompt)
 end
 
 local function scanClientLife()
-    local results = { gift = {}, card = {}, cat = {}, questMarkerPos = nil, npcs = {} }
     local clientLife = Workspace:FindFirstChild("ClientLife")
     if not clientLife then
-        return results
+        invalidateClientLifeCache()
+        return { gift = {}, card = {}, cat = {}, questMarkerPos = nil, npcs = {} }
     end
 
+    local now = os.clock()
+    local children = clientLife:GetChildren()
+    local childCount = #children
+    if cachedClientLife ~= nil
+        and cachedClientLifeFolder == clientLife
+        and cachedClientLifeChildCount == childCount
+        and (now - cachedClientLifeAt) < 1.0
+    then
+        return cachedClientLife
+    end
+
+    local results = { gift = {}, card = {}, cat = {}, questMarkerPos = nil, npcs = {} }
     local marker = clientLife:FindFirstChild("QuestMarker")
     if marker then
         results.questMarkerPos = Movement.getInstancePosition(marker)
     end
 
-    for _, child in ipairs(clientLife:GetChildren()) do
+    for _, child in ipairs(children) do
         if child.Name ~= "QuestMarker" then
             local foundPrompt = nil
             for _, desc in ipairs(child:GetDescendants()) do
@@ -7133,6 +7551,10 @@ local function scanClientLife()
         end
     end
 
+    cachedClientLife = results
+    cachedClientLifeAt = now
+    cachedClientLifeChildCount = childCount
+    cachedClientLifeFolder = clientLife
     return results
 end
 
@@ -7250,7 +7672,8 @@ local function runCollectTour(kind, listKey, actionName, targets, travelMode)
             if arrived then
                 traveled = true
                 local countBefore = getLifeListCount(listKey)
-                collectCooldowns[target.cdKey] = os.clock()
+                setCollectCooldown(target.cdKey, os.clock())
+                invalidateClientLifeCache()
 
                 if target.prompt and target.prompt.Parent and target.prompt.Enabled then
                     Movement.firePromptDirect(target.prompt)
@@ -7560,7 +7983,8 @@ function TownService.stepWorld()
             local cdKey = "cat:town"
             local last = collectCooldowns[cdKey]
             if not last or (now - last) >= 2.5 then
-                collectCooldowns[cdKey] = now
+                setCollectCooldown(cdKey, now)
+                invalidateClientLifeCache()
                 State.setDoing("Traveling to lost town cat")
                 if Movement.goTo(catPos, travelMode, 7, 20) then
                     if catPrompt and catPrompt.Parent and catPrompt.Enabled then
@@ -7640,6 +8064,8 @@ end
 
 function TownService.destroy()
     collectCooldowns = {}
+    collectCooldownCount = 0
+    invalidateClientLifeCache()
 end
 
 return TownService
@@ -7670,6 +8096,24 @@ end
 local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
 local Content = safeRequire(DataFolder and DataFolder:FindFirstChild("Content"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
+local cachedFoodStockItems = nil
+
+local function getFoodStockItems()
+    if cachedFoodStockItems ~= nil then
+        return cachedFoodStockItems
+    end
+    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+        return nil
+    end
+    local list = {}
+    for _, item in ipairs(Catalog.ITEMS) do
+        if type(item) == "table" and item.place == "stock" and item.food then
+            table.insert(list, item)
+        end
+    end
+    cachedFoodStockItems = list
+    return list
+end
 
 local function hasValue(list, target)
     if type(list) ~= "table" then
@@ -7872,7 +8316,8 @@ local function stepKitchen(snap, reserve)
 end
 
 local function stepFoodStock(snap, reserve, buyAllLow)
-    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+    local foodStockItems = getFoodStockItems()
+    if type(foodStockItems) ~= "table" or #foodStockItems == 0 then
         return 0
     end
 
@@ -7891,23 +8336,21 @@ local function stepFoodStock(snap, reserve, buyAllLow)
 
     local bought = 0
     local runningSpend = 0
-    for _, item in ipairs(Catalog.ITEMS) do
-        if type(item) == "table" and item.place == "stock" and item.food then
-            local foodId = item.food
-            local available = hasFoodAppliance[foodId] or (stockMap[foodId] ~= nil)
-            if available then
-                local curStock = tonumber(stockMap[foodId]) or 0
-                if curStock < minStock then
-                    local reqLevel = tonumber(item.level) or 1
-                    local price = tonumber(item.price) or 0
-                    if level >= reqLevel and State.canAfford(runningSpend + price, reserve) then
-                        if State.send("buy", { id = item.id }, buyAllLow and 0.10 or 0.50) then
-                            runningSpend = runningSpend + price
-                            bought = bought + 1
-                            State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
-                            if not buyAllLow then
-                                return bought
-                            end
+    for _, item in ipairs(foodStockItems) do
+        local foodId = item.food
+        local available = hasFoodAppliance[foodId] or (stockMap[foodId] ~= nil)
+        if available then
+            local curStock = tonumber(stockMap[foodId]) or 0
+            if curStock < minStock then
+                local reqLevel = tonumber(item.level) or 1
+                local price = tonumber(item.price) or 0
+                if level >= reqLevel and State.canAfford(runningSpend + price, reserve) then
+                    if State.send("buy", { id = item.id }, buyAllLow and 0.10 or 0.50) then
+                        runningSpend = runningSpend + price
+                        bought = bought + 1
+                        State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
+                        if not buyAllLow then
+                            return bought
                         end
                     end
                 end
@@ -8055,16 +8498,51 @@ local function postEmbed(embed)
 end
 
 -- ================= PUBLIC API =================
+local MAX_SENT_STOCK_KEYS = 200
+local STOCK_KEY_TTL_SEC = 1800
+
+local function pruneSentStockKeys(now)
+    local count = 0
+    local oldestKey = nil
+    local oldestTs = math.huge
+    for k, ts in pairs(sentStockKeys) do
+        if type(ts) ~= "number" or (now - ts) > STOCK_KEY_TTL_SEC then
+            sentStockKeys[k] = nil
+        else
+            count = count + 1
+            if ts < oldestTs then
+                oldestTs = ts
+                oldestKey = k
+            end
+        end
+    end
+    while count >= MAX_SENT_STOCK_KEYS and oldestKey ~= nil do
+        sentStockKeys[oldestKey] = nil
+        count = count - 1
+        oldestKey = nil
+        oldestTs = math.huge
+        for k, ts in pairs(sentStockKeys) do
+            if ts < oldestTs then
+                oldestTs = ts
+                oldestKey = k
+            end
+        end
+    end
+end
+
 function WebhookService.notifyStock(storeId, itemDef, qty, price, restockKey)
     if Config.get("wh_stock") ~= true then
         return false
     end
+    local now = os.clock()
     local itemId = (type(itemDef) == "table" and itemDef.id) or "unknown"
     local dedupKey = tostring(restockKey or "0") .. ":" .. tostring(storeId) .. ":" .. tostring(itemId)
-    if sentStockKeys[dedupKey] then
+    local prevTs = sentStockKeys[dedupKey]
+    if prevTs and (now - prevTs) <= STOCK_KEY_TTL_SEC then
         return false
     end
-    sentStockKeys[dedupKey] = true
+    pruneSentStockKeys(now)
+    sentStockKeys[dedupKey] = now
 
     local itemName = (type(itemDef) == "table" and itemDef.name) or tostring(itemId)
     local rarityLabel = getRarityLabel(itemDef)
@@ -8194,12 +8672,12 @@ end
 
 local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
     local want = enabled == true
-    local remote = Remotes and Remotes:FindFirstChild(remoteName)
     if want then
         if State[flagKey] then
             return
         end
         State[flagKey] = true
+        local remote = Remotes and Remotes:FindFirstChild(remoteName)
         if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
             local ok, conns = pcall(getconnections, remote.OnClientEvent)
             if ok and type(conns) == "table" then
@@ -8230,6 +8708,7 @@ local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
         end)
     end
     State[listKey] = {}
+    local remote = Remotes and Remotes:FindFirstChild(remoteName)
     if remote and remote:IsA("RemoteEvent") and type(getconnections) == "function" then
         local ok, conns = pcall(getconnections, remote.OnClientEvent)
         if ok and type(conns) == "table" then
@@ -9127,6 +9606,18 @@ function UI.init(onUnload)
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
     local storeStatusLabel = nil
+    local lastLabelTexts = {}
+
+    local function setLabelIfChanged(key, labelObj, nextText)
+        if not labelObj or type(labelObj.SetText) ~= "function" then
+            return
+        end
+        if lastLabelTexts[key] == nextText then
+            return
+        end
+        lastLabelTexts[key] = nextText
+        pcall(labelObj.SetText, labelObj, nextText)
+    end
 
     local function syncStoreListOptions(affected, listPrefix)
         local storeCount = 0
@@ -9162,10 +9653,9 @@ function UI.init(onUnload)
 
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
-        if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
-            pcall(storeStatusLabel.SetText, storeStatusLabel, StoreService.getLiveDashboardText(view))
-        end
-        local choices, sig = StoreService.getLiveShelfChoices(view)
+        local items = StoreService.getLiveShelfItems(view)
+        setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
+        local choices, sig = StoreService.getLiveShelfChoices(view, items)
         if sig ~= lastLiveShelfSig then
             lastLiveShelfSig = sig
             local opt = hub.Options and hub.Options.s_live_picker
@@ -9365,36 +9855,38 @@ function UI.init(onUnload)
     hub:selectTab(cafeTab)
 
     -- ================= LIVE UI REFRESH LOOP =================
+    local lastDiagSeq = -1
     task.spawn(function()
         while UI.running and State.running do
-            if telemetryLabel and type(telemetryLabel.SetText) == "function" then
-                pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
-            end
-            if billLabel and type(billLabel.SetText) == "function" then
-                local bill = State.getTomorrowBill(State.snap)
-                local keep = tonumber(Config.get("u_keep")) or 0
-                pcall(
-                    billLabel.SetText,
-                    billLabel,
-                    string.format(
-                        "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
-                        State.formatMoney(bill),
-                        State.formatMoney(bill + keep)
+            local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
+            if visible then
+                setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                if billLabel then
+                    local bill = State.getTomorrowBill(State.snap)
+                    local keep = tonumber(Config.get("u_keep")) or 0
+                    setLabelIfChanged(
+                        "bill",
+                        billLabel,
+                        string.format(
+                            "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
+                            State.formatMoney(bill),
+                            State.formatMoney(bill + keep)
+                        )
                     )
-                )
+                end
+                refreshCatalogChoicesIfNeeded()
+                refreshLiveShelf()
+                setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                if diagFeedLabel then
+                    local curDiagSeq = Watcher.ringSeq
+                    if curDiagSeq == nil or curDiagSeq ~= lastDiagSeq then
+                        lastDiagSeq = curDiagSeq
+                        setLabelIfChanged("diagFeed", diagFeedLabel, Watcher.getFeedText(10))
+                    end
+                end
             end
-            refreshCatalogChoicesIfNeeded()
-            refreshLiveShelf()
-            if sellPreviewLabel and type(sellPreviewLabel.SetText) == "function" then
-                pcall(sellPreviewLabel.SetText, sellPreviewLabel, SellService.getPreviewText())
-            end
-            if townStatusLabel and type(townStatusLabel.SetText) == "function" then
-                pcall(townStatusLabel.SetText, townStatusLabel, formatTownRichText())
-            end
-            if diagFeedLabel and type(diagFeedLabel.SetText) == "function" then
-                pcall(diagFeedLabel.SetText, diagFeedLabel, Watcher.getFeedText(10))
-            end
-            task.wait(1)
+            task.wait(1.5)
         end
     end)
 

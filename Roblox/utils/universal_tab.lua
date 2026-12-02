@@ -139,6 +139,10 @@ local function getOtherPlayerNames()
     return names
 end
 
+local function newWeakKeyTable()
+    return setmetatable({}, { __mode = "k" })
+end
+
 function UniversalTab.attach(hub, opts)
     opts = opts or {}
     if not hub or hub.isFallback then
@@ -185,7 +189,7 @@ function UniversalTab.attach(hub, opts)
     }
 
     local connections = {}
-    local noclipParts = {}
+    local noclipParts = newWeakKeyTable()
     local noclipWasOn = false
     local flyBodyVel = nil
     local flyBodyGyro = nil
@@ -195,6 +199,74 @@ function UniversalTab.attach(hub, opts)
     local lastSafeCFrame = nil
     local detectedStaff = {}
     local staffStatusLabel = nil
+    local localChar = nil
+    local localHum = nil
+    local localRoot = nil
+    local localCharParts = newWeakKeyTable()
+    local localCharConns = {}
+    local spectateCharConn = nil
+    local lastAntiFlingScanAt = 0
+    local lastInfoText = nil
+    local lastAfkText = nil
+    local staticGameInfo = Dumper and Dumper.getGameInfo() or {
+        gameName = "Roblox",
+        placeId = game.PlaceId,
+        gameId = game.GameId,
+        jobId = game.JobId,
+        executor = "Unknown",
+        dumpDir = "GenesisHub/dumps",
+    }
+
+    local function disconnectLocalCharConns()
+        for _, conn in ipairs(localCharConns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        localCharConns = {}
+    end
+
+    local function bindLocalCharacter(char)
+        disconnectLocalCharConns()
+        localChar = char
+        localHum = nil
+        localRoot = nil
+        localCharParts = newWeakKeyTable()
+        noclipParts = newWeakKeyTable()
+        if not char then
+            return
+        end
+
+        localHum = char:FindFirstChildOfClass("Humanoid")
+        localRoot = char:FindFirstChild("HumanoidRootPart")
+        for _, desc in ipairs(char:GetDescendants()) do
+            if desc:IsA("BasePart") then
+                localCharParts[desc] = true
+            end
+        end
+
+        table.insert(localCharConns, char.DescendantAdded:Connect(function(desc)
+            if desc:IsA("BasePart") then
+                localCharParts[desc] = true
+                if desc.Name == "HumanoidRootPart" then
+                    localRoot = desc
+                end
+            elseif desc:IsA("Humanoid") then
+                localHum = desc
+            end
+        end))
+
+        table.insert(localCharConns, char.DescendantRemoving:Connect(function(desc)
+            if localCharParts[desc] then
+                localCharParts[desc] = nil
+            end
+            if desc == localRoot then
+                localRoot = nil
+            elseif desc == localHum then
+                localHum = nil
+            end
+        end))
+    end
 
     local function captureCharacterDefaults(char)
         if not char then
@@ -203,6 +275,12 @@ function UniversalTab.attach(hub, opts)
         local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
         if not hum then
             return
+        end
+        if char == localChar then
+            localHum = hum
+            if not localRoot then
+                localRoot = char:FindFirstChild("HumanoidRootPart")
+            end
         end
         if not state.speed and hum.WalkSpeed and hum.WalkSpeed > 0 then
             defaultWalkSpeed = hum.WalkSpeed
@@ -228,6 +306,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     if LocalPlayer and LocalPlayer.Character then
+        bindLocalCharacter(LocalPlayer.Character)
         captureCharacterDefaults(LocalPlayer.Character)
     end
 
@@ -346,10 +425,10 @@ function UniversalTab.attach(hub, opts)
         lighting = nil,
         terrain = nil,
         quality = nil,
-        postEffects = {},
-        parts = {},
-        decals = {},
-        effects = {},
+        postEffects = newWeakKeyTable(),
+        parts = newWeakKeyTable(),
+        decals = newWeakKeyTable(),
+        effects = newWeakKeyTable(),
     }
 
     local fullbrightApplied = false
@@ -357,7 +436,7 @@ function UniversalTab.attach(hub, opts)
 
     local savedMaxZoom = nil
     local savedFov = nil
-    local mutedSounds = {}
+    local mutedSounds = newWeakKeyTable()
     local muteConn = nil
     local afkOverlay = nil
     local afkOverlayLabel = nil
@@ -379,11 +458,10 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function formatDefaultAfkText()
-        local info = Dumper and Dumper.getGameInfo() or { gameName = "Roblox" }
         return string.format(
             "GENESIS AFK MODE\n%s | PlaceId: %d | Players: %d",
-            tostring(info.gameName),
-            game.PlaceId,
+            tostring(staticGameInfo.gameName),
+            staticGameInfo.placeId,
             #Players:GetPlayers()
         )
     end
@@ -443,6 +521,7 @@ function UniversalTab.attach(hub, opts)
             afkOverlay = nil
             afkOverlayLabel = nil
         end
+        lastAfkText = nil
     end
 
     local function applyRender3d(turnOff)
@@ -626,10 +705,10 @@ function UniversalTab.attach(hub, opts)
             lighting = nil,
             terrain = nil,
             quality = nil,
-            postEffects = {},
-            parts = {},
-            decals = {},
-            effects = {},
+            postEffects = newWeakKeyTable(),
+            parts = newWeakKeyTable(),
+            decals = newWeakKeyTable(),
+            effects = newWeakKeyTable(),
         }
         lowGfxApplied = false
     end
@@ -713,7 +792,7 @@ function UniversalTab.attach(hub, opts)
                     end)
                 end
             end
-            mutedSounds = {}
+            mutedSounds = newWeakKeyTable()
         end
     end
 
@@ -737,7 +816,17 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    local function disconnectSpectateCharConn()
+        if spectateCharConn then
+            pcall(function()
+                spectateCharConn:Disconnect()
+            end)
+            spectateCharConn = nil
+        end
+    end
+
     local function fixCamera()
+        disconnectSpectateCharConn()
         state.spectateTarget = nil
         local cam = Workspace.CurrentCamera
         local char = LocalPlayer and LocalPlayer.Character
@@ -751,15 +840,34 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function spectatePlayer(playerName)
+        disconnectSpectateCharConn()
         if type(playerName) ~= "string" or #playerName == 0 then
             fixCamera()
             return false
         end
         local target = Players:FindFirstChild(playerName)
-        local hum = target and target.Character and target.Character:FindFirstChildOfClass("Humanoid")
+        if not target then
+            fixCamera()
+            return false
+        end
+
+        state.spectateTarget = playerName
+        spectateCharConn = target.CharacterAdded:Connect(function(newChar)
+            task.spawn(function()
+                local newHum = newChar:FindFirstChildOfClass("Humanoid") or newChar:WaitForChild("Humanoid", 5)
+                if newHum and state.running and state.spectateTarget == playerName then
+                    local cam = Workspace.CurrentCamera
+                    if cam then
+                        cam.CameraType = Enum.CameraType.Custom
+                        cam.CameraSubject = newHum
+                    end
+                end
+            end)
+        end)
+
+        local hum = target.Character and target.Character:FindFirstChildOfClass("Humanoid")
         local cam = Workspace.CurrentCamera
         if hum and cam then
-            state.spectateTarget = playerName
             cam.CameraType = Enum.CameraType.Custom
             cam.CameraSubject = hum
             return true
@@ -775,7 +883,7 @@ function UniversalTab.attach(hub, opts)
                 end)
             end
         end
-        noclipParts = {}
+        noclipParts = newWeakKeyTable()
         noclipWasOn = false
     end
 
@@ -801,7 +909,9 @@ function UniversalTab.attach(hub, opts)
 
     local function updateFly(hum, root)
         if not state.fly or not root or not hum then
-            clearFlyInstances()
+            if flyBodyVel ~= nil or flyBodyGyro ~= nil then
+                clearFlyInstances()
+            end
             return
         end
         local cam = Workspace.CurrentCamera
@@ -864,14 +974,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function formatGameInfoText()
-        local info = Dumper and Dumper.getGameInfo() or {
-            gameName = "Roblox",
-            placeId = game.PlaceId,
-            gameId = game.GameId,
-            jobId = game.JobId,
-            executor = "Unknown",
-            dumpDir = "GenesisHub/dumps",
-        }
+        local info = staticGameInfo
         local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
         local shortJob = state.streamerMode
             and "HIDDEN"
@@ -1267,6 +1370,36 @@ function UniversalTab.attach(hub, opts)
     end
 
     local spectateDropdown = nil
+    local tpDropdown = nil
+
+    local function refreshPlayerLists(showNotify)
+        local updated = getOtherPlayerNames()
+        if spectateDropdown and type(spectateDropdown.SetValues) == "function" then
+            pcall(spectateDropdown.SetValues, spectateDropdown, updated)
+        end
+        if tpDropdown and type(tpDropdown.SetValues) == "function" then
+            pcall(tpDropdown.SetValues, tpDropdown, updated)
+        end
+
+        if state.spectateTarget and not Players:FindFirstChild(state.spectateTarget) then
+            fixCamera()
+            if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
+                pcall(spectateDropdown.SetValue, spectateDropdown, nil)
+            end
+        end
+
+        if not state.tpTarget or not Players:FindFirstChild(state.tpTarget) then
+            state.tpTarget = updated[1]
+            if tpDropdown and type(tpDropdown.SetValue) == "function" then
+                pcall(tpDropdown.SetValue, tpDropdown, state.tpTarget)
+            end
+        end
+
+        if showNotify then
+            hub:notify("Players", string.format("Refreshed player list (%d other)", #updated), 2, "users")
+        end
+    end
+
     if camTab then
         camTab:AddSlider("u_fov", {
             Text = "FOV",
@@ -1307,9 +1440,18 @@ function UniversalTab.attach(hub, opts)
             end,
         })
         camTab:AddButton({
+            Text = "Refresh Players",
+            Func = function()
+                refreshPlayerLists(true)
+            end,
+        })
+        camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
                 fixCamera()
+                if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
+                    pcall(spectateDropdown.SetValue, spectateDropdown, nil)
+                end
                 hub:notify("Camera", "Restored camera to local player", 2, "eye")
             end,
         })
@@ -1326,7 +1468,6 @@ function UniversalTab.attach(hub, opts)
     local serverTab = socialTabbox and socialTabbox:AddTab("Players & Server")
     local protectTab = socialTabbox and socialTabbox:AddTab("Protection & Streamer")
 
-    local tpDropdown = nil
     if serverTab then
         local playerNames = getOtherPlayerNames()
         state.tpTarget = playerNames[1]
@@ -1357,15 +1498,7 @@ function UniversalTab.attach(hub, opts)
         serverTab:AddButton({
             Text = "Refresh Players",
             Func = function()
-                local updated = getOtherPlayerNames()
-                state.tpTarget = updated[1]
-                if tpDropdown and type(tpDropdown.SetValues) == "function" then
-                    pcall(tpDropdown.SetValues, tpDropdown, updated)
-                    pcall(tpDropdown.SetValue, tpDropdown, updated[1])
-                end
-                if spectateDropdown and type(spectateDropdown.SetValues) == "function" then
-                    pcall(spectateDropdown.SetValues, spectateDropdown, updated)
-                end
+                refreshPlayerLists(true)
             end,
         })
 
@@ -1436,7 +1569,9 @@ function UniversalTab.attach(hub, opts)
                     hub:setPrivacyMode(state.streamerMode)
                 end
                 if infoLabel and type(infoLabel.SetText) == "function" then
-                    pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+                    local nextInfo = formatGameInfoText()
+                    lastInfoText = nextInfo
+                    pcall(infoLabel.SetText, infoLabel, nextInfo)
                 end
             end,
         })
@@ -1465,6 +1600,7 @@ function UniversalTab.attach(hub, opts)
         end))
 
         table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
+            bindLocalCharacter(char)
             task.spawn(function()
                 task.wait(0.1)
                 if state.running then
@@ -1475,6 +1611,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     table.insert(connections, Players.PlayerAdded:Connect(function(plr)
+        refreshPlayerLists(false)
         if state.staffDetect then
             task.spawn(function()
                 checkPlayerStaff(plr, true)
@@ -1483,10 +1620,21 @@ function UniversalTab.attach(hub, opts)
     end))
 
     table.insert(connections, Players.PlayerRemoving:Connect(function(plr)
+        if state.spectateTarget == plr.Name then
+            fixCamera()
+            if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
+                pcall(spectateDropdown.SetValue, spectateDropdown, nil)
+            end
+        end
         if detectedStaff[plr.Name] then
             detectedStaff[plr.Name] = nil
             updateStaffLabel()
         end
+        task.defer(function()
+            if state.running then
+                refreshPlayerLists(false)
+            end
+        end)
     end))
 
     table.insert(connections, UserInputService.JumpRequest:Connect(function()
@@ -1504,16 +1652,45 @@ function UniversalTab.attach(hub, opts)
         if not state.running then
             return
         end
-        local char = LocalPlayer and LocalPlayer.Character
-        if not char then
-            clearFlyInstances()
+
+        local extWalking, extSpeed = isExternalWalkActive()
+        if not state.speed
+            and not state.jump
+            and not state.antiVoid
+            and not state.antiFling
+            and not state.fly
+            and not state.noclip
+            and not noclipWasOn
+            and not extWalking
+            and flyBodyVel == nil
+            and flyBodyGyro == nil
+        then
             return
         end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        local root = char:FindFirstChild("HumanoidRootPart")
+
+        local char = LocalPlayer and LocalPlayer.Character
+        if char ~= localChar then
+            bindLocalCharacter(char)
+        end
+        if not localChar then
+            if flyBodyVel ~= nil or flyBodyGyro ~= nil then
+                clearFlyInstances()
+            end
+            return
+        end
+
+        local hum = localHum
+        if not hum or not hum.Parent then
+            hum = localChar:FindFirstChildOfClass("Humanoid")
+            localHum = hum
+        end
+        local root = localRoot
+        if not root or not root.Parent then
+            root = localChar:FindFirstChild("HumanoidRootPart")
+            localRoot = root
+        end
 
         if hum then
-            local extWalking, extSpeed = isExternalWalkActive()
             if extWalking then
                 local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
                 hum.WalkSpeed = math.max(baseSpd, extSpeed)
@@ -1549,11 +1726,15 @@ function UniversalTab.attach(hub, opts)
                     root.AssemblyAngularVelocity = Vector3.zero
                 end
             end
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= LocalPlayer and plr.Character then
-                    for _, part in ipairs(plr.Character:GetDescendants()) do
-                        if part:IsA("BasePart") and part.CanCollide then
-                            part.CanCollide = false
+            local now = os.clock()
+            if (now - lastAntiFlingScanAt) >= 0.5 then
+                lastAntiFlingScanAt = now
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    if plr ~= LocalPlayer and plr.Character then
+                        for _, part in ipairs(plr.Character:GetDescendants()) do
+                            if part:IsA("BasePart") and part.CanCollide then
+                                part.CanCollide = false
+                            end
                         end
                     end
                 end
@@ -1564,10 +1745,14 @@ function UniversalTab.attach(hub, opts)
 
         if state.noclip then
             noclipWasOn = true
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
+            for part in pairs(localCharParts) do
+                if part and part.Parent then
+                    if part.CanCollide then
+                        part.CanCollide = false
+                    end
                     noclipParts[part] = true
+                else
+                    localCharParts[part] = nil
                 end
             end
         elseif noclipWasOn then
@@ -1577,11 +1762,20 @@ function UniversalTab.attach(hub, opts)
 
     task.spawn(function()
         while state.running do
-            if infoLabel and type(infoLabel.SetText) == "function" then
-                pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+            local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
+            if visible and infoLabel and type(infoLabel.SetText) == "function" then
+                local nextInfo = formatGameInfoText()
+                if nextInfo ~= lastInfoText then
+                    lastInfoText = nextInfo
+                    pcall(infoLabel.SetText, infoLabel, nextInfo)
+                end
             end
             if state.render3dOff and afkOverlayLabel then
-                afkOverlayLabel.Text = getAfkText()
+                local nextAfk = getAfkText()
+                if nextAfk ~= lastAfkText then
+                    lastAfkText = nextAfk
+                    afkOverlayLabel.Text = nextAfk
+                end
             end
             if state.fullbright then
                 pcall(function()
@@ -1601,6 +1795,7 @@ function UniversalTab.attach(hub, opts)
         state.running = false
         liveNoclipActive = false
         _G.GenesisUniversalNoclip = false
+        disconnectLocalCharConns()
         for _, conn in ipairs(connections) do
             pcall(function()
                 conn:Disconnect()

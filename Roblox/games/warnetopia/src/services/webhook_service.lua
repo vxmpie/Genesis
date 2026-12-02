@@ -87,16 +87,51 @@ local function postEmbed(embed)
 end
 
 -- ================= PUBLIC API =================
+local MAX_SENT_STOCK_KEYS = 200
+local STOCK_KEY_TTL_SEC = 1800
+
+local function pruneSentStockKeys(now)
+    local count = 0
+    local oldestKey = nil
+    local oldestTs = math.huge
+    for k, ts in pairs(sentStockKeys) do
+        if type(ts) ~= "number" or (now - ts) > STOCK_KEY_TTL_SEC then
+            sentStockKeys[k] = nil
+        else
+            count = count + 1
+            if ts < oldestTs then
+                oldestTs = ts
+                oldestKey = k
+            end
+        end
+    end
+    while count >= MAX_SENT_STOCK_KEYS and oldestKey ~= nil do
+        sentStockKeys[oldestKey] = nil
+        count = count - 1
+        oldestKey = nil
+        oldestTs = math.huge
+        for k, ts in pairs(sentStockKeys) do
+            if ts < oldestTs then
+                oldestTs = ts
+                oldestKey = k
+            end
+        end
+    end
+end
+
 function WebhookService.notifyStock(storeId, itemDef, qty, price, restockKey)
     if Config.get("wh_stock") ~= true then
         return false
     end
+    local now = os.clock()
     local itemId = (type(itemDef) == "table" and itemDef.id) or "unknown"
     local dedupKey = tostring(restockKey or "0") .. ":" .. tostring(storeId) .. ":" .. tostring(itemId)
-    if sentStockKeys[dedupKey] then
+    local prevTs = sentStockKeys[dedupKey]
+    if prevTs and (now - prevTs) <= STOCK_KEY_TTL_SEC then
         return false
     end
-    sentStockKeys[dedupKey] = true
+    pruneSentStockKeys(now)
+    sentStockKeys[dedupKey] = now
 
     local itemName = (type(itemDef) == "table" and itemDef.name) or tostring(itemId)
     local rarityLabel = getRarityLabel(itemDef)

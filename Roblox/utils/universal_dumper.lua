@@ -253,7 +253,11 @@ local function ensureNamecallHook()
                 return nil
             end
 
-            if spyEnabled and (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+            if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+                return oldNamecall(self, ...)
+            end
+
+            if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
                 local isEvent = (method == "FireServer" and self:IsA("RemoteEvent"))
                 local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
                 if isEvent or isFunc then
