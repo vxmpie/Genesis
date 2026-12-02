@@ -2273,19 +2273,26 @@ function UniversalTab.attach(hub, opts)
     end
 
     local lowGfxApplied = false
-    local lowGfxGen = 0
-    local savedGfx = {
-        lighting = nil,
-        terrain = nil,
-        quality = nil,
-        postEffects = newWeakKeyTable(),
-        parts = newWeakKeyTable(),
-        decals = newWeakKeyTable(),
-        effects = newWeakKeyTable(),
-    }
-
-    local fullbrightApplied = false
-    local savedFullbright = nil
+    local origGfx = _G.GenesisOriginalGfx
+    if type(origGfx) ~= "table" then
+        origGfx = {
+            lighting = nil,
+            terrain = nil,
+            quality = nil,
+            postEffects = newWeakKeyTable(),
+            parts = newWeakKeyTable(),
+            decals = newWeakKeyTable(),
+            effects = newWeakKeyTable(),
+            restoreGen = 0,
+        }
+        _G.GenesisOriginalGfx = origGfx
+    else
+        if type(origGfx.postEffects) ~= "table" then origGfx.postEffects = newWeakKeyTable() end
+        if type(origGfx.parts) ~= "table" then origGfx.parts = newWeakKeyTable() end
+        if type(origGfx.decals) ~= "table" then origGfx.decals = newWeakKeyTable() end
+        if type(origGfx.effects) ~= "table" then origGfx.effects = newWeakKeyTable() end
+        if type(origGfx.restoreGen) ~= "number" then origGfx.restoreGen = 0 end
+    end
 
     local savedMaxZoom = nil
     local savedFov = nil
@@ -2390,6 +2397,50 @@ function UniversalTab.attach(hub, opts)
         applyFpsCap()
     end
 
+    local function captureOriginalLighting()
+        if origGfx.lighting ~= nil then
+            return
+        end
+        pcall(function()
+            origGfx.lighting = {
+                Brightness = Lighting.Brightness,
+                ClockTime = Lighting.ClockTime,
+                FogEnd = Lighting.FogEnd,
+                FogStart = Lighting.FogStart,
+                GlobalShadows = Lighting.GlobalShadows,
+                Ambient = Lighting.Ambient,
+                OutdoorAmbient = Lighting.OutdoorAmbient,
+            }
+        end)
+    end
+
+    local function syncLightingState()
+        pcall(function()
+            local base = origGfx.lighting
+            if base then
+                Lighting.Brightness = base.Brightness
+                Lighting.ClockTime = base.ClockTime
+                Lighting.FogEnd = base.FogEnd
+                Lighting.FogStart = base.FogStart
+                Lighting.GlobalShadows = base.GlobalShadows
+                Lighting.Ambient = base.Ambient
+                Lighting.OutdoorAmbient = base.OutdoorAmbient
+            end
+            if state.fullbright then
+                Lighting.Brightness = 2
+                Lighting.ClockTime = 14
+                Lighting.GlobalShadows = false
+                Lighting.Ambient = Color3.fromRGB(178, 178, 178)
+                Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
+            end
+            if state.lowGfx then
+                Lighting.GlobalShadows = false
+                Lighting.FogEnd = 9e9
+                Lighting.FogStart = 9e9
+            end
+        end)
+    end
+
     local function applyLowGfxToInstance(inst)
         if not inst then
             return
@@ -2399,8 +2450,8 @@ function UniversalTab.attach(hub, opts)
                 if inst.CastShadow == false and inst.Material == Enum.Material.Plastic and inst.Reflectance == 0 then
                     return
                 end
-                if savedGfx.parts[inst] == nil then
-                    savedGfx.parts[inst] = {
+                if origGfx.parts[inst] == nil then
+                    origGfx.parts[inst] = {
                         CastShadow = inst.CastShadow,
                         Material = inst.Material,
                         Reflectance = inst.Reflectance,
@@ -2412,8 +2463,8 @@ function UniversalTab.attach(hub, opts)
             end)
         elseif inst:IsA("Decal") or inst:IsA("Texture") then
             pcall(function()
-                if savedGfx.decals[inst] == nil then
-                    savedGfx.decals[inst] = inst.Transparency
+                if origGfx.decals[inst] == nil then
+                    origGfx.decals[inst] = inst.Transparency
                 end
                 inst.Transparency = 1
             end)
@@ -2425,8 +2476,8 @@ function UniversalTab.attach(hub, opts)
             or inst:IsA("Fire")
         then
             pcall(function()
-                if savedGfx.effects[inst] == nil then
-                    savedGfx.effects[inst] = inst.Enabled
+                if origGfx.effects[inst] == nil then
+                    origGfx.effects[inst] = inst.Enabled
                 end
                 inst.Enabled = false
             end)
@@ -2437,14 +2488,15 @@ function UniversalTab.attach(hub, opts)
         if lowGfxApplied then
             return
         end
+        state.lowGfx = true
         lowGfxApplied = true
-        lowGfxGen = lowGfxGen + 1
-        local gen = lowGfxGen
+        origGfx.restoreGen = (origGfx.restoreGen or 0) + 1
+        local gen = origGfx.restoreGen
         pcall(function()
             local terrain = Workspace:FindFirstChildOfClass("Terrain")
             if terrain then
-                if savedGfx.terrain == nil then
-                    savedGfx.terrain = {
+                if origGfx.terrain == nil then
+                    origGfx.terrain = {
                         WaterWaveSize = terrain.WaterWaveSize,
                         WaterWaveSpeed = terrain.WaterWaveSpeed,
                         WaterReflectance = terrain.WaterReflectance,
@@ -2458,27 +2510,20 @@ function UniversalTab.attach(hub, opts)
             end
         end)
 
+        captureOriginalLighting()
+        syncLightingState()
+
         pcall(function()
-            if savedGfx.lighting == nil then
-                savedGfx.lighting = {
-                    GlobalShadows = Lighting.GlobalShadows,
-                    FogEnd = Lighting.FogEnd,
-                    FogStart = Lighting.FogStart,
-                }
-            end
-            Lighting.GlobalShadows = false
-            Lighting.FogEnd = 9e9
-            Lighting.FogStart = 9e9
             for _, child in ipairs(Lighting:GetChildren()) do
                 if child:IsA("PostEffect") then
-                    if savedGfx.postEffects[child] == nil then
-                        savedGfx.postEffects[child] = child.Enabled
+                    if origGfx.postEffects[child] == nil then
+                        origGfx.postEffects[child] = child.Enabled
                     end
                     child.Enabled = false
                 end
             end
-            if savedGfx.quality == nil then
-                savedGfx.quality = settings().Rendering.QualityLevel
+            if origGfx.quality == nil then
+                origGfx.quality = settings().Rendering.QualityLevel
             end
             settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
         end)
@@ -2486,7 +2531,7 @@ function UniversalTab.attach(hub, opts)
         task.spawn(function()
             local descendants = Workspace:GetDescendants()
             for i = 1, #descendants do
-                if not state.running or not lowGfxApplied or lowGfxGen ~= gen then
+                if not state.running or not lowGfxApplied or origGfx.restoreGen ~= gen then
                     return
                 end
                 applyLowGfxToInstance(descendants[i])
@@ -2497,61 +2542,43 @@ function UniversalTab.attach(hub, opts)
         end)
     end
 
-    local function restoreLowGfx(skipChunked)
+    local function restoreLowGfx(forUnload)
         if not lowGfxApplied then
             return
         end
-        lowGfxGen = lowGfxGen + 1
-        local gen = lowGfxGen
-        local oldSaved = savedGfx
-        savedGfx = {
-            lighting = nil,
-            terrain = nil,
-            quality = nil,
-            postEffects = newWeakKeyTable(),
-            parts = newWeakKeyTable(),
-            decals = newWeakKeyTable(),
-            effects = newWeakKeyTable(),
-        }
+        origGfx.restoreGen = (origGfx.restoreGen or 0) + 1
+        local gen = origGfx.restoreGen
+        state.lowGfx = false
         lowGfxApplied = false
 
-        if oldSaved.terrain then
+        if origGfx.terrain then
             pcall(function()
                 local terrain = Workspace:FindFirstChildOfClass("Terrain")
                 if terrain then
-                    terrain.WaterWaveSize = oldSaved.terrain.WaterWaveSize
-                    terrain.WaterWaveSpeed = oldSaved.terrain.WaterWaveSpeed
-                    terrain.WaterReflectance = oldSaved.terrain.WaterReflectance
-                    terrain.WaterTransparency = oldSaved.terrain.WaterTransparency
+                    terrain.WaterWaveSize = origGfx.terrain.WaterWaveSize
+                    terrain.WaterWaveSpeed = origGfx.terrain.WaterWaveSpeed
+                    terrain.WaterReflectance = origGfx.terrain.WaterReflectance
+                    terrain.WaterTransparency = origGfx.terrain.WaterTransparency
                 end
             end)
         end
-        if oldSaved.lighting and not fullbrightApplied then
+        syncLightingState()
+        if origGfx.quality ~= nil then
             pcall(function()
-                Lighting.GlobalShadows = oldSaved.lighting.GlobalShadows
-                Lighting.FogEnd = oldSaved.lighting.FogEnd
-                Lighting.FogStart = oldSaved.lighting.FogStart
+                settings().Rendering.QualityLevel = origGfx.quality
             end)
         end
-        if oldSaved.quality ~= nil then
-            pcall(function()
-                settings().Rendering.QualityLevel = oldSaved.quality
-            end)
-        end
-        for inst, origEnabled in pairs(oldSaved.postEffects) do
+        for inst, origEnabled in pairs(origGfx.postEffects) do
             if inst and inst.Parent then
                 pcall(function()
                     inst.Enabled = origEnabled
                 end)
             end
         end
-        if skipChunked then
-            return
-        end
         task.spawn(function()
             local processed = 0
-            for inst, props in pairs(oldSaved.parts) do
-                if not state.running or lowGfxGen ~= gen then
+            for inst, props in pairs(origGfx.parts) do
+                if origGfx.restoreGen ~= gen then
                     return
                 end
                 if inst and inst.Parent then
@@ -2566,8 +2593,8 @@ function UniversalTab.attach(hub, opts)
                     task.wait()
                 end
             end
-            for inst, origTransp in pairs(oldSaved.decals) do
-                if not state.running or lowGfxGen ~= gen then
+            for inst, origTransp in pairs(origGfx.decals) do
+                if origGfx.restoreGen ~= gen then
                     return
                 end
                 if inst and inst.Parent then
@@ -2580,8 +2607,8 @@ function UniversalTab.attach(hub, opts)
                     task.wait()
                 end
             end
-            for inst, origEnabled in pairs(oldSaved.effects) do
-                if not state.running or lowGfxGen ~= gen then
+            for inst, origEnabled in pairs(origGfx.effects) do
+                if origGfx.restoreGen ~= gen then
                     return
                 end
                 if inst and inst.Parent then
@@ -2600,40 +2627,9 @@ function UniversalTab.attach(hub, opts)
     local function applyFullbright(enabled)
         state.fullbright = enabled == true
         if state.fullbright then
-            if not fullbrightApplied then
-                fullbrightApplied = true
-                savedFullbright = {
-                    Brightness = Lighting.Brightness,
-                    ClockTime = Lighting.ClockTime,
-                    FogEnd = Lighting.FogEnd,
-                    FogStart = Lighting.FogStart,
-                    GlobalShadows = Lighting.GlobalShadows,
-                    Ambient = Lighting.Ambient,
-                    OutdoorAmbient = Lighting.OutdoorAmbient,
-                }
-            end
-            pcall(function()
-                Lighting.Brightness = 2
-                Lighting.ClockTime = 14
-                Lighting.FogEnd = 1e6
-                Lighting.FogStart = 1e6
-                Lighting.GlobalShadows = false
-                Lighting.Ambient = Color3.fromRGB(178, 178, 178)
-                Lighting.OutdoorAmbient = Color3.fromRGB(178, 178, 178)
-            end)
-        elseif fullbrightApplied and savedFullbright then
-            pcall(function()
-                Lighting.Brightness = savedFullbright.Brightness
-                Lighting.ClockTime = savedFullbright.ClockTime
-                Lighting.FogEnd = savedFullbright.FogEnd
-                Lighting.FogStart = savedFullbright.FogStart
-                Lighting.GlobalShadows = savedFullbright.GlobalShadows
-                Lighting.Ambient = savedFullbright.Ambient
-                Lighting.OutdoorAmbient = savedFullbright.OutdoorAmbient
-            end)
-            savedFullbright = nil
-            fullbrightApplied = false
+            captureOriginalLighting()
         end
+        syncLightingState()
     end
 
     local function applyMuteAudio(enabled)
@@ -3683,9 +3679,6 @@ function UniversalTab.attach(hub, opts)
                         end
                         if math.abs(Lighting.ClockTime - 14) > 0.5 then
                             Lighting.ClockTime = 14
-                        end
-                        if Lighting.FogEnd < 9e5 then
-                            Lighting.FogEnd = 1e6
                         end
                     end)
                 end
