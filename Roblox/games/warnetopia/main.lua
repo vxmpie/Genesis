@@ -9378,7 +9378,7 @@ end
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "GENESIS",
-        footer = "Warnetopia v14 - Genesis Hub",
+        footer = "Warnetopia - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
