@@ -497,8 +497,15 @@ function UI.init(onUnload)
         end
     end
 
+    local lastShelfSnap = nil
+    local lastShelfView = nil
+    local lastShelfRefreshAt = 0
+
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
+        lastShelfSnap = State.snap
+        lastShelfView = view
+        lastShelfRefreshAt = os.clock()
         local items = StoreService.getLiveShelfItems(view)
         setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
         local choices, sig = StoreService.getLiveShelfChoices(view, items)
@@ -708,35 +715,75 @@ function UI.init(onUnload)
         return header .. "\n" .. Watcher.getFeedText(10)
     end
 
+    local function getSellFilterSig()
+        local tiers = Config.get("sell_tiers") or {}
+        local cats = Config.get("sell_cats") or {}
+        return string.format(
+            "%s%s%s%s|%s%s%s%s|%s|%s|%s",
+            tiers.T1 and "1" or "0",
+            tiers.T2 and "1" or "0",
+            tiers.T3 and "1" or "0",
+            tiers.T4 and "1" or "0",
+            cats.furniture and "1" or "0",
+            cats.decor and "1" or "0",
+            cats.kitchen and "1" or "0",
+            cats.home and "1" or "0",
+            tostring(Config.get("sell_protect_rare") == true),
+            tostring(Config.get("sell_protect_mk") == true),
+            tostring(tonumber(Config.get("sell_keep_qty")) or 0)
+        )
+    end
+
     task.spawn(function()
+        local lastSellSnap = nil
+        local lastSellSig = nil
+        local lastTownSnap = nil
+        local lastBillSnap = nil
+        local lastBillKeep = nil
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
                 local t0 = os.clock()
+                local curSnap = State.snap
                 setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
                 if billLabel then
-                    local bill = State.getTomorrowBill(State.snap)
                     local keep = tonumber(Config.get("u_keep")) or 0
-                    setLabelIfChanged(
-                        "bill",
-                        billLabel,
-                        string.format(
-                            "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
-                            State.formatMoney(bill),
-                            State.formatMoney(bill + keep)
+                    if curSnap ~= lastBillSnap or keep ~= lastBillKeep then
+                        lastBillSnap = curSnap
+                        lastBillKeep = keep
+                        local bill = State.getTomorrowBill(curSnap)
+                        setLabelIfChanged(
+                            "bill",
+                            billLabel,
+                            string.format(
+                                "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
+                                State.formatMoney(bill),
+                                State.formatMoney(bill + keep)
+                            )
                         )
-                    )
+                    end
                 end
                 refreshCatalogChoicesIfNeeded()
-                refreshLiveShelf()
-                setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
-                setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                local curShelfView = Config.get("s_dash_view") or "All Stores"
+                if curSnap ~= lastShelfSnap or curShelfView ~= lastShelfView or (os.clock() - lastShelfRefreshAt) >= 5.0 then
+                    refreshLiveShelf()
+                end
+                local curSellSig = getSellFilterSig()
+                if curSnap ~= lastSellSnap or curSellSig ~= lastSellSig then
+                    lastSellSnap = curSnap
+                    lastSellSig = curSellSig
+                    setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                end
+                if curSnap ~= lastTownSnap then
+                    lastTownSnap = curSnap
+                    setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                end
                 if diagFeedLabel then
                     setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
-            task.wait(1.5)
+            task.wait(2.5)
         end
     end)
 

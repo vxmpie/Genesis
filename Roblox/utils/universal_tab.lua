@@ -205,7 +205,6 @@ function UniversalTab.attach(hub, opts)
     local localCharParts = newWeakKeyTable()
     local localCharConns = {}
     local spectateCharConn = nil
-    local lastAntiFlingScanAt = 0
     local lastInfoText = nil
     local lastAfkText = nil
     local staticGameInfo = Dumper and Dumper.getGameInfo() or {
@@ -1719,27 +1718,12 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        if state.antiFling then
-            if root then
-                if root.AssemblyLinearVelocity.Magnitude > 180 then
-                    root.AssemblyLinearVelocity = Vector3.zero
-                end
-                if root.AssemblyAngularVelocity.Magnitude > 40 then
-                    root.AssemblyAngularVelocity = Vector3.zero
-                end
+        if state.antiFling and root then
+            if root.AssemblyLinearVelocity.Magnitude > 180 then
+                root.AssemblyLinearVelocity = Vector3.zero
             end
-            local now = os.clock()
-            if (now - lastAntiFlingScanAt) >= 0.5 then
-                lastAntiFlingScanAt = now
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr ~= LocalPlayer and plr.Character then
-                        for _, part in ipairs(plr.Character:GetDescendants()) do
-                            if part:IsA("BasePart") and part.CanCollide then
-                                part.CanCollide = false
-                            end
-                        end
-                    end
-                end
+            if root.AssemblyAngularVelocity.Magnitude > 40 then
+                root.AssemblyAngularVelocity = Vector3.zero
             end
         end
 
@@ -1768,6 +1752,7 @@ function UniversalTab.attach(hub, opts)
 
     task.spawn(function()
         local lastFullbrightAt = 0
+        local lastAntiFlingScanAt = 0
         while state.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible and infoLabel and type(infoLabel.SetText) == "function" then
@@ -1799,6 +1784,21 @@ function UniversalTab.attach(hub, opts)
                             Lighting.FogEnd = 1e6
                         end
                     end)
+                end
+            end
+            if state.antiFling then
+                local now = os.clock()
+                if (now - lastAntiFlingScanAt) >= 2.0 then
+                    lastAntiFlingScanAt = now
+                    for _, plr in ipairs(Players:GetPlayers()) do
+                        if plr ~= LocalPlayer and plr.Character then
+                            for _, part in ipairs(plr.Character:GetDescendants()) do
+                                if part:IsA("BasePart") and part.CanCollide then
+                                    part.CanCollide = false
+                                end
+                            end
+                        end
+                    end
                 end
             end
             task.wait(1)

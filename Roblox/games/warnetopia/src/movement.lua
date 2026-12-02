@@ -515,8 +515,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
     local horizDist = flatDistance(startPos, finalGoal)
     local legs = {}
 
-    local outsideDoor, insideDoor, doorX = Movement.getCafeDoorWaypoints()
-    local exitingCafe = startPos.Z >= 0 and targetPos.Z < -2 and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
+    local outsideDoor, insideDoor, doorX, frontZ, inwardZ = Movement.getCafeDoorWaypoints()
+    local exitingCafe = frontZ ~= nil and inwardZ ~= nil
+        and ((startPos.Z - frontZ) * inwardZ >= 0)
+        and ((targetPos.Z - frontZ) * inwardZ < -2)
+        and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
 
     if exitingCafe then
         local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
@@ -623,24 +626,37 @@ function Movement.getMyLotFolder()
     return lots:FindFirstChild("Lot" .. tostring(myLotId))
 end
 
-function Movement.getMyLotCenter()
+local function getMyLotGeometry()
     local lot = Movement.getMyLotFolder()
+    if not lot then
+        return nil, nil, nil, nil, nil, nil
+    end
+    local objects = lot:FindFirstChild("Objects")
+    local opDesk = objects and objects:FindFirstChild("operator_desk")
+    local deskPos = Movement.getInstancePosition(opDesk)
+    local shell = lot:FindFirstChild("Shell")
+    local openSign = shell and shell:FindFirstChild("OpenSign")
+    local signPos = Movement.getInstancePosition(openSign)
+    local inwardZ = (deskPos and signPos)
+        and ((deskPos.Z >= signPos.Z) and 1 or -1)
+        or ((deskPos and deskPos.Z < -25) and -1 or 1)
+    local frontZ = signPos and signPos.Z or (inwardZ == 1 and 0 or -49.7)
+    local doorX = deskPos and (deskPos.X - 5.6 * inwardZ) or (signPos and (signPos.X - 4.1 * inwardZ) or nil)
+    return lot, deskPos, signPos, inwardZ, frontZ, doorX
+end
+
+function Movement.getMyLotCenter()
+    local lot, deskPos, signPos, inwardZ = getMyLotGeometry()
     if not lot then
         return nil
     end
 
-    local objects = lot:FindFirstChild("Objects")
-    local opDesk = objects and objects:FindFirstChild("operator_desk")
-    local deskPos = Movement.getInstancePosition(opDesk)
     if deskPos then
-        return deskPos + Vector3.new(0, 1.5, 3)
+        return deskPos + Vector3.new(0, 1.5, 3 * inwardZ)
     end
 
-    local shell = lot:FindFirstChild("Shell")
-    local openSign = shell and shell:FindFirstChild("OpenSign")
-    local signPos = Movement.getInstancePosition(openSign)
     if signPos then
-        return signPos + Vector3.new(0, 0, 8)
+        return signPos + Vector3.new(0, 0, 8 * inwardZ)
     end
 
     local ok, cf = pcall(function()
@@ -657,20 +673,13 @@ function Movement.getMyLotCenter()
 end
 
 function Movement.getCafeDoorWaypoints()
-    local lot = Movement.getMyLotFolder()
-    if not lot then
-        return nil, nil, nil
+    local lot, _, _, inwardZ, frontZ, doorX = getMyLotGeometry()
+    if not lot or not doorX or not frontZ or not inwardZ then
+        return nil, nil, nil, nil, nil
     end
-    local objects = lot:FindFirstChild("Objects")
-    local opDesk = objects and objects:FindFirstChild("operator_desk")
-    local deskPos = Movement.getInstancePosition(opDesk)
-    if not deskPos then
-        return nil, nil, nil
-    end
-    local doorX = deskPos.X - 5.6
-    local outsideDoor = Vector3.new(doorX, 3.2, -4.0)
-    local insideDoor = Vector3.new(doorX, 3.2, 5.0)
-    return outsideDoor, insideDoor, doorX
+    local outsideDoor = Vector3.new(doorX, 3.2, frontZ - 4.0 * inwardZ)
+    local insideDoor = Vector3.new(doorX, 3.2, frontZ + 5.0 * inwardZ)
+    return outsideDoor, insideDoor, doorX, frontZ, inwardZ
 end
 
 function Movement.isInsideMyLot()
@@ -678,15 +687,15 @@ function Movement.isInsideMyLot()
     if not root or not root.Parent then
         return false
     end
-    local lot = Movement.getMyLotFolder()
-    if not lot then
+    local lot, _, _, inwardZ, frontZ = getMyLotGeometry()
+    if not lot or not frontZ or not inwardZ then
         return false
     end
     local center = Movement.getMyLotCenter()
     if not center then
         return false
     end
-    return root.Position.Z >= 1.5 and math.abs(root.Position.X - center.X) <= 38
+    return ((root.Position.Z - frontZ) * inwardZ) >= 1.5 and math.abs(root.Position.X - center.X) <= 38
 end
 
 function Movement.findSpot(kind, id)

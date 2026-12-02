@@ -2057,7 +2057,6 @@ function UniversalTab.attach(hub, opts)
     local localCharParts = newWeakKeyTable()
     local localCharConns = {}
     local spectateCharConn = nil
-    local lastAntiFlingScanAt = 0
     local lastInfoText = nil
     local lastAfkText = nil
     local staticGameInfo = Dumper and Dumper.getGameInfo() or {
@@ -3571,27 +3570,12 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        if state.antiFling then
-            if root then
-                if root.AssemblyLinearVelocity.Magnitude > 180 then
-                    root.AssemblyLinearVelocity = Vector3.zero
-                end
-                if root.AssemblyAngularVelocity.Magnitude > 40 then
-                    root.AssemblyAngularVelocity = Vector3.zero
-                end
+        if state.antiFling and root then
+            if root.AssemblyLinearVelocity.Magnitude > 180 then
+                root.AssemblyLinearVelocity = Vector3.zero
             end
-            local now = os.clock()
-            if (now - lastAntiFlingScanAt) >= 0.5 then
-                lastAntiFlingScanAt = now
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr ~= LocalPlayer and plr.Character then
-                        for _, part in ipairs(plr.Character:GetDescendants()) do
-                            if part:IsA("BasePart") and part.CanCollide then
-                                part.CanCollide = false
-                            end
-                        end
-                    end
-                end
+            if root.AssemblyAngularVelocity.Magnitude > 40 then
+                root.AssemblyAngularVelocity = Vector3.zero
             end
         end
 
@@ -3620,6 +3604,7 @@ function UniversalTab.attach(hub, opts)
 
     task.spawn(function()
         local lastFullbrightAt = 0
+        local lastAntiFlingScanAt = 0
         while state.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible and infoLabel and type(infoLabel.SetText) == "function" then
@@ -3651,6 +3636,21 @@ function UniversalTab.attach(hub, opts)
                             Lighting.FogEnd = 1e6
                         end
                     end)
+                end
+            end
+            if state.antiFling then
+                local now = os.clock()
+                if (now - lastAntiFlingScanAt) >= 2.0 then
+                    lastAntiFlingScanAt = now
+                    for _, plr in ipairs(Players:GetPlayers()) do
+                        if plr ~= LocalPlayer and plr.Character then
+                            for _, part in ipairs(plr.Character:GetDescendants()) do
+                                if part:IsA("BasePart") and part.CanCollide then
+                                    part.CanCollide = false
+                                end
+                            end
+                        end
+                    end
                 end
             end
             task.wait(1)
@@ -4511,8 +4511,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
     local horizDist = flatDistance(startPos, finalGoal)
     local legs = {}
 
-    local outsideDoor, insideDoor, doorX = Movement.getCafeDoorWaypoints()
-    local exitingCafe = startPos.Z >= 0 and targetPos.Z < -2 and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
+    local outsideDoor, insideDoor, doorX, frontZ, inwardZ = Movement.getCafeDoorWaypoints()
+    local exitingCafe = frontZ ~= nil and inwardZ ~= nil
+        and ((startPos.Z - frontZ) * inwardZ >= 0)
+        and ((targetPos.Z - frontZ) * inwardZ < -2)
+        and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
 
     if exitingCafe then
         local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
@@ -4619,24 +4622,37 @@ function Movement.getMyLotFolder()
     return lots:FindFirstChild("Lot" .. tostring(myLotId))
 end
 
-function Movement.getMyLotCenter()
+local function getMyLotGeometry()
     local lot = Movement.getMyLotFolder()
+    if not lot then
+        return nil, nil, nil, nil, nil, nil
+    end
+    local objects = lot:FindFirstChild("Objects")
+    local opDesk = objects and objects:FindFirstChild("operator_desk")
+    local deskPos = Movement.getInstancePosition(opDesk)
+    local shell = lot:FindFirstChild("Shell")
+    local openSign = shell and shell:FindFirstChild("OpenSign")
+    local signPos = Movement.getInstancePosition(openSign)
+    local inwardZ = (deskPos and signPos)
+        and ((deskPos.Z >= signPos.Z) and 1 or -1)
+        or ((deskPos and deskPos.Z < -25) and -1 or 1)
+    local frontZ = signPos and signPos.Z or (inwardZ == 1 and 0 or -49.7)
+    local doorX = deskPos and (deskPos.X - 5.6 * inwardZ) or (signPos and (signPos.X - 4.1 * inwardZ) or nil)
+    return lot, deskPos, signPos, inwardZ, frontZ, doorX
+end
+
+function Movement.getMyLotCenter()
+    local lot, deskPos, signPos, inwardZ = getMyLotGeometry()
     if not lot then
         return nil
     end
 
-    local objects = lot:FindFirstChild("Objects")
-    local opDesk = objects and objects:FindFirstChild("operator_desk")
-    local deskPos = Movement.getInstancePosition(opDesk)
     if deskPos then
-        return deskPos + Vector3.new(0, 1.5, 3)
+        return deskPos + Vector3.new(0, 1.5, 3 * inwardZ)
     end
 
-    local shell = lot:FindFirstChild("Shell")
-    local openSign = shell and shell:FindFirstChild("OpenSign")
-    local signPos = Movement.getInstancePosition(openSign)
     if signPos then
-        return signPos + Vector3.new(0, 0, 8)
+        return signPos + Vector3.new(0, 0, 8 * inwardZ)
     end
 
     local ok, cf = pcall(function()
@@ -4653,20 +4669,13 @@ function Movement.getMyLotCenter()
 end
 
 function Movement.getCafeDoorWaypoints()
-    local lot = Movement.getMyLotFolder()
-    if not lot then
-        return nil, nil, nil
+    local lot, _, _, inwardZ, frontZ, doorX = getMyLotGeometry()
+    if not lot or not doorX or not frontZ or not inwardZ then
+        return nil, nil, nil, nil, nil
     end
-    local objects = lot:FindFirstChild("Objects")
-    local opDesk = objects and objects:FindFirstChild("operator_desk")
-    local deskPos = Movement.getInstancePosition(opDesk)
-    if not deskPos then
-        return nil, nil, nil
-    end
-    local doorX = deskPos.X - 5.6
-    local outsideDoor = Vector3.new(doorX, 3.2, -4.0)
-    local insideDoor = Vector3.new(doorX, 3.2, 5.0)
-    return outsideDoor, insideDoor, doorX
+    local outsideDoor = Vector3.new(doorX, 3.2, frontZ - 4.0 * inwardZ)
+    local insideDoor = Vector3.new(doorX, 3.2, frontZ + 5.0 * inwardZ)
+    return outsideDoor, insideDoor, doorX, frontZ, inwardZ
 end
 
 function Movement.isInsideMyLot()
@@ -4674,15 +4683,15 @@ function Movement.isInsideMyLot()
     if not root or not root.Parent then
         return false
     end
-    local lot = Movement.getMyLotFolder()
-    if not lot then
+    local lot, _, _, inwardZ, frontZ = getMyLotGeometry()
+    if not lot or not frontZ or not inwardZ then
         return false
     end
     local center = Movement.getMyLotCenter()
     if not center then
         return false
     end
-    return root.Position.Z >= 1.5 and math.abs(root.Position.X - center.X) <= 38
+    return ((root.Position.Z - frontZ) * inwardZ) >= 1.5 and math.abs(root.Position.X - center.X) <= 38
 end
 
 function Movement.findSpot(kind, id)
@@ -9711,8 +9720,15 @@ function UI.init(onUnload)
         end
     end
 
+    local lastShelfSnap = nil
+    local lastShelfView = nil
+    local lastShelfRefreshAt = 0
+
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
+        lastShelfSnap = State.snap
+        lastShelfView = view
+        lastShelfRefreshAt = os.clock()
         local items = StoreService.getLiveShelfItems(view)
         setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
         local choices, sig = StoreService.getLiveShelfChoices(view, items)
@@ -9922,35 +9938,75 @@ function UI.init(onUnload)
         return header .. "\n" .. Watcher.getFeedText(10)
     end
 
+    local function getSellFilterSig()
+        local tiers = Config.get("sell_tiers") or {}
+        local cats = Config.get("sell_cats") or {}
+        return string.format(
+            "%s%s%s%s|%s%s%s%s|%s|%s|%s",
+            tiers.T1 and "1" or "0",
+            tiers.T2 and "1" or "0",
+            tiers.T3 and "1" or "0",
+            tiers.T4 and "1" or "0",
+            cats.furniture and "1" or "0",
+            cats.decor and "1" or "0",
+            cats.kitchen and "1" or "0",
+            cats.home and "1" or "0",
+            tostring(Config.get("sell_protect_rare") == true),
+            tostring(Config.get("sell_protect_mk") == true),
+            tostring(tonumber(Config.get("sell_keep_qty")) or 0)
+        )
+    end
+
     task.spawn(function()
+        local lastSellSnap = nil
+        local lastSellSig = nil
+        local lastTownSnap = nil
+        local lastBillSnap = nil
+        local lastBillKeep = nil
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
                 local t0 = os.clock()
+                local curSnap = State.snap
                 setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
                 if billLabel then
-                    local bill = State.getTomorrowBill(State.snap)
                     local keep = tonumber(Config.get("u_keep")) or 0
-                    setLabelIfChanged(
-                        "bill",
-                        billLabel,
-                        string.format(
-                            "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
-                            State.formatMoney(bill),
-                            State.formatMoney(bill + keep)
+                    if curSnap ~= lastBillSnap or keep ~= lastBillKeep then
+                        lastBillSnap = curSnap
+                        lastBillKeep = keep
+                        local bill = State.getTomorrowBill(curSnap)
+                        setLabelIfChanged(
+                            "bill",
+                            billLabel,
+                            string.format(
+                                "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
+                                State.formatMoney(bill),
+                                State.formatMoney(bill + keep)
+                            )
                         )
-                    )
+                    end
                 end
                 refreshCatalogChoicesIfNeeded()
-                refreshLiveShelf()
-                setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
-                setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                local curShelfView = Config.get("s_dash_view") or "All Stores"
+                if curSnap ~= lastShelfSnap or curShelfView ~= lastShelfView or (os.clock() - lastShelfRefreshAt) >= 5.0 then
+                    refreshLiveShelf()
+                end
+                local curSellSig = getSellFilterSig()
+                if curSnap ~= lastSellSnap or curSellSig ~= lastSellSig then
+                    lastSellSnap = curSnap
+                    lastSellSig = curSellSig
+                    setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                end
+                if curSnap ~= lastTownSnap then
+                    lastTownSnap = curSnap
+                    setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                end
                 if diagFeedLabel then
                     setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
-            task.wait(1.5)
+            task.wait(2.5)
         end
     end)
 
