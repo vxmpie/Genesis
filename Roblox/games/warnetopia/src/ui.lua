@@ -132,10 +132,21 @@ function UI.init(onUnload)
 
     Watcher.setPerfMetaProvider(function()
         local mf = hub.mainFrame
+        local gui = hub.Library and hub.Library.ScreenGui
+        local obsidianGuiCount = nil
+        if gui and typeof(gui) == "Instance" then
+            local okCount, count = pcall(function()
+                return #gui:GetDescendants()
+            end)
+            if okCount and type(count) == "number" then
+                obsidianGuiCount = count
+            end
+        end
         return {
             uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
             mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
             libraryToggled = hub.Library and hub.Library.Toggled or nil,
+            obsidianGuiCount = obsidianGuiCount,
             universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
                 and UI.universalCtrl.getPerfMeta()
                 or nil,
@@ -454,6 +465,21 @@ function UI.init(onUnload)
     local storeStatusLabel = nil
     local lastLabelTexts = {}
 
+    local function isLabelVisible(labelObj)
+        local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
+        if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
+            return false
+        end
+        local cur = tl
+        while cur and not cur:IsA("ScreenGui") do
+            if cur:IsA("GuiObject") and not cur.Visible then
+                return false
+            end
+            cur = cur.Parent
+        end
+        return true
+    end
+
     local function setLabelIfChanged(key, labelObj, nextText)
         if not labelObj or type(labelObj.SetText) ~= "function" then
             return
@@ -497,14 +523,32 @@ function UI.init(onUnload)
         end
     end
 
-    local lastShelfSnap = nil
-    local lastShelfView = nil
+    local lastShelfSig = nil
     local lastShelfRefreshAt = 0
+
+    local function computeShelfSig(snap, view)
+        local shops = type(snap) == "table" and snap.shops or nil
+        local shelvesTbl = type(shops) == "table" and shops.shelves or nil
+        local shelfCount = 0
+        if type(shelvesTbl) == "table" then
+            for _, storeShelf in pairs(shelvesTbl) do
+                if type(storeShelf) == "table" then
+                    for _, qty in pairs(storeShelf) do
+                        if type(qty) == "number" and qty > 0 then
+                            shelfCount = shelfCount + 1
+                        end
+                    end
+                end
+            end
+        end
+        return tostring(view)
+            .. "|" .. tostring(shops and math.floor(tonumber(shops.next) or 0))
+            .. "|" .. tostring(shelfCount)
+    end
 
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
-        lastShelfSnap = State.snap
-        lastShelfView = view
+        lastShelfSig = computeShelfSig(State.snap, view)
         lastShelfRefreshAt = os.clock()
         local items = StoreService.getLiveShelfItems(view)
         setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
@@ -680,6 +724,7 @@ function UI.init(onUnload)
     })
 
     local diagFeedLabel = nil
+    local benchmarkRunning = false
     if settingsTab then
         local diagBox = hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
@@ -693,6 +738,92 @@ function UI.init(onUnload)
                         4,
                         ok and "check" or "alert-triangle"
                     )
+                end,
+            })
+            diagBox:AddButton({
+                Text = "Run 8s FPS A/B Benchmark",
+                Func = function()
+                    if benchmarkRunning then
+                        hub:notify("FPS Benchmark", "Benchmark already running...", 3, "clock")
+                        return
+                    end
+                    benchmarkRunning = true
+                    hub:notify("FPS Benchmark", "Running 4-phase 8s FPS A/B test...", 3, "activity")
+                    task.spawn(function()
+                        local RunService = game:GetService("RunService")
+                        local origPaused = State.paused == true
+                        local screenGui = hub.Library and hub.Library.ScreenGui or nil
+                        local origGuiEnabled = (screenGui and typeof(screenGui) == "Instance") and screenGui.Enabled or true
+
+                        local function measurePhase(durationSec)
+                            local frames = 0
+                            local conn = RunService.RenderStepped:Connect(function()
+                                frames = frames + 1
+                            end)
+                            local tStart = os.clock()
+                            task.wait(durationSec)
+                            local elapsed = math.max(0.001, os.clock() - tStart)
+                            if conn then
+                                conn:Disconnect()
+                            end
+                            return math.round((frames / elapsed) * 10) / 10
+                        end
+
+                        local okBench, resultsOrErr = pcall(function()
+                            local p1 = measurePhase(2.0)
+
+                            State.setPaused(true)
+                            local p2 = measurePhase(2.0)
+
+                            if UI.universalCtrl and type(UI.universalCtrl.setSteppedPaused) == "function" then
+                                UI.universalCtrl.setSteppedPaused(true)
+                            end
+                            local p3 = measurePhase(2.0)
+
+                            if screenGui and typeof(screenGui) == "Instance" then
+                                screenGui.Enabled = false
+                            end
+                            local p4 = measurePhase(2.0)
+
+                            return {
+                                baselineFps = p1,
+                                loopsPausedFps = p2,
+                                steppedPausedFps = p3,
+                                uiDisabledFps = p4,
+                                measuredAt = os.date("%Y-%m-%d %H:%M:%S"),
+                            }
+                        end)
+
+                        if screenGui and typeof(screenGui) == "Instance" then
+                            pcall(function()
+                                screenGui.Enabled = origGuiEnabled
+                            end)
+                        end
+                        if UI.universalCtrl and type(UI.universalCtrl.setSteppedPaused) == "function" then
+                            pcall(UI.universalCtrl.setSteppedPaused, false)
+                        end
+                        State.setPaused(origPaused)
+                        benchmarkRunning = false
+
+                        if okBench and type(resultsOrErr) == "table" then
+                            Watcher.setBenchmarkResults(resultsOrErr)
+                            Watcher.dumpDiagnostics(State.snap)
+                            hub:notify(
+                                "FPS A/B Benchmark",
+                                string.format(
+                                    "P1 Base: %.1f | P2 Loops: %.1f | P3 Stepped: %.1f | P4 UI: %.1f",
+                                    resultsOrErr.baselineFps or 0,
+                                    resultsOrErr.loopsPausedFps or 0,
+                                    resultsOrErr.steppedPausedFps or 0,
+                                    resultsOrErr.uiDisabledFps or 0
+                                ),
+                                8,
+                                "check"
+                            )
+                        else
+                            hub:notify("FPS Benchmark", "Failed: " .. tostring(resultsOrErr), 5, "alert-triangle")
+                        end
+                    end)
                 end,
             })
             if type(diagBox.AddDivider) == "function" then
@@ -735,23 +866,25 @@ function UI.init(onUnload)
     end
 
     task.spawn(function()
-        local lastSellSnap = nil
         local lastSellSig = nil
-        local lastTownSnap = nil
-        local lastBillSnap = nil
-        local lastBillKeep = nil
+        local lastTownSig = nil
+        local lastBillSig = nil
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
                 local t0 = os.clock()
                 local curSnap = State.snap
-                setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
-                if billLabel then
+                if telemetryLabel and isLabelVisible(telemetryLabel) then
+                    setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                end
+                if billLabel and isLabelVisible(billLabel) then
                     local keep = tonumber(Config.get("u_keep")) or 0
-                    if curSnap ~= lastBillSnap or keep ~= lastBillKeep then
-                        lastBillSnap = curSnap
-                        lastBillKeep = keep
-                        local bill = State.getTomorrowBill(curSnap)
+                    local bill = State.getTomorrowBill(curSnap)
+                    local curBillSig = tostring(type(curSnap) == "table" and curSnap.day or 0)
+                        .. "|" .. tostring(keep)
+                        .. "|" .. tostring(bill)
+                    if curBillSig ~= lastBillSig then
+                        lastBillSig = curBillSig
                         setLabelIfChanged(
                             "bill",
                             billLabel,
@@ -764,21 +897,40 @@ function UI.init(onUnload)
                     end
                 end
                 refreshCatalogChoicesIfNeeded()
-                local curShelfView = Config.get("s_dash_view") or "All Stores"
-                if curSnap ~= lastShelfSnap or curShelfView ~= lastShelfView or (os.clock() - lastShelfRefreshAt) >= 5.0 then
-                    refreshLiveShelf()
+                if storeStatusLabel and isLabelVisible(storeStatusLabel) then
+                    local curShelfView = Config.get("s_dash_view") or "All Stores"
+                    local curShelfSig = computeShelfSig(curSnap, curShelfView)
+                    if curShelfSig ~= lastShelfSig or (os.clock() - lastShelfRefreshAt) >= 5.0 then
+                        refreshLiveShelf()
+                    end
                 end
-                local curSellSig = getSellFilterSig()
-                if curSnap ~= lastSellSnap or curSellSig ~= lastSellSig then
-                    lastSellSnap = curSnap
-                    lastSellSig = curSellSig
-                    setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                if sellPreviewLabel and isLabelVisible(sellPreviewLabel) then
+                    local invCount = (type(curSnap) == "table" and type(curSnap.inv) == "table") and #curSnap.inv or 0
+                    local moneyVal = (type(curSnap) == "table" and tonumber(curSnap.money)) or 0
+                    local curSellSig = getSellFilterSig() .. "|" .. tostring(invCount) .. "|" .. tostring(moneyVal)
+                    if curSellSig ~= lastSellSig then
+                        lastSellSig = curSellSig
+                        setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                    end
                 end
-                if curSnap ~= lastTownSnap then
-                    lastTownSnap = curSnap
-                    setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                if townStatusLabel and isLabelVisible(townStatusLabel) then
+                    local life = type(curSnap) == "table" and curSnap.life or nil
+                    local byte = type(curSnap) == "table" and curSnap.byte or nil
+                    local activeStr = (type(life) == "table" and type(life.active) == "table")
+                        and (tostring(life.active.id) .. ":" .. tostring(life.active.stage))
+                        or "none"
+                    local curTownSig = tostring(type(life) == "table" and life.done)
+                        .. "|" .. tostring(type(life) == "table" and type(life.gifts) == "table" and #life.gifts or 0)
+                        .. "|" .. tostring(type(life) == "table" and type(life.cardsOut) == "table" and #life.cardsOut or 0)
+                        .. "|" .. activeStr
+                        .. "|" .. tostring(type(byte) == "table" and byte.here)
+                        .. "|" .. tostring(type(byte) == "table" and byte.next)
+                    if curTownSig ~= lastTownSig then
+                        lastTownSig = curTownSig
+                        setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                    end
                 end
-                if diagFeedLabel then
+                if diagFeedLabel and isLabelVisible(diagFeedLabel) then
                     setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)

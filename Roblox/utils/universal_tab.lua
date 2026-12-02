@@ -191,6 +191,8 @@ function UniversalTab.attach(hub, opts)
     local connections = {}
     local noclipParts = newWeakKeyTable()
     local noclipWasOn = false
+    local steppedPaused = false
+    local lastAuxStepAt = 0
     local flyBodyVel = nil
     local flyBodyGyro = nil
     local defaultWalkSpeed = 16
@@ -419,6 +421,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     local lowGfxApplied = false
+    local lowGfxGen = 0
     local savedGfx = {
         lighting = nil,
         terrain = nil,
@@ -541,6 +544,9 @@ function UniversalTab.attach(hub, opts)
         end
         if inst:IsA("BasePart") then
             pcall(function()
+                if inst.CastShadow == false and inst.Material == Enum.Material.Plastic and inst.Reflectance == 0 then
+                    return
+                end
                 if savedGfx.parts[inst] == nil then
                     savedGfx.parts[inst] = {
                         CastShadow = inst.CastShadow,
@@ -580,6 +586,8 @@ function UniversalTab.attach(hub, opts)
             return
         end
         lowGfxApplied = true
+        lowGfxGen = lowGfxGen + 1
+        local gen = lowGfxGen
         pcall(function()
             local terrain = Workspace:FindFirstChildOfClass("Terrain")
             if terrain then
@@ -623,68 +631,27 @@ function UniversalTab.attach(hub, opts)
             settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
         end)
 
-        for _, inst in ipairs(Workspace:GetDescendants()) do
-            applyLowGfxToInstance(inst)
-        end
+        task.spawn(function()
+            local descendants = Workspace:GetDescendants()
+            for i = 1, #descendants do
+                if not state.running or not lowGfxApplied or lowGfxGen ~= gen then
+                    return
+                end
+                applyLowGfxToInstance(descendants[i])
+                if (i % 400) == 0 then
+                    task.wait()
+                end
+            end
+        end)
     end
 
-    local function restoreLowGfx()
+    local function restoreLowGfx(skipChunked)
         if not lowGfxApplied then
             return
         end
-        if savedGfx.terrain then
-            pcall(function()
-                local terrain = Workspace:FindFirstChildOfClass("Terrain")
-                if terrain then
-                    terrain.WaterWaveSize = savedGfx.terrain.WaterWaveSize
-                    terrain.WaterWaveSpeed = savedGfx.terrain.WaterWaveSpeed
-                    terrain.WaterReflectance = savedGfx.terrain.WaterReflectance
-                    terrain.WaterTransparency = savedGfx.terrain.WaterTransparency
-                end
-            end)
-        end
-        if savedGfx.lighting and not fullbrightApplied then
-            pcall(function()
-                Lighting.GlobalShadows = savedGfx.lighting.GlobalShadows
-                Lighting.FogEnd = savedGfx.lighting.FogEnd
-                Lighting.FogStart = savedGfx.lighting.FogStart
-            end)
-        end
-        if savedGfx.quality ~= nil then
-            pcall(function()
-                settings().Rendering.QualityLevel = savedGfx.quality
-            end)
-        end
-        for inst, origEnabled in pairs(savedGfx.postEffects) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.Enabled = origEnabled
-                end)
-            end
-        end
-        for inst, props in pairs(savedGfx.parts) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.CastShadow = props.CastShadow
-                    inst.Material = props.Material
-                    inst.Reflectance = props.Reflectance
-                end)
-            end
-        end
-        for inst, origTransp in pairs(savedGfx.decals) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.Transparency = origTransp
-                end)
-            end
-        end
-        for inst, origEnabled in pairs(savedGfx.effects) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.Enabled = origEnabled
-                end)
-            end
-        end
+        lowGfxGen = lowGfxGen + 1
+        local gen = lowGfxGen
+        local oldSaved = savedGfx
         savedGfx = {
             lighting = nil,
             terrain = nil,
@@ -695,6 +662,87 @@ function UniversalTab.attach(hub, opts)
             effects = newWeakKeyTable(),
         }
         lowGfxApplied = false
+
+        if oldSaved.terrain then
+            pcall(function()
+                local terrain = Workspace:FindFirstChildOfClass("Terrain")
+                if terrain then
+                    terrain.WaterWaveSize = oldSaved.terrain.WaterWaveSize
+                    terrain.WaterWaveSpeed = oldSaved.terrain.WaterWaveSpeed
+                    terrain.WaterReflectance = oldSaved.terrain.WaterReflectance
+                    terrain.WaterTransparency = oldSaved.terrain.WaterTransparency
+                end
+            end)
+        end
+        if oldSaved.lighting and not fullbrightApplied then
+            pcall(function()
+                Lighting.GlobalShadows = oldSaved.lighting.GlobalShadows
+                Lighting.FogEnd = oldSaved.lighting.FogEnd
+                Lighting.FogStart = oldSaved.lighting.FogStart
+            end)
+        end
+        if oldSaved.quality ~= nil then
+            pcall(function()
+                settings().Rendering.QualityLevel = oldSaved.quality
+            end)
+        end
+        for inst, origEnabled in pairs(oldSaved.postEffects) do
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.Enabled = origEnabled
+                end)
+            end
+        end
+        if skipChunked then
+            return
+        end
+        task.spawn(function()
+            local processed = 0
+            for inst, props in pairs(oldSaved.parts) do
+                if not state.running or lowGfxGen ~= gen then
+                    return
+                end
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.CastShadow = props.CastShadow
+                        inst.Material = props.Material
+                        inst.Reflectance = props.Reflectance
+                    end)
+                end
+                processed = processed + 1
+                if (processed % 400) == 0 then
+                    task.wait()
+                end
+            end
+            for inst, origTransp in pairs(oldSaved.decals) do
+                if not state.running or lowGfxGen ~= gen then
+                    return
+                end
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.Transparency = origTransp
+                    end)
+                end
+                processed = processed + 1
+                if (processed % 400) == 0 then
+                    task.wait()
+                end
+            end
+            for inst, origEnabled in pairs(oldSaved.effects) do
+                if not state.running or lowGfxGen ~= gen then
+                    return
+                end
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.Enabled = origEnabled
+                    end)
+                end
+                processed = processed + 1
+                if (processed % 400) == 0 then
+                    task.wait()
+                end
+            end
+        end)
     end
 
     local function applyFullbright(enabled)
@@ -1635,7 +1683,7 @@ function UniversalTab.attach(hub, opts)
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
 
     table.insert(connections, RunService.Stepped:Connect(function()
-        if not state.running then
+        if not state.running or steppedPaused then
             return
         end
 
@@ -1681,49 +1729,53 @@ function UniversalTab.attach(hub, opts)
             localRoot = root
         end
 
-        if hum then
-            if extWalking then
-                local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
-                local targetSpd = math.max(baseSpd, extSpeed)
-                if math.abs(hum.WalkSpeed - targetSpd) > 0.05 then
-                    hum.WalkSpeed = targetSpd
+        local now = os.clock()
+        if (now - lastAuxStepAt) >= 0.10 then
+            lastAuxStepAt = now
+            if hum then
+                if extWalking then
+                    local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
+                    local targetSpd = math.max(baseSpd, extSpeed)
+                    if math.abs(hum.WalkSpeed - targetSpd) > 0.05 then
+                        hum.WalkSpeed = targetSpd
+                    end
+                elseif state.speed then
+                    if math.abs(hum.WalkSpeed - state.speedVal) > 0.05 then
+                        hum.WalkSpeed = state.speedVal
+                    end
                 end
-            elseif state.speed then
-                if math.abs(hum.WalkSpeed - state.speedVal) > 0.05 then
-                    hum.WalkSpeed = state.speedVal
+
+                if state.jump then
+                    if hum.UseJumpPower then
+                        if math.abs(hum.JumpPower - state.jumpVal) > 0.05 then
+                            hum.JumpPower = state.jumpVal
+                        end
+                    else
+                        local targetJumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                        if math.abs(hum.JumpHeight - targetJumpHeight) > 0.05 then
+                            hum.JumpHeight = targetJumpHeight
+                        end
+                    end
+                end
+
+                if state.antiVoid and root then
+                    if hum.FloorMaterial ~= Enum.Material.Air and root.Position.Y > -40 then
+                        lastSafeCFrame = root.CFrame
+                    elseif root.Position.Y < -80 and lastSafeCFrame then
+                        root.CFrame = lastSafeCFrame + Vector3.new(0, 3, 0)
+                        root.AssemblyLinearVelocity = Vector3.zero
+                        root.AssemblyAngularVelocity = Vector3.zero
+                    end
                 end
             end
 
-            if state.jump then
-                if hum.UseJumpPower then
-                    if math.abs(hum.JumpPower - state.jumpVal) > 0.05 then
-                        hum.JumpPower = state.jumpVal
-                    end
-                else
-                    local targetJumpHeight = math.max(7.2, state.jumpVal * 0.144)
-                    if math.abs(hum.JumpHeight - targetJumpHeight) > 0.05 then
-                        hum.JumpHeight = targetJumpHeight
-                    end
-                end
-            end
-
-            if state.antiVoid and root then
-                if hum.FloorMaterial ~= Enum.Material.Air and root.Position.Y > -40 then
-                    lastSafeCFrame = root.CFrame
-                elseif root.Position.Y < -80 and lastSafeCFrame then
-                    root.CFrame = lastSafeCFrame + Vector3.new(0, 3, 0)
+            if state.antiFling and root then
+                if root.AssemblyLinearVelocity.Magnitude > 180 then
                     root.AssemblyLinearVelocity = Vector3.zero
+                end
+                if root.AssemblyAngularVelocity.Magnitude > 40 then
                     root.AssemblyAngularVelocity = Vector3.zero
                 end
-            end
-        end
-
-        if state.antiFling and root then
-            if root.AssemblyLinearVelocity.Magnitude > 180 then
-                root.AssemblyLinearVelocity = Vector3.zero
-            end
-            if root.AssemblyAngularVelocity.Magnitude > 40 then
-                root.AssemblyAngularVelocity = Vector3.zero
             end
         end
 
@@ -1809,6 +1861,13 @@ function UniversalTab.attach(hub, opts)
         tab = uTab,
     }
 
+    function controller.setSteppedPaused(paused)
+        steppedPaused = paused == true
+        if steppedPaused and noclipWasOn then
+            restoreNoclipParts()
+        end
+    end
+
     function controller.getPerfMeta()
         return {
             lowGfx = state.lowGfx == true,
@@ -1839,7 +1898,7 @@ function UniversalTab.attach(hub, opts)
             pcall(Dumper.destroy)
         end
 
-        restoreLowGfx()
+        restoreLowGfx(true)
         applyFullbright(false)
         applyMuteAudio(false)
         applyUnlockZoom(false)

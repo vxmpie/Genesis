@@ -617,7 +617,7 @@ local function runStoreTour(ignoreCooldown, specificMap)
 
     local ok = pcall(function()
         for _, storeId in ipairs(STORE_ORDER) do
-            if not State.running or State.paused then
+            if not State.running or State.paused or (not ignoreCooldown and not Config.get("s_enabled")) then
                 break
             end
 

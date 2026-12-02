@@ -52,6 +52,15 @@ if _G.GenesisSessionToken ~= sessionToken then
     return
 end
 
+task.wait(0.35)
+
+if _G.GenesisSessionToken ~= sessionToken or not State.running then
+    pcall(unload)
+    return
+end
+
+State.setPaused(Config.get("pause_all") == true)
+
 local function profileCall(bucket, fn)
     local t0 = os.clock()
     local ok, err = pcall(fn)

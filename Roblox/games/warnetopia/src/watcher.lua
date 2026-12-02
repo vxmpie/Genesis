@@ -25,6 +25,7 @@ local frameIdx = 0
 local frameCount = 0
 local perfBuckets = {}
 local perfMetaProvider = nil
+local abBenchmarkResults = nil
 
 local renderSteppedConn = RunService.RenderStepped:Connect(function(dt)
     if type(dt) == "number" and dt > 0 then
@@ -136,6 +137,10 @@ function Watcher.setPerfMetaProvider(fn)
     perfMetaProvider = type(fn) == "function" and fn or nil
 end
 
+function Watcher.setBenchmarkResults(results)
+    abBenchmarkResults = type(results) == "table" and results or nil
+end
+
 function Watcher.getPerfSnapshot()
     local sumDt = 0
     local maxDt = 0
@@ -197,6 +202,7 @@ function Watcher.getPerfSnapshot()
         instanceCount = (okInst and type(instCount) == "number") and instCount or nil,
         buckets = bucketsOut,
         meta = metaOut,
+        abBenchmark = abBenchmarkResults,
     }
 end
 
@@ -437,6 +443,7 @@ function Watcher.destroy()
     frameCount = 0
     perfBuckets = {}
     perfMetaProvider = nil
+    abBenchmarkResults = nil
     ringBuffer = {}
     ringSeq = 0
     Watcher.ringSeq = 0

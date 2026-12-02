@@ -2043,6 +2043,8 @@ function UniversalTab.attach(hub, opts)
     local connections = {}
     local noclipParts = newWeakKeyTable()
     local noclipWasOn = false
+    local steppedPaused = false
+    local lastAuxStepAt = 0
     local flyBodyVel = nil
     local flyBodyGyro = nil
     local defaultWalkSpeed = 16
@@ -2271,6 +2273,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     local lowGfxApplied = false
+    local lowGfxGen = 0
     local savedGfx = {
         lighting = nil,
         terrain = nil,
@@ -2393,6 +2396,9 @@ function UniversalTab.attach(hub, opts)
         end
         if inst:IsA("BasePart") then
             pcall(function()
+                if inst.CastShadow == false and inst.Material == Enum.Material.Plastic and inst.Reflectance == 0 then
+                    return
+                end
                 if savedGfx.parts[inst] == nil then
                     savedGfx.parts[inst] = {
                         CastShadow = inst.CastShadow,
@@ -2432,6 +2438,8 @@ function UniversalTab.attach(hub, opts)
             return
         end
         lowGfxApplied = true
+        lowGfxGen = lowGfxGen + 1
+        local gen = lowGfxGen
         pcall(function()
             local terrain = Workspace:FindFirstChildOfClass("Terrain")
             if terrain then
@@ -2475,68 +2483,27 @@ function UniversalTab.attach(hub, opts)
             settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
         end)
 
-        for _, inst in ipairs(Workspace:GetDescendants()) do
-            applyLowGfxToInstance(inst)
-        end
+        task.spawn(function()
+            local descendants = Workspace:GetDescendants()
+            for i = 1, #descendants do
+                if not state.running or not lowGfxApplied or lowGfxGen ~= gen then
+                    return
+                end
+                applyLowGfxToInstance(descendants[i])
+                if (i % 400) == 0 then
+                    task.wait()
+                end
+            end
+        end)
     end
 
-    local function restoreLowGfx()
+    local function restoreLowGfx(skipChunked)
         if not lowGfxApplied then
             return
         end
-        if savedGfx.terrain then
-            pcall(function()
-                local terrain = Workspace:FindFirstChildOfClass("Terrain")
-                if terrain then
-                    terrain.WaterWaveSize = savedGfx.terrain.WaterWaveSize
-                    terrain.WaterWaveSpeed = savedGfx.terrain.WaterWaveSpeed
-                    terrain.WaterReflectance = savedGfx.terrain.WaterReflectance
-                    terrain.WaterTransparency = savedGfx.terrain.WaterTransparency
-                end
-            end)
-        end
-        if savedGfx.lighting and not fullbrightApplied then
-            pcall(function()
-                Lighting.GlobalShadows = savedGfx.lighting.GlobalShadows
-                Lighting.FogEnd = savedGfx.lighting.FogEnd
-                Lighting.FogStart = savedGfx.lighting.FogStart
-            end)
-        end
-        if savedGfx.quality ~= nil then
-            pcall(function()
-                settings().Rendering.QualityLevel = savedGfx.quality
-            end)
-        end
-        for inst, origEnabled in pairs(savedGfx.postEffects) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.Enabled = origEnabled
-                end)
-            end
-        end
-        for inst, props in pairs(savedGfx.parts) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.CastShadow = props.CastShadow
-                    inst.Material = props.Material
-                    inst.Reflectance = props.Reflectance
-                end)
-            end
-        end
-        for inst, origTransp in pairs(savedGfx.decals) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.Transparency = origTransp
-                end)
-            end
-        end
-        for inst, origEnabled in pairs(savedGfx.effects) do
-            if inst and inst.Parent then
-                pcall(function()
-                    inst.Enabled = origEnabled
-                end)
-            end
-        end
+        lowGfxGen = lowGfxGen + 1
+        local gen = lowGfxGen
+        local oldSaved = savedGfx
         savedGfx = {
             lighting = nil,
             terrain = nil,
@@ -2547,6 +2514,87 @@ function UniversalTab.attach(hub, opts)
             effects = newWeakKeyTable(),
         }
         lowGfxApplied = false
+
+        if oldSaved.terrain then
+            pcall(function()
+                local terrain = Workspace:FindFirstChildOfClass("Terrain")
+                if terrain then
+                    terrain.WaterWaveSize = oldSaved.terrain.WaterWaveSize
+                    terrain.WaterWaveSpeed = oldSaved.terrain.WaterWaveSpeed
+                    terrain.WaterReflectance = oldSaved.terrain.WaterReflectance
+                    terrain.WaterTransparency = oldSaved.terrain.WaterTransparency
+                end
+            end)
+        end
+        if oldSaved.lighting and not fullbrightApplied then
+            pcall(function()
+                Lighting.GlobalShadows = oldSaved.lighting.GlobalShadows
+                Lighting.FogEnd = oldSaved.lighting.FogEnd
+                Lighting.FogStart = oldSaved.lighting.FogStart
+            end)
+        end
+        if oldSaved.quality ~= nil then
+            pcall(function()
+                settings().Rendering.QualityLevel = oldSaved.quality
+            end)
+        end
+        for inst, origEnabled in pairs(oldSaved.postEffects) do
+            if inst and inst.Parent then
+                pcall(function()
+                    inst.Enabled = origEnabled
+                end)
+            end
+        end
+        if skipChunked then
+            return
+        end
+        task.spawn(function()
+            local processed = 0
+            for inst, props in pairs(oldSaved.parts) do
+                if not state.running or lowGfxGen ~= gen then
+                    return
+                end
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.CastShadow = props.CastShadow
+                        inst.Material = props.Material
+                        inst.Reflectance = props.Reflectance
+                    end)
+                end
+                processed = processed + 1
+                if (processed % 400) == 0 then
+                    task.wait()
+                end
+            end
+            for inst, origTransp in pairs(oldSaved.decals) do
+                if not state.running or lowGfxGen ~= gen then
+                    return
+                end
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.Transparency = origTransp
+                    end)
+                end
+                processed = processed + 1
+                if (processed % 400) == 0 then
+                    task.wait()
+                end
+            end
+            for inst, origEnabled in pairs(oldSaved.effects) do
+                if not state.running or lowGfxGen ~= gen then
+                    return
+                end
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.Enabled = origEnabled
+                    end)
+                end
+                processed = processed + 1
+                if (processed % 400) == 0 then
+                    task.wait()
+                end
+            end
+        end)
     end
 
     local function applyFullbright(enabled)
@@ -3487,7 +3535,7 @@ function UniversalTab.attach(hub, opts)
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
 
     table.insert(connections, RunService.Stepped:Connect(function()
-        if not state.running then
+        if not state.running or steppedPaused then
             return
         end
 
@@ -3533,49 +3581,53 @@ function UniversalTab.attach(hub, opts)
             localRoot = root
         end
 
-        if hum then
-            if extWalking then
-                local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
-                local targetSpd = math.max(baseSpd, extSpeed)
-                if math.abs(hum.WalkSpeed - targetSpd) > 0.05 then
-                    hum.WalkSpeed = targetSpd
+        local now = os.clock()
+        if (now - lastAuxStepAt) >= 0.10 then
+            lastAuxStepAt = now
+            if hum then
+                if extWalking then
+                    local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
+                    local targetSpd = math.max(baseSpd, extSpeed)
+                    if math.abs(hum.WalkSpeed - targetSpd) > 0.05 then
+                        hum.WalkSpeed = targetSpd
+                    end
+                elseif state.speed then
+                    if math.abs(hum.WalkSpeed - state.speedVal) > 0.05 then
+                        hum.WalkSpeed = state.speedVal
+                    end
                 end
-            elseif state.speed then
-                if math.abs(hum.WalkSpeed - state.speedVal) > 0.05 then
-                    hum.WalkSpeed = state.speedVal
+
+                if state.jump then
+                    if hum.UseJumpPower then
+                        if math.abs(hum.JumpPower - state.jumpVal) > 0.05 then
+                            hum.JumpPower = state.jumpVal
+                        end
+                    else
+                        local targetJumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                        if math.abs(hum.JumpHeight - targetJumpHeight) > 0.05 then
+                            hum.JumpHeight = targetJumpHeight
+                        end
+                    end
+                end
+
+                if state.antiVoid and root then
+                    if hum.FloorMaterial ~= Enum.Material.Air and root.Position.Y > -40 then
+                        lastSafeCFrame = root.CFrame
+                    elseif root.Position.Y < -80 and lastSafeCFrame then
+                        root.CFrame = lastSafeCFrame + Vector3.new(0, 3, 0)
+                        root.AssemblyLinearVelocity = Vector3.zero
+                        root.AssemblyAngularVelocity = Vector3.zero
+                    end
                 end
             end
 
-            if state.jump then
-                if hum.UseJumpPower then
-                    if math.abs(hum.JumpPower - state.jumpVal) > 0.05 then
-                        hum.JumpPower = state.jumpVal
-                    end
-                else
-                    local targetJumpHeight = math.max(7.2, state.jumpVal * 0.144)
-                    if math.abs(hum.JumpHeight - targetJumpHeight) > 0.05 then
-                        hum.JumpHeight = targetJumpHeight
-                    end
-                end
-            end
-
-            if state.antiVoid and root then
-                if hum.FloorMaterial ~= Enum.Material.Air and root.Position.Y > -40 then
-                    lastSafeCFrame = root.CFrame
-                elseif root.Position.Y < -80 and lastSafeCFrame then
-                    root.CFrame = lastSafeCFrame + Vector3.new(0, 3, 0)
+            if state.antiFling and root then
+                if root.AssemblyLinearVelocity.Magnitude > 180 then
                     root.AssemblyLinearVelocity = Vector3.zero
+                end
+                if root.AssemblyAngularVelocity.Magnitude > 40 then
                     root.AssemblyAngularVelocity = Vector3.zero
                 end
-            end
-        end
-
-        if state.antiFling and root then
-            if root.AssemblyLinearVelocity.Magnitude > 180 then
-                root.AssemblyLinearVelocity = Vector3.zero
-            end
-            if root.AssemblyAngularVelocity.Magnitude > 40 then
-                root.AssemblyAngularVelocity = Vector3.zero
             end
         end
 
@@ -3661,6 +3713,13 @@ function UniversalTab.attach(hub, opts)
         tab = uTab,
     }
 
+    function controller.setSteppedPaused(paused)
+        steppedPaused = paused == true
+        if steppedPaused and noclipWasOn then
+            restoreNoclipParts()
+        end
+    end
+
     function controller.getPerfMeta()
         return {
             lowGfx = state.lowGfx == true,
@@ -3691,7 +3750,7 @@ function UniversalTab.attach(hub, opts)
             pcall(Dumper.destroy)
         end
 
-        restoreLowGfx()
+        restoreLowGfx(true)
         applyFullbright(false)
         applyMuteAudio(false)
         applyUnlockZoom(false)
@@ -3744,8 +3803,8 @@ Config.Defaults = {
     pause_all = false,
 
     m_cafe = "Walk (Pathfind)",
-    m_stores = "Safe Slide (Noclip)",
-    m_town = "Safe Slide (Noclip)",
+    m_stores = "Walk (Pathfind)",
+    m_town = "Walk (Pathfind)",
     m_return_cafe = true,
     m_walk_speed = 36,
 
@@ -3828,7 +3887,7 @@ Config.Defaults = {
     sell_keep_qty = 0,
 
     t_cards = true,
-    t_gifts = true,
+    t_gifts = false,
     t_cat = true,
 
     b_claim = true,
@@ -3918,6 +3977,15 @@ if _G.GenesisSessionToken ~= sessionToken then
     pcall(unload)
     return
 end
+
+task.wait(0.35)
+
+if _G.GenesisSessionToken ~= sessionToken or not State.running then
+    pcall(unload)
+    return
+end
+
+State.setPaused(Config.get("pause_all") == true)
 
 local function profileCall(bucket, fn)
     local t0 = os.clock()
@@ -6917,7 +6985,7 @@ local function runStoreTour(ignoreCooldown, specificMap)
 
     local ok = pcall(function()
         for _, storeId in ipairs(STORE_ORDER) do
-            if not State.running or State.paused then
+            if not State.running or State.paused or (not ignoreCooldown and not Config.get("s_enabled")) then
                 break
             end
 
@@ -7712,16 +7780,17 @@ local function waitForListDecrease(listKey, countBefore, timeoutSec)
     return getLifeListCount(listKey) < countBefore
 end
 
-local function runCollectTour(kind, listKey, actionName, targets, travelMode)
+local function runCollectTour(kind, listKey, actionName, targets, travelMode, toggleKey)
     if #targets == 0 then
         return false
     end
 
     local traveled = false
     for _, target in ipairs(targets) do
-        if not State.running or State.paused then
+        if not State.running or State.paused or (toggleKey and not Config.get(toggleKey)) then
             break
         end
+        travelMode = Config.get("m_town")
         if target.pos then
             State.setDoing("Traveling to town " .. kind)
             local arrived = Movement.goTo(target.pos, travelMode, 7, 20)
@@ -8020,7 +8089,7 @@ function TownService.stepWorld()
     if Config.get("t_gifts") then
         local targets = buildCollectTargets("gift", life.gifts, "id", scanned, now)
         if #targets > 0 then
-            runCollectTour("gift", "gifts", "gift", targets, travelMode)
+            runCollectTour("gift", "gifts", "gift", targets, travelMode, "t_gifts")
             return
         end
     end
@@ -8028,7 +8097,7 @@ function TownService.stepWorld()
     if Config.get("t_cards") then
         local targets = buildCollectTargets("card", life.cardsOut, "card", scanned, now)
         if #targets > 0 then
-            runCollectTour("card", "cardsOut", "card", targets, travelMode)
+            runCollectTour("card", "cardsOut", "card", targets, travelMode, "t_cards")
             return
         end
     end
@@ -9355,10 +9424,21 @@ function UI.init(onUnload)
 
     Watcher.setPerfMetaProvider(function()
         local mf = hub.mainFrame
+        local gui = hub.Library and hub.Library.ScreenGui
+        local obsidianGuiCount = nil
+        if gui and typeof(gui) == "Instance" then
+            local okCount, count = pcall(function()
+                return #gui:GetDescendants()
+            end)
+            if okCount and type(count) == "number" then
+                obsidianGuiCount = count
+            end
+        end
         return {
             uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
             mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
             libraryToggled = hub.Library and hub.Library.Toggled or nil,
+            obsidianGuiCount = obsidianGuiCount,
             universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
                 and UI.universalCtrl.getPerfMeta()
                 or nil,
@@ -9677,6 +9757,21 @@ function UI.init(onUnload)
     local storeStatusLabel = nil
     local lastLabelTexts = {}
 
+    local function isLabelVisible(labelObj)
+        local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
+        if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
+            return false
+        end
+        local cur = tl
+        while cur and not cur:IsA("ScreenGui") do
+            if cur:IsA("GuiObject") and not cur.Visible then
+                return false
+            end
+            cur = cur.Parent
+        end
+        return true
+    end
+
     local function setLabelIfChanged(key, labelObj, nextText)
         if not labelObj or type(labelObj.SetText) ~= "function" then
             return
@@ -9720,14 +9815,32 @@ function UI.init(onUnload)
         end
     end
 
-    local lastShelfSnap = nil
-    local lastShelfView = nil
+    local lastShelfSig = nil
     local lastShelfRefreshAt = 0
+
+    local function computeShelfSig(snap, view)
+        local shops = type(snap) == "table" and snap.shops or nil
+        local shelvesTbl = type(shops) == "table" and shops.shelves or nil
+        local shelfCount = 0
+        if type(shelvesTbl) == "table" then
+            for _, storeShelf in pairs(shelvesTbl) do
+                if type(storeShelf) == "table" then
+                    for _, qty in pairs(storeShelf) do
+                        if type(qty) == "number" and qty > 0 then
+                            shelfCount = shelfCount + 1
+                        end
+                    end
+                end
+            end
+        end
+        return tostring(view)
+            .. "|" .. tostring(shops and math.floor(tonumber(shops.next) or 0))
+            .. "|" .. tostring(shelfCount)
+    end
 
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
-        lastShelfSnap = State.snap
-        lastShelfView = view
+        lastShelfSig = computeShelfSig(State.snap, view)
         lastShelfRefreshAt = os.clock()
         local items = StoreService.getLiveShelfItems(view)
         setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
@@ -9903,6 +10016,7 @@ function UI.init(onUnload)
     })
 
     local diagFeedLabel = nil
+    local benchmarkRunning = false
     if settingsTab then
         local diagBox = hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
@@ -9916,6 +10030,92 @@ function UI.init(onUnload)
                         4,
                         ok and "check" or "alert-triangle"
                     )
+                end,
+            })
+            diagBox:AddButton({
+                Text = "Run 8s FPS A/B Benchmark",
+                Func = function()
+                    if benchmarkRunning then
+                        hub:notify("FPS Benchmark", "Benchmark already running...", 3, "clock")
+                        return
+                    end
+                    benchmarkRunning = true
+                    hub:notify("FPS Benchmark", "Running 4-phase 8s FPS A/B test...", 3, "activity")
+                    task.spawn(function()
+                        local RunService = game:GetService("RunService")
+                        local origPaused = State.paused == true
+                        local screenGui = hub.Library and hub.Library.ScreenGui or nil
+                        local origGuiEnabled = (screenGui and typeof(screenGui) == "Instance") and screenGui.Enabled or true
+
+                        local function measurePhase(durationSec)
+                            local frames = 0
+                            local conn = RunService.RenderStepped:Connect(function()
+                                frames = frames + 1
+                            end)
+                            local tStart = os.clock()
+                            task.wait(durationSec)
+                            local elapsed = math.max(0.001, os.clock() - tStart)
+                            if conn then
+                                conn:Disconnect()
+                            end
+                            return math.round((frames / elapsed) * 10) / 10
+                        end
+
+                        local okBench, resultsOrErr = pcall(function()
+                            local p1 = measurePhase(2.0)
+
+                            State.setPaused(true)
+                            local p2 = measurePhase(2.0)
+
+                            if UI.universalCtrl and type(UI.universalCtrl.setSteppedPaused) == "function" then
+                                UI.universalCtrl.setSteppedPaused(true)
+                            end
+                            local p3 = measurePhase(2.0)
+
+                            if screenGui and typeof(screenGui) == "Instance" then
+                                screenGui.Enabled = false
+                            end
+                            local p4 = measurePhase(2.0)
+
+                            return {
+                                baselineFps = p1,
+                                loopsPausedFps = p2,
+                                steppedPausedFps = p3,
+                                uiDisabledFps = p4,
+                                measuredAt = os.date("%Y-%m-%d %H:%M:%S"),
+                            }
+                        end)
+
+                        if screenGui and typeof(screenGui) == "Instance" then
+                            pcall(function()
+                                screenGui.Enabled = origGuiEnabled
+                            end)
+                        end
+                        if UI.universalCtrl and type(UI.universalCtrl.setSteppedPaused) == "function" then
+                            pcall(UI.universalCtrl.setSteppedPaused, false)
+                        end
+                        State.setPaused(origPaused)
+                        benchmarkRunning = false
+
+                        if okBench and type(resultsOrErr) == "table" then
+                            Watcher.setBenchmarkResults(resultsOrErr)
+                            Watcher.dumpDiagnostics(State.snap)
+                            hub:notify(
+                                "FPS A/B Benchmark",
+                                string.format(
+                                    "P1 Base: %.1f | P2 Loops: %.1f | P3 Stepped: %.1f | P4 UI: %.1f",
+                                    resultsOrErr.baselineFps or 0,
+                                    resultsOrErr.loopsPausedFps or 0,
+                                    resultsOrErr.steppedPausedFps or 0,
+                                    resultsOrErr.uiDisabledFps or 0
+                                ),
+                                8,
+                                "check"
+                            )
+                        else
+                            hub:notify("FPS Benchmark", "Failed: " .. tostring(resultsOrErr), 5, "alert-triangle")
+                        end
+                    end)
                 end,
             })
             if type(diagBox.AddDivider) == "function" then
@@ -9958,23 +10158,25 @@ function UI.init(onUnload)
     end
 
     task.spawn(function()
-        local lastSellSnap = nil
         local lastSellSig = nil
-        local lastTownSnap = nil
-        local lastBillSnap = nil
-        local lastBillKeep = nil
+        local lastTownSig = nil
+        local lastBillSig = nil
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
                 local t0 = os.clock()
                 local curSnap = State.snap
-                setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
-                if billLabel then
+                if telemetryLabel and isLabelVisible(telemetryLabel) then
+                    setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                end
+                if billLabel and isLabelVisible(billLabel) then
                     local keep = tonumber(Config.get("u_keep")) or 0
-                    if curSnap ~= lastBillSnap or keep ~= lastBillKeep then
-                        lastBillSnap = curSnap
-                        lastBillKeep = keep
-                        local bill = State.getTomorrowBill(curSnap)
+                    local bill = State.getTomorrowBill(curSnap)
+                    local curBillSig = tostring(type(curSnap) == "table" and curSnap.day or 0)
+                        .. "|" .. tostring(keep)
+                        .. "|" .. tostring(bill)
+                    if curBillSig ~= lastBillSig then
+                        lastBillSig = curBillSig
                         setLabelIfChanged(
                             "bill",
                             billLabel,
@@ -9987,21 +10189,40 @@ function UI.init(onUnload)
                     end
                 end
                 refreshCatalogChoicesIfNeeded()
-                local curShelfView = Config.get("s_dash_view") or "All Stores"
-                if curSnap ~= lastShelfSnap or curShelfView ~= lastShelfView or (os.clock() - lastShelfRefreshAt) >= 5.0 then
-                    refreshLiveShelf()
+                if storeStatusLabel and isLabelVisible(storeStatusLabel) then
+                    local curShelfView = Config.get("s_dash_view") or "All Stores"
+                    local curShelfSig = computeShelfSig(curSnap, curShelfView)
+                    if curShelfSig ~= lastShelfSig or (os.clock() - lastShelfRefreshAt) >= 5.0 then
+                        refreshLiveShelf()
+                    end
                 end
-                local curSellSig = getSellFilterSig()
-                if curSnap ~= lastSellSnap or curSellSig ~= lastSellSig then
-                    lastSellSnap = curSnap
-                    lastSellSig = curSellSig
-                    setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                if sellPreviewLabel and isLabelVisible(sellPreviewLabel) then
+                    local invCount = (type(curSnap) == "table" and type(curSnap.inv) == "table") and #curSnap.inv or 0
+                    local moneyVal = (type(curSnap) == "table" and tonumber(curSnap.money)) or 0
+                    local curSellSig = getSellFilterSig() .. "|" .. tostring(invCount) .. "|" .. tostring(moneyVal)
+                    if curSellSig ~= lastSellSig then
+                        lastSellSig = curSellSig
+                        setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                    end
                 end
-                if curSnap ~= lastTownSnap then
-                    lastTownSnap = curSnap
-                    setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                if townStatusLabel and isLabelVisible(townStatusLabel) then
+                    local life = type(curSnap) == "table" and curSnap.life or nil
+                    local byte = type(curSnap) == "table" and curSnap.byte or nil
+                    local activeStr = (type(life) == "table" and type(life.active) == "table")
+                        and (tostring(life.active.id) .. ":" .. tostring(life.active.stage))
+                        or "none"
+                    local curTownSig = tostring(type(life) == "table" and life.done)
+                        .. "|" .. tostring(type(life) == "table" and type(life.gifts) == "table" and #life.gifts or 0)
+                        .. "|" .. tostring(type(life) == "table" and type(life.cardsOut) == "table" and #life.cardsOut or 0)
+                        .. "|" .. activeStr
+                        .. "|" .. tostring(type(byte) == "table" and byte.here)
+                        .. "|" .. tostring(type(byte) == "table" and byte.next)
+                    if curTownSig ~= lastTownSig then
+                        lastTownSig = curTownSig
+                        setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                    end
                 end
-                if diagFeedLabel then
+                if diagFeedLabel and isLabelVisible(diagFeedLabel) then
                     setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)
@@ -10064,6 +10285,7 @@ local frameIdx = 0
 local frameCount = 0
 local perfBuckets = {}
 local perfMetaProvider = nil
+local abBenchmarkResults = nil
 
 local renderSteppedConn = RunService.RenderStepped:Connect(function(dt)
     if type(dt) == "number" and dt > 0 then
@@ -10175,6 +10397,10 @@ function Watcher.setPerfMetaProvider(fn)
     perfMetaProvider = type(fn) == "function" and fn or nil
 end
 
+function Watcher.setBenchmarkResults(results)
+    abBenchmarkResults = type(results) == "table" and results or nil
+end
+
 function Watcher.getPerfSnapshot()
     local sumDt = 0
     local maxDt = 0
@@ -10236,6 +10462,7 @@ function Watcher.getPerfSnapshot()
         instanceCount = (okInst and type(instCount) == "number") and instCount or nil,
         buckets = bucketsOut,
         meta = metaOut,
+        abBenchmark = abBenchmarkResults,
     }
 end
 
@@ -10476,6 +10703,7 @@ function Watcher.destroy()
     frameCount = 0
     perfBuckets = {}
     perfMetaProvider = nil
+    abBenchmarkResults = nil
     ringBuffer = {}
     ringSeq = 0
     Watcher.ringSeq = 0

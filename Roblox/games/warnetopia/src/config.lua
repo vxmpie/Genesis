@@ -5,8 +5,8 @@ Config.Defaults = {
     pause_all = false,
 
     m_cafe = "Walk (Pathfind)",
-    m_stores = "Safe Slide (Noclip)",
-    m_town = "Safe Slide (Noclip)",
+    m_stores = "Walk (Pathfind)",
+    m_town = "Walk (Pathfind)",
     m_return_cafe = true,
     m_walk_speed = 36,
 
@@ -89,7 +89,7 @@ Config.Defaults = {
     sell_keep_qty = 0,
 
     t_cards = true,
-    t_gifts = true,
+    t_gifts = false,
     t_cat = true,
 
     b_claim = true,

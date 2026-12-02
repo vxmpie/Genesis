@@ -281,16 +281,17 @@ local function waitForListDecrease(listKey, countBefore, timeoutSec)
     return getLifeListCount(listKey) < countBefore
 end
 
-local function runCollectTour(kind, listKey, actionName, targets, travelMode)
+local function runCollectTour(kind, listKey, actionName, targets, travelMode, toggleKey)
     if #targets == 0 then
         return false
     end
 
     local traveled = false
     for _, target in ipairs(targets) do
-        if not State.running or State.paused then
+        if not State.running or State.paused or (toggleKey and not Config.get(toggleKey)) then
             break
         end
+        travelMode = Config.get("m_town")
         if target.pos then
             State.setDoing("Traveling to town " .. kind)
             local arrived = Movement.goTo(target.pos, travelMode, 7, 20)
@@ -589,7 +590,7 @@ function TownService.stepWorld()
     if Config.get("t_gifts") then
         local targets = buildCollectTargets("gift", life.gifts, "id", scanned, now)
         if #targets > 0 then
-            runCollectTour("gift", "gifts", "gift", targets, travelMode)
+            runCollectTour("gift", "gifts", "gift", targets, travelMode, "t_gifts")
             return
         end
     end
@@ -597,7 +598,7 @@ function TownService.stepWorld()
     if Config.get("t_cards") then
         local targets = buildCollectTargets("card", life.cardsOut, "card", scanned, now)
         if #targets > 0 then
-            runCollectTour("card", "cardsOut", "card", targets, travelMode)
+            runCollectTour("card", "cardsOut", "card", targets, travelMode, "t_cards")
             return
         end
     end
