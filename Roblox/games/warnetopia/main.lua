@@ -215,7 +215,7 @@ local function applyMainFrameRim(Library)
             rim.Name = "GenesisGoldRim"
             rim.Parent = mainFrame
         end
-        rim.Thickness = 2.2
+        rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
         rim.Transparency = 0
         rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
@@ -234,15 +234,9 @@ local function applyMainFrameRim(Library)
         })
 
         local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
-        if not shadow then
-            shadow = Instance.new("UIStroke")
-            shadow.Name = "GenesisShadowStroke"
-            shadow.Parent = mainFrame
+        if shadow then
+            shadow:Destroy()
         end
-        shadow.Thickness = 3.5
-        shadow.Color = Color3.fromHex("E5A00D")
-        shadow.Transparency = 0.55
-        shadow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     end)
 end
 
@@ -923,6 +917,7 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
+        mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
         panicHidden = false,
     }
@@ -1062,10 +1057,21 @@ function UIHub.create(opts)
     end
 
     function hub:isVisible()
-        return self.Library ~= nil
-            and self.Library.Toggled ~= false
-            and not self.Library.Unloaded
-            and not self.panicHidden
+        if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+            return false
+        end
+        if self.Library.Toggled == false then
+            return false
+        end
+        local mf = self.mainFrame
+        if (not mf or not mf.Parent) and self.Library.ScreenGui then
+            mf = self.Library.ScreenGui:FindFirstChild("Main")
+            self.mainFrame = mf
+        end
+        if mf and mf:IsA("GuiObject") and mf.Visible == false then
+            return false
+        end
+        return true
     end
 
     function hub:destroy()
@@ -2266,7 +2272,6 @@ function UniversalTab.attach(hub, opts)
     end
 
     local lowGfxApplied = false
-    local lowGfxConn = nil
     local savedGfx = {
         lighting = nil,
         terrain = nil,
@@ -2474,23 +2479,9 @@ function UniversalTab.attach(hub, opts)
         for _, inst in ipairs(Workspace:GetDescendants()) do
             applyLowGfxToInstance(inst)
         end
-
-        if not lowGfxConn then
-            lowGfxConn = Workspace.DescendantAdded:Connect(function(inst)
-                if state.lowGfx then
-                    applyLowGfxToInstance(inst)
-                end
-            end)
-        end
     end
 
     local function restoreLowGfx()
-        if lowGfxConn then
-            pcall(function()
-                lowGfxConn:Disconnect()
-            end)
-            lowGfxConn = nil
-        end
         if not lowGfxApplied then
             return
         end
@@ -3494,6 +3485,8 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
+    local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
+
     table.insert(connections, RunService.Stepped:Connect(function()
         if not state.running then
             return
@@ -3514,6 +3507,8 @@ function UniversalTab.attach(hub, opts)
             return
         end
 
+        local t0 = onTiming and os.clock() or 0
+
         local char = LocalPlayer and LocalPlayer.Character
         if char ~= localChar then
             bindLocalCharacter(char)
@@ -3521,6 +3516,9 @@ function UniversalTab.attach(hub, opts)
         if not localChar then
             if flyBodyVel ~= nil or flyBodyGyro ~= nil then
                 clearFlyInstances()
+            end
+            if onTiming then
+                onTiming("universal_stepped", os.clock() - t0)
             end
             return
         end
@@ -3539,16 +3537,26 @@ function UniversalTab.attach(hub, opts)
         if hum then
             if extWalking then
                 local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
-                hum.WalkSpeed = math.max(baseSpd, extSpeed)
+                local targetSpd = math.max(baseSpd, extSpeed)
+                if math.abs(hum.WalkSpeed - targetSpd) > 0.05 then
+                    hum.WalkSpeed = targetSpd
+                end
             elseif state.speed then
-                hum.WalkSpeed = state.speedVal
+                if math.abs(hum.WalkSpeed - state.speedVal) > 0.05 then
+                    hum.WalkSpeed = state.speedVal
+                end
             end
 
             if state.jump then
                 if hum.UseJumpPower then
-                    hum.JumpPower = state.jumpVal
+                    if math.abs(hum.JumpPower - state.jumpVal) > 0.05 then
+                        hum.JumpPower = state.jumpVal
+                    end
                 else
-                    hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                    local targetJumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                    if math.abs(hum.JumpHeight - targetJumpHeight) > 0.05 then
+                        hum.JumpHeight = targetJumpHeight
+                    end
                 end
             end
 
@@ -3604,9 +3612,14 @@ function UniversalTab.attach(hub, opts)
         elseif noclipWasOn then
             restoreNoclipParts()
         end
+
+        if onTiming then
+            onTiming("universal_stepped", os.clock() - t0)
+        end
     end))
 
     task.spawn(function()
+        local lastFullbrightAt = 0
         while state.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible and infoLabel and type(infoLabel.SetText) == "function" then
@@ -3624,10 +3637,21 @@ function UniversalTab.attach(hub, opts)
                 end
             end
             if state.fullbright then
-                pcall(function()
-                    Lighting.ClockTime = 14
-                    Lighting.FogEnd = 1e6
-                end)
+                local now = os.clock()
+                if (now - lastFullbrightAt) >= 5 then
+                    lastFullbrightAt = now
+                    pcall(function()
+                        if Lighting.GlobalShadows ~= false then
+                            Lighting.GlobalShadows = false
+                        end
+                        if math.abs(Lighting.ClockTime - 14) > 0.5 then
+                            Lighting.ClockTime = 14
+                        end
+                        if Lighting.FogEnd < 9e5 then
+                            Lighting.FogEnd = 1e6
+                        end
+                    end)
+                end
             end
             task.wait(1)
         end
@@ -3636,6 +3660,20 @@ function UniversalTab.attach(hub, opts)
     local controller = {
         tab = uTab,
     }
+
+    function controller.getPerfMeta()
+        return {
+            lowGfx = state.lowGfx == true,
+            fullbright = state.fullbright == true,
+            noclip = state.noclip == true,
+            speed = state.speed == true,
+            fly = state.fly == true,
+            antiFling = state.antiFling == true,
+            antiVoid = state.antiVoid == true,
+            render3dOff = state.render3dOff == true,
+            fpsCap = state.fpsCap,
+        }
+    end
 
     function controller:destroy()
         state.running = false
@@ -3881,17 +3919,24 @@ if _G.GenesisSessionToken ~= sessionToken then
     return
 end
 
+local function profileCall(bucket, fn)
+    local t0 = os.clock()
+    local ok, err = pcall(fn)
+    Watcher.recordTiming(bucket, os.clock() - t0)
+    return ok, err
+end
+
 -- ================= FAST REMOTE LOOP =================
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            pcall(CafeService.stepFast)
-            pcall(CustomerService.stepFast)
-            pcall(UpgradeService.step)
-            pcall(SellService.step)
-            pcall(TownService.stepFast)
+            profileCall("cafe_fast", CafeService.stepFast)
+            profileCall("customer_fast", CustomerService.stepFast)
+            profileCall("upgrade", UpgradeService.step)
+            profileCall("sell", SellService.step)
+            profileCall("town_fast", TownService.stepFast)
         end
-        task.wait(0.35)
+        task.wait(0.50)
     end
 end)
 
@@ -3909,13 +3954,13 @@ task.spawn(function()
             end
 
             if insideLot or not hasOutdoorWork then
-                pcall(CafeService.stepWorld)
-                pcall(CustomerService.stepWorld)
+                profileCall("cafe_world", CafeService.stepWorld)
+                profileCall("customer_world", CustomerService.stepWorld)
             end
 
-            pcall(StoreService.step)
-            pcall(ByteService.step)
-            pcall(TownService.stepWorld)
+            profileCall("store", StoreService.step)
+            profileCall("byte", ByteService.step)
+            profileCall("town_world", TownService.stepWorld)
 
             if Config.get("m_return_cafe") == true and State.running and not State.paused then
                 local stillOutside = not insideLot
@@ -3934,13 +3979,15 @@ task.spawn(function()
                         if (now - lastReturnCafeAt) >= 4.0 then
                             lastReturnCafeAt = now
                             State.setDoing("Returning to cafe (all outdoor tasks complete)")
-                            pcall(Movement.returnToCafe, Config.get("m_town"))
+                            profileCall("return_cafe", function()
+                                Movement.returnToCafe(Config.get("m_town"))
+                            end)
                         end
                     end
                 end
             end
         end
-        task.wait(0.35)
+        task.wait(0.50)
     end
 end)
 end
@@ -9284,6 +9331,7 @@ function UI.init(onUnload)
     -- ================= UNIVERSAL TAB (TAB #1) =================
     UI.universalCtrl = UniversalTab.attach(hub, {
         dumper = UniversalDumper,
+        onTiming = Watcher.recordTiming,
         getAfkText = function()
             local snap = State.snap
             local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
@@ -9295,6 +9343,18 @@ function UI.init(onUnload)
             return Movement.isWalkingPath(), tonumber(Config.get("m_walk_speed")) or 36
         end,
     })
+
+    Watcher.setPerfMetaProvider(function()
+        local mf = hub.mainFrame
+        return {
+            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
+            libraryToggled = hub.Library and hub.Library.Toggled or nil,
+            universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
+                and UI.universalCtrl.getPerfMeta()
+                or nil,
+        }
+    end)
 
     -- ================= CAFE TAB =================
     local cafeTab = hub:addTab("Cafe", "zap")
@@ -9855,11 +9915,18 @@ function UI.init(onUnload)
     hub:selectTab(cafeTab)
 
     -- ================= LIVE UI REFRESH LOOP =================
-    local lastDiagSeq = -1
+    local function formatDiagFeedText()
+        local snapPerf = Watcher.getPerfSnapshot()
+        local memStr = snapPerf.robloxMemMb and string.format("%.0f MB", snapPerf.robloxMemMb) or "n/a"
+        local header = string.format("FPS: %.1f | Lua: %d KB | Mem: %s", snapPerf.fps or 0, snapPerf.luaHeapKb or 0, memStr)
+        return header .. "\n" .. Watcher.getFeedText(10)
+    end
+
     task.spawn(function()
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
+                local t0 = os.clock()
                 setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
                 if billLabel then
                     local bill = State.getTomorrowBill(State.snap)
@@ -9879,12 +9946,9 @@ function UI.init(onUnload)
                 setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
                 setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
                 if diagFeedLabel then
-                    local curDiagSeq = Watcher.ringSeq
-                    if curDiagSeq == nil or curDiagSeq ~= lastDiagSeq then
-                        lastDiagSeq = curDiagSeq
-                        setLabelIfChanged("diagFeed", diagFeedLabel, Watcher.getFeedText(10))
-                    end
+                    setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
                 end
+                Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
             task.wait(1.5)
         end
@@ -9921,11 +9985,15 @@ __modules["watcher"] = function(require)
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Watcher = {}
+Watcher.ringSeq = 0
 local MAX_LOGS = 40
+local FRAME_SAMPLE_CAP = 60
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_REL_PATH = DIAG_DIR .. "/warnetopia_diag.json"
@@ -9934,6 +10002,22 @@ local DIAG_FULL_PATH = "/storage/emulated/0/Delta/Workspace/" .. DIAG_REL_PATH
 local LocalPlayer = Players.LocalPlayer
 local ringBuffer = {}
 local ringSeq = 0
+
+local frameSamples = table.create(FRAME_SAMPLE_CAP, 0)
+local frameIdx = 0
+local frameCount = 0
+local perfBuckets = {}
+local perfMetaProvider = nil
+
+local renderSteppedConn = RunService.RenderStepped:Connect(function(dt)
+    if type(dt) == "number" and dt > 0 then
+        frameIdx = (frameIdx % FRAME_SAMPLE_CAP) + 1
+        frameSamples[frameIdx] = dt
+        if frameCount < FRAME_SAMPLE_CAP then
+            frameCount = frameCount + 1
+        end
+    end
+end)
 
 local function formatPayload(payload)
     if type(payload) ~= "table" then
@@ -9953,6 +10037,7 @@ end
 
 local function pushEntry(kind, name, detail)
     ringSeq = ringSeq + 1
+    Watcher.ringSeq = ringSeq
     table.insert(ringBuffer, {
         seq = ringSeq,
         clock = os.clock(),
@@ -10001,6 +10086,101 @@ function Watcher.getFeedText(maxLines)
         table.insert(lines, string.format("[%s] %s %s%s", e.time, e.kind, e.name, detail))
     end
     return table.concat(lines, "\n")
+end
+
+-- ================= PROFILER =================
+function Watcher.recordTiming(bucketName, durationSec)
+    if type(bucketName) ~= "string" or type(durationSec) ~= "number" then
+        return
+    end
+    local ms = durationSec * 1000
+    if ms < 0 then
+        ms = 0
+    end
+    local b = perfBuckets[bucketName]
+    if not b then
+        b = {
+            calls = 0,
+            totalMs = 0,
+            maxMs = 0,
+            lastMs = 0,
+        }
+        perfBuckets[bucketName] = b
+    end
+    b.calls = b.calls + 1
+    b.totalMs = b.totalMs + ms
+    b.lastMs = ms
+    if ms > b.maxMs then
+        b.maxMs = ms
+    end
+end
+
+function Watcher.setPerfMetaProvider(fn)
+    perfMetaProvider = type(fn) == "function" and fn or nil
+end
+
+function Watcher.getPerfSnapshot()
+    local sumDt = 0
+    local maxDt = 0
+    local sortedMs = {}
+    for i = 1, frameCount do
+        local dt = frameSamples[i]
+        if type(dt) == "number" and dt > 0 then
+            sumDt = sumDt + dt
+            if dt > maxDt then
+                maxDt = dt
+            end
+            table.insert(sortedMs, dt * 1000)
+        end
+    end
+
+    local count = #sortedMs
+    local avgFrameMs = count > 0 and ((sumDt / count) * 1000) or 0
+    local fps = avgFrameMs > 0 and (1000 / avgFrameMs) or 0
+    local p95FrameMs = 0
+    if count > 0 then
+        table.sort(sortedMs)
+        local p95Idx = math.max(1, math.min(count, math.ceil(count * 0.95)))
+        p95FrameMs = sortedMs[p95Idx]
+    end
+
+    local okMem, memMb = pcall(function()
+        return Stats:GetTotalMemoryUsageMb()
+    end)
+    local okInst, instCount = pcall(function()
+        return Stats.InstanceCount
+    end)
+
+    local bucketsOut = {}
+    for name, b in pairs(perfBuckets) do
+        local avgMs = b.calls > 0 and (b.totalMs / b.calls) or 0
+        bucketsOut[name] = {
+            calls = b.calls,
+            avgMs = math.round(avgMs * 1000) / 1000,
+            maxMs = math.round(b.maxMs * 1000) / 1000,
+            lastMs = math.round(b.lastMs * 1000) / 1000,
+        }
+    end
+
+    local metaOut = nil
+    if type(perfMetaProvider) == "function" then
+        local okMeta, res = pcall(perfMetaProvider)
+        if okMeta and type(res) == "table" then
+            metaOut = res
+        end
+    end
+
+    return {
+        fps = math.round(fps * 10) / 10,
+        avgFrameMs = math.round(avgFrameMs * 100) / 100,
+        p95FrameMs = math.round(p95FrameMs * 100) / 100,
+        maxFrameMs = math.round((maxDt * 1000) * 100) / 100,
+        luaHeapKb = math.floor(collectgarbage("count")),
+        robloxMemMb = (okMem and type(memMb) == "number") and (math.round(memMb * 100) / 100) or nil,
+        instanceCount = (okInst and type(instCount) == "number") and instCount or nil,
+        buckets = bucketsOut,
+        meta = metaOut,
+    }
 end
 
 -- ================= DIAGNOSTICS =================
@@ -10195,6 +10375,7 @@ function Watcher.dumpDiagnostics(snap)
         lifeSummary = lifeSummary,
         clientLife = collectClientLifeSummary(Movement),
         prompts = collectLotPrompts(Movement),
+        perf = Watcher.getPerfSnapshot(),
         snap = snapSlice,
         logs = Watcher.getLogs(),
     }
@@ -10226,8 +10407,22 @@ function Watcher.dumpDiagnostics(snap)
 end
 
 function Watcher.destroy()
+    if renderSteppedConn then
+        pcall(function()
+            renderSteppedConn:Disconnect()
+        end)
+        renderSteppedConn = nil
+    end
+    for i = 1, FRAME_SAMPLE_CAP do
+        frameSamples[i] = 0
+    end
+    frameIdx = 0
+    frameCount = 0
+    perfBuckets = {}
+    perfMetaProvider = nil
     ringBuffer = {}
     ringSeq = 0
+    Watcher.ringSeq = 0
 end
 
 return Watcher

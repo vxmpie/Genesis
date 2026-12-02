@@ -52,17 +52,24 @@ if _G.GenesisSessionToken ~= sessionToken then
     return
 end
 
+local function profileCall(bucket, fn)
+    local t0 = os.clock()
+    local ok, err = pcall(fn)
+    Watcher.recordTiming(bucket, os.clock() - t0)
+    return ok, err
+end
+
 -- ================= FAST REMOTE LOOP =================
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            pcall(CafeService.stepFast)
-            pcall(CustomerService.stepFast)
-            pcall(UpgradeService.step)
-            pcall(SellService.step)
-            pcall(TownService.stepFast)
+            profileCall("cafe_fast", CafeService.stepFast)
+            profileCall("customer_fast", CustomerService.stepFast)
+            profileCall("upgrade", UpgradeService.step)
+            profileCall("sell", SellService.step)
+            profileCall("town_fast", TownService.stepFast)
         end
-        task.wait(0.35)
+        task.wait(0.50)
     end
 end)
 
@@ -80,13 +87,13 @@ task.spawn(function()
             end
 
             if insideLot or not hasOutdoorWork then
-                pcall(CafeService.stepWorld)
-                pcall(CustomerService.stepWorld)
+                profileCall("cafe_world", CafeService.stepWorld)
+                profileCall("customer_world", CustomerService.stepWorld)
             end
 
-            pcall(StoreService.step)
-            pcall(ByteService.step)
-            pcall(TownService.stepWorld)
+            profileCall("store", StoreService.step)
+            profileCall("byte", ByteService.step)
+            profileCall("town_world", TownService.stepWorld)
 
             if Config.get("m_return_cafe") == true and State.running and not State.paused then
                 local stillOutside = not insideLot
@@ -105,12 +112,14 @@ task.spawn(function()
                         if (now - lastReturnCafeAt) >= 4.0 then
                             lastReturnCafeAt = now
                             State.setDoing("Returning to cafe (all outdoor tasks complete)")
-                            pcall(Movement.returnToCafe, Config.get("m_town"))
+                            profileCall("return_cafe", function()
+                                Movement.returnToCafe(Config.get("m_town"))
+                            end)
                         end
                     end
                 end
             end
         end
-        task.wait(0.35)
+        task.wait(0.50)
     end
 end)

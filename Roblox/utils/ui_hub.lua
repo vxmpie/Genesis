@@ -191,7 +191,7 @@ local function applyMainFrameRim(Library)
             rim.Name = "GenesisGoldRim"
             rim.Parent = mainFrame
         end
-        rim.Thickness = 2.2
+        rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
         rim.Transparency = 0
         rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
@@ -210,15 +210,9 @@ local function applyMainFrameRim(Library)
         })
 
         local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
-        if not shadow then
-            shadow = Instance.new("UIStroke")
-            shadow.Name = "GenesisShadowStroke"
-            shadow.Parent = mainFrame
+        if shadow then
+            shadow:Destroy()
         end
-        shadow.Thickness = 3.5
-        shadow.Color = Color3.fromHex("E5A00D")
-        shadow.Transparency = 0.55
-        shadow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     end)
 end
 
@@ -899,6 +893,7 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
+        mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
         panicHidden = false,
     }
@@ -1038,10 +1033,21 @@ function UIHub.create(opts)
     end
 
     function hub:isVisible()
-        return self.Library ~= nil
-            and self.Library.Toggled ~= false
-            and not self.Library.Unloaded
-            and not self.panicHidden
+        if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+            return false
+        end
+        if self.Library.Toggled == false then
+            return false
+        end
+        local mf = self.mainFrame
+        if (not mf or not mf.Parent) and self.Library.ScreenGui then
+            mf = self.Library.ScreenGui:FindFirstChild("Main")
+            self.mainFrame = mf
+        end
+        if mf and mf:IsA("GuiObject") and mf.Visible == false then
+            return false
+        end
+        return true
     end
 
     function hub:destroy()

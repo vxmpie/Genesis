@@ -420,7 +420,6 @@ function UniversalTab.attach(hub, opts)
     end
 
     local lowGfxApplied = false
-    local lowGfxConn = nil
     local savedGfx = {
         lighting = nil,
         terrain = nil,
@@ -628,23 +627,9 @@ function UniversalTab.attach(hub, opts)
         for _, inst in ipairs(Workspace:GetDescendants()) do
             applyLowGfxToInstance(inst)
         end
-
-        if not lowGfxConn then
-            lowGfxConn = Workspace.DescendantAdded:Connect(function(inst)
-                if state.lowGfx then
-                    applyLowGfxToInstance(inst)
-                end
-            end)
-        end
     end
 
     local function restoreLowGfx()
-        if lowGfxConn then
-            pcall(function()
-                lowGfxConn:Disconnect()
-            end)
-            lowGfxConn = nil
-        end
         if not lowGfxApplied then
             return
         end
@@ -1648,6 +1633,8 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
+    local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
+
     table.insert(connections, RunService.Stepped:Connect(function()
         if not state.running then
             return
@@ -1668,6 +1655,8 @@ function UniversalTab.attach(hub, opts)
             return
         end
 
+        local t0 = onTiming and os.clock() or 0
+
         local char = LocalPlayer and LocalPlayer.Character
         if char ~= localChar then
             bindLocalCharacter(char)
@@ -1675,6 +1664,9 @@ function UniversalTab.attach(hub, opts)
         if not localChar then
             if flyBodyVel ~= nil or flyBodyGyro ~= nil then
                 clearFlyInstances()
+            end
+            if onTiming then
+                onTiming("universal_stepped", os.clock() - t0)
             end
             return
         end
@@ -1693,16 +1685,26 @@ function UniversalTab.attach(hub, opts)
         if hum then
             if extWalking then
                 local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
-                hum.WalkSpeed = math.max(baseSpd, extSpeed)
+                local targetSpd = math.max(baseSpd, extSpeed)
+                if math.abs(hum.WalkSpeed - targetSpd) > 0.05 then
+                    hum.WalkSpeed = targetSpd
+                end
             elseif state.speed then
-                hum.WalkSpeed = state.speedVal
+                if math.abs(hum.WalkSpeed - state.speedVal) > 0.05 then
+                    hum.WalkSpeed = state.speedVal
+                end
             end
 
             if state.jump then
                 if hum.UseJumpPower then
-                    hum.JumpPower = state.jumpVal
+                    if math.abs(hum.JumpPower - state.jumpVal) > 0.05 then
+                        hum.JumpPower = state.jumpVal
+                    end
                 else
-                    hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                    local targetJumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                    if math.abs(hum.JumpHeight - targetJumpHeight) > 0.05 then
+                        hum.JumpHeight = targetJumpHeight
+                    end
                 end
             end
 
@@ -1758,9 +1760,14 @@ function UniversalTab.attach(hub, opts)
         elseif noclipWasOn then
             restoreNoclipParts()
         end
+
+        if onTiming then
+            onTiming("universal_stepped", os.clock() - t0)
+        end
     end))
 
     task.spawn(function()
+        local lastFullbrightAt = 0
         while state.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible and infoLabel and type(infoLabel.SetText) == "function" then
@@ -1778,10 +1785,21 @@ function UniversalTab.attach(hub, opts)
                 end
             end
             if state.fullbright then
-                pcall(function()
-                    Lighting.ClockTime = 14
-                    Lighting.FogEnd = 1e6
-                end)
+                local now = os.clock()
+                if (now - lastFullbrightAt) >= 5 then
+                    lastFullbrightAt = now
+                    pcall(function()
+                        if Lighting.GlobalShadows ~= false then
+                            Lighting.GlobalShadows = false
+                        end
+                        if math.abs(Lighting.ClockTime - 14) > 0.5 then
+                            Lighting.ClockTime = 14
+                        end
+                        if Lighting.FogEnd < 9e5 then
+                            Lighting.FogEnd = 1e6
+                        end
+                    end)
+                end
             end
             task.wait(1)
         end
@@ -1790,6 +1808,20 @@ function UniversalTab.attach(hub, opts)
     local controller = {
         tab = uTab,
     }
+
+    function controller.getPerfMeta()
+        return {
+            lowGfx = state.lowGfx == true,
+            fullbright = state.fullbright == true,
+            noclip = state.noclip == true,
+            speed = state.speed == true,
+            fly = state.fly == true,
+            antiFling = state.antiFling == true,
+            antiVoid = state.antiVoid == true,
+            render3dOff = state.render3dOff == true,
+            fpsCap = state.fpsCap,
+        }
+    end
 
     function controller:destroy()
         state.running = false

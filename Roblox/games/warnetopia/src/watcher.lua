@@ -2,11 +2,15 @@
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Watcher = {}
+Watcher.ringSeq = 0
 local MAX_LOGS = 40
+local FRAME_SAMPLE_CAP = 60
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_REL_PATH = DIAG_DIR .. "/warnetopia_diag.json"
@@ -15,6 +19,22 @@ local DIAG_FULL_PATH = "/storage/emulated/0/Delta/Workspace/" .. DIAG_REL_PATH
 local LocalPlayer = Players.LocalPlayer
 local ringBuffer = {}
 local ringSeq = 0
+
+local frameSamples = table.create(FRAME_SAMPLE_CAP, 0)
+local frameIdx = 0
+local frameCount = 0
+local perfBuckets = {}
+local perfMetaProvider = nil
+
+local renderSteppedConn = RunService.RenderStepped:Connect(function(dt)
+    if type(dt) == "number" and dt > 0 then
+        frameIdx = (frameIdx % FRAME_SAMPLE_CAP) + 1
+        frameSamples[frameIdx] = dt
+        if frameCount < FRAME_SAMPLE_CAP then
+            frameCount = frameCount + 1
+        end
+    end
+end)
 
 local function formatPayload(payload)
     if type(payload) ~= "table" then
@@ -34,6 +54,7 @@ end
 
 local function pushEntry(kind, name, detail)
     ringSeq = ringSeq + 1
+    Watcher.ringSeq = ringSeq
     table.insert(ringBuffer, {
         seq = ringSeq,
         clock = os.clock(),
@@ -82,6 +103,101 @@ function Watcher.getFeedText(maxLines)
         table.insert(lines, string.format("[%s] %s %s%s", e.time, e.kind, e.name, detail))
     end
     return table.concat(lines, "\n")
+end
+
+-- ================= PROFILER =================
+function Watcher.recordTiming(bucketName, durationSec)
+    if type(bucketName) ~= "string" or type(durationSec) ~= "number" then
+        return
+    end
+    local ms = durationSec * 1000
+    if ms < 0 then
+        ms = 0
+    end
+    local b = perfBuckets[bucketName]
+    if not b then
+        b = {
+            calls = 0,
+            totalMs = 0,
+            maxMs = 0,
+            lastMs = 0,
+        }
+        perfBuckets[bucketName] = b
+    end
+    b.calls = b.calls + 1
+    b.totalMs = b.totalMs + ms
+    b.lastMs = ms
+    if ms > b.maxMs then
+        b.maxMs = ms
+    end
+end
+
+function Watcher.setPerfMetaProvider(fn)
+    perfMetaProvider = type(fn) == "function" and fn or nil
+end
+
+function Watcher.getPerfSnapshot()
+    local sumDt = 0
+    local maxDt = 0
+    local sortedMs = {}
+    for i = 1, frameCount do
+        local dt = frameSamples[i]
+        if type(dt) == "number" and dt > 0 then
+            sumDt = sumDt + dt
+            if dt > maxDt then
+                maxDt = dt
+            end
+            table.insert(sortedMs, dt * 1000)
+        end
+    end
+
+    local count = #sortedMs
+    local avgFrameMs = count > 0 and ((sumDt / count) * 1000) or 0
+    local fps = avgFrameMs > 0 and (1000 / avgFrameMs) or 0
+    local p95FrameMs = 0
+    if count > 0 then
+        table.sort(sortedMs)
+        local p95Idx = math.max(1, math.min(count, math.ceil(count * 0.95)))
+        p95FrameMs = sortedMs[p95Idx]
+    end
+
+    local okMem, memMb = pcall(function()
+        return Stats:GetTotalMemoryUsageMb()
+    end)
+    local okInst, instCount = pcall(function()
+        return Stats.InstanceCount
+    end)
+
+    local bucketsOut = {}
+    for name, b in pairs(perfBuckets) do
+        local avgMs = b.calls > 0 and (b.totalMs / b.calls) or 0
+        bucketsOut[name] = {
+            calls = b.calls,
+            avgMs = math.round(avgMs * 1000) / 1000,
+            maxMs = math.round(b.maxMs * 1000) / 1000,
+            lastMs = math.round(b.lastMs * 1000) / 1000,
+        }
+    end
+
+    local metaOut = nil
+    if type(perfMetaProvider) == "function" then
+        local okMeta, res = pcall(perfMetaProvider)
+        if okMeta and type(res) == "table" then
+            metaOut = res
+        end
+    end
+
+    return {
+        fps = math.round(fps * 10) / 10,
+        avgFrameMs = math.round(avgFrameMs * 100) / 100,
+        p95FrameMs = math.round(p95FrameMs * 100) / 100,
+        maxFrameMs = math.round((maxDt * 1000) * 100) / 100,
+        luaHeapKb = math.floor(collectgarbage("count")),
+        robloxMemMb = (okMem and type(memMb) == "number") and (math.round(memMb * 100) / 100) or nil,
+        instanceCount = (okInst and type(instCount) == "number") and instCount or nil,
+        buckets = bucketsOut,
+        meta = metaOut,
+    }
 end
 
 -- ================= DIAGNOSTICS =================
@@ -276,6 +392,7 @@ function Watcher.dumpDiagnostics(snap)
         lifeSummary = lifeSummary,
         clientLife = collectClientLifeSummary(Movement),
         prompts = collectLotPrompts(Movement),
+        perf = Watcher.getPerfSnapshot(),
         snap = snapSlice,
         logs = Watcher.getLogs(),
     }
@@ -307,8 +424,22 @@ function Watcher.dumpDiagnostics(snap)
 end
 
 function Watcher.destroy()
+    if renderSteppedConn then
+        pcall(function()
+            renderSteppedConn:Disconnect()
+        end)
+        renderSteppedConn = nil
+    end
+    for i = 1, FRAME_SAMPLE_CAP do
+        frameSamples[i] = 0
+    end
+    frameIdx = 0
+    frameCount = 0
+    perfBuckets = {}
+    perfMetaProvider = nil
     ringBuffer = {}
     ringSeq = 0
+    Watcher.ringSeq = 0
 end
 
 return Watcher

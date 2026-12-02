@@ -117,6 +117,7 @@ function UI.init(onUnload)
     -- ================= UNIVERSAL TAB (TAB #1) =================
     UI.universalCtrl = UniversalTab.attach(hub, {
         dumper = UniversalDumper,
+        onTiming = Watcher.recordTiming,
         getAfkText = function()
             local snap = State.snap
             local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
@@ -128,6 +129,18 @@ function UI.init(onUnload)
             return Movement.isWalkingPath(), tonumber(Config.get("m_walk_speed")) or 36
         end,
     })
+
+    Watcher.setPerfMetaProvider(function()
+        local mf = hub.mainFrame
+        return {
+            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
+            libraryToggled = hub.Library and hub.Library.Toggled or nil,
+            universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
+                and UI.universalCtrl.getPerfMeta()
+                or nil,
+        }
+    end)
 
     -- ================= CAFE TAB =================
     local cafeTab = hub:addTab("Cafe", "zap")
@@ -688,11 +701,18 @@ function UI.init(onUnload)
     hub:selectTab(cafeTab)
 
     -- ================= LIVE UI REFRESH LOOP =================
-    local lastDiagSeq = -1
+    local function formatDiagFeedText()
+        local snapPerf = Watcher.getPerfSnapshot()
+        local memStr = snapPerf.robloxMemMb and string.format("%.0f MB", snapPerf.robloxMemMb) or "n/a"
+        local header = string.format("FPS: %.1f | Lua: %d KB | Mem: %s", snapPerf.fps or 0, snapPerf.luaHeapKb or 0, memStr)
+        return header .. "\n" .. Watcher.getFeedText(10)
+    end
+
     task.spawn(function()
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
+                local t0 = os.clock()
                 setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
                 if billLabel then
                     local bill = State.getTomorrowBill(State.snap)
@@ -712,12 +732,9 @@ function UI.init(onUnload)
                 setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
                 setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
                 if diagFeedLabel then
-                    local curDiagSeq = Watcher.ringSeq
-                    if curDiagSeq == nil or curDiagSeq ~= lastDiagSeq then
-                        lastDiagSeq = curDiagSeq
-                        setLabelIfChanged("diagFeed", diagFeedLabel, Watcher.getFeedText(10))
-                    end
+                    setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
                 end
+                Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
             task.wait(1.5)
         end
