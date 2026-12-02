@@ -2272,6 +2272,16 @@ function UniversalTab.attach(hub, opts)
         updateStaffLabel()
     end
 
+    local function ensureStrongTable(tbl)
+        if type(tbl) ~= "table" then
+            return {}
+        end
+        if getmetatable(tbl) ~= nil then
+            pcall(setmetatable, tbl, nil)
+        end
+        return tbl
+    end
+
     local lowGfxApplied = false
     local origGfx = _G.GenesisOriginalGfx
     if type(origGfx) ~= "table" then
@@ -2279,18 +2289,20 @@ function UniversalTab.attach(hub, opts)
             lighting = nil,
             terrain = nil,
             quality = nil,
-            postEffects = newWeakKeyTable(),
-            parts = newWeakKeyTable(),
-            decals = newWeakKeyTable(),
-            effects = newWeakKeyTable(),
+            postEffects = {},
+            parts = {},
+            decals = {},
+            effects = {},
+            atmospheres = {},
             restoreGen = 0,
         }
         _G.GenesisOriginalGfx = origGfx
     else
-        if type(origGfx.postEffects) ~= "table" then origGfx.postEffects = newWeakKeyTable() end
-        if type(origGfx.parts) ~= "table" then origGfx.parts = newWeakKeyTable() end
-        if type(origGfx.decals) ~= "table" then origGfx.decals = newWeakKeyTable() end
-        if type(origGfx.effects) ~= "table" then origGfx.effects = newWeakKeyTable() end
+        origGfx.postEffects = ensureStrongTable(origGfx.postEffects)
+        origGfx.parts = ensureStrongTable(origGfx.parts)
+        origGfx.decals = ensureStrongTable(origGfx.decals)
+        origGfx.effects = ensureStrongTable(origGfx.effects)
+        origGfx.atmospheres = ensureStrongTable(origGfx.atmospheres)
         if type(origGfx.restoreGen) ~= "number" then origGfx.restoreGen = 0 end
     end
 
@@ -2397,21 +2409,50 @@ function UniversalTab.attach(hub, opts)
         applyFpsCap()
     end
 
-    local function captureOriginalLighting()
-        if origGfx.lighting ~= nil then
-            return
-        end
-        pcall(function()
-            origGfx.lighting = {
-                Brightness = Lighting.Brightness,
-                ClockTime = Lighting.ClockTime,
-                FogEnd = Lighting.FogEnd,
-                FogStart = Lighting.FogStart,
-                GlobalShadows = Lighting.GlobalShadows,
-                Ambient = Lighting.Ambient,
-                OutdoorAmbient = Lighting.OutdoorAmbient,
+    local function captureAtmosphere(atm)
+        if atm and atm:IsA("Atmosphere") and origGfx.atmospheres[atm] == nil then
+            origGfx.atmospheres[atm] = {
+                Density = atm.Density,
+                Haze = atm.Haze,
+                Glare = atm.Glare,
             }
+        end
+    end
+
+    local function captureOriginalAtmospheres()
+        pcall(function()
+            for _, child in ipairs(Lighting:GetChildren()) do
+                captureAtmosphere(child)
+            end
         end)
+    end
+
+    local function clearAtmosphereFog()
+        for _, child in ipairs(Lighting:GetChildren()) do
+            if child:IsA("Atmosphere") then
+                captureAtmosphere(child)
+                child.Density = 0
+                child.Haze = 0
+                child.Glare = 0
+            end
+        end
+    end
+
+    local function captureOriginalLighting()
+        if origGfx.lighting == nil then
+            pcall(function()
+                origGfx.lighting = {
+                    Brightness = Lighting.Brightness,
+                    ClockTime = Lighting.ClockTime,
+                    FogEnd = Lighting.FogEnd,
+                    FogStart = Lighting.FogStart,
+                    GlobalShadows = Lighting.GlobalShadows,
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                }
+            end)
+        end
+        captureOriginalAtmospheres()
     end
 
     local function syncLightingState()
@@ -2426,6 +2467,15 @@ function UniversalTab.attach(hub, opts)
                 Lighting.Ambient = base.Ambient
                 Lighting.OutdoorAmbient = base.OutdoorAmbient
             end
+            for atm, props in pairs(origGfx.atmospheres) do
+                if atm and atm.Parent then
+                    atm.Density = props.Density
+                    atm.Haze = props.Haze
+                    atm.Glare = props.Glare
+                else
+                    origGfx.atmospheres[atm] = nil
+                end
+            end
             if state.fullbright then
                 Lighting.Brightness = 2
                 Lighting.ClockTime = 14
@@ -2435,8 +2485,12 @@ function UniversalTab.attach(hub, opts)
             end
             if state.lowGfx then
                 Lighting.GlobalShadows = false
-                Lighting.FogEnd = 9e9
+            end
+            local noFog = state.lowGfx or state.fullbright
+            if noFog then
                 Lighting.FogStart = 9e9
+                Lighting.FogEnd = 9e9
+                clearAtmosphereFog()
             end
         end)
     end
@@ -2522,6 +2576,9 @@ function UniversalTab.attach(hub, opts)
                     child.Enabled = false
                 end
             end
+        end)
+
+        pcall(function()
             if origGfx.quality == nil then
                 origGfx.quality = settings().Rendering.QualityLevel
             end
@@ -2542,8 +2599,15 @@ function UniversalTab.attach(hub, opts)
         end)
     end
 
+    local function hasPendingLowGfxRestore()
+        return next(origGfx.parts) ~= nil
+            or next(origGfx.decals) ~= nil
+            or next(origGfx.effects) ~= nil
+            or next(origGfx.postEffects) ~= nil
+    end
+
     local function restoreLowGfx(forUnload)
-        if not lowGfxApplied then
+        if not lowGfxApplied and not hasPendingLowGfxRestore() then
             return
         end
         origGfx.restoreGen = (origGfx.restoreGen or 0) + 1
@@ -2574,6 +2638,7 @@ function UniversalTab.attach(hub, opts)
                     inst.Enabled = origEnabled
                 end)
             end
+            origGfx.postEffects[inst] = nil
         end
         task.spawn(function()
             local processed = 0
@@ -2588,6 +2653,7 @@ function UniversalTab.attach(hub, opts)
                         inst.Reflectance = props.Reflectance
                     end)
                 end
+                origGfx.parts[inst] = nil
                 processed = processed + 1
                 if (processed % 400) == 0 then
                     task.wait()
@@ -2602,6 +2668,7 @@ function UniversalTab.attach(hub, opts)
                         inst.Transparency = origTransp
                     end)
                 end
+                origGfx.decals[inst] = nil
                 processed = processed + 1
                 if (processed % 400) == 0 then
                     task.wait()
@@ -2616,6 +2683,7 @@ function UniversalTab.attach(hub, opts)
                         inst.Enabled = origEnabled
                     end)
                 end
+                origGfx.effects[inst] = nil
                 processed = processed + 1
                 if (processed % 400) == 0 then
                     task.wait()
@@ -3669,17 +3737,20 @@ function UniversalTab.attach(hub, opts)
                     afkOverlayLabel.Text = nextAfk
                 end
             end
-            if state.fullbright then
+            if state.fullbright or state.lowGfx then
                 local now = os.clock()
                 if (now - lastFullbrightAt) >= 5 then
                     lastFullbrightAt = now
                     pcall(function()
-                        if Lighting.GlobalShadows ~= false then
-                            Lighting.GlobalShadows = false
+                        if state.fullbright then
+                            if Lighting.GlobalShadows ~= false then
+                                Lighting.GlobalShadows = false
+                            end
+                            if math.abs(Lighting.ClockTime - 14) > 0.5 then
+                                Lighting.ClockTime = 14
+                            end
                         end
-                        if math.abs(Lighting.ClockTime - 14) > 0.5 then
-                            Lighting.ClockTime = 14
-                        end
+                        clearAtmosphereFog()
                     end)
                 end
             end
@@ -4064,6 +4135,7 @@ local Workspace = game:GetService("Workspace")
 -- ================= MODULES =================
 local Config = require("config")
 local State = require("state")
+local Watcher = require("watcher")
 
 -- ================= MOVEMENT ENGINE =================
 local Movement = {
@@ -4338,12 +4410,27 @@ local function flatDistance(a, b)
 end
 
 local function snapGroundY(x, z, refY)
+    local excludes = {}
     local char = LocalPlayer and LocalPlayer.Character
+    if char then
+        table.insert(excludes, char)
+    end
+    local traffic = Workspace:FindFirstChild("ClientTraffic")
+    if traffic then
+        table.insert(excludes, traffic)
+    end
+    local life = Workspace:FindFirstChild("ClientLife")
+    if life then
+        table.insert(excludes, life)
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            table.insert(excludes, plr.Character)
+        end
+    end
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
-    if char then
-        rayParams.FilterDescendantsInstances = { char }
-    end
+    rayParams.FilterDescendantsInstances = excludes
     local hit = Workspace:Raycast(Vector3.new(x, refY + 6, z), Vector3.new(0, -14, 0), rayParams)
     if hit and hit.Position then
         return hit.Position.Y
@@ -4400,7 +4487,7 @@ end
 
 local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg, deadline)
     local retries = 0
-    local maxRetries = 5
+    local maxRetries = 3
 
     while os.clock() < deadline and not isAborted() do
         local _, curHum, curRoot = getCharacterParts()
@@ -4455,6 +4542,10 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                     if not loopHum or not loopRoot then
                         return false, "lost Humanoid"
                     end
+                    if loopHum.Sit then
+                        loopHum.Sit = false
+                        loopHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+                    end
                     if hasReachedLeg(loopRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
                         if isFinalLeg then
                             loopHum:MoveTo(loopRoot.Position)
@@ -4468,7 +4559,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
 
                     local now = os.clock()
                     if (now - lastCheckAt) >= 0.65 then
-                        local moved = (loopRoot.Position - lastCheckPos).Magnitude
+                        local moved = flatDistance(loopRoot.Position, lastCheckPos)
                         lastCheckPos = loopRoot.Position
                         lastCheckAt = now
                         if moved < 0.75 then
@@ -4481,7 +4572,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                                 local sideSign = (retries % 2 == 0) and 1 or -1
                                 local sideVec = Vector3.new(-dir.Z * sideSign, 0, dir.X * sideSign)
                                 loopHum.Jump = true
-                                loopHum:MoveTo(loopRoot.Position + sideVec * 3)
+                                loopHum:MoveTo(loopRoot.Position + sideVec * 6 - dir * 1.5)
                                 task.wait(0.35)
                                 recompute = true
                                 break
@@ -4517,6 +4608,16 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                     finalHum:MoveTo(finalRoot.Position)
                 end
                 return true
+            end
+            if finalRoot then
+                Watcher.recordAction("pathfind_unstuck", {
+                    dist = math.floor(flatDistance(finalRoot.Position, legGoal)),
+                    leg = isFinalLeg and "final" or "mid",
+                })
+                local slideOk = travelSafeSlide(legGoal, math.max(legArriveDist, 4), 6)
+                if slideOk then
+                    return true
+                end
             end
             return false, "walk pathfind failed"
         end
