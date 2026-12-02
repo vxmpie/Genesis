@@ -40,6 +40,7 @@ local CATEGORY_ALIASES = {
     dekor = "decor",
     kitchen = "kitchen",
     kafe = "kitchen",
+    cafe = "kitchen",
     home = "home",
     rumah = "home",
 }
@@ -127,7 +128,7 @@ local function isProtectedItem(itemId, itemDef)
     end
 
     if Config.get("sell_protect_rare") ~= false then
-        if itemDef.town == true or itemDef.mahakarya == true then
+        if itemDef.town == true or itemDef.rarity == "mahakarya" then
             return true
         end
         if type(itemDef.rarity) == "string" then

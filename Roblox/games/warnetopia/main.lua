@@ -191,6 +191,158 @@ local function writeAutoStartMode(mode)
     end
 end
 
+local function applyMainFrameRim(Library)
+    if type(Library) ~= "table" or not Library.ScreenGui then
+        return
+    end
+    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
+    if not mainFrame or not mainFrame:IsA("GuiObject") then
+        return
+    end
+
+    pcall(function()
+        local rim = mainFrame:FindFirstChild("GenesisGoldRim")
+        if not rim then
+            for _, child in ipairs(mainFrame:GetChildren()) do
+                if child:IsA("UIStroke") and child.Name ~= "GenesisShadowStroke" then
+                    rim = child
+                    break
+                end
+            end
+        end
+        if not rim then
+            rim = Instance.new("UIStroke")
+            rim.Name = "GenesisGoldRim"
+            rim.Parent = mainFrame
+        end
+        rim.Thickness = 2.2
+        rim.Color = Color3.new(1, 1, 1)
+        rim.Transparency = 0
+        rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+        local grad = rim:FindFirstChild("GenesisGoldGradient")
+        if not grad then
+            grad = Instance.new("UIGradient")
+            grad.Name = "GenesisGoldGradient"
+            grad.Parent = rim
+        end
+        grad.Rotation = 35
+        grad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
+            ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
+            ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
+        })
+
+        local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
+        if not shadow then
+            shadow = Instance.new("UIStroke")
+            shadow.Name = "GenesisShadowStroke"
+            shadow.Parent = mainFrame
+        end
+        shadow.Thickness = 3.5
+        shadow.Color = Color3.fromHex("E5A00D")
+        shadow.Transparency = 0.55
+        shadow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end)
+end
+
+local function styleFloatingToggle(floatingToggle)
+    if not floatingToggle then
+        return
+    end
+    local target = nil
+    if typeof(floatingToggle) == "Instance" and floatingToggle:IsA("GuiObject") then
+        target = floatingToggle
+    elseif type(floatingToggle) == "table" then
+        target = floatingToggle.Button or floatingToggle.Holder or floatingToggle.Frame
+    end
+    if not target or not target:IsA("GuiObject") then
+        return
+    end
+    pcall(function()
+        local corner = target:FindFirstChildOfClass("UICorner")
+        if not corner then
+            corner = Instance.new("UICorner")
+            corner.Parent = target
+        end
+        corner.CornerRadius = UDim.new(0, 8)
+
+        local stroke = target:FindFirstChild("GenesisFloatStroke") or target:FindFirstChildOfClass("UIStroke")
+        if not stroke then
+            stroke = Instance.new("UIStroke")
+            stroke.Name = "GenesisFloatStroke"
+            stroke.Parent = target
+        end
+        stroke.Thickness = 1.8
+        stroke.Color = Color3.fromHex("E5A00D")
+        stroke.Transparency = 0
+        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end)
+end
+
+local function styleGroupbox(groupbox)
+    if type(groupbox) ~= "table" then
+        return
+    end
+    local holder = groupbox.Holder or groupbox.BoxHolder
+    if not holder or typeof(holder) ~= "Instance" or not holder:IsA("GuiObject") then
+        return
+    end
+    pcall(function()
+        local outline = holder:FindFirstChild("OutlineStroke") or holder:FindFirstChildOfClass("UIStroke")
+        if outline and outline:IsA("UIStroke") then
+            outline.Thickness = 1
+            outline.Color = Color3.fromHex("2B2720")
+        end
+
+        local top = holder:FindFirstChild("GroupboxTop") or holder:FindFirstChild("Top") or holder:FindFirstChild("Header")
+        if top and top:IsA("GuiObject") then
+            top.BackgroundColor3 = Color3.fromHex("1D1C22")
+            top.BackgroundTransparency = 0
+            if not top:FindFirstChild("GenesisAccentBar") then
+                local bar = Instance.new("Frame")
+                bar.Name = "GenesisAccentBar"
+                bar.Size = UDim2.fromOffset(3, 16)
+                bar.BackgroundColor3 = Color3.fromHex("E5A00D")
+                bar.BorderSizePixel = 0
+                if top:FindFirstChildOfClass("UIListLayout") then
+                    bar.LayoutOrder = -100
+                else
+                    bar.AnchorPoint = Vector2.new(0, 0.5)
+                    bar.Position = UDim2.new(0, 4, 0.5, 0)
+                end
+                local corner = Instance.new("UICorner")
+                corner.CornerRadius = UDim.new(0, 2)
+                corner.Parent = bar
+                bar.Parent = top
+            end
+        end
+    end)
+end
+
+local function applyComboWickStyling(Library, Window, floatingToggle)
+    applyMainFrameRim(Library)
+    styleFloatingToggle(floatingToggle)
+end
+
+local function maskPlayerStrings(str)
+    if type(str) ~= "string" then
+        return str
+    end
+    local lp = Players.LocalPlayer
+    if not lp then
+        return str
+    end
+    local out = str
+    if lp.Name and #lp.Name > 0 then
+        out = string.gsub(out, lp.Name, "Player")
+    end
+    if lp.DisplayName and #lp.DisplayName > 0 and lp.DisplayName ~= lp.Name then
+        out = string.gsub(out, lp.DisplayName, "Player")
+    end
+    return out
+end
+
 local function applyGenesisGoldScheme(Library)
     if type(Library) ~= "table" or type(Library.Scheme) ~= "table" then
         return
@@ -334,23 +486,75 @@ local function hopServer(notifyFn)
     end)
 end
 
-local function addGroupbox(tab, side, name, icon, collapsed)
+local function hopLowPlayerServer(notifyFn)
+    local lp = Players.LocalPlayer
+    if not lp then
+        return
+    end
+    local ok, result = pcall(function()
+        local url = string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+            game.PlaceId
+        )
+        return HttpService:JSONDecode(game:HttpGet(url))
+    end)
+
+    if ok and type(result) == "table" and type(result.data) == "table" then
+        local bestId = nil
+        local bestCount = math.huge
+        for _, srv in ipairs(result.data) do
+            if type(srv) == "table" and srv.id and srv.id ~= game.JobId then
+                local playing = tonumber(srv.playing) or 0
+                local maxPlayers = tonumber(srv.maxPlayers) or 0
+                if playing < maxPlayers and playing < bestCount then
+                    bestCount = playing
+                    bestId = srv.id
+                end
+            end
+        end
+
+        if bestId then
+            if notifyFn then
+                notifyFn("GENESIS", string.format("Hopping to low-pop server (%d players)...", bestCount), 3)
+            end
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, bestId, lp)
+            end)
+            return
+        end
+    end
+
+    if notifyFn then
+        notifyFn("GENESIS", "No low-player server found, attempting standard teleport", 3)
+    end
+    pcall(function()
+        TeleportService:Teleport(game.PlaceId, lp)
+    end)
+end
+
+local function addGroupbox(tab, side, name, icon, collapsed, disableCollapsing)
     if not tab then
         return nil
     end
+    local box = nil
     if type(tab.AddGroupbox) == "function" then
-        return safeCall(tab.AddGroupbox, tab, {
+        box = safeCall(tab.AddGroupbox, tab, {
             Side = side,
             Name = name,
             IconName = icon,
             Collapsed = collapsed == true,
+            DisableCollapsing = disableCollapsing == true,
         })
+    else
+        local method = side == 2 and tab.AddRightGroupbox or tab.AddLeftGroupbox
+        if type(method) == "function" then
+            box = safeCall(method, tab, name, icon, disableCollapsing ~= true, collapsed == true, false)
+        end
     end
-    local method = side == 2 and tab.AddRightGroupbox or tab.AddLeftGroupbox
-    if type(method) == "function" then
-        return safeCall(method, tab, name, icon, true, collapsed == true, false)
+    if box then
+        styleGroupbox(box)
     end
-    return nil
+    return box
 end
 
 local function addTabbox(tab, side, name)
@@ -479,6 +683,18 @@ function UIHub.attachSettingsTab(window, opts)
                 end)
             end,
         })
+        safeCall(serverGroup.AddButton, serverGroup, {
+            Text = "Low-Player Server Hop",
+            Func = function()
+                hopLowPlayerServer(function(t, d, sec)
+                    if Library and type(Library.Notify) == "function" then
+                        pcall(function()
+                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "users" })
+                        end)
+                    end
+                end)
+            end,
+        })
     end
 
     local autoStartGroup = addGroupbox(settingsTab, 1, "Auto Start", "play", false)
@@ -532,9 +748,28 @@ function UIHub.attachSettingsTab(window, opts)
             else
                 ThemeManager:ApplyToTab(settingsTab)
             end
+            if type(ThemeManager.UpdateTheme) == "function" and not ThemeManager._genesisRimHooked then
+                ThemeManager._genesisRimHooked = true
+                local origUpdate = ThemeManager.UpdateTheme
+                ThemeManager.UpdateTheme = function(self, ...)
+                    local res = table.pack(origUpdate(self, ...))
+                    applyMainFrameRim(Library)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
+            if type(ThemeManager.ApplyTheme) == "function" and not ThemeManager._genesisApplyHooked then
+                ThemeManager._genesisApplyHooked = true
+                local origApply = ThemeManager.ApplyTheme
+                ThemeManager.ApplyTheme = function(self, ...)
+                    local res = table.pack(origApply(self, ...))
+                    applyMainFrameRim(Library)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
             pcall(function()
                 ThemeManager:LoadDefault()
             end)
+            applyMainFrameRim(Library)
         end)
     end
 
@@ -580,6 +815,13 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         attachSettingsTab = function()
             return nil
+        end,
+        selectTab = function()
+            return false
+        end,
+        setPrivacyMode = function()
+        end,
+        setPanicHidden = function()
         end,
         notify = function(self, title, text, duration, icon)
             UIHub.notify(self, title, text, duration, icon)
@@ -664,6 +906,11 @@ function UIHub.create(opts)
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
 
+    applyComboWickStyling(Library, Window, floatingToggle)
+
+    local origTitle = opts.title or "Genesis Hub"
+    local origFooter = opts.footer or "Genesis Suite"
+
     local hub = {
         isFallback = false,
         Library = Library,
@@ -673,6 +920,8 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
+        privacyMode = false,
+        panicHidden = false,
     }
 
     function hub:addTab(name, icon)
@@ -686,12 +935,85 @@ function UIHub.create(opts)
         return safeCall(tab.AddSubTab, tab, name, icon)
     end
 
-    function hub:addLeftGroupbox(tab, name, icon, collapsed)
-        return addGroupbox(tab, 1, name, icon, collapsed)
+    function hub:addLeftGroupbox(tab, name, icon, collapsed, disableCollapsing)
+        return addGroupbox(tab, 1, name, icon, collapsed, disableCollapsing)
     end
 
-    function hub:addRightGroupbox(tab, name, icon, collapsed)
-        return addGroupbox(tab, 2, name, icon, collapsed)
+    function hub:addRightGroupbox(tab, name, icon, collapsed, disableCollapsing)
+        return addGroupbox(tab, 2, name, icon, collapsed, disableCollapsing)
+    end
+
+    function hub:selectTab(tab)
+        if not tab then
+            return false
+        end
+        local ok = pcall(function()
+            elevateIdentity()
+            if type(tab.Show) == "function" then
+                tab:Show()
+                return
+            end
+            if type(tab.ShowTab) == "function" then
+                tab:ShowTab()
+                return
+            end
+            if type(self.Window.SelectTab) == "function" then
+                self.Window:SelectTab(tab)
+                return
+            end
+            if type(self.Window.ShowTab) == "function" then
+                self.Window:ShowTab(tab)
+                return
+            end
+            local btn = tab.Button or tab.TabButton
+            if btn and type(firesignal) == "function" then
+                if btn.MouseButton1Click then
+                    firesignal(btn.MouseButton1Click)
+                elseif btn.Activated then
+                    firesignal(btn.Activated)
+                end
+            end
+        end)
+        return ok
+    end
+
+    function hub:setPrivacyMode(enabled)
+        self.privacyMode = enabled == true
+        pcall(function()
+            local nextTitle = self.privacyMode and maskPlayerStrings(origTitle) or origTitle
+            local nextFooter = self.privacyMode and maskPlayerStrings(origFooter) or origFooter
+            if type(self.Window.SetTitle) == "function" then
+                self.Window:SetTitle(nextTitle)
+            end
+            if type(self.Window.SetFooter) == "function" then
+                self.Window:SetFooter(nextFooter)
+            end
+        end)
+    end
+
+    function hub:setPanicHidden(hidden)
+        self.panicHidden = hidden == true
+        pcall(function()
+            local screenGui = self.Library and self.Library.ScreenGui
+            if not screenGui then
+                return
+            end
+            local mainFrame = screenGui:FindFirstChild("Main")
+            if mainFrame and mainFrame:IsA("GuiObject") then
+                mainFrame.Visible = not self.panicHidden
+            end
+            local floats = screenGui:FindFirstChild("Floats")
+            if floats and floats:IsA("GuiObject") then
+                floats.Visible = not self.panicHidden
+            end
+            if self.floatingToggle then
+                local btn = (typeof(self.floatingToggle) == "Instance" and self.floatingToggle)
+                    or (type(self.floatingToggle) == "table" and (self.floatingToggle.Button or self.floatingToggle.Holder))
+                if btn and typeof(btn) == "Instance" and btn:IsA("GuiObject") then
+                    btn.Visible = not self.panicHidden
+                end
+            end
+        end)
     end
 
     function hub:addLeftTabbox(tab, name)
@@ -1535,6 +1857,34 @@ local FPS_CAP_MAP = {
 -- ================= MODULE =================
 local UniversalTab = {}
 local LocalPlayer = Players.LocalPlayer
+local liveNoclipActive = false
+
+function UniversalTab.isNoclipActive()
+    return liveNoclipActive == true
+end
+
+local function enableRichText(label)
+    if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
+        pcall(function()
+            label.TextLabel.RichText = true
+        end)
+    end
+    return label
+end
+
+local function maskLocalName(str)
+    if type(str) ~= "string" or not LocalPlayer then
+        return str
+    end
+    local out = str
+    if LocalPlayer.Name and #LocalPlayer.Name > 0 then
+        out = string.gsub(out, LocalPlayer.Name, "Player")
+    end
+    if LocalPlayer.DisplayName and #LocalPlayer.DisplayName > 0 and LocalPlayer.DisplayName ~= LocalPlayer.Name then
+        out = string.gsub(out, LocalPlayer.DisplayName, "Player")
+    end
+    return out
+end
 
 local function getUiContainer()
     if type(gethui) == "function" then
@@ -1646,6 +1996,12 @@ function UniversalTab.attach(hub, opts)
         noclip = false,
         infJump = false,
         antiAfk = true,
+        antiVoid = false,
+        antiFling = false,
+        staffDetect = false,
+        staffAutoLeave = false,
+        streamerMode = false,
+        panicHide = false,
         lowGfx = false,
         render3dOff = false,
         fullbright = false,
@@ -1665,6 +2021,156 @@ function UniversalTab.attach(hub, opts)
     local noclipWasOn = false
     local flyBodyVel = nil
     local flyBodyGyro = nil
+    local defaultWalkSpeed = 16
+    local defaultJumpPower = 50
+    local defaultJumpHeight = 7.2
+    local lastSafeCFrame = nil
+    local detectedStaff = {}
+    local staffStatusLabel = nil
+
+    local function captureCharacterDefaults(char)
+        if not char then
+            return
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+        if not hum then
+            return
+        end
+        if not state.speed and hum.WalkSpeed and hum.WalkSpeed > 0 then
+            defaultWalkSpeed = hum.WalkSpeed
+        end
+        if not state.jump then
+            if hum.JumpPower and hum.JumpPower > 0 then
+                defaultJumpPower = hum.JumpPower
+            end
+            if hum.JumpHeight and hum.JumpHeight > 0 then
+                defaultJumpHeight = hum.JumpHeight
+            end
+        end
+        if state.speed then
+            hum.WalkSpeed = state.speedVal
+        end
+        if state.jump then
+            if hum.UseJumpPower then
+                hum.JumpPower = state.jumpVal
+            else
+                hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+            end
+        end
+    end
+
+    if LocalPlayer and LocalPlayer.Character then
+        captureCharacterDefaults(LocalPlayer.Character)
+    end
+
+    local function isExternalWalkActive()
+        if type(opts.isExternalWalk) == "function" then
+            local okExt, w, spd = pcall(opts.isExternalWalk)
+            if okExt and w == true then
+                return true, tonumber(spd) or 36
+            end
+        end
+        return false, 16
+    end
+
+    local function restoreWalkSpeed()
+        local extWalking = isExternalWalkActive()
+        if extWalking then
+            return
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                hum.WalkSpeed = defaultWalkSpeed
+            end)
+        end
+    end
+
+    local function restoreJumpPower()
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                if hum.UseJumpPower then
+                    hum.JumpPower = defaultJumpPower
+                else
+                    hum.JumpHeight = defaultJumpHeight
+                end
+            end)
+        end
+    end
+
+    local function isStaffPlayer(plr)
+        if not plr or plr == LocalPlayer then
+            return false, nil
+        end
+        if plr.UserId == game.CreatorId then
+            return true, "Creator"
+        end
+        if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+            local ok, rank = pcall(function()
+                return plr:GetRankInGroup(game.CreatorId)
+            end)
+            if ok and type(rank) == "number" and rank >= 100 then
+                return true, "Rank " .. tostring(rank)
+            end
+        end
+        return false, nil
+    end
+
+    local function formatStaffStatusText()
+        local names = {}
+        for name, role in pairs(detectedStaff) do
+            table.insert(names, string.format("%s (%s)", name, role))
+        end
+        table.sort(names)
+        if #names == 0 then
+            return '<font color="#4ADE80">Staff: None</font>'
+        end
+        return '<font color="#F87171"><b>STAFF DETECTED:</b> ' .. table.concat(names, ", ") .. "</font>"
+    end
+
+    local function updateStaffLabel()
+        if staffStatusLabel and type(staffStatusLabel.SetText) == "function" then
+            pcall(staffStatusLabel.SetText, staffStatusLabel, formatStaffStatusText())
+        end
+    end
+
+    local function checkPlayerStaff(plr, notifyNow)
+        if not state.staffDetect then
+            return
+        end
+        local isStaff, role = isStaffPlayer(plr)
+        if isStaff then
+            local already = detectedStaff[plr.Name] ~= nil
+            detectedStaff[plr.Name] = role or "Staff"
+            updateStaffLabel()
+            if notifyNow and not already then
+                hub:notify(
+                    "Staff Detector",
+                    string.format("STAFF DETECTED: %s (%s)", plr.Name, tostring(role)),
+                    6,
+                    "shield-alert"
+                )
+            end
+            if state.staffAutoLeave and LocalPlayer then
+                pcall(function()
+                    LocalPlayer:Kick("\nGenesis Staff Detector: " .. plr.Name .. " (" .. tostring(role) .. ")")
+                end)
+            end
+        end
+    end
+
+    local function scanAllStaff(notifyNow)
+        detectedStaff = {}
+        if state.staffDetect then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                checkPlayerStaff(plr, notifyNow)
+            end
+        end
+        updateStaffLabel()
+    end
 
     local lowGfxApplied = false
     local lowGfxConn = nil
@@ -2199,8 +2705,10 @@ function UniversalTab.attach(hub, opts)
             dumpDir = "GenesisHub/dumps",
         }
         local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
-        local shortJob = #tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId)
-        return string.format(
+        local shortJob = state.streamerMode
+            and "HIDDEN"
+            or (#tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId))
+        local rawText = string.format(
             "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (Seen: %d | Logged: %d)\nDump Dir: %s",
             tostring(info.gameName),
             info.placeId,
@@ -2213,6 +2721,7 @@ function UniversalTab.attach(hub, opts)
             spy.logged,
             tostring(info.dumpDir)
         )
+        return state.streamerMode and maskLocalName(rawText) or rawText
     end
 
     -- ================= UI CONSTRUCTION =================
@@ -2308,16 +2817,23 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local moveBox = hub:addLeftGroupbox(uTab, "Movement & Waypoints", "compass")
-    if moveBox then
-        local speedToggle = moveBox:AddToggle("u_speed", {
+    local moveTabbox = hub:addLeftTabbox(uTab, "Movement & Safety")
+    local moveTab = moveTabbox and moveTabbox:AddTab("Movement")
+    local wpTab = moveTabbox and moveTabbox:AddTab("Waypoints")
+    local safetyTab = moveTabbox and moveTabbox:AddTab("Safety Net")
+
+    if moveTab then
+        local speedToggle = moveTab:AddToggle("u_speed", {
             Text = "Speed",
             Default = false,
             Callback = function(val)
                 state.speed = val == true
+                if not state.speed then
+                    restoreWalkSpeed()
+                end
             end,
         })
-        local speedDep = hub:addDependencyBox(moveBox)
+        local speedDep = hub:addDependencyBox(moveTab)
         if speedDep then
             speedDep:AddSlider("u_speed_v", {
                 Text = "WalkSpeed",
@@ -2335,14 +2851,17 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        local jumpToggle = moveBox:AddToggle("u_jump", {
+        local jumpToggle = moveTab:AddToggle("u_jump", {
             Text = "JumpPower",
             Default = false,
             Callback = function(val)
                 state.jump = val == true
+                if not state.jump then
+                    restoreJumpPower()
+                end
             end,
         })
-        local jumpDep = hub:addDependencyBox(moveBox)
+        local jumpDep = hub:addDependencyBox(moveTab)
         if jumpDep then
             jumpDep:AddSlider("u_jump_v", {
                 Text = "JumpPower",
@@ -2360,7 +2879,7 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        local flyToggle = moveBox:AddToggle("u_fly", {
+        local flyToggle = moveTab:AddToggle("u_fly", {
             Text = "Fly",
             Default = false,
             Callback = function(val)
@@ -2370,7 +2889,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        local flyDep = hub:addDependencyBox(moveBox)
+        local flyDep = hub:addDependencyBox(moveTab)
         if flyDep then
             flyDep:AddSlider("u_fly_v", {
                 Text = "FlySpeed",
@@ -2388,31 +2907,33 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        moveBox:AddToggle("u_noclip", {
+        moveTab:AddToggle("u_noclip", {
             Text = "Noclip",
             Default = false,
             Callback = function(val)
                 state.noclip = val == true
+                liveNoclipActive = state.noclip
+                _G.GenesisUniversalNoclip = liveNoclipActive
                 if not state.noclip then
                     restoreNoclipParts()
                 end
             end,
         })
-        moveBox:AddToggle("u_infjump", {
+        moveTab:AddToggle("u_infjump", {
             Text = "Infinite Jump",
             Default = false,
             Callback = function(val)
                 state.infJump = val == true
             end,
         })
-        moveBox:AddToggle("u_antiafk", {
+        moveTab:AddToggle("u_antiafk", {
             Text = "Anti-AFK",
             Default = true,
             Callback = function(val)
                 state.antiAfk = val == true
             end,
         })
-        moveBox:AddButton({
+        moveTab:AddButton({
             Text = "Refresh Character",
             Func = function()
                 local char = LocalPlayer and LocalPlayer.Character
@@ -2423,14 +2944,12 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+    end
 
-        if type(moveBox.AddDivider) == "function" then
-            moveBox:AddDivider("Waypoints")
-        end
-
+    if wpTab then
         local wpNames = getWaypointNames(waypoints)
         state.selectedWaypoint = wpNames[1]
-        moveBox:AddInput("u_wp_name", {
+        wpTab:AddInput("u_wp_name", {
             Default = "",
             Text = "Waypoint Name",
             Placeholder = "e.g. Spawn / Farm",
@@ -2438,7 +2957,7 @@ function UniversalTab.attach(hub, opts)
                 state.waypointName = tostring(val or "")
             end,
         })
-        local wpDropdown = hub:addDropdown(moveBox, "u_wp_select", {
+        local wpDropdown = hub:addDropdown(wpTab, "u_wp_select", {
             Text = "Saved Waypoints",
             Values = wpNames,
             Default = wpNames[1],
@@ -2460,7 +2979,7 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        moveBox:AddButton({
+        wpTab:AddButton({
             Text = "Save Waypoint",
             Func = function()
                 local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -2484,7 +3003,7 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Waypoints", "Saved waypoint: " .. name, 2, "map-pin")
             end,
         })
-        moveBox:AddButton({
+        wpTab:AddButton({
             Text = "TP to Waypoint",
             Func = function()
                 local wp = state.selectedWaypoint and waypoints[state.selectedWaypoint]
@@ -2497,7 +3016,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        moveBox:AddButton({
+        wpTab:AddButton({
             Text = "Delete Waypoint",
             Risky = true,
             Func = function()
@@ -2512,9 +3031,31 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local perfBox = hub:addRightGroupbox(uTab, "Performance & Visuals", "cpu")
-    if perfBox then
-        perfBox:AddToggle("u_lowgfx", {
+    if safetyTab then
+        safetyTab:AddToggle("u_antivoid", {
+            Text = "Anti-Void",
+            Default = false,
+            Tooltip = "Automatically return to last grounded position if falling below Y = -80",
+            Callback = function(val)
+                state.antiVoid = val == true
+            end,
+        })
+        safetyTab:AddToggle("u_antifling", {
+            Text = "Anti-Fling",
+            Default = false,
+            Tooltip = "Clamp abnormal fling velocity and disable other players' collisions",
+            Callback = function(val)
+                state.antiFling = val == true
+            end,
+        })
+    end
+
+    local visualsTabbox = hub:addRightTabbox(uTab, "Visuals & Camera")
+    local perfTab = visualsTabbox and visualsTabbox:AddTab("Visuals")
+    local camTab = visualsTabbox and visualsTabbox:AddTab("Camera & Audio")
+
+    if perfTab then
+        perfTab:AddToggle("u_lowgfx", {
             Text = "Low Graphics",
             Default = false,
             Tooltip = "Reversible low-graphics mode (shadows, particles, textures, terrain)",
@@ -2527,7 +3068,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        perfBox:AddToggle("u_render3d", {
+        perfTab:AddToggle("u_render3d", {
             Text = "Turn Off 3D (AFK Blackscreen)",
             Default = false,
             Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
@@ -2535,7 +3076,7 @@ function UniversalTab.attach(hub, opts)
                 applyRender3d(val == true)
             end,
         })
-        perfBox:AddToggle("u_fullbright", {
+        perfTab:AddToggle("u_fullbright", {
             Text = "Fullbright & No-Fog",
             Default = false,
             Tooltip = "Reversible fullbright lighting and fog removal",
@@ -2543,7 +3084,7 @@ function UniversalTab.attach(hub, opts)
                 applyFullbright(val == true)
             end,
         })
-        hub:addDropdown(perfBox, "u_fps_cap", {
+        hub:addDropdown(perfTab, "u_fps_cap", {
             Text = "FPS Cap",
             Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
             Default = "60",
@@ -2557,10 +3098,9 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local camBox = hub:addRightGroupbox(uTab, "Camera & Audio", "eye")
     local spectateDropdown = nil
-    if camBox then
-        camBox:AddSlider("u_fov", {
+    if camTab then
+        camTab:AddSlider("u_fov", {
             Text = "FOV",
             Default = 70,
             Min = 50,
@@ -2578,7 +3118,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        camBox:AddToggle("u_unlock_zoom", {
+        camTab:AddToggle("u_unlock_zoom", {
             Text = "Unlock Max Zoom",
             Default = false,
             Callback = function(val)
@@ -2586,7 +3126,7 @@ function UniversalTab.attach(hub, opts)
             end,
         })
         local specNames = getOtherPlayerNames()
-        spectateDropdown = hub:addDropdown(camBox, "u_spectate", {
+        spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
             Text = "Spectate Player",
             Values = specNames,
             Default = nil,
@@ -2598,14 +3138,14 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        camBox:AddButton({
+        camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
                 fixCamera()
                 hub:notify("Camera", "Restored camera to local player", 2, "eye")
             end,
         })
-        camBox:AddToggle("u_mute_audio", {
+        camTab:AddToggle("u_mute_audio", {
             Text = "Mute Workspace Sounds",
             Default = false,
             Callback = function(val)
@@ -2614,12 +3154,15 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local serverBox = hub:addRightGroupbox(uTab, "Players & Server", "users")
+    local socialTabbox = hub:addRightTabbox(uTab, "Server & Protection")
+    local serverTab = socialTabbox and socialTabbox:AddTab("Players & Server")
+    local protectTab = socialTabbox and socialTabbox:AddTab("Protection & Streamer")
+
     local tpDropdown = nil
-    if serverBox then
+    if serverTab then
         local playerNames = getOtherPlayerNames()
         state.tpTarget = playerNames[1]
-        tpDropdown = hub:addDropdown(serverBox, "u_player_tp", {
+        tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
             Text = "Player TP",
             Values = playerNames,
             Default = playerNames[1],
@@ -2629,7 +3172,7 @@ function UniversalTab.attach(hub, opts)
                 state.tpTarget = val
             end,
         })
-        serverBox:AddButton({
+        serverTab:AddButton({
             Text = "Teleport to Player",
             Func = function()
                 local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
@@ -2643,7 +3186,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        serverBox:AddButton({
+        serverTab:AddButton({
             Text = "Refresh Players",
             Func = function()
                 local updated = getOtherPlayerNames()
@@ -2658,10 +3201,10 @@ function UniversalTab.attach(hub, opts)
             end,
         })
 
-        if type(serverBox.AddDivider) == "function" then
-            serverBox:AddDivider("Server")
+        if type(serverTab.AddDivider) == "function" then
+            serverTab:AddDivider("Server")
         end
-        serverBox:AddInput("u_job_id", {
+        serverTab:AddInput("u_job_id", {
             Default = "",
             Text = "Join JobId",
             Placeholder = "Paste JobId here",
@@ -2669,7 +3212,7 @@ function UniversalTab.attach(hub, opts)
                 state.joinJobId = tostring(val or "")
             end,
         })
-        serverBox:AddButton({
+        serverTab:AddButton({
             Text = "Join JobId",
             Func = function()
                 local jid = string.gsub(state.joinJobId or "", "%s+", "")
@@ -2685,6 +3228,63 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
+    if protectTab then
+        protectTab:AddToggle("u_staff_detect", {
+            Text = "Staff / Mod Detector",
+            Default = false,
+            Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
+            Callback = function(val)
+                state.staffDetect = val == true
+                scanAllStaff(true)
+            end,
+        })
+        protectTab:AddToggle("u_staff_autoleave", {
+            Text = "Auto-Leave on Staff",
+            Default = false,
+            Risky = true,
+            Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
+            Callback = function(val)
+                state.staffAutoLeave = val == true
+                if state.staffAutoLeave and state.staffDetect then
+                    scanAllStaff(true)
+                end
+            end,
+        })
+        staffStatusLabel = enableRichText(protectTab:AddLabel({
+            Text = formatStaffStatusText(),
+            DoesWrap = true,
+        }))
+
+        if type(protectTab.AddDivider) == "function" then
+            protectTab:AddDivider("Streamer / Privacy")
+        end
+        protectTab:AddToggle("u_streamer_mode", {
+            Text = "Streamer / Privacy Mode",
+            Default = false,
+            Tooltip = "Mask username, JobId, and sensitive telemetry fields",
+            Callback = function(val)
+                state.streamerMode = val == true
+                if type(hub.setPrivacyMode) == "function" then
+                    hub:setPrivacyMode(state.streamerMode)
+                end
+                if infoLabel and type(infoLabel.SetText) == "function" then
+                    pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+                end
+            end,
+        })
+        protectTab:AddToggle("u_panic_hide", {
+            Text = "Panic Hide UI",
+            Default = false,
+            Tooltip = "Hide both MainFrame and floating button immediately",
+            Callback = function(val)
+                state.panicHide = val == true
+                if type(hub.setPanicHidden) == "function" then
+                    hub:setPanicHidden(state.panicHide)
+                end
+            end,
+        })
+    end
+
     -- ================= RUNTIME LOOPS =================
     if LocalPlayer then
         table.insert(connections, LocalPlayer.Idled:Connect(function()
@@ -2695,7 +3295,31 @@ function UniversalTab.attach(hub, opts)
                 end)
             end
         end))
+
+        table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
+            task.spawn(function()
+                task.wait(0.1)
+                if state.running then
+                    captureCharacterDefaults(char)
+                end
+            end)
+        end))
     end
+
+    table.insert(connections, Players.PlayerAdded:Connect(function(plr)
+        if state.staffDetect then
+            task.spawn(function()
+                checkPlayerStaff(plr, true)
+            end)
+        end
+    end))
+
+    table.insert(connections, Players.PlayerRemoving:Connect(function(plr)
+        if detectedStaff[plr.Name] then
+            detectedStaff[plr.Name] = nil
+            updateStaffLabel()
+        end
+    end))
 
     table.insert(connections, UserInputService.JumpRequest:Connect(function()
         if not state.infJump then
@@ -2721,18 +3345,9 @@ function UniversalTab.attach(hub, opts)
         local root = char:FindFirstChild("HumanoidRootPart")
 
         if hum then
-            local extWalking = false
-            local extSpeed = 16
-            if type(opts.isExternalWalk) == "function" then
-                local okExt, w, spd = pcall(opts.isExternalWalk)
-                if okExt and w == true then
-                    extWalking = true
-                    extSpeed = tonumber(spd) or 36
-                end
-            end
-
+            local extWalking, extSpeed = isExternalWalkActive()
             if extWalking then
-                local baseSpd = state.speed and state.speedVal or 16
+                local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
                 hum.WalkSpeed = math.max(baseSpd, extSpeed)
             elseif state.speed then
                 hum.WalkSpeed = state.speedVal
@@ -2743,6 +3358,36 @@ function UniversalTab.attach(hub, opts)
                     hum.JumpPower = state.jumpVal
                 else
                     hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                end
+            end
+
+            if state.antiVoid and root then
+                if hum.FloorMaterial ~= Enum.Material.Air and root.Position.Y > -40 then
+                    lastSafeCFrame = root.CFrame
+                elseif root.Position.Y < -80 and lastSafeCFrame then
+                    root.CFrame = lastSafeCFrame + Vector3.new(0, 3, 0)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+
+        if state.antiFling then
+            if root then
+                if root.AssemblyLinearVelocity.Magnitude > 180 then
+                    root.AssemblyLinearVelocity = Vector3.zero
+                end
+                if root.AssemblyAngularVelocity.Magnitude > 40 then
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.Character then
+                    for _, part in ipairs(plr.Character:GetDescendants()) do
+                        if part:IsA("BasePart") and part.CanCollide then
+                            part.CanCollide = false
+                        end
+                    end
                 end
             end
         end
@@ -2786,6 +3431,8 @@ function UniversalTab.attach(hub, opts)
 
     function controller:destroy()
         state.running = false
+        liveNoclipActive = false
+        _G.GenesisUniversalNoclip = false
         for _, conn in ipairs(connections) do
             pcall(function()
                 conn:Disconnect()
@@ -2804,6 +3451,13 @@ function UniversalTab.attach(hub, opts)
         restoreNoclipParts()
         clearFlyInstances()
         fixCamera()
+
+        if type(hub.setPanicHidden) == "function" then
+            hub:setPanicHidden(false)
+        end
+        if type(hub.setPrivacyMode) == "function" then
+            hub:setPrivacyMode(false)
+        end
 
         if savedFov ~= nil then
             local cam = Workspace.CurrentCamera
@@ -2824,13 +3478,8 @@ function UniversalTab.attach(hub, opts)
             pcall(setfpscap, 60)
         end
 
-        local char = LocalPlayer and LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            pcall(function()
-                hum.WalkSpeed = 16
-            end)
-        end
+        restoreWalkSpeed()
+        restoreJumpPower()
     end
 
     return controller
@@ -2839,306 +3488,10 @@ end
 return UniversalTab
 end
 
--- ================= MODULE: blink =================
-__modules["blink"] = function(require)
--- ================= SERVICES =================
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local Workspace = game:GetService("Workspace")
-
--- ================= BLINK MODULE =================
-local Blink = {}
-
-local LocalPlayer = Players.LocalPlayer
-local blinkBusy = false
-local storeDoorCache = {}
-local spotCache = {}
-
-local function getRootPart()
-    local char = LocalPlayer and LocalPlayer.Character
-    return char and char:FindFirstChild("HumanoidRootPart")
-end
-
-local function toCFrame(target)
-    if typeof(target) == "CFrame" then
-        return target
-    end
-    if typeof(target) == "Vector3" then
-        return CFrame.new(target)
-    end
-    return nil
-end
-
-function Blink.isBusy()
-    return blinkBusy
-end
-
-function Blink.getInstancePosition(inst)
-    if not inst then
-        return nil
-    end
-    if inst:IsA("BasePart") then
-        return inst.Position
-    end
-    if inst:IsA("Attachment") then
-        return inst.WorldPosition
-    end
-    if inst:IsA("Model") then
-        local ok, pivot = pcall(function()
-            return inst:GetPivot()
-        end)
-        if ok and typeof(pivot) == "CFrame" then
-            return pivot.Position
-        end
-        if inst.PrimaryPart then
-            return inst.PrimaryPart.Position
-        end
-        local part = inst:FindFirstChildWhichIsA("BasePart")
-        if part then
-            return part.Position
-        end
-    end
-    return nil
-end
-
-function Blink.getPromptPosition(prompt)
-    if not prompt then
-        return nil
-    end
-    return Blink.getInstancePosition(prompt.Parent)
-end
-
-function Blink.isPromptOnMyLot(prompt)
-    if not prompt then
-        return false
-    end
-    if prompt:GetAttribute("Visitor") == true then
-        return false
-    end
-    local lotId = prompt:GetAttribute("LotId")
-    if lotId == nil then
-        return true
-    end
-    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
-    return myLotId ~= nil and lotId == myLotId
-end
-
-function Blink.findSpot(kind, id)
-    if type(kind) ~= "string" or #kind == 0 or id == nil then
-        return nil
-    end
-
-    local cacheKey = kind .. ":" .. tostring(id)
-    local cached = spotCache[cacheKey]
-    if cached and cached.Parent and cached:IsDescendantOf(Workspace) then
-        return cached
-    end
-    spotCache[cacheKey] = nil
-
-    local map = Workspace:FindFirstChild("Map")
-    local town = map and map:FindFirstChild("Town")
-    local spots = town and town:FindFirstChild("Spots")
-    if not spots then
-        return nil
-    end
-
-    for _, child in ipairs(spots:GetChildren()) do
-        if child:GetAttribute("Kind") == kind and child:GetAttribute("Id") == id then
-            spotCache[cacheKey] = child
-            return child
-        end
-    end
-
-    return nil
-end
-
-function Blink.findStoreDoor(storeId)
-    if type(storeId) ~= "string" or #storeId == 0 then
-        return nil
-    end
-
-    local spot = Blink.findSpot("store", storeId)
-    if spot then
-        return spot
-    end
-
-    local cached = storeDoorCache[storeId]
-    if cached and cached.Parent and cached:IsDescendantOf(Workspace) then
-        return cached
-    end
-    storeDoorCache[storeId] = nil
-
-    local map = Workspace:FindFirstChild("Map")
-    local town = map and map:FindFirstChild("Town")
-    local spots = town and town:FindFirstChild("Spots")
-    if spots then
-        for _, inst in ipairs(spots:GetChildren()) do
-            if inst.Name == "StoreDoor" and inst:IsA("BasePart") and inst:GetAttribute("Id") == storeId then
-                storeDoorCache[storeId] = inst
-                return inst
-            end
-        end
-    end
-
-    for _, inst in ipairs(Workspace:GetDescendants()) do
-        if inst.Name == "StoreDoor" and inst:IsA("BasePart") and inst:GetAttribute("Id") == storeId then
-            storeDoorCache[storeId] = inst
-            return inst
-        end
-    end
-
-    return nil
-end
-
-function Blink.at(targetCFrame, actionFn, settleSec, postSec)
-    if type(actionFn) ~= "function" then
-        return false, "missing actionFn"
-    end
-
-    local targetCf = toCFrame(targetCFrame)
-    if not targetCf then
-        return false, "invalid targetCFrame"
-    end
-
-    local deadline = os.clock() + 3.0
-    while blinkBusy and os.clock() < deadline do
-        task.wait()
-    end
-    if blinkBusy then
-        return false, "blink mutex timeout"
-    end
-
-    local root = getRootPart()
-    if not root or not root.Parent then
-        return false, "missing HumanoidRootPart"
-    end
-
-    blinkBusy = true
-    local savedCFrame = root.CFrame
-    local settle = math.clamp(tonumber(settleSec) or 0.30, 0.05, 1.5)
-    local post = math.clamp(tonumber(postSec) or 0.22, 0.05, 2.5)
-    local pinConn = nil
-
-    local actionOk, actionResult = false, nil
-    local outerOk, outerErr = pcall(function()
-        root.Anchored = false
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
-        root.CFrame = targetCf
-
-        pinConn = RunService.Heartbeat:Connect(function()
-            local currentRoot = getRootPart()
-            if currentRoot and currentRoot.Parent then
-                currentRoot.CFrame = targetCf
-                currentRoot.AssemblyLinearVelocity = Vector3.zero
-                currentRoot.AssemblyAngularVelocity = Vector3.zero
-            end
-        end)
-
-        task.wait(settle)
-        actionOk, actionResult = pcall(actionFn)
-        task.wait(post)
-    end)
-
-    if pinConn then
-        pcall(function()
-            pinConn:Disconnect()
-        end)
-        pinConn = nil
-    end
-
-    pcall(function()
-        local currentRoot = getRootPart()
-        if currentRoot and currentRoot.Parent then
-            currentRoot.AssemblyLinearVelocity = Vector3.zero
-            currentRoot.AssemblyAngularVelocity = Vector3.zero
-            currentRoot.CFrame = savedCFrame
-        end
-    end)
-
-    blinkBusy = false
-    if not outerOk then
-        return false, outerErr
-    end
-    return actionOk, actionResult
-end
-
-local function firePromptDirect(prompt)
-    if type(fireproximityprompt) == "function" then
-        local ok = pcall(fireproximityprompt, prompt)
-        if ok then
-            return true
-        end
-    end
-    local ok = pcall(function()
-        prompt:InputHoldBegin()
-        task.wait(0.05)
-        prompt:InputHoldEnd()
-    end)
-    return ok
-end
-
-function Blink.triggerPrompt(prompt, extraPostSec)
-    if not prompt or not prompt.Parent or not prompt.Enabled then
-        return false
-    end
-
-    local pos = Blink.getPromptPosition(prompt)
-    local root = getRootPart()
-    if not pos or not root then
-        return false
-    end
-
-    local origHold, origLos = 0, true
-    pcall(function()
-        origHold = prompt.HoldDuration
-        origLos = prompt.RequiresLineOfSight
-        prompt.HoldDuration = 0
-        prompt.RequiresLineOfSight = false
-    end)
-
-    local fired = false
-    local dist = (pos - root.Position).Magnitude
-    local maxAct = tonumber(prompt.MaxActivationDistance) or 10
-    if dist <= maxAct then
-        fired = firePromptDirect(prompt)
-    else
-        local post = math.max(0.35, tonumber(extraPostSec) or 0)
-        local ok, res = Blink.at(CFrame.new(pos + Vector3.new(0, 2, 0)), function()
-            return firePromptDirect(prompt)
-        end, 0.28, post)
-        fired = (ok == true) and (res ~= false)
-    end
-
-    pcall(function()
-        if prompt and prompt.Parent then
-            prompt.HoldDuration = origHold
-            prompt.RequiresLineOfSight = origLos
-        end
-    end)
-
-    return fired
-end
-
-function Blink.clearCache()
-    storeDoorCache = {}
-    spotCache = {}
-end
-
-return Blink
-end
-
 -- ================= MODULE: config =================
 __modules["config"] = function(require)
--- ================= SERVICES =================
-local HttpService = game:GetService("HttpService")
-
 -- ================= CONFIG MODULE =================
 local Config = {}
-local HUB_DIR = "GenesisHub"
-local CONFIG_DIR = "GenesisHub/Warnetopia"
-local CONFIG_FILE = CONFIG_DIR .. "/config.json"
-local LEGACY_CONFIG_FILE = "Genesis_Warnetopia_Config.json"
 
 Config.Defaults = {
     pause_all = false,
@@ -3171,8 +3524,6 @@ Config.Defaults = {
     u_stock = true,
     u_stock_min = 5,
     u_kitchen = false,
-    u_build = false,
-    u_quality = "Best I Can Afford",
     u_keep = 0,
 
     s_enabled = false,
@@ -3217,6 +3568,11 @@ Config.Defaults = {
     s_blacklist_home = {},
     s_whitelist_home = {},
 
+    wh_url = "",
+    wh_stock = false,
+    wh_buy = false,
+    wh_min_rarity = "Very Rare+",
+
     sell_auto = false,
     sell_tiers = { T1 = true, T2 = false, T3 = false, T4 = false },
     sell_cats = { furniture = false, decor = false, kitchen = false, home = false },
@@ -3231,16 +3587,6 @@ Config.Defaults = {
     b_claim = true,
     b_craft = false,
     b_resume = false,
-
-    p_afk = true,
-    p_speed = false,
-    p_speed_v = 24,
-    p_fly = false,
-    p_fly_v = 50,
-    p_infjump = false,
-    p_noclip = false,
-    p_lowgfx = false,
-    p_render3d = false,
 }
 
 local function cloneValue(val)
@@ -3267,65 +3613,6 @@ function Config.get(key)
     return Config.State[key]
 end
 
-local function ensureConfigDir()
-    if type(makefolder) ~= "function" then
-        return
-    end
-    pcall(makefolder, HUB_DIR)
-    pcall(makefolder, CONFIG_DIR)
-end
-
-function Config.save()
-    if not writefile then
-        return false
-    end
-    ensureConfigDir()
-    local ok, encoded = pcall(function()
-        return HttpService:JSONEncode(Config.State)
-    end)
-    if not ok or not encoded then
-        return false
-    end
-    local writeOk = pcall(function()
-        writefile(CONFIG_FILE, encoded)
-    end)
-    return writeOk
-end
-
-function Config.load()
-    if not (isfile and readfile) then
-        return false
-    end
-    local targetFile = nil
-    if isfile(CONFIG_FILE) then
-        targetFile = CONFIG_FILE
-    elseif isfile(LEGACY_CONFIG_FILE) then
-        targetFile = LEGACY_CONFIG_FILE
-    end
-    if not targetFile then
-        return false
-    end
-    local ok, decoded = pcall(function()
-        return HttpService:JSONDecode(readfile(targetFile))
-    end)
-    if not ok or type(decoded) ~= "table" then
-        return false
-    end
-    for k, defaultVal in pairs(Config.Defaults) do
-        if decoded[k] ~= nil and type(decoded[k]) == type(defaultVal) then
-            Config.State[k] = decoded[k]
-        end
-    end
-    return true
-end
-
-function Config.reset()
-    for k, v in pairs(Config.Defaults) do
-        Config.State[k] = cloneValue(v)
-    end
-    Config.save()
-end
-
 return Config
 end
 
@@ -3336,7 +3623,6 @@ _G.GenesisSessionToken = (_G.GenesisSessionToken or 0) + 1
 local sessionToken = _G.GenesisSessionToken
 
 -- ================= MODULES =================
-local Blink = require("blink")
 local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
@@ -3348,7 +3634,6 @@ local SellService = require("services/sell_service")
 local UpgradeService = require("services/upgrade_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
-local PlayerService = require("services/player_service")
 local UI = require("ui")
 
 -- ================= TEARDOWN =================
@@ -3365,10 +3650,8 @@ local function unload()
     TownService.destroy()
     ByteService.destroy()
     SellService.destroy()
-    PlayerService.destroy()
     Watcher.destroy()
     Movement.clearCache()
-    Blink.clearCache()
     UI.destroy()
     if _G.GenesisUnload == unload then
         _G.GenesisUnload = nil
@@ -3378,7 +3661,6 @@ end
 _G.GenesisUnload = unload
 
 -- ================= BOOTSTRAP =================
-Config.load()
 State.init()
 State.setPaused(Config.get("pause_all") == true)
 CafeService.init()
@@ -3409,8 +3691,14 @@ task.spawn(function()
     local lastReturnCafeAt = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            pcall(CafeService.stepWorld)
-            pcall(CustomerService.stepWorld)
+            local outdoorActive = (not Movement.isInsideMyLot())
+                and (StoreService.hasPendingWork() or ByteService.hasPendingWork() or TownService.hasPendingWork())
+
+            if not outdoorActive then
+                pcall(CafeService.stepWorld)
+                pcall(CustomerService.stepWorld)
+            end
+
             pcall(StoreService.step)
             pcall(ByteService.step)
             pcall(TownService.stepWorld)
@@ -3543,7 +3831,7 @@ local function saveAndDisableCollision(char)
 end
 
 local function restoreCollision(saved)
-    if Config.get("p_noclip") then
+    if _G.GenesisUniversalNoclip == true then
         return
     end
     for part, origCollide in pairs(saved) do
@@ -4451,7 +4739,7 @@ end
 local function travelToProfessorByte()
     local pos = findProfessorBytePos()
     if not pos then
-        return true, false
+        return false, false
     end
     local playerPos = getPlayerPos()
     if playerPos and (playerPos - pos).Magnitude <= 12 then
@@ -5341,549 +5629,6 @@ end
 return CustomerService
 end
 
--- ================= MODULE: services/player_service =================
-__modules["services/player_service"] = function(require)
--- ================= SERVICES =================
-local CoreGui = game:GetService("CoreGui")
-local Lighting = game:GetService("Lighting")
-local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
-local UserInputService = game:GetService("UserInputService")
-local VirtualUser = game:GetService("VirtualUser")
-local Workspace = game:GetService("Workspace")
-
--- ================= MODULE =================
-local Config = require("config")
-local Movement = require("movement")
-local State = require("state")
-
-local PlayerService = {
-    connections = {},
-    lowGfxApplied = false,
-    lowGfxConn = nil,
-    savedGfx = {
-        lighting = nil,
-        terrain = nil,
-        quality = nil,
-        postEffects = {},
-        parts = {},
-        decals = {},
-        effects = {},
-    },
-    render3dDisabled = false,
-    afkOverlay = nil,
-    afkOverlayLabel = nil,
-    noclipParts = {},
-    noclipWasOn = false,
-    flyBodyVel = nil,
-    flyBodyGyro = nil,
-}
-
-local LocalPlayer = Players.LocalPlayer
-
-local function getUiContainer()
-    if type(gethui) == "function" then
-        local ok, hui = pcall(gethui)
-        if ok and hui then
-            return hui
-        end
-    end
-    return CoreGui
-end
-
-local function applyLowGfxToInstance(inst)
-    if not inst then
-        return
-    end
-    local saved = PlayerService.savedGfx
-    if inst:IsA("BasePart") then
-        pcall(function()
-            if saved.parts[inst] == nil then
-                saved.parts[inst] = {
-                    CastShadow = inst.CastShadow,
-                    Material = inst.Material,
-                    Reflectance = inst.Reflectance,
-                }
-            end
-            inst.CastShadow = false
-            inst.Material = Enum.Material.Plastic
-            inst.Reflectance = 0
-        end)
-    elseif inst:IsA("Decal") or inst:IsA("Texture") then
-        pcall(function()
-            if saved.decals[inst] == nil then
-                saved.decals[inst] = inst.Transparency
-            end
-            inst.Transparency = 1
-        end)
-    elseif inst:IsA("ParticleEmitter")
-        or inst:IsA("Trail")
-        or inst:IsA("Beam")
-        or inst:IsA("Sparkles")
-        or inst:IsA("Smoke")
-        or inst:IsA("Fire")
-    then
-        pcall(function()
-            if saved.effects[inst] == nil then
-                saved.effects[inst] = inst.Enabled
-            end
-            inst.Enabled = false
-        end)
-    end
-end
-
-local function applyLowGfx()
-    if PlayerService.lowGfxApplied then
-        return
-    end
-    PlayerService.lowGfxApplied = true
-    local saved = PlayerService.savedGfx
-
-    pcall(function()
-        local terrain = Workspace:FindFirstChildOfClass("Terrain")
-        if terrain then
-            if saved.terrain == nil then
-                saved.terrain = {
-                    WaterWaveSize = terrain.WaterWaveSize,
-                    WaterWaveSpeed = terrain.WaterWaveSpeed,
-                    WaterReflectance = terrain.WaterReflectance,
-                    WaterTransparency = terrain.WaterTransparency,
-                }
-            end
-            terrain.WaterWaveSize = 0
-            terrain.WaterWaveSpeed = 0
-            terrain.WaterReflectance = 0
-            terrain.WaterTransparency = 1
-        end
-    end)
-
-    pcall(function()
-        if saved.lighting == nil then
-            saved.lighting = {
-                GlobalShadows = Lighting.GlobalShadows,
-                FogEnd = Lighting.FogEnd,
-                FogStart = Lighting.FogStart,
-            }
-        end
-        Lighting.GlobalShadows = false
-        Lighting.FogEnd = 9e9
-        Lighting.FogStart = 9e9
-        for _, child in ipairs(Lighting:GetChildren()) do
-            if child:IsA("PostEffect") then
-                if saved.postEffects[child] == nil then
-                    saved.postEffects[child] = child.Enabled
-                end
-                child.Enabled = false
-            end
-        end
-        if saved.quality == nil then
-            saved.quality = settings().Rendering.QualityLevel
-        end
-        settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
-    end)
-
-    for _, inst in ipairs(Workspace:GetDescendants()) do
-        applyLowGfxToInstance(inst)
-    end
-
-    if not PlayerService.lowGfxConn then
-        PlayerService.lowGfxConn = Workspace.DescendantAdded:Connect(function(inst)
-            if Config.get("p_lowgfx") then
-                applyLowGfxToInstance(inst)
-            end
-        end)
-    end
-end
-
-local function restoreLowGfx()
-    if PlayerService.lowGfxConn then
-        pcall(function()
-            PlayerService.lowGfxConn:Disconnect()
-        end)
-        PlayerService.lowGfxConn = nil
-    end
-
-    local saved = PlayerService.savedGfx
-    if saved.terrain then
-        pcall(function()
-            local terrain = Workspace:FindFirstChildOfClass("Terrain")
-            if terrain then
-                terrain.WaterWaveSize = saved.terrain.WaterWaveSize
-                terrain.WaterWaveSpeed = saved.terrain.WaterWaveSpeed
-                terrain.WaterReflectance = saved.terrain.WaterReflectance
-                terrain.WaterTransparency = saved.terrain.WaterTransparency
-            end
-        end)
-    end
-
-    if saved.lighting then
-        pcall(function()
-            Lighting.GlobalShadows = saved.lighting.GlobalShadows
-            Lighting.FogEnd = saved.lighting.FogEnd
-            Lighting.FogStart = saved.lighting.FogStart
-        end)
-    end
-
-    if saved.quality ~= nil then
-        pcall(function()
-            settings().Rendering.QualityLevel = saved.quality
-        end)
-    end
-
-    for inst, origEnabled in pairs(saved.postEffects) do
-        if inst and inst.Parent then
-            pcall(function()
-                inst.Enabled = origEnabled
-            end)
-        end
-    end
-
-    for inst, props in pairs(saved.parts) do
-        if inst and inst.Parent then
-            pcall(function()
-                inst.CastShadow = props.CastShadow
-                inst.Material = props.Material
-                inst.Reflectance = props.Reflectance
-            end)
-        end
-    end
-
-    for inst, origTransp in pairs(saved.decals) do
-        if inst and inst.Parent then
-            pcall(function()
-                inst.Transparency = origTransp
-            end)
-        end
-    end
-
-    for inst, origEnabled in pairs(saved.effects) do
-        if inst and inst.Parent then
-            pcall(function()
-                inst.Enabled = origEnabled
-            end)
-        end
-    end
-
-    PlayerService.savedGfx = {
-        lighting = nil,
-        terrain = nil,
-        quality = nil,
-        postEffects = {},
-        parts = {},
-        decals = {},
-        effects = {},
-    }
-    PlayerService.lowGfxApplied = false
-end
-
-local function restoreNoclipParts()
-    for part in pairs(PlayerService.noclipParts) do
-        if part and part.Parent then
-            pcall(function()
-                part.CanCollide = true
-            end)
-        end
-    end
-    PlayerService.noclipParts = {}
-    PlayerService.noclipWasOn = false
-end
-
-local function clearFlyInstances()
-    if PlayerService.flyBodyVel then
-        pcall(function()
-            PlayerService.flyBodyVel:Destroy()
-        end)
-        PlayerService.flyBodyVel = nil
-    end
-    if PlayerService.flyBodyGyro then
-        pcall(function()
-            PlayerService.flyBodyGyro:Destroy()
-        end)
-        PlayerService.flyBodyGyro = nil
-    end
-    local char = LocalPlayer and LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum and hum.PlatformStand then
-        hum.PlatformStand = false
-    end
-end
-
-local function updateFly(char, hum, root)
-    if not Config.get("p_fly") or not root or not hum then
-        clearFlyInstances()
-        return
-    end
-
-    local cam = Workspace.CurrentCamera
-    if not cam then
-        return
-    end
-
-    if not PlayerService.flyBodyGyro or PlayerService.flyBodyGyro.Parent ~= root then
-        clearFlyInstances()
-        local gyro = Instance.new("BodyGyro")
-        gyro.P = 9e4
-        gyro.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
-        gyro.CFrame = root.CFrame
-        gyro.Parent = root
-        PlayerService.flyBodyGyro = gyro
-
-        local bv = Instance.new("BodyVelocity")
-        bv.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-        bv.Velocity = Vector3.zero
-        bv.Parent = root
-        PlayerService.flyBodyVel = bv
-    end
-
-    hum.PlatformStand = true
-    PlayerService.flyBodyGyro.CFrame = cam.CFrame
-
-    local moveVec = Vector3.zero
-    if UserInputService:IsKeyDown(Enum.KeyCode.W) then
-        moveVec = moveVec + cam.CFrame.LookVector
-    end
-    if UserInputService:IsKeyDown(Enum.KeyCode.S) then
-        moveVec = moveVec - cam.CFrame.LookVector
-    end
-    if UserInputService:IsKeyDown(Enum.KeyCode.A) then
-        moveVec = moveVec - cam.CFrame.RightVector
-    end
-    if UserInputService:IsKeyDown(Enum.KeyCode.D) then
-        moveVec = moveVec + cam.CFrame.RightVector
-    end
-    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
-        moveVec = moveVec + Vector3.new(0, 1, 0)
-    end
-    if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.LeftShift) then
-        moveVec = moveVec - Vector3.new(0, 1, 0)
-    end
-
-    if moveVec.Magnitude < 0.05 and hum.MoveDirection.Magnitude > 0.05 then
-        local flatForward = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
-        local flatRight = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
-        local forwardDot = flatForward.Magnitude > 0.01 and flatForward.Unit:Dot(hum.MoveDirection) or 0
-        local rightDot = flatRight.Magnitude > 0.01 and flatRight.Unit:Dot(hum.MoveDirection) or 0
-        moveVec = (cam.CFrame.LookVector * forwardDot) + (cam.CFrame.RightVector * rightDot)
-    end
-
-    local flySpeed = tonumber(Config.get("p_fly_v")) or 50
-    if moveVec.Magnitude > 0.05 then
-        PlayerService.flyBodyVel.Velocity = moveVec.Unit * flySpeed
-    else
-        PlayerService.flyBodyVel.Velocity = Vector3.zero
-    end
-end
-
-local function formatAfkStats()
-    local snap = State.snap
-    local cashStr = State.formatMoney(State.getMoney())
-    local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
-    local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
-    return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
-end
-
-local function showAfkOverlay()
-    if PlayerService.afkOverlay and PlayerService.afkOverlay.Parent then
-        if PlayerService.afkOverlayLabel then
-            PlayerService.afkOverlayLabel.Text = formatAfkStats()
-        end
-        return
-    end
-
-    local gui = Instance.new("ScreenGui")
-    gui.Name = "GenesisAfkBlackscreen"
-    gui.DisplayOrder = 1
-    gui.IgnoreGuiInset = true
-    gui.ResetOnSpawn = false
-
-    local bg = Instance.new("Frame")
-    bg.Size = UDim2.fromScale(1, 1)
-    bg.Position = UDim2.fromScale(0, 0)
-    bg.BackgroundColor3 = Color3.new(0, 0, 0)
-    bg.BorderSizePixel = 0
-    bg.Parent = gui
-
-    local label = Instance.new("TextLabel")
-    label.Size = UDim2.new(0.8, 0, 0, 80)
-    label.Position = UDim2.fromScale(0.5, 0.5)
-    label.AnchorPoint = Vector2.new(0.5, 0.5)
-    label.BackgroundTransparency = 1
-    label.Font = Enum.Font.Code
-    label.TextSize = 18
-    label.TextColor3 = Color3.fromRGB(212, 175, 55)
-    label.Text = formatAfkStats()
-    label.Parent = bg
-
-    gui.Parent = getUiContainer()
-    PlayerService.afkOverlay = gui
-    PlayerService.afkOverlayLabel = label
-end
-
-local function destroyAfkOverlay()
-    if PlayerService.afkOverlay then
-        pcall(function()
-            PlayerService.afkOverlay:Destroy()
-        end)
-        PlayerService.afkOverlay = nil
-        PlayerService.afkOverlayLabel = nil
-    end
-end
-
-function PlayerService.applyRender3d()
-    local turnOff = Config.get("p_render3d") == true
-    if turnOff ~= PlayerService.render3dDisabled then
-        PlayerService.render3dDisabled = turnOff
-        pcall(function()
-            RunService:Set3dRenderingEnabled(not turnOff)
-        end)
-        if turnOff then
-            showAfkOverlay()
-            if type(setfpscap) == "function" then
-                pcall(setfpscap, 15)
-            end
-        else
-            destroyAfkOverlay()
-            if type(setfpscap) == "function" then
-                pcall(setfpscap, 60)
-            end
-        end
-    elseif turnOff and PlayerService.afkOverlayLabel then
-        PlayerService.afkOverlayLabel.Text = formatAfkStats()
-    end
-end
-
-function PlayerService.getPlayerNames()
-    local names = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer then
-            table.insert(names, plr.Name)
-        end
-    end
-    table.sort(names)
-    return names
-end
-
-function PlayerService.teleportTo(playerName)
-    if type(playerName) ~= "string" or #playerName == 0 then
-        return false
-    end
-    local target = Players:FindFirstChild(playerName)
-    local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
-    local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-    if targetRoot and myRoot then
-        local ok = pcall(function()
-            myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
-        end)
-        return ok
-    end
-    return false
-end
-
-function PlayerService.init()
-    if LocalPlayer then
-        local idleConn = LocalPlayer.Idled:Connect(function()
-            if Config.get("p_afk") then
-                pcall(function()
-                    VirtualUser:CaptureController()
-                    VirtualUser:ClickButton2(Vector2.new())
-                end)
-            end
-        end)
-        table.insert(PlayerService.connections, idleConn)
-    end
-
-    local jumpConn = UserInputService.JumpRequest:Connect(function()
-        if not Config.get("p_infjump") then
-            return
-        end
-        local char = LocalPlayer and LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-        end
-    end)
-    table.insert(PlayerService.connections, jumpConn)
-
-    local stepConn = RunService.Stepped:Connect(function()
-        local char = LocalPlayer and LocalPlayer.Character
-        if not char then
-            clearFlyInstances()
-            return
-        end
-        local hum = char:FindFirstChildOfClass("Humanoid")
-        local root = char:FindFirstChild("HumanoidRootPart")
-
-        if hum then
-            if Movement.isWalkingPath() then
-                local baseSpeed = Config.get("p_speed") and (tonumber(Config.get("p_speed_v")) or 24) or 16
-                local pathSpeed = tonumber(Config.get("m_walk_speed")) or 36
-                hum.WalkSpeed = math.max(baseSpeed, pathSpeed)
-            elseif Config.get("p_speed") then
-                hum.WalkSpeed = tonumber(Config.get("p_speed_v")) or 24
-            elseif hum.WalkSpeed ~= 16 then
-                hum.WalkSpeed = 16
-            end
-        end
-
-        updateFly(char, hum, root)
-
-        if Config.get("p_noclip") then
-            PlayerService.noclipWasOn = true
-            for _, part in ipairs(char:GetDescendants()) do
-                if part:IsA("BasePart") then
-                    part.CanCollide = false
-                    PlayerService.noclipParts[part] = true
-                end
-            end
-        elseif PlayerService.noclipWasOn then
-            restoreNoclipParts()
-        end
-    end)
-    table.insert(PlayerService.connections, stepConn)
-
-    PlayerService.applyRender3d()
-end
-
-function PlayerService.step()
-    if Config.get("p_lowgfx") then
-        applyLowGfx()
-    elseif PlayerService.lowGfxApplied then
-        restoreLowGfx()
-    end
-    PlayerService.applyRender3d()
-end
-
-function PlayerService.destroy()
-    for _, conn in ipairs(PlayerService.connections) do
-        pcall(function()
-            conn:Disconnect()
-        end)
-    end
-    PlayerService.connections = {}
-
-    restoreLowGfx()
-    restoreNoclipParts()
-    clearFlyInstances()
-
-    PlayerService.render3dDisabled = false
-    pcall(function()
-        RunService:Set3dRenderingEnabled(true)
-    end)
-    destroyAfkOverlay()
-    if type(setfpscap) == "function" then
-        pcall(setfpscap, 60)
-    end
-
-    local char = LocalPlayer and LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if hum then
-        hum.WalkSpeed = 16
-    end
-end
-
-return PlayerService
-end
-
 -- ================= MODULE: services/sell_service =================
 __modules["services/sell_service"] = function(require)
 -- ================= SERVICES =================
@@ -5928,6 +5673,7 @@ local CATEGORY_ALIASES = {
     dekor = "decor",
     kitchen = "kitchen",
     kafe = "kitchen",
+    cafe = "kitchen",
     home = "home",
     rumah = "home",
 }
@@ -6015,7 +5761,7 @@ local function isProtectedItem(itemId, itemDef)
     end
 
     if Config.get("sell_protect_rare") ~= false then
-        if itemDef.town == true or itemDef.mahakarya == true then
+        if itemDef.town == true or itemDef.rarity == "mahakarya" then
             return true
         end
         if type(itemDef.rarity) == "string" then
@@ -6198,6 +5944,7 @@ local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
+local WebhookService = require("services/webhook_service")
 
 -- ================= STORE SERVICE =================
 local StoreService = {}
@@ -6223,6 +5970,19 @@ local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
 local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("CatalogMahakarya"))
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
+
+local function ensureCatalogData()
+    if type(Catalog) ~= "table" or type(StoresData) ~= "table" then
+        Shared = Shared or ReplicatedStorage:FindFirstChild("Shared")
+        DataFolder = DataFolder or (Shared and Shared:FindFirstChild("Data"))
+        if type(StoresData) ~= "table" then
+            StoresData = safeRequire(DataFolder and DataFolder:FindFirstChild("Stores"))
+        end
+        if type(Catalog) ~= "table" then
+            Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
+        end
+    end
+end
 
 local PREFERRED_STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
 local DEFAULT_STORE_LABELS = {
@@ -6284,6 +6044,7 @@ local RARITY_LABELS = {
     langka = "Rare",
     sangat_langka = "Very Rare",
     eksklusif = "Exclusive",
+    mahakarya = "Mahakarya",
 }
 
 local RARITY_RANKS = {
@@ -6295,6 +6056,8 @@ local RARITY_RANKS = {
     ["Very Rare"] = 3,
     eksklusif = 4,
     Exclusive = 4,
+    mahakarya = 5,
+    Mahakarya = 5,
 }
 
 local THRESHOLD_RANKS = {
@@ -6397,6 +6160,7 @@ local function isStoreAccessible(snap, storeId)
 end
 
 local function resolveItemDef(itemId)
+    ensureCatalogData()
     if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
         return Catalog.BY_ID[itemId]
     end
@@ -6473,6 +6237,7 @@ local function getStoreIdSet(prefix, storeId)
 end
 
 local function getStoreCategorySet(storeId)
+    ensureCatalogData()
     local catSet = {}
     local storeDef = type(StoresData) == "table" and StoresData[storeId] or nil
     local cats = type(storeDef) == "table" and storeDef.cats or nil
@@ -6684,6 +6449,14 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
                 if decremented then
                     boughtCount = boughtCount + 1
                     local itemName = tostring(entry.def.name or entry.id)
+                    State.recordBuy(1)
+                    local rank = getItemRarityRank(entry.def)
+                    if rank >= 2 then
+                        State.recordSnipe(itemName)
+                    end
+                    if Config.get("wh_buy") == true and rank >= getMinRarityRank(Config.get("wh_min_rarity")) then
+                        WebhookService.notifyBuy(storeId, entry.def, 1, entry.price)
+                    end
                     State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
                     if notifier and isNotableItem(entry.id, entry.def) then
                         pcall(
@@ -6734,7 +6507,6 @@ local function runStoreTour(ignoreCooldown, specificMap)
     local now = os.clock()
     local runningSpend = 0
     local totalBought = 0
-    local visitedAnyStore = false
 
     local ok = pcall(function()
         for _, storeId in ipairs(STORE_ORDER) do
@@ -6814,11 +6586,8 @@ local function runStoreTour(ignoreCooldown, specificMap)
                 end
 
                 if #batchItems > 0 then
-                    local bought, visited = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    local bought = buyBatchAtStore(storeId, batchItems, now, travelMode)
                     totalBought = totalBought + bought
-                    if visited then
-                        visitedAnyStore = true
-                    end
                 elseif not specificMap and (skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0) then
                     logStoreTelemetry(
                         "store_skip",
@@ -6840,7 +6609,32 @@ local function runStoreTour(ignoreCooldown, specificMap)
 end
 
 -- ================= CATALOG & LIVE SHELF API =================
+local function isBuyableCatalogItem(item)
+    return type(item) == "table"
+        and item.id ~= nil
+        and not item.retired
+        and item.place ~= "fixed"
+        and item.rarity ~= "mahakarya"
+        and item.secret ~= true
+        and item.vip ~= true
+end
+
+function StoreService.getCatalogSignature()
+    ensureCatalogData()
+    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+        return "empty"
+    end
+    local parts = {}
+    for _, item in ipairs(Catalog.ITEMS) do
+        if isBuyableCatalogItem(item) then
+            table.insert(parts, tostring(item.id) .. "=" .. tostring(item.name or ""))
+        end
+    end
+    return tostring(#parts) .. "|" .. table.concat(parts, ";")
+end
+
 function StoreService.getStoreChoices(storeId)
+    ensureCatalogData()
     local choices = {}
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
         return choices
@@ -6852,7 +6646,7 @@ function StoreService.getStoreChoices(storeId)
     end
 
     for _, item in ipairs(Catalog.ITEMS) do
-        if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
+        if isBuyableCatalogItem(item) then
             local itemCat = item.cat or item.category or item.store
             if type(itemCat) == "string" and catSet[string.lower(itemCat)] == true then
                 table.insert(choices, formatCatalogChoice(item, item.id))
@@ -6923,7 +6717,7 @@ end
 function StoreService.getLiveDashboardText(filterStoreId)
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.shops) ~= "table" then
-        return "Restock Timer: --:--\nWaiting for shop snapshot..."
+        return '<font color="#F5B82E">Restock Timer: --:--</font>\nWaiting for shop snapshot...'
     end
 
     local nextSec = math.max(0, math.ceil(tonumber(snap.shops.next) or 0))
@@ -6931,12 +6725,12 @@ function StoreService.getLiveDashboardText(filterStoreId)
     local viewLabel = (type(filterStoreId) == "string" and filterStoreId ~= "") and filterStoreId or "All Stores"
 
     local lines = {
-        string.format("Restock Timer: %s | View: %s", timerStr, viewLabel),
+        string.format('<font color="#F5B82E"><b>Restock: %s</b></font> | View: %s', timerStr, viewLabel),
     }
 
     local items = StoreService.getLiveShelfItems(viewLabel)
     if #items == 0 then
-        table.insert(lines, "Live Stock: Empty")
+        table.insert(lines, '<font color="#9CA3AF">Live Stock: Empty</font>')
         return table.concat(lines, "\n")
     end
 
@@ -6946,12 +6740,14 @@ function StoreService.getLiveDashboardText(filterStoreId)
             buyCount = buyCount + 1
         end
     end
-    table.insert(lines, string.format("Live Items: %d (Matching: %d)", #items, buyCount))
+    table.insert(lines, string.format('Live: %d | Matching: <font color="#4ADE80"><b>%d</b></font>', #items, buyCount))
 
-    local limit = math.min(#items, 24)
+    local limit = math.min(#items, 20)
     for i = 1, limit do
         local item = items[i]
-        local statusTag = item.shouldBuy and "[BUY]" or ("[SKIP: " .. tostring(item.reason) .. "]")
+        local statusTag = item.shouldBuy
+            and '<font color="#4ADE80">[BUY]</font>'
+            or ('<font color="#9CA3AF">[SKIP:' .. tostring(item.reason) .. ']</font>')
         local discTag = item.discountKind ~= "base"
             and (" " .. item.discountKind .. " " .. tostring(math.round(item.discount * 100)) .. "%")
             or ""
@@ -7146,8 +6942,43 @@ function StoreService.buyAllNow()
     return StoreService.buyMatchingNow()
 end
 
+local function scanWebhookStock()
+    if Config.get("wh_stock") ~= true then
+        return
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.shops) ~= "table" or type(snap.shops.shelves) ~= "table" then
+        return
+    end
+    local minRank = getMinRarityRank(Config.get("wh_min_rarity"))
+    local nextSec = tonumber(snap.shops.next) or 0
+    local restockKey = tostring(math.floor((Workspace:GetServerTimeNow() + nextSec) / 30))
+    local shelves = snap.shops.shelves
+
+    for _, storeId in ipairs(STORE_ORDER) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" then
+            local discount = getStoreDiscount(snap, storeId)
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    if type(itemDef) == "table" and getItemRarityRank(itemDef) >= minRank then
+                        local basePrice = tonumber(itemDef.price) or 0
+                        local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                        WebhookService.notifyStock(storeId, itemDef, qty, finalPrice, restockKey)
+                    end
+                end
+            end
+        end
+    end
+end
+
 function StoreService.step()
-    if State.paused or not Config.get("s_enabled") then
+    if State.paused then
+        return
+    end
+    scanWebhookStock()
+    if not Config.get("s_enabled") then
         return
     end
     runStoreTour(false, nil)
@@ -7158,6 +6989,7 @@ function StoreService.destroy()
     telemetryCooldowns = {}
     tourRunning = false
     notifier = nil
+    WebhookService.destroy()
 end
 
 return StoreService
@@ -7817,11 +7649,9 @@ end
 __modules["services/upgrade_service"] = function(require)
 -- ================= SERVICES =================
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
-local Movement = require("movement")
 local State = require("state")
 
 local UpgradeService = {}
@@ -7840,7 +7670,6 @@ end
 local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
 local Content = safeRequire(DataFolder and DataFolder:FindFirstChild("Content"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
-local PlaceLogic = safeRequire(Shared and Shared:FindFirstChild("PlaceLogic"))
 
 local function hasValue(list, target)
     if type(list) ~= "table" then
@@ -8097,64 +7926,6 @@ function UpgradeService.restockFoodNow()
     return stepFoodStock(snap, reserve, true)
 end
 
-local function buildWorldState(snap)
-    local owned = {}
-    if type(snap.zones) == "table" then
-        for _, zoneId in ipairs(snap.zones) do
-            owned[zoneId] = true
-        end
-    end
-
-    local lotFolder = Movement.getMyLotFolder()
-    local objectsFolder = (lotFolder and lotFolder:FindFirstChild("Objects"))
-        or Workspace:FindFirstChild("Objects")
-        or Workspace:FindFirstChild("CafeObjects")
-        or Workspace:FindFirstChild("Props")
-    local objects = {}
-    if objectsFolder and type(PlaceLogic.records) == "function" then
-        local ok, recs = pcall(PlaceLogic.records, objectsFolder)
-        if ok and type(recs) == "table" then
-            objects = recs
-        end
-    end
-
-    return {
-        owned = owned,
-        objects = objects,
-    }
-end
-
-local function stepBuild(snap)
-    if type(PlaceLogic) ~= "table" or type(Catalog) ~= "table" or type(Catalog.BY_ID) ~= "table" then
-        return
-    end
-    local inv = snap.inventory
-    if type(inv) ~= "table" then
-        return
-    end
-
-    local world = buildWorldState(snap)
-    for itemId, count in pairs(inv) do
-        if type(count) == "number" and count > 0 then
-            local itemDef = Catalog.BY_ID[itemId]
-            if type(itemDef) == "table" and itemDef.place == "floor" and not itemDef.home and type(PlaceLogic.validate) == "function" then
-                for x = 1, 19, 2 do
-                    for z = 1, 12, 2 do
-                        local pose = { x = x, z = z, r = 0 }
-                        local ok, valid = pcall(PlaceLogic.validate, itemId, pose, world)
-                        if ok and valid then
-                            if State.send("place", { item = itemId, pose = pose }, 3) then
-                                State.setDoing("Placed " .. tostring(itemDef.name or itemId))
-                                return
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
 function UpgradeService.step()
     if State.paused then
         return
@@ -8185,15 +7956,173 @@ function UpgradeService.step()
     if Config.get("u_stock") then
         stepFoodStock(snap, reserve)
     end
-    if Config.get("u_build") then
-        stepBuild(snap)
-    end
 end
 
 function UpgradeService.destroy()
 end
 
 return UpgradeService
+end
+
+-- ================= MODULE: services/webhook_service =================
+__modules["services/webhook_service"] = function(require)
+-- ================= SERVICES =================
+local HttpService = game:GetService("HttpService")
+
+-- ================= MODULES =================
+local Config = require("config")
+local State = require("state")
+
+-- ================= WEBHOOK SERVICE =================
+local WebhookService = {}
+local sentStockKeys = {}
+
+local COLOR_GOLD = 15048717
+local COLOR_PURPLE = 11032055
+
+local RARITY_LABELS = {
+    biasa = "Common",
+    langka = "Rare",
+    sangat_langka = "Very Rare",
+    eksklusif = "Exclusive",
+    mahakarya = "Mahakarya",
+}
+
+local function getHttpRequestFn()
+    if type(request) == "function" then
+        return request
+    end
+    if type(http_request) == "function" then
+        return http_request
+    end
+    if type(syn) == "table" and type(syn.request) == "function" then
+        return syn.request
+    end
+    if type(http) == "table" and type(http.request) == "function" then
+        return http.request
+    end
+    return nil
+end
+
+local function getWebhookUrl()
+    local url = tostring(Config.get("wh_url") or "")
+    url = string.gsub(url, "^%s+", "")
+    url = string.gsub(url, "%s+$", "")
+    if #url < 12 then
+        return nil
+    end
+    if not (string.sub(url, 1, 8) == "https://" or string.sub(url, 1, 7) == "http://") then
+        return nil
+    end
+    return url
+end
+
+local function getRarityLabel(itemDef)
+    if type(itemDef) ~= "table" or itemDef.rarity == nil then
+        return "Common"
+    end
+    return RARITY_LABELS[itemDef.rarity] or tostring(itemDef.rarity)
+end
+
+local function postEmbed(embed)
+    local url = getWebhookUrl()
+    local reqFn = getHttpRequestFn()
+    if not url or not reqFn then
+        return false, not url and "Missing or invalid Webhook URL" or "Executor HTTP request unavailable"
+    end
+
+    local okEnc, body = pcall(function()
+        return HttpService:JSONEncode({
+            username = "Genesis Hub - Warnetopia",
+            embeds = { embed },
+        })
+    end)
+    if not okEnc or type(body) ~= "string" then
+        return false, "Failed to encode payload"
+    end
+
+    task.spawn(function()
+        pcall(reqFn, {
+            Url = url,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+            },
+            Body = body,
+        })
+    end)
+    return true
+end
+
+-- ================= PUBLIC API =================
+function WebhookService.notifyStock(storeId, itemDef, qty, price, restockKey)
+    if Config.get("wh_stock") ~= true then
+        return false
+    end
+    local itemId = (type(itemDef) == "table" and itemDef.id) or "unknown"
+    local dedupKey = tostring(restockKey or "0") .. ":" .. tostring(storeId) .. ":" .. tostring(itemId)
+    if sentStockKeys[dedupKey] then
+        return false
+    end
+    sentStockKeys[dedupKey] = true
+
+    local itemName = (type(itemDef) == "table" and itemDef.name) or tostring(itemId)
+    local rarityLabel = getRarityLabel(itemDef)
+    return postEmbed({
+        title = "Rare Stock Spotted",
+        color = COLOR_PURPLE,
+        fields = {
+            { name = "Item", value = tostring(itemName), inline = true },
+            { name = "Rarity", value = rarityLabel, inline = true },
+            { name = "Store", value = tostring(storeId), inline = true },
+            { name = "Qty", value = tostring(qty or 1), inline = true },
+            { name = "Price", value = State.formatMoney(price or 0), inline = true },
+            { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+        },
+        footer = { text = "Genesis Hub v14 - Warnetopia" },
+    })
+end
+
+function WebhookService.notifyBuy(storeId, itemDef, qty, price)
+    if Config.get("wh_buy") ~= true then
+        return false
+    end
+    local itemId = (type(itemDef) == "table" and itemDef.id) or "unknown"
+    local itemName = (type(itemDef) == "table" and itemDef.name) or tostring(itemId)
+    local rarityLabel = getRarityLabel(itemDef)
+    return postEmbed({
+        title = "Rare Store Purchase",
+        color = COLOR_GOLD,
+        fields = {
+            { name = "Item", value = tostring(itemName), inline = true },
+            { name = "Rarity", value = rarityLabel, inline = true },
+            { name = "Store", value = tostring(storeId), inline = true },
+            { name = "Qty", value = tostring(qty or 1), inline = true },
+            { name = "Price", value = State.formatMoney(price or 0), inline = true },
+            { name = "Remaining Cash", value = State.formatMoney(State.getMoney()), inline = true },
+        },
+        footer = { text = "Genesis Hub v14 - Warnetopia" },
+    })
+end
+
+function WebhookService.sendTest()
+    return postEmbed({
+        title = "Genesis Webhook Test",
+        description = "Discord Webhook connection is active for Warnetopia.",
+        color = COLOR_GOLD,
+        fields = {
+            { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+            { name = "Level", value = tostring(State.getLevel()), inline = true },
+        },
+        footer = { text = "Genesis Hub v14 - Warnetopia" },
+    })
+end
+
+function WebhookService.destroy()
+    sentStockKeys = {}
+end
+
+return WebhookService
 end
 
 -- ================= MODULE: state =================
@@ -8228,6 +8157,12 @@ local State = {
     suppressedDayReportConns = {},
     ownDayReportFn = nil,
     dayReportHandler = nil,
+    sessionStartClock = os.clock(),
+    initialMoney = nil,
+    rareSnipes = 0,
+    lastSnipeName = nil,
+    itemsBought = 0,
+    questsDone = 0,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -8365,10 +8300,19 @@ end
 
 function State.init()
     State.running = true
+    State.sessionStartClock = os.clock()
+    State.initialMoney = nil
+    State.rareSnipes = 0
+    State.lastSnipeName = nil
+    State.itemsBought = 0
+    State.questsDone = 0
 
     bindRemote("Snapshot", function(snap)
         if type(snap) == "table" then
             State.snap = snap
+            if State.initialMoney == nil and type(snap.money) == "number" then
+                State.initialMoney = snap.money
+            end
         end
     end)
 
@@ -8566,6 +8510,98 @@ function State.canAfford(cost, keepReserve)
     return (money - price) >= reserve
 end
 
+function State.recordSnipe(itemName)
+    State.rareSnipes = (State.rareSnipes or 0) + 1
+    if type(itemName) == "string" and #itemName > 0 then
+        State.lastSnipeName = itemName
+    end
+end
+
+function State.recordBuy(qty)
+    State.itemsBought = (State.itemsBought or 0) + (tonumber(qty) or 1)
+end
+
+function State.recordQuest()
+    State.questsDone = (State.questsDone or 0) + 1
+end
+
+function State.getTelemetryRichText(privacyMode)
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return '<font color="#F5B82E"><b>[SYNCING]</b></font> Waiting for Warnetopia Snapshot...'
+    end
+
+    local statusTag = State.paused
+        and '<font color="#F87171"><b>[PAUSED]</b></font>'
+        or '<font color="#4ADE80"><b>[ACTIVE]</b></font>'
+    local dayNum = tonumber(snap.day) or 1
+    local levelNum = tonumber(snap.level) or 1
+    local openTag = snap.open
+        and '<font color="#4ADE80">Open</font>'
+        or '<font color="#F87171">Closed</font>'
+
+    local curMoney = tonumber(snap.money) or 0
+    local startMoney = State.initialMoney ~= nil and State.initialMoney or curMoney
+    local sessionNet = curMoney - startMoney
+    local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
+    local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+
+    local cashStr = privacyMode == true and "HIDDEN" or State.formatMoney(curMoney)
+    local netColor = sessionNet >= 0 and "#4ADE80" or "#F87171"
+    local netSign = sessionNet > 0 and "+" or ""
+    local netStr = privacyMode == true and "HIDDEN" or (netSign .. State.formatMoney(sessionNet))
+    local rateStr = privacyMode == true and "HIDDEN" or (State.formatMoney(cashPerHr) .. "/hr")
+
+    local queueCount = type(snap.queue) == "table" and #snap.queue or 0
+    local trashCount = 0
+    if type(snap.trash) == "table" then
+        trashCount = #snap.trash
+    elseif type(snap.trashCount) == "number" then
+        trashCount = snap.trashCount
+    end
+
+    local playingCount = 0
+    local brokenCount = 0
+    local stationCount = 0
+    if type(snap.stations) == "table" then
+        stationCount = #snap.stations
+        for _, st in ipairs(snap.stations) do
+            if type(st) == "table" then
+                if st.playing then
+                    playingCount = playingCount + 1
+                end
+                if st.broken then
+                    brokenCount = brokenCount + 1
+                end
+            end
+        end
+    end
+
+    local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
+    if not State.paused and State.lastActionAt > 0 and (os.clock() - State.lastActionAt) > 6 then
+        doing = "Idle"
+    end
+
+    return string.format(
+        '%s Day %d | Lv.%d | Cafe: %s\nCash: <font color="#F5B82E"><b>%s</b></font> | Net: <font color="%s">%s</font>\nRate: <font color="#60A5FA">%s</font> | Rare Snipes: <font color="#C084FC">%d</font>\nQueue: %d | Playing: %d/%d | Trash: %d | Broken: %d\nDoing: <font color="#D1D5DB">%s</font>',
+        statusTag,
+        dayNum,
+        levelNum,
+        openTag,
+        cashStr,
+        netColor,
+        netStr,
+        rateStr,
+        State.rareSnipes or 0,
+        queueCount,
+        playingCount,
+        stationCount,
+        trashCount,
+        brokenCount,
+        doing
+    )
+end
+
 function State.getStatusSummary()
     local snap = State.snap
     if type(snap) ~= "table" then
@@ -8660,6 +8696,7 @@ local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
 local UpgradeService = require("services/upgrade_service")
+local WebhookService = require("services/webhook_service")
 local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
@@ -8669,6 +8706,15 @@ local UI = {
     universalCtrl = nil,
     running = false,
 }
+
+local function enableRichText(label)
+    if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
+        pcall(function()
+            label.TextLabel.RichText = true
+        end)
+    end
+    return label
+end
 
 local function cleanMultiMap(val)
     local clean = {}
@@ -8722,10 +8768,20 @@ local function addSlider(groupbox, idx, text, minVal, maxVal, suffix)
     })
 end
 
+local function formatTownRichText()
+    local townText = TownService.getSummaryText()
+    local byteText = ByteService.getSummaryText()
+    return string.format(
+        '<font color="#F5B82E"><b>Town</b></font>\n%s\n\n<font color="#C084FC"><b>Professor Byte</b></font>\n%s',
+        tostring(townText or ""),
+        tostring(byteText or "")
+    )
+end
+
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "GENESIS",
-        footer = "Warnetopia - Genesis Hub",
+        footer = "Warnetopia v14 - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
@@ -8746,11 +8802,12 @@ function UI.init(onUnload)
 
     UI.running = true
 
+    -- ================= UNIVERSAL TAB (TAB #1) =================
     UI.universalCtrl = UniversalTab.attach(hub, {
         dumper = UniversalDumper,
         getAfkText = function()
             local snap = State.snap
-            local cashStr = State.formatMoney(State.getMoney())
+            local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
             local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
             local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
             return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
@@ -8760,8 +8817,9 @@ function UI.init(onUnload)
         end,
     })
 
+    -- ================= CAFE TAB =================
     local cafeTab = hub:addTab("Cafe", "zap")
-    local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "users")
+    local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "zap")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
         State.setAssignSuppress(val)
@@ -8771,34 +8829,29 @@ function UI.init(onUnload)
     end)
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
-    local workBox = hub:addLeftGroupbox(cafeTab, "Work", "wrench")
-    addToggle(workBox, "f_clean", "Auto Clean Trash", "Lot-scoped trash cleanup using Cafe movement mode")
-    addToggle(workBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
-    addToggle(workBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
+    local hygieneBox = hub:addLeftGroupbox(cafeTab, "Cafe Hygiene", "sparkles")
+    addToggle(hygieneBox, "f_clean", "Auto Clean Trash", "Lot-scoped trash cleanup using Cafe movement mode")
+    addToggle(hygieneBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
+    addToggle(hygieneBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
 
-    local statusBox = hub:addRightGroupbox(cafeTab, "Status", "activity")
-    addToggle(statusBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
+    local telemetryBox = hub:addRightGroupbox(cafeTab, "Session Telemetry", "activity", false, true)
+    addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
         State.setPaused(val)
     end)
-    if statusBox and type(statusBox.AddDivider) == "function" then
-        statusBox:AddDivider()
+    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
+        telemetryBox:AddDivider()
     end
-    local statusLabel = statusBox and statusBox:AddLabel({
-        Text = State.getStatusSummary(),
+    local telemetryLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
+        Text = State.getTelemetryRichText(hub.privacyMode),
         DoesWrap = true,
-    })
+    }))
 
     local extrasBox = hub:addRightGroupbox(cafeTab, "Extras", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
     addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
     addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
-    if extrasBox and type(extrasBox.AddDivider) == "function" then
-        extrasBox:AddDivider("Quests")
-    end
-    addToggle(extrasBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
-    addToggle(extrasBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
 
-    local travelBox = hub:addRightGroupbox(cafeTab, "Travel / Movement Method", "navigation")
+    local travelBox = hub:addRightGroupbox(cafeTab, "Movement", "navigation")
     hub:addDropdown(travelBox, "m_cafe", {
         Text = "Cafe Tasks Mode",
         Values = Movement.MODES,
@@ -8835,17 +8888,15 @@ function UI.init(onUnload)
     addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot once all Store, Town, Quest, and Byte tasks finish")
     addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
 
+    -- ================= GROW TAB =================
     local growTab = hub:addTab("Grow", "trending-up")
-    local buildBox = hub:addLeftGroupbox(growTab, "Build", "cpu")
-    addToggle(buildBox, "u_build", "Auto Build PCs", "Place owned floor items via PlaceLogic")
-
-    local expandBox = hub:addLeftGroupbox(growTab, "Expand", "layers")
+    local expandBox = hub:addLeftGroupbox(growTab, "Expand", "trending-up")
     addToggle(expandBox, "u_staff", "Auto Hire Staff", "Hire available staff slots within budget")
     addToggle(expandBox, "u_net", "Auto Internet Upgrade", "Upgrade internet plan within budget")
     addToggle(expandBox, "u_rooms", "Auto Buy Rooms", "Unlock adjacent cafe zones within budget")
     addToggle(expandBox, "u_games", "Auto Game Licenses", "Purchase game licenses within budget")
 
-    local sellBox = hub:addLeftGroupbox(growTab, "Bulk Sell (Inventory)", "trash-2")
+    local sellBox = hub:addLeftGroupbox(growTab, "Bulk Sell", "coins")
     addToggle(sellBox, "sell_auto", "Auto Bulk Sell", "Automatically sell matching inventory stacks safely")
     hub:addDropdown(sellBox, "sell_tiers", {
         Text = "Sell Gear Tiers (PC / Console)",
@@ -8888,7 +8939,7 @@ function UI.init(onUnload)
         })
     end
 
-    local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen", "coffee")
+    local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen & Stock", "coffee")
     addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
     local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
     local stockDep = hub:addDependencyBox(kitchenBox)
@@ -8926,10 +8977,11 @@ function UI.init(onUnload)
         DoesWrap = true,
     })
 
+    -- ================= STORES TAB =================
     local storesTab = hub:addTab("Stores", "shopping-bag")
-    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "store")
+    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
-    addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 10, " pcs")
+    addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 3, " pcs")
     if storeAutoBox then
         storeAutoBox:AddButton({
             Text = "Buy Matching Now",
@@ -8945,7 +8997,7 @@ function UI.init(onUnload)
         })
     end
 
-    local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders-horizontal")
+    local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders")
     local STORE_DEFS = StoreService.getStoreDefs()
     local storeLabels = {}
     local viewStoreValues = { "All Stores" }
@@ -8965,6 +9017,8 @@ function UI.init(onUnload)
         end,
     })
     local editStoreOpt = (hub.Options and hub.Options.s_edit_store) or editStoreDropdown
+    local storeListRefs = {}
+    local lastCatalogSig = StoreService.getCatalogSignature()
 
     for _, def in ipairs(STORE_DEFS) do
         local dep = hub:addDependencyBox(rulesBox)
@@ -9030,6 +9084,13 @@ function UI.init(onUnload)
                     Config.set(wlKey, cleanMultiMap(val))
                 end,
             })
+            table.insert(storeListRefs, {
+                storeId = def.id,
+                blKey = blKey,
+                wlKey = wlKey,
+                blDropdown = blDropdown,
+                wlDropdown = wlDropdown,
+            })
             dep:AddButton({
                 Text = "Clear Blacklist",
                 Func = function()
@@ -9059,7 +9120,10 @@ function UI.init(onUnload)
         end
     end
 
-    local liveDashBox = hub:addRightGroupbox(storesTab, "Live Shelf Dashboard", "activity")
+    local storeRightTabbox = hub:addRightTabbox(storesTab, "Live Shelf & Alerts")
+    local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Live Shelf")
+    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Webhook Alerts")
+
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
     local storeStatusLabel = nil
@@ -9077,6 +9141,25 @@ function UI.init(onUnload)
         return storeCount
     end
 
+    local function refreshCatalogChoicesIfNeeded()
+        local sig = StoreService.getCatalogSignature()
+        if sig == lastCatalogSig then
+            return
+        end
+        lastCatalogSig = sig
+        for _, ref in ipairs(storeListRefs) do
+            local updatedChoices = StoreService.getStoreChoices(ref.storeId)
+            local blOpt = (hub.Options and hub.Options[ref.blKey]) or ref.blDropdown
+            if blOpt and type(blOpt.SetValues) == "function" then
+                pcall(blOpt.SetValues, blOpt, updatedChoices)
+            end
+            local wlOpt = (hub.Options and hub.Options[ref.wlKey]) or ref.wlDropdown
+            if wlOpt and type(wlOpt.SetValues) == "function" then
+                pcall(wlOpt.SetValues, wlOpt, updatedChoices)
+            end
+        end
+    end
+
     local function refreshLiveShelf()
         local view = Config.get("s_dash_view") or "All Stores"
         if storeStatusLabel and type(storeStatusLabel.SetText) == "function" then
@@ -9092,31 +9175,31 @@ function UI.init(onUnload)
         end
     end
 
-    hub:addDropdown(liveDashBox, "s_dash_view", {
-        Text = "View Store",
-        Values = viewStoreValues,
-        Default = Config.get("s_dash_view") or "All Stores",
-        Multi = false,
-        Callback = function(val)
-            if type(val) == "string" then
-                Config.set("s_dash_view", val)
-                refreshLiveShelf()
-            end
-        end,
-    })
-    hub:addDropdown(liveDashBox, "s_live_picker", {
-        Text = "Live Shelf Quick Picker",
-        Values = initialLiveChoices,
-        Default = {},
-        Multi = true,
-        Searchable = true,
-        Callback = function(val)
-            selectedLiveEntries = type(val) == "table" and val or {}
-        end,
-    })
-    if liveDashBox then
-        liveDashBox:AddButton({
-            Text = "Buy Selected Now",
+    if liveDashTab then
+        hub:addDropdown(liveDashTab, "s_dash_view", {
+            Text = "View Store",
+            Values = viewStoreValues,
+            Default = Config.get("s_dash_view") or "All Stores",
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    Config.set("s_dash_view", val)
+                    refreshLiveShelf()
+                end
+            end,
+        })
+        hub:addDropdown(liveDashTab, "s_live_picker", {
+            Text = "Live Shelf Quick Picker",
+            Values = initialLiveChoices,
+            Default = {},
+            Multi = true,
+            Searchable = true,
+            Callback = function(val)
+                selectedLiveEntries = type(val) == "table" and val or {}
+            end,
+        })
+        liveDashTab:AddButton({
+            Text = "Buy Selected",
             Func = function()
                 local count = StoreService.buySpecificEntries(selectedLiveEntries)
                 hub:notify(
@@ -9128,8 +9211,8 @@ function UI.init(onUnload)
                 refreshLiveShelf()
             end,
         })
-        liveDashBox:AddButton({
-            Text = "Blacklist Selected",
+        liveDashTab:AddButton({
+            Text = "Blacklist",
             Func = function()
                 local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_blacklist_")
                 local updatedStores = syncStoreListOptions(affected, "s_blacklist_")
@@ -9142,8 +9225,8 @@ function UI.init(onUnload)
                 refreshLiveShelf()
             end,
         })
-        liveDashBox:AddButton({
-            Text = "Whitelist Selected",
+        liveDashTab:AddButton({
+            Text = "Whitelist",
             Func = function()
                 local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_whitelist_")
                 local updatedStores = syncStoreListOptions(affected, "s_whitelist_")
@@ -9156,17 +9239,60 @@ function UI.init(onUnload)
                 refreshLiveShelf()
             end,
         })
-        if type(liveDashBox.AddDivider) == "function" then
-            liveDashBox:AddDivider()
+        if type(liveDashTab.AddDivider) == "function" then
+            liveDashTab:AddDivider()
         end
-        storeStatusLabel = liveDashBox:AddLabel({
+        storeStatusLabel = enableRichText(liveDashTab:AddLabel({
             Text = StoreService.getLiveDashboardText(Config.get("s_dash_view")),
             DoesWrap = true,
+        }))
+    end
+
+    if webhookTab then
+        webhookTab:AddInput("wh_url", {
+            Default = tostring(Config.get("wh_url") or ""),
+            Finished = true,
+            Text = "Webhook URL",
+            Placeholder = "https://discord.com/api/webhooks/...",
+            Callback = function(val)
+                Config.set("wh_url", tostring(val or ""))
+            end,
+        })
+        addToggle(webhookTab, "wh_stock", "Notify Rare Stock", "Send Discord alert once per restock when matching rare items appear")
+        addToggle(webhookTab, "wh_buy", "Notify Rare Buys", "Send Discord alert when Store Automation buys a matching rare item")
+        hub:addDropdown(webhookTab, "wh_min_rarity", {
+            Text = "Min Rarity",
+            Values = StoreService.RARITY_THRESHOLDS,
+            Default = Config.get("wh_min_rarity") or "Very Rare+",
+            Multi = false,
+            Callback = function(val)
+                if type(val) == "string" then
+                    Config.set("wh_min_rarity", val)
+                end
+            end,
+        })
+        webhookTab:AddButton({
+            Text = "Send Test Alert",
+            Func = function()
+                local ok, err = WebhookService.sendTest()
+                hub:notify(
+                    "Webhook Alerts",
+                    ok and "Sent test Discord embed" or tostring(err or "Webhook failed"),
+                    3,
+                    ok and "check" or "alert-triangle"
+                )
+            end,
         })
     end
 
+    -- ================= TOWN TAB =================
     local townTab = hub:addTab("Town", "map")
-    local collectBox = hub:addLeftGroupbox(townTab, "Collect", "sparkles")
+    local collectBox = hub:addLeftGroupbox(townTab, "Quests & Collectibles", "compass")
+    addToggle(collectBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
+    addToggle(collectBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
+    if collectBox and type(collectBox.AddDivider) == "function" then
+        collectBox:AddDivider("Collectibles")
+    end
     addToggle(collectBox, "t_gifts", "Collect Hidden Gifts", "Travel to ClientLife Gift models and collect via prompt + remote")
     addToggle(collectBox, "t_cards", "Collect Rare Cards", "Travel to ClientLife Card models and collect via prompt + remote")
     addToggle(collectBox, "t_cat", "Auto Catch Cat", "Travel to lost town cat and catch via prompt + remote")
@@ -9197,18 +9323,13 @@ function UI.init(onUnload)
         })
     end
 
-    local townStatusBox = hub:addRightGroupbox(townTab, "Town Status", "radar")
-    local townStatusLabel = townStatusBox and townStatusBox:AddLabel({
-        Text = TownService.getSummaryText(),
+    local townStatusBox = hub:addRightGroupbox(townTab, "Town & Byte Status", "radio")
+    local townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
+        Text = formatTownRichText(),
         DoesWrap = true,
-    })
+    }))
 
-    local byteStatusBox = hub:addRightGroupbox(townTab, "Byte Offers", "gem")
-    local byteStatusLabel = byteStatusBox and byteStatusBox:AddLabel({
-        Text = ByteService.getSummaryText(),
-        DoesWrap = true,
-    })
-
+    -- ================= SETTINGS TAB =================
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "Warnetopia",
@@ -9217,7 +9338,7 @@ function UI.init(onUnload)
 
     local diagFeedLabel = nil
     if settingsTab then
-        local diagBox = hub:addLeftGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
+        local diagBox = hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
             diagBox:AddButton({
                 Text = "Dump Live Diagnostics",
@@ -9241,10 +9362,13 @@ function UI.init(onUnload)
         end
     end
 
+    hub:selectTab(cafeTab)
+
+    -- ================= LIVE UI REFRESH LOOP =================
     task.spawn(function()
         while UI.running and State.running do
-            if statusLabel and type(statusLabel.SetText) == "function" then
-                pcall(statusLabel.SetText, statusLabel, State.getStatusSummary())
+            if telemetryLabel and type(telemetryLabel.SetText) == "function" then
+                pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
             end
             if billLabel and type(billLabel.SetText) == "function" then
                 local bill = State.getTomorrowBill(State.snap)
@@ -9259,15 +9383,13 @@ function UI.init(onUnload)
                     )
                 )
             end
+            refreshCatalogChoicesIfNeeded()
             refreshLiveShelf()
             if sellPreviewLabel and type(sellPreviewLabel.SetText) == "function" then
                 pcall(sellPreviewLabel.SetText, sellPreviewLabel, SellService.getPreviewText())
             end
             if townStatusLabel and type(townStatusLabel.SetText) == "function" then
-                pcall(townStatusLabel.SetText, townStatusLabel, TownService.getSummaryText())
-            end
-            if byteStatusLabel and type(byteStatusLabel.SetText) == "function" then
-                pcall(byteStatusLabel.SetText, byteStatusLabel, ByteService.getSummaryText())
+                pcall(townStatusLabel.SetText, townStatusLabel, formatTownRichText())
             end
             if diagFeedLabel and type(diagFeedLabel.SetText) == "function" then
                 pcall(diagFeedLabel.SetText, diagFeedLabel, Watcher.getFeedText(10))
@@ -9276,7 +9398,7 @@ function UI.init(onUnload)
         end
     end)
 
-    hub:notify("GENESIS", "Warnetopia v13 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
+    hub:notify("GENESIS", "Warnetopia v14 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

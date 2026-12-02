@@ -25,6 +25,34 @@ local FPS_CAP_MAP = {
 -- ================= MODULE =================
 local UniversalTab = {}
 local LocalPlayer = Players.LocalPlayer
+local liveNoclipActive = false
+
+function UniversalTab.isNoclipActive()
+    return liveNoclipActive == true
+end
+
+local function enableRichText(label)
+    if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
+        pcall(function()
+            label.TextLabel.RichText = true
+        end)
+    end
+    return label
+end
+
+local function maskLocalName(str)
+    if type(str) ~= "string" or not LocalPlayer then
+        return str
+    end
+    local out = str
+    if LocalPlayer.Name and #LocalPlayer.Name > 0 then
+        out = string.gsub(out, LocalPlayer.Name, "Player")
+    end
+    if LocalPlayer.DisplayName and #LocalPlayer.DisplayName > 0 and LocalPlayer.DisplayName ~= LocalPlayer.Name then
+        out = string.gsub(out, LocalPlayer.DisplayName, "Player")
+    end
+    return out
+end
 
 local function getUiContainer()
     if type(gethui) == "function" then
@@ -136,6 +164,12 @@ function UniversalTab.attach(hub, opts)
         noclip = false,
         infJump = false,
         antiAfk = true,
+        antiVoid = false,
+        antiFling = false,
+        staffDetect = false,
+        staffAutoLeave = false,
+        streamerMode = false,
+        panicHide = false,
         lowGfx = false,
         render3dOff = false,
         fullbright = false,
@@ -155,6 +189,156 @@ function UniversalTab.attach(hub, opts)
     local noclipWasOn = false
     local flyBodyVel = nil
     local flyBodyGyro = nil
+    local defaultWalkSpeed = 16
+    local defaultJumpPower = 50
+    local defaultJumpHeight = 7.2
+    local lastSafeCFrame = nil
+    local detectedStaff = {}
+    local staffStatusLabel = nil
+
+    local function captureCharacterDefaults(char)
+        if not char then
+            return
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+        if not hum then
+            return
+        end
+        if not state.speed and hum.WalkSpeed and hum.WalkSpeed > 0 then
+            defaultWalkSpeed = hum.WalkSpeed
+        end
+        if not state.jump then
+            if hum.JumpPower and hum.JumpPower > 0 then
+                defaultJumpPower = hum.JumpPower
+            end
+            if hum.JumpHeight and hum.JumpHeight > 0 then
+                defaultJumpHeight = hum.JumpHeight
+            end
+        end
+        if state.speed then
+            hum.WalkSpeed = state.speedVal
+        end
+        if state.jump then
+            if hum.UseJumpPower then
+                hum.JumpPower = state.jumpVal
+            else
+                hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+            end
+        end
+    end
+
+    if LocalPlayer and LocalPlayer.Character then
+        captureCharacterDefaults(LocalPlayer.Character)
+    end
+
+    local function isExternalWalkActive()
+        if type(opts.isExternalWalk) == "function" then
+            local okExt, w, spd = pcall(opts.isExternalWalk)
+            if okExt and w == true then
+                return true, tonumber(spd) or 36
+            end
+        end
+        return false, 16
+    end
+
+    local function restoreWalkSpeed()
+        local extWalking = isExternalWalkActive()
+        if extWalking then
+            return
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                hum.WalkSpeed = defaultWalkSpeed
+            end)
+        end
+    end
+
+    local function restoreJumpPower()
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            pcall(function()
+                if hum.UseJumpPower then
+                    hum.JumpPower = defaultJumpPower
+                else
+                    hum.JumpHeight = defaultJumpHeight
+                end
+            end)
+        end
+    end
+
+    local function isStaffPlayer(plr)
+        if not plr or plr == LocalPlayer then
+            return false, nil
+        end
+        if plr.UserId == game.CreatorId then
+            return true, "Creator"
+        end
+        if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+            local ok, rank = pcall(function()
+                return plr:GetRankInGroup(game.CreatorId)
+            end)
+            if ok and type(rank) == "number" and rank >= 100 then
+                return true, "Rank " .. tostring(rank)
+            end
+        end
+        return false, nil
+    end
+
+    local function formatStaffStatusText()
+        local names = {}
+        for name, role in pairs(detectedStaff) do
+            table.insert(names, string.format("%s (%s)", name, role))
+        end
+        table.sort(names)
+        if #names == 0 then
+            return '<font color="#4ADE80">Staff: None</font>'
+        end
+        return '<font color="#F87171"><b>STAFF DETECTED:</b> ' .. table.concat(names, ", ") .. "</font>"
+    end
+
+    local function updateStaffLabel()
+        if staffStatusLabel and type(staffStatusLabel.SetText) == "function" then
+            pcall(staffStatusLabel.SetText, staffStatusLabel, formatStaffStatusText())
+        end
+    end
+
+    local function checkPlayerStaff(plr, notifyNow)
+        if not state.staffDetect then
+            return
+        end
+        local isStaff, role = isStaffPlayer(plr)
+        if isStaff then
+            local already = detectedStaff[plr.Name] ~= nil
+            detectedStaff[plr.Name] = role or "Staff"
+            updateStaffLabel()
+            if notifyNow and not already then
+                hub:notify(
+                    "Staff Detector",
+                    string.format("STAFF DETECTED: %s (%s)", plr.Name, tostring(role)),
+                    6,
+                    "shield-alert"
+                )
+            end
+            if state.staffAutoLeave and LocalPlayer then
+                pcall(function()
+                    LocalPlayer:Kick("\nGenesis Staff Detector: " .. plr.Name .. " (" .. tostring(role) .. ")")
+                end)
+            end
+        end
+    end
+
+    local function scanAllStaff(notifyNow)
+        detectedStaff = {}
+        if state.staffDetect then
+            for _, plr in ipairs(Players:GetPlayers()) do
+                checkPlayerStaff(plr, notifyNow)
+            end
+        end
+        updateStaffLabel()
+    end
 
     local lowGfxApplied = false
     local lowGfxConn = nil
@@ -689,8 +873,10 @@ function UniversalTab.attach(hub, opts)
             dumpDir = "GenesisHub/dumps",
         }
         local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
-        local shortJob = #tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId)
-        return string.format(
+        local shortJob = state.streamerMode
+            and "HIDDEN"
+            or (#tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId))
+        local rawText = string.format(
             "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (Seen: %d | Logged: %d)\nDump Dir: %s",
             tostring(info.gameName),
             info.placeId,
@@ -703,6 +889,7 @@ function UniversalTab.attach(hub, opts)
             spy.logged,
             tostring(info.dumpDir)
         )
+        return state.streamerMode and maskLocalName(rawText) or rawText
     end
 
     -- ================= UI CONSTRUCTION =================
@@ -798,16 +985,23 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local moveBox = hub:addLeftGroupbox(uTab, "Movement & Waypoints", "compass")
-    if moveBox then
-        local speedToggle = moveBox:AddToggle("u_speed", {
+    local moveTabbox = hub:addLeftTabbox(uTab, "Movement & Safety")
+    local moveTab = moveTabbox and moveTabbox:AddTab("Movement")
+    local wpTab = moveTabbox and moveTabbox:AddTab("Waypoints")
+    local safetyTab = moveTabbox and moveTabbox:AddTab("Safety Net")
+
+    if moveTab then
+        local speedToggle = moveTab:AddToggle("u_speed", {
             Text = "Speed",
             Default = false,
             Callback = function(val)
                 state.speed = val == true
+                if not state.speed then
+                    restoreWalkSpeed()
+                end
             end,
         })
-        local speedDep = hub:addDependencyBox(moveBox)
+        local speedDep = hub:addDependencyBox(moveTab)
         if speedDep then
             speedDep:AddSlider("u_speed_v", {
                 Text = "WalkSpeed",
@@ -825,14 +1019,17 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        local jumpToggle = moveBox:AddToggle("u_jump", {
+        local jumpToggle = moveTab:AddToggle("u_jump", {
             Text = "JumpPower",
             Default = false,
             Callback = function(val)
                 state.jump = val == true
+                if not state.jump then
+                    restoreJumpPower()
+                end
             end,
         })
-        local jumpDep = hub:addDependencyBox(moveBox)
+        local jumpDep = hub:addDependencyBox(moveTab)
         if jumpDep then
             jumpDep:AddSlider("u_jump_v", {
                 Text = "JumpPower",
@@ -850,7 +1047,7 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        local flyToggle = moveBox:AddToggle("u_fly", {
+        local flyToggle = moveTab:AddToggle("u_fly", {
             Text = "Fly",
             Default = false,
             Callback = function(val)
@@ -860,7 +1057,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        local flyDep = hub:addDependencyBox(moveBox)
+        local flyDep = hub:addDependencyBox(moveTab)
         if flyDep then
             flyDep:AddSlider("u_fly_v", {
                 Text = "FlySpeed",
@@ -878,31 +1075,33 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        moveBox:AddToggle("u_noclip", {
+        moveTab:AddToggle("u_noclip", {
             Text = "Noclip",
             Default = false,
             Callback = function(val)
                 state.noclip = val == true
+                liveNoclipActive = state.noclip
+                _G.GenesisUniversalNoclip = liveNoclipActive
                 if not state.noclip then
                     restoreNoclipParts()
                 end
             end,
         })
-        moveBox:AddToggle("u_infjump", {
+        moveTab:AddToggle("u_infjump", {
             Text = "Infinite Jump",
             Default = false,
             Callback = function(val)
                 state.infJump = val == true
             end,
         })
-        moveBox:AddToggle("u_antiafk", {
+        moveTab:AddToggle("u_antiafk", {
             Text = "Anti-AFK",
             Default = true,
             Callback = function(val)
                 state.antiAfk = val == true
             end,
         })
-        moveBox:AddButton({
+        moveTab:AddButton({
             Text = "Refresh Character",
             Func = function()
                 local char = LocalPlayer and LocalPlayer.Character
@@ -913,14 +1112,12 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+    end
 
-        if type(moveBox.AddDivider) == "function" then
-            moveBox:AddDivider("Waypoints")
-        end
-
+    if wpTab then
         local wpNames = getWaypointNames(waypoints)
         state.selectedWaypoint = wpNames[1]
-        moveBox:AddInput("u_wp_name", {
+        wpTab:AddInput("u_wp_name", {
             Default = "",
             Text = "Waypoint Name",
             Placeholder = "e.g. Spawn / Farm",
@@ -928,7 +1125,7 @@ function UniversalTab.attach(hub, opts)
                 state.waypointName = tostring(val or "")
             end,
         })
-        local wpDropdown = hub:addDropdown(moveBox, "u_wp_select", {
+        local wpDropdown = hub:addDropdown(wpTab, "u_wp_select", {
             Text = "Saved Waypoints",
             Values = wpNames,
             Default = wpNames[1],
@@ -950,7 +1147,7 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        moveBox:AddButton({
+        wpTab:AddButton({
             Text = "Save Waypoint",
             Func = function()
                 local root = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
@@ -974,7 +1171,7 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Waypoints", "Saved waypoint: " .. name, 2, "map-pin")
             end,
         })
-        moveBox:AddButton({
+        wpTab:AddButton({
             Text = "TP to Waypoint",
             Func = function()
                 local wp = state.selectedWaypoint and waypoints[state.selectedWaypoint]
@@ -987,7 +1184,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        moveBox:AddButton({
+        wpTab:AddButton({
             Text = "Delete Waypoint",
             Risky = true,
             Func = function()
@@ -1002,9 +1199,31 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local perfBox = hub:addRightGroupbox(uTab, "Performance & Visuals", "cpu")
-    if perfBox then
-        perfBox:AddToggle("u_lowgfx", {
+    if safetyTab then
+        safetyTab:AddToggle("u_antivoid", {
+            Text = "Anti-Void",
+            Default = false,
+            Tooltip = "Automatically return to last grounded position if falling below Y = -80",
+            Callback = function(val)
+                state.antiVoid = val == true
+            end,
+        })
+        safetyTab:AddToggle("u_antifling", {
+            Text = "Anti-Fling",
+            Default = false,
+            Tooltip = "Clamp abnormal fling velocity and disable other players' collisions",
+            Callback = function(val)
+                state.antiFling = val == true
+            end,
+        })
+    end
+
+    local visualsTabbox = hub:addRightTabbox(uTab, "Visuals & Camera")
+    local perfTab = visualsTabbox and visualsTabbox:AddTab("Visuals")
+    local camTab = visualsTabbox and visualsTabbox:AddTab("Camera & Audio")
+
+    if perfTab then
+        perfTab:AddToggle("u_lowgfx", {
             Text = "Low Graphics",
             Default = false,
             Tooltip = "Reversible low-graphics mode (shadows, particles, textures, terrain)",
@@ -1017,7 +1236,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        perfBox:AddToggle("u_render3d", {
+        perfTab:AddToggle("u_render3d", {
             Text = "Turn Off 3D (AFK Blackscreen)",
             Default = false,
             Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
@@ -1025,7 +1244,7 @@ function UniversalTab.attach(hub, opts)
                 applyRender3d(val == true)
             end,
         })
-        perfBox:AddToggle("u_fullbright", {
+        perfTab:AddToggle("u_fullbright", {
             Text = "Fullbright & No-Fog",
             Default = false,
             Tooltip = "Reversible fullbright lighting and fog removal",
@@ -1033,7 +1252,7 @@ function UniversalTab.attach(hub, opts)
                 applyFullbright(val == true)
             end,
         })
-        hub:addDropdown(perfBox, "u_fps_cap", {
+        hub:addDropdown(perfTab, "u_fps_cap", {
             Text = "FPS Cap",
             Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
             Default = "60",
@@ -1047,10 +1266,9 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local camBox = hub:addRightGroupbox(uTab, "Camera & Audio", "eye")
     local spectateDropdown = nil
-    if camBox then
-        camBox:AddSlider("u_fov", {
+    if camTab then
+        camTab:AddSlider("u_fov", {
             Text = "FOV",
             Default = 70,
             Min = 50,
@@ -1068,7 +1286,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        camBox:AddToggle("u_unlock_zoom", {
+        camTab:AddToggle("u_unlock_zoom", {
             Text = "Unlock Max Zoom",
             Default = false,
             Callback = function(val)
@@ -1076,7 +1294,7 @@ function UniversalTab.attach(hub, opts)
             end,
         })
         local specNames = getOtherPlayerNames()
-        spectateDropdown = hub:addDropdown(camBox, "u_spectate", {
+        spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
             Text = "Spectate Player",
             Values = specNames,
             Default = nil,
@@ -1088,14 +1306,14 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        camBox:AddButton({
+        camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
                 fixCamera()
                 hub:notify("Camera", "Restored camera to local player", 2, "eye")
             end,
         })
-        camBox:AddToggle("u_mute_audio", {
+        camTab:AddToggle("u_mute_audio", {
             Text = "Mute Workspace Sounds",
             Default = false,
             Callback = function(val)
@@ -1104,12 +1322,15 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
-    local serverBox = hub:addRightGroupbox(uTab, "Players & Server", "users")
+    local socialTabbox = hub:addRightTabbox(uTab, "Server & Protection")
+    local serverTab = socialTabbox and socialTabbox:AddTab("Players & Server")
+    local protectTab = socialTabbox and socialTabbox:AddTab("Protection & Streamer")
+
     local tpDropdown = nil
-    if serverBox then
+    if serverTab then
         local playerNames = getOtherPlayerNames()
         state.tpTarget = playerNames[1]
-        tpDropdown = hub:addDropdown(serverBox, "u_player_tp", {
+        tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
             Text = "Player TP",
             Values = playerNames,
             Default = playerNames[1],
@@ -1119,7 +1340,7 @@ function UniversalTab.attach(hub, opts)
                 state.tpTarget = val
             end,
         })
-        serverBox:AddButton({
+        serverTab:AddButton({
             Text = "Teleport to Player",
             Func = function()
                 local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
@@ -1133,7 +1354,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        serverBox:AddButton({
+        serverTab:AddButton({
             Text = "Refresh Players",
             Func = function()
                 local updated = getOtherPlayerNames()
@@ -1148,10 +1369,10 @@ function UniversalTab.attach(hub, opts)
             end,
         })
 
-        if type(serverBox.AddDivider) == "function" then
-            serverBox:AddDivider("Server")
+        if type(serverTab.AddDivider) == "function" then
+            serverTab:AddDivider("Server")
         end
-        serverBox:AddInput("u_job_id", {
+        serverTab:AddInput("u_job_id", {
             Default = "",
             Text = "Join JobId",
             Placeholder = "Paste JobId here",
@@ -1159,7 +1380,7 @@ function UniversalTab.attach(hub, opts)
                 state.joinJobId = tostring(val or "")
             end,
         })
-        serverBox:AddButton({
+        serverTab:AddButton({
             Text = "Join JobId",
             Func = function()
                 local jid = string.gsub(state.joinJobId or "", "%s+", "")
@@ -1175,6 +1396,63 @@ function UniversalTab.attach(hub, opts)
         })
     end
 
+    if protectTab then
+        protectTab:AddToggle("u_staff_detect", {
+            Text = "Staff / Mod Detector",
+            Default = false,
+            Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
+            Callback = function(val)
+                state.staffDetect = val == true
+                scanAllStaff(true)
+            end,
+        })
+        protectTab:AddToggle("u_staff_autoleave", {
+            Text = "Auto-Leave on Staff",
+            Default = false,
+            Risky = true,
+            Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
+            Callback = function(val)
+                state.staffAutoLeave = val == true
+                if state.staffAutoLeave and state.staffDetect then
+                    scanAllStaff(true)
+                end
+            end,
+        })
+        staffStatusLabel = enableRichText(protectTab:AddLabel({
+            Text = formatStaffStatusText(),
+            DoesWrap = true,
+        }))
+
+        if type(protectTab.AddDivider) == "function" then
+            protectTab:AddDivider("Streamer / Privacy")
+        end
+        protectTab:AddToggle("u_streamer_mode", {
+            Text = "Streamer / Privacy Mode",
+            Default = false,
+            Tooltip = "Mask username, JobId, and sensitive telemetry fields",
+            Callback = function(val)
+                state.streamerMode = val == true
+                if type(hub.setPrivacyMode) == "function" then
+                    hub:setPrivacyMode(state.streamerMode)
+                end
+                if infoLabel and type(infoLabel.SetText) == "function" then
+                    pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+                end
+            end,
+        })
+        protectTab:AddToggle("u_panic_hide", {
+            Text = "Panic Hide UI",
+            Default = false,
+            Tooltip = "Hide both MainFrame and floating button immediately",
+            Callback = function(val)
+                state.panicHide = val == true
+                if type(hub.setPanicHidden) == "function" then
+                    hub:setPanicHidden(state.panicHide)
+                end
+            end,
+        })
+    end
+
     -- ================= RUNTIME LOOPS =================
     if LocalPlayer then
         table.insert(connections, LocalPlayer.Idled:Connect(function()
@@ -1185,7 +1463,31 @@ function UniversalTab.attach(hub, opts)
                 end)
             end
         end))
+
+        table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
+            task.spawn(function()
+                task.wait(0.1)
+                if state.running then
+                    captureCharacterDefaults(char)
+                end
+            end)
+        end))
     end
+
+    table.insert(connections, Players.PlayerAdded:Connect(function(plr)
+        if state.staffDetect then
+            task.spawn(function()
+                checkPlayerStaff(plr, true)
+            end)
+        end
+    end))
+
+    table.insert(connections, Players.PlayerRemoving:Connect(function(plr)
+        if detectedStaff[plr.Name] then
+            detectedStaff[plr.Name] = nil
+            updateStaffLabel()
+        end
+    end))
 
     table.insert(connections, UserInputService.JumpRequest:Connect(function()
         if not state.infJump then
@@ -1211,18 +1513,9 @@ function UniversalTab.attach(hub, opts)
         local root = char:FindFirstChild("HumanoidRootPart")
 
         if hum then
-            local extWalking = false
-            local extSpeed = 16
-            if type(opts.isExternalWalk) == "function" then
-                local okExt, w, spd = pcall(opts.isExternalWalk)
-                if okExt and w == true then
-                    extWalking = true
-                    extSpeed = tonumber(spd) or 36
-                end
-            end
-
+            local extWalking, extSpeed = isExternalWalkActive()
             if extWalking then
-                local baseSpd = state.speed and state.speedVal or 16
+                local baseSpd = state.speed and state.speedVal or defaultWalkSpeed
                 hum.WalkSpeed = math.max(baseSpd, extSpeed)
             elseif state.speed then
                 hum.WalkSpeed = state.speedVal
@@ -1233,6 +1526,36 @@ function UniversalTab.attach(hub, opts)
                     hum.JumpPower = state.jumpVal
                 else
                     hum.JumpHeight = math.max(7.2, state.jumpVal * 0.144)
+                end
+            end
+
+            if state.antiVoid and root then
+                if hum.FloorMaterial ~= Enum.Material.Air and root.Position.Y > -40 then
+                    lastSafeCFrame = root.CFrame
+                elseif root.Position.Y < -80 and lastSafeCFrame then
+                    root.CFrame = lastSafeCFrame + Vector3.new(0, 3, 0)
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+
+        if state.antiFling then
+            if root then
+                if root.AssemblyLinearVelocity.Magnitude > 180 then
+                    root.AssemblyLinearVelocity = Vector3.zero
+                end
+                if root.AssemblyAngularVelocity.Magnitude > 40 then
+                    root.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= LocalPlayer and plr.Character then
+                    for _, part in ipairs(plr.Character:GetDescendants()) do
+                        if part:IsA("BasePart") and part.CanCollide then
+                            part.CanCollide = false
+                        end
+                    end
                 end
             end
         end
@@ -1276,6 +1599,8 @@ function UniversalTab.attach(hub, opts)
 
     function controller:destroy()
         state.running = false
+        liveNoclipActive = false
+        _G.GenesisUniversalNoclip = false
         for _, conn in ipairs(connections) do
             pcall(function()
                 conn:Disconnect()
@@ -1294,6 +1619,13 @@ function UniversalTab.attach(hub, opts)
         restoreNoclipParts()
         clearFlyInstances()
         fixCamera()
+
+        if type(hub.setPanicHidden) == "function" then
+            hub:setPanicHidden(false)
+        end
+        if type(hub.setPrivacyMode) == "function" then
+            hub:setPrivacyMode(false)
+        end
 
         if savedFov ~= nil then
             local cam = Workspace.CurrentCamera
@@ -1314,13 +1646,8 @@ function UniversalTab.attach(hub, opts)
             pcall(setfpscap, 60)
         end
 
-        local char = LocalPlayer and LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum then
-            pcall(function()
-                hum.WalkSpeed = 16
-            end)
-        end
+        restoreWalkSpeed()
+        restoreJumpPower()
     end
 
     return controller

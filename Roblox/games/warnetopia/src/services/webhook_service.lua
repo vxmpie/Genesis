@@ -1,0 +1,157 @@
+-- ================= SERVICES =================
+local HttpService = game:GetService("HttpService")
+
+-- ================= MODULES =================
+local Config = require("config")
+local State = require("state")
+
+-- ================= WEBHOOK SERVICE =================
+local WebhookService = {}
+local sentStockKeys = {}
+
+local COLOR_GOLD = 15048717
+local COLOR_PURPLE = 11032055
+
+local RARITY_LABELS = {
+    biasa = "Common",
+    langka = "Rare",
+    sangat_langka = "Very Rare",
+    eksklusif = "Exclusive",
+    mahakarya = "Mahakarya",
+}
+
+local function getHttpRequestFn()
+    if type(request) == "function" then
+        return request
+    end
+    if type(http_request) == "function" then
+        return http_request
+    end
+    if type(syn) == "table" and type(syn.request) == "function" then
+        return syn.request
+    end
+    if type(http) == "table" and type(http.request) == "function" then
+        return http.request
+    end
+    return nil
+end
+
+local function getWebhookUrl()
+    local url = tostring(Config.get("wh_url") or "")
+    url = string.gsub(url, "^%s+", "")
+    url = string.gsub(url, "%s+$", "")
+    if #url < 12 then
+        return nil
+    end
+    if not (string.sub(url, 1, 8) == "https://" or string.sub(url, 1, 7) == "http://") then
+        return nil
+    end
+    return url
+end
+
+local function getRarityLabel(itemDef)
+    if type(itemDef) ~= "table" or itemDef.rarity == nil then
+        return "Common"
+    end
+    return RARITY_LABELS[itemDef.rarity] or tostring(itemDef.rarity)
+end
+
+local function postEmbed(embed)
+    local url = getWebhookUrl()
+    local reqFn = getHttpRequestFn()
+    if not url or not reqFn then
+        return false, not url and "Missing or invalid Webhook URL" or "Executor HTTP request unavailable"
+    end
+
+    local okEnc, body = pcall(function()
+        return HttpService:JSONEncode({
+            username = "Genesis Hub - Warnetopia",
+            embeds = { embed },
+        })
+    end)
+    if not okEnc or type(body) ~= "string" then
+        return false, "Failed to encode payload"
+    end
+
+    task.spawn(function()
+        pcall(reqFn, {
+            Url = url,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+            },
+            Body = body,
+        })
+    end)
+    return true
+end
+
+-- ================= PUBLIC API =================
+function WebhookService.notifyStock(storeId, itemDef, qty, price, restockKey)
+    if Config.get("wh_stock") ~= true then
+        return false
+    end
+    local itemId = (type(itemDef) == "table" and itemDef.id) or "unknown"
+    local dedupKey = tostring(restockKey or "0") .. ":" .. tostring(storeId) .. ":" .. tostring(itemId)
+    if sentStockKeys[dedupKey] then
+        return false
+    end
+    sentStockKeys[dedupKey] = true
+
+    local itemName = (type(itemDef) == "table" and itemDef.name) or tostring(itemId)
+    local rarityLabel = getRarityLabel(itemDef)
+    return postEmbed({
+        title = "Rare Stock Spotted",
+        color = COLOR_PURPLE,
+        fields = {
+            { name = "Item", value = tostring(itemName), inline = true },
+            { name = "Rarity", value = rarityLabel, inline = true },
+            { name = "Store", value = tostring(storeId), inline = true },
+            { name = "Qty", value = tostring(qty or 1), inline = true },
+            { name = "Price", value = State.formatMoney(price or 0), inline = true },
+            { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+        },
+        footer = { text = "Genesis Hub v14 - Warnetopia" },
+    })
+end
+
+function WebhookService.notifyBuy(storeId, itemDef, qty, price)
+    if Config.get("wh_buy") ~= true then
+        return false
+    end
+    local itemId = (type(itemDef) == "table" and itemDef.id) or "unknown"
+    local itemName = (type(itemDef) == "table" and itemDef.name) or tostring(itemId)
+    local rarityLabel = getRarityLabel(itemDef)
+    return postEmbed({
+        title = "Rare Store Purchase",
+        color = COLOR_GOLD,
+        fields = {
+            { name = "Item", value = tostring(itemName), inline = true },
+            { name = "Rarity", value = rarityLabel, inline = true },
+            { name = "Store", value = tostring(storeId), inline = true },
+            { name = "Qty", value = tostring(qty or 1), inline = true },
+            { name = "Price", value = State.formatMoney(price or 0), inline = true },
+            { name = "Remaining Cash", value = State.formatMoney(State.getMoney()), inline = true },
+        },
+        footer = { text = "Genesis Hub v14 - Warnetopia" },
+    })
+end
+
+function WebhookService.sendTest()
+    return postEmbed({
+        title = "Genesis Webhook Test",
+        description = "Discord Webhook connection is active for Warnetopia.",
+        color = COLOR_GOLD,
+        fields = {
+            { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+            { name = "Level", value = tostring(State.getLevel()), inline = true },
+        },
+        footer = { text = "Genesis Hub v14 - Warnetopia" },
+    })
+end
+
+function WebhookService.destroy()
+    sentStockKeys = {}
+end
+
+return WebhookService

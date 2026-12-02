@@ -103,7 +103,7 @@ local function saveAndDisableCollision(char)
 end
 
 local function restoreCollision(saved)
-    if Config.get("p_noclip") then
+    if _G.GenesisUniversalNoclip == true then
         return
     end
     for part, origCollide in pairs(saved) do

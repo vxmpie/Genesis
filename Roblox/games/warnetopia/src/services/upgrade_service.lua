@@ -1,10 +1,8 @@
 -- ================= SERVICES =================
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Workspace = game:GetService("Workspace")
 
 -- ================= MODULE =================
 local Config = require("config")
-local Movement = require("movement")
 local State = require("state")
 
 local UpgradeService = {}
@@ -23,7 +21,6 @@ end
 local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
 local Content = safeRequire(DataFolder and DataFolder:FindFirstChild("Content"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
-local PlaceLogic = safeRequire(Shared and Shared:FindFirstChild("PlaceLogic"))
 
 local function hasValue(list, target)
     if type(list) ~= "table" then
@@ -280,64 +277,6 @@ function UpgradeService.restockFoodNow()
     return stepFoodStock(snap, reserve, true)
 end
 
-local function buildWorldState(snap)
-    local owned = {}
-    if type(snap.zones) == "table" then
-        for _, zoneId in ipairs(snap.zones) do
-            owned[zoneId] = true
-        end
-    end
-
-    local lotFolder = Movement.getMyLotFolder()
-    local objectsFolder = (lotFolder and lotFolder:FindFirstChild("Objects"))
-        or Workspace:FindFirstChild("Objects")
-        or Workspace:FindFirstChild("CafeObjects")
-        or Workspace:FindFirstChild("Props")
-    local objects = {}
-    if objectsFolder and type(PlaceLogic.records) == "function" then
-        local ok, recs = pcall(PlaceLogic.records, objectsFolder)
-        if ok and type(recs) == "table" then
-            objects = recs
-        end
-    end
-
-    return {
-        owned = owned,
-        objects = objects,
-    }
-end
-
-local function stepBuild(snap)
-    if type(PlaceLogic) ~= "table" or type(Catalog) ~= "table" or type(Catalog.BY_ID) ~= "table" then
-        return
-    end
-    local inv = snap.inventory
-    if type(inv) ~= "table" then
-        return
-    end
-
-    local world = buildWorldState(snap)
-    for itemId, count in pairs(inv) do
-        if type(count) == "number" and count > 0 then
-            local itemDef = Catalog.BY_ID[itemId]
-            if type(itemDef) == "table" and itemDef.place == "floor" and not itemDef.home and type(PlaceLogic.validate) == "function" then
-                for x = 1, 19, 2 do
-                    for z = 1, 12, 2 do
-                        local pose = { x = x, z = z, r = 0 }
-                        local ok, valid = pcall(PlaceLogic.validate, itemId, pose, world)
-                        if ok and valid then
-                            if State.send("place", { item = itemId, pose = pose }, 3) then
-                                State.setDoing("Placed " .. tostring(itemDef.name or itemId))
-                                return
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-end
-
 function UpgradeService.step()
     if State.paused then
         return
@@ -367,9 +306,6 @@ function UpgradeService.step()
     end
     if Config.get("u_stock") then
         stepFoodStock(snap, reserve)
-    end
-    if Config.get("u_build") then
-        stepBuild(snap)
     end
 end
 

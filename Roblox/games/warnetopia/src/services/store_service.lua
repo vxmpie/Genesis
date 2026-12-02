@@ -8,6 +8,7 @@ local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
+local WebhookService = require("services/webhook_service")
 
 -- ================= STORE SERVICE =================
 local StoreService = {}
@@ -33,6 +34,19 @@ local Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
 local CatalogMahakarya = safeRequire(DataFolder and DataFolder:FindFirstChild("CatalogMahakarya"))
 local LifeData = safeRequire(DataFolder and DataFolder:FindFirstChild("Life"))
 local GameConfig = safeRequire(Shared and Shared:FindFirstChild("GameConfig"))
+
+local function ensureCatalogData()
+    if type(Catalog) ~= "table" or type(StoresData) ~= "table" then
+        Shared = Shared or ReplicatedStorage:FindFirstChild("Shared")
+        DataFolder = DataFolder or (Shared and Shared:FindFirstChild("Data"))
+        if type(StoresData) ~= "table" then
+            StoresData = safeRequire(DataFolder and DataFolder:FindFirstChild("Stores"))
+        end
+        if type(Catalog) ~= "table" then
+            Catalog = safeRequire(DataFolder and DataFolder:FindFirstChild("Catalog"))
+        end
+    end
+end
 
 local PREFERRED_STORE_ORDER = { "computer", "decor", "furniture", "kitchen", "minimart", "home" }
 local DEFAULT_STORE_LABELS = {
@@ -94,6 +108,7 @@ local RARITY_LABELS = {
     langka = "Rare",
     sangat_langka = "Very Rare",
     eksklusif = "Exclusive",
+    mahakarya = "Mahakarya",
 }
 
 local RARITY_RANKS = {
@@ -105,6 +120,8 @@ local RARITY_RANKS = {
     ["Very Rare"] = 3,
     eksklusif = 4,
     Exclusive = 4,
+    mahakarya = 5,
+    Mahakarya = 5,
 }
 
 local THRESHOLD_RANKS = {
@@ -207,6 +224,7 @@ local function isStoreAccessible(snap, storeId)
 end
 
 local function resolveItemDef(itemId)
+    ensureCatalogData()
     if type(Catalog) == "table" and type(Catalog.BY_ID) == "table" then
         return Catalog.BY_ID[itemId]
     end
@@ -283,6 +301,7 @@ local function getStoreIdSet(prefix, storeId)
 end
 
 local function getStoreCategorySet(storeId)
+    ensureCatalogData()
     local catSet = {}
     local storeDef = type(StoresData) == "table" and StoresData[storeId] or nil
     local cats = type(storeDef) == "table" and storeDef.cats or nil
@@ -494,6 +513,14 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
                 if decremented then
                     boughtCount = boughtCount + 1
                     local itemName = tostring(entry.def.name or entry.id)
+                    State.recordBuy(1)
+                    local rank = getItemRarityRank(entry.def)
+                    if rank >= 2 then
+                        State.recordSnipe(itemName)
+                    end
+                    if Config.get("wh_buy") == true and rank >= getMinRarityRank(Config.get("wh_min_rarity")) then
+                        WebhookService.notifyBuy(storeId, entry.def, 1, entry.price)
+                    end
                     State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
                     if notifier and isNotableItem(entry.id, entry.def) then
                         pcall(
@@ -544,7 +571,6 @@ local function runStoreTour(ignoreCooldown, specificMap)
     local now = os.clock()
     local runningSpend = 0
     local totalBought = 0
-    local visitedAnyStore = false
 
     local ok = pcall(function()
         for _, storeId in ipairs(STORE_ORDER) do
@@ -624,11 +650,8 @@ local function runStoreTour(ignoreCooldown, specificMap)
                 end
 
                 if #batchItems > 0 then
-                    local bought, visited = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    local bought = buyBatchAtStore(storeId, batchItems, now, travelMode)
                     totalBought = totalBought + bought
-                    if visited then
-                        visitedAnyStore = true
-                    end
                 elseif not specificMap and (skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0) then
                     logStoreTelemetry(
                         "store_skip",
@@ -650,7 +673,32 @@ local function runStoreTour(ignoreCooldown, specificMap)
 end
 
 -- ================= CATALOG & LIVE SHELF API =================
+local function isBuyableCatalogItem(item)
+    return type(item) == "table"
+        and item.id ~= nil
+        and not item.retired
+        and item.place ~= "fixed"
+        and item.rarity ~= "mahakarya"
+        and item.secret ~= true
+        and item.vip ~= true
+end
+
+function StoreService.getCatalogSignature()
+    ensureCatalogData()
+    if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
+        return "empty"
+    end
+    local parts = {}
+    for _, item in ipairs(Catalog.ITEMS) do
+        if isBuyableCatalogItem(item) then
+            table.insert(parts, tostring(item.id) .. "=" .. tostring(item.name or ""))
+        end
+    end
+    return tostring(#parts) .. "|" .. table.concat(parts, ";")
+end
+
 function StoreService.getStoreChoices(storeId)
+    ensureCatalogData()
     local choices = {}
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
         return choices
@@ -662,7 +710,7 @@ function StoreService.getStoreChoices(storeId)
     end
 
     for _, item in ipairs(Catalog.ITEMS) do
-        if type(item) == "table" and item.id and not item.retired and item.place ~= "fixed" then
+        if isBuyableCatalogItem(item) then
             local itemCat = item.cat or item.category or item.store
             if type(itemCat) == "string" and catSet[string.lower(itemCat)] == true then
                 table.insert(choices, formatCatalogChoice(item, item.id))
@@ -733,7 +781,7 @@ end
 function StoreService.getLiveDashboardText(filterStoreId)
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.shops) ~= "table" then
-        return "Restock Timer: --:--\nWaiting for shop snapshot..."
+        return '<font color="#F5B82E">Restock Timer: --:--</font>\nWaiting for shop snapshot...'
     end
 
     local nextSec = math.max(0, math.ceil(tonumber(snap.shops.next) or 0))
@@ -741,12 +789,12 @@ function StoreService.getLiveDashboardText(filterStoreId)
     local viewLabel = (type(filterStoreId) == "string" and filterStoreId ~= "") and filterStoreId or "All Stores"
 
     local lines = {
-        string.format("Restock Timer: %s | View: %s", timerStr, viewLabel),
+        string.format('<font color="#F5B82E"><b>Restock: %s</b></font> | View: %s', timerStr, viewLabel),
     }
 
     local items = StoreService.getLiveShelfItems(viewLabel)
     if #items == 0 then
-        table.insert(lines, "Live Stock: Empty")
+        table.insert(lines, '<font color="#9CA3AF">Live Stock: Empty</font>')
         return table.concat(lines, "\n")
     end
 
@@ -756,12 +804,14 @@ function StoreService.getLiveDashboardText(filterStoreId)
             buyCount = buyCount + 1
         end
     end
-    table.insert(lines, string.format("Live Items: %d (Matching: %d)", #items, buyCount))
+    table.insert(lines, string.format('Live: %d | Matching: <font color="#4ADE80"><b>%d</b></font>', #items, buyCount))
 
-    local limit = math.min(#items, 24)
+    local limit = math.min(#items, 20)
     for i = 1, limit do
         local item = items[i]
-        local statusTag = item.shouldBuy and "[BUY]" or ("[SKIP: " .. tostring(item.reason) .. "]")
+        local statusTag = item.shouldBuy
+            and '<font color="#4ADE80">[BUY]</font>'
+            or ('<font color="#9CA3AF">[SKIP:' .. tostring(item.reason) .. ']</font>')
         local discTag = item.discountKind ~= "base"
             and (" " .. item.discountKind .. " " .. tostring(math.round(item.discount * 100)) .. "%")
             or ""
@@ -956,8 +1006,43 @@ function StoreService.buyAllNow()
     return StoreService.buyMatchingNow()
 end
 
+local function scanWebhookStock()
+    if Config.get("wh_stock") ~= true then
+        return
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.shops) ~= "table" or type(snap.shops.shelves) ~= "table" then
+        return
+    end
+    local minRank = getMinRarityRank(Config.get("wh_min_rarity"))
+    local nextSec = tonumber(snap.shops.next) or 0
+    local restockKey = tostring(math.floor((Workspace:GetServerTimeNow() + nextSec) / 30))
+    local shelves = snap.shops.shelves
+
+    for _, storeId in ipairs(STORE_ORDER) do
+        local shelf = shelves[storeId]
+        if type(shelf) == "table" then
+            local discount = getStoreDiscount(snap, storeId)
+            for itemId, qty in pairs(shelf) do
+                if type(qty) == "number" and qty > 0 then
+                    local itemDef = resolveItemDef(itemId)
+                    if type(itemDef) == "table" and getItemRarityRank(itemDef) >= minRank then
+                        local basePrice = tonumber(itemDef.price) or 0
+                        local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                        WebhookService.notifyStock(storeId, itemDef, qty, finalPrice, restockKey)
+                    end
+                end
+            end
+        end
+    end
+end
+
 function StoreService.step()
-    if State.paused or not Config.get("s_enabled") then
+    if State.paused then
+        return
+    end
+    scanWebhookStock()
+    if not Config.get("s_enabled") then
         return
     end
     runStoreTour(false, nil)
@@ -968,6 +1053,7 @@ function StoreService.destroy()
     telemetryCooldowns = {}
     tourRunning = false
     notifier = nil
+    WebhookService.destroy()
 end
 
 return StoreService

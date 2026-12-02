@@ -167,6 +167,158 @@ local function writeAutoStartMode(mode)
     end
 end
 
+local function applyMainFrameRim(Library)
+    if type(Library) ~= "table" or not Library.ScreenGui then
+        return
+    end
+    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
+    if not mainFrame or not mainFrame:IsA("GuiObject") then
+        return
+    end
+
+    pcall(function()
+        local rim = mainFrame:FindFirstChild("GenesisGoldRim")
+        if not rim then
+            for _, child in ipairs(mainFrame:GetChildren()) do
+                if child:IsA("UIStroke") and child.Name ~= "GenesisShadowStroke" then
+                    rim = child
+                    break
+                end
+            end
+        end
+        if not rim then
+            rim = Instance.new("UIStroke")
+            rim.Name = "GenesisGoldRim"
+            rim.Parent = mainFrame
+        end
+        rim.Thickness = 2.2
+        rim.Color = Color3.new(1, 1, 1)
+        rim.Transparency = 0
+        rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+        local grad = rim:FindFirstChild("GenesisGoldGradient")
+        if not grad then
+            grad = Instance.new("UIGradient")
+            grad.Name = "GenesisGoldGradient"
+            grad.Parent = rim
+        end
+        grad.Rotation = 35
+        grad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
+            ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
+            ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
+        })
+
+        local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
+        if not shadow then
+            shadow = Instance.new("UIStroke")
+            shadow.Name = "GenesisShadowStroke"
+            shadow.Parent = mainFrame
+        end
+        shadow.Thickness = 3.5
+        shadow.Color = Color3.fromHex("E5A00D")
+        shadow.Transparency = 0.55
+        shadow.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end)
+end
+
+local function styleFloatingToggle(floatingToggle)
+    if not floatingToggle then
+        return
+    end
+    local target = nil
+    if typeof(floatingToggle) == "Instance" and floatingToggle:IsA("GuiObject") then
+        target = floatingToggle
+    elseif type(floatingToggle) == "table" then
+        target = floatingToggle.Button or floatingToggle.Holder or floatingToggle.Frame
+    end
+    if not target or not target:IsA("GuiObject") then
+        return
+    end
+    pcall(function()
+        local corner = target:FindFirstChildOfClass("UICorner")
+        if not corner then
+            corner = Instance.new("UICorner")
+            corner.Parent = target
+        end
+        corner.CornerRadius = UDim.new(0, 8)
+
+        local stroke = target:FindFirstChild("GenesisFloatStroke") or target:FindFirstChildOfClass("UIStroke")
+        if not stroke then
+            stroke = Instance.new("UIStroke")
+            stroke.Name = "GenesisFloatStroke"
+            stroke.Parent = target
+        end
+        stroke.Thickness = 1.8
+        stroke.Color = Color3.fromHex("E5A00D")
+        stroke.Transparency = 0
+        stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end)
+end
+
+local function styleGroupbox(groupbox)
+    if type(groupbox) ~= "table" then
+        return
+    end
+    local holder = groupbox.Holder or groupbox.BoxHolder
+    if not holder or typeof(holder) ~= "Instance" or not holder:IsA("GuiObject") then
+        return
+    end
+    pcall(function()
+        local outline = holder:FindFirstChild("OutlineStroke") or holder:FindFirstChildOfClass("UIStroke")
+        if outline and outline:IsA("UIStroke") then
+            outline.Thickness = 1
+            outline.Color = Color3.fromHex("2B2720")
+        end
+
+        local top = holder:FindFirstChild("GroupboxTop") or holder:FindFirstChild("Top") or holder:FindFirstChild("Header")
+        if top and top:IsA("GuiObject") then
+            top.BackgroundColor3 = Color3.fromHex("1D1C22")
+            top.BackgroundTransparency = 0
+            if not top:FindFirstChild("GenesisAccentBar") then
+                local bar = Instance.new("Frame")
+                bar.Name = "GenesisAccentBar"
+                bar.Size = UDim2.fromOffset(3, 16)
+                bar.BackgroundColor3 = Color3.fromHex("E5A00D")
+                bar.BorderSizePixel = 0
+                if top:FindFirstChildOfClass("UIListLayout") then
+                    bar.LayoutOrder = -100
+                else
+                    bar.AnchorPoint = Vector2.new(0, 0.5)
+                    bar.Position = UDim2.new(0, 4, 0.5, 0)
+                end
+                local corner = Instance.new("UICorner")
+                corner.CornerRadius = UDim.new(0, 2)
+                corner.Parent = bar
+                bar.Parent = top
+            end
+        end
+    end)
+end
+
+local function applyComboWickStyling(Library, Window, floatingToggle)
+    applyMainFrameRim(Library)
+    styleFloatingToggle(floatingToggle)
+end
+
+local function maskPlayerStrings(str)
+    if type(str) ~= "string" then
+        return str
+    end
+    local lp = Players.LocalPlayer
+    if not lp then
+        return str
+    end
+    local out = str
+    if lp.Name and #lp.Name > 0 then
+        out = string.gsub(out, lp.Name, "Player")
+    end
+    if lp.DisplayName and #lp.DisplayName > 0 and lp.DisplayName ~= lp.Name then
+        out = string.gsub(out, lp.DisplayName, "Player")
+    end
+    return out
+end
+
 local function applyGenesisGoldScheme(Library)
     if type(Library) ~= "table" or type(Library.Scheme) ~= "table" then
         return
@@ -310,23 +462,75 @@ local function hopServer(notifyFn)
     end)
 end
 
-local function addGroupbox(tab, side, name, icon, collapsed)
+local function hopLowPlayerServer(notifyFn)
+    local lp = Players.LocalPlayer
+    if not lp then
+        return
+    end
+    local ok, result = pcall(function()
+        local url = string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+            game.PlaceId
+        )
+        return HttpService:JSONDecode(game:HttpGet(url))
+    end)
+
+    if ok and type(result) == "table" and type(result.data) == "table" then
+        local bestId = nil
+        local bestCount = math.huge
+        for _, srv in ipairs(result.data) do
+            if type(srv) == "table" and srv.id and srv.id ~= game.JobId then
+                local playing = tonumber(srv.playing) or 0
+                local maxPlayers = tonumber(srv.maxPlayers) or 0
+                if playing < maxPlayers and playing < bestCount then
+                    bestCount = playing
+                    bestId = srv.id
+                end
+            end
+        end
+
+        if bestId then
+            if notifyFn then
+                notifyFn("GENESIS", string.format("Hopping to low-pop server (%d players)...", bestCount), 3)
+            end
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, bestId, lp)
+            end)
+            return
+        end
+    end
+
+    if notifyFn then
+        notifyFn("GENESIS", "No low-player server found, attempting standard teleport", 3)
+    end
+    pcall(function()
+        TeleportService:Teleport(game.PlaceId, lp)
+    end)
+end
+
+local function addGroupbox(tab, side, name, icon, collapsed, disableCollapsing)
     if not tab then
         return nil
     end
+    local box = nil
     if type(tab.AddGroupbox) == "function" then
-        return safeCall(tab.AddGroupbox, tab, {
+        box = safeCall(tab.AddGroupbox, tab, {
             Side = side,
             Name = name,
             IconName = icon,
             Collapsed = collapsed == true,
+            DisableCollapsing = disableCollapsing == true,
         })
+    else
+        local method = side == 2 and tab.AddRightGroupbox or tab.AddLeftGroupbox
+        if type(method) == "function" then
+            box = safeCall(method, tab, name, icon, disableCollapsing ~= true, collapsed == true, false)
+        end
     end
-    local method = side == 2 and tab.AddRightGroupbox or tab.AddLeftGroupbox
-    if type(method) == "function" then
-        return safeCall(method, tab, name, icon, true, collapsed == true, false)
+    if box then
+        styleGroupbox(box)
     end
-    return nil
+    return box
 end
 
 local function addTabbox(tab, side, name)
@@ -455,6 +659,18 @@ function UIHub.attachSettingsTab(window, opts)
                 end)
             end,
         })
+        safeCall(serverGroup.AddButton, serverGroup, {
+            Text = "Low-Player Server Hop",
+            Func = function()
+                hopLowPlayerServer(function(t, d, sec)
+                    if Library and type(Library.Notify) == "function" then
+                        pcall(function()
+                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "users" })
+                        end)
+                    end
+                end)
+            end,
+        })
     end
 
     local autoStartGroup = addGroupbox(settingsTab, 1, "Auto Start", "play", false)
@@ -508,9 +724,28 @@ function UIHub.attachSettingsTab(window, opts)
             else
                 ThemeManager:ApplyToTab(settingsTab)
             end
+            if type(ThemeManager.UpdateTheme) == "function" and not ThemeManager._genesisRimHooked then
+                ThemeManager._genesisRimHooked = true
+                local origUpdate = ThemeManager.UpdateTheme
+                ThemeManager.UpdateTheme = function(self, ...)
+                    local res = table.pack(origUpdate(self, ...))
+                    applyMainFrameRim(Library)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
+            if type(ThemeManager.ApplyTheme) == "function" and not ThemeManager._genesisApplyHooked then
+                ThemeManager._genesisApplyHooked = true
+                local origApply = ThemeManager.ApplyTheme
+                ThemeManager.ApplyTheme = function(self, ...)
+                    local res = table.pack(origApply(self, ...))
+                    applyMainFrameRim(Library)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
             pcall(function()
                 ThemeManager:LoadDefault()
             end)
+            applyMainFrameRim(Library)
         end)
     end
 
@@ -556,6 +791,13 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         attachSettingsTab = function()
             return nil
+        end,
+        selectTab = function()
+            return false
+        end,
+        setPrivacyMode = function()
+        end,
+        setPanicHidden = function()
         end,
         notify = function(self, title, text, duration, icon)
             UIHub.notify(self, title, text, duration, icon)
@@ -640,6 +882,11 @@ function UIHub.create(opts)
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
 
+    applyComboWickStyling(Library, Window, floatingToggle)
+
+    local origTitle = opts.title or "Genesis Hub"
+    local origFooter = opts.footer or "Genesis Suite"
+
     local hub = {
         isFallback = false,
         Library = Library,
@@ -649,6 +896,8 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
+        privacyMode = false,
+        panicHidden = false,
     }
 
     function hub:addTab(name, icon)
@@ -662,12 +911,85 @@ function UIHub.create(opts)
         return safeCall(tab.AddSubTab, tab, name, icon)
     end
 
-    function hub:addLeftGroupbox(tab, name, icon, collapsed)
-        return addGroupbox(tab, 1, name, icon, collapsed)
+    function hub:addLeftGroupbox(tab, name, icon, collapsed, disableCollapsing)
+        return addGroupbox(tab, 1, name, icon, collapsed, disableCollapsing)
     end
 
-    function hub:addRightGroupbox(tab, name, icon, collapsed)
-        return addGroupbox(tab, 2, name, icon, collapsed)
+    function hub:addRightGroupbox(tab, name, icon, collapsed, disableCollapsing)
+        return addGroupbox(tab, 2, name, icon, collapsed, disableCollapsing)
+    end
+
+    function hub:selectTab(tab)
+        if not tab then
+            return false
+        end
+        local ok = pcall(function()
+            elevateIdentity()
+            if type(tab.Show) == "function" then
+                tab:Show()
+                return
+            end
+            if type(tab.ShowTab) == "function" then
+                tab:ShowTab()
+                return
+            end
+            if type(self.Window.SelectTab) == "function" then
+                self.Window:SelectTab(tab)
+                return
+            end
+            if type(self.Window.ShowTab) == "function" then
+                self.Window:ShowTab(tab)
+                return
+            end
+            local btn = tab.Button or tab.TabButton
+            if btn and type(firesignal) == "function" then
+                if btn.MouseButton1Click then
+                    firesignal(btn.MouseButton1Click)
+                elseif btn.Activated then
+                    firesignal(btn.Activated)
+                end
+            end
+        end)
+        return ok
+    end
+
+    function hub:setPrivacyMode(enabled)
+        self.privacyMode = enabled == true
+        pcall(function()
+            local nextTitle = self.privacyMode and maskPlayerStrings(origTitle) or origTitle
+            local nextFooter = self.privacyMode and maskPlayerStrings(origFooter) or origFooter
+            if type(self.Window.SetTitle) == "function" then
+                self.Window:SetTitle(nextTitle)
+            end
+            if type(self.Window.SetFooter) == "function" then
+                self.Window:SetFooter(nextFooter)
+            end
+        end)
+    end
+
+    function hub:setPanicHidden(hidden)
+        self.panicHidden = hidden == true
+        pcall(function()
+            local screenGui = self.Library and self.Library.ScreenGui
+            if not screenGui then
+                return
+            end
+            local mainFrame = screenGui:FindFirstChild("Main")
+            if mainFrame and mainFrame:IsA("GuiObject") then
+                mainFrame.Visible = not self.panicHidden
+            end
+            local floats = screenGui:FindFirstChild("Floats")
+            if floats and floats:IsA("GuiObject") then
+                floats.Visible = not self.panicHidden
+            end
+            if self.floatingToggle then
+                local btn = (typeof(self.floatingToggle) == "Instance" and self.floatingToggle)
+                    or (type(self.floatingToggle) == "table" and (self.floatingToggle.Button or self.floatingToggle.Holder))
+                if btn and typeof(btn) == "Instance" and btn:IsA("GuiObject") then
+                    btn.Visible = not self.panicHidden
+                end
+            end
+        end)
     end
 
     function hub:addLeftTabbox(tab, name)

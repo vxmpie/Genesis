@@ -135,7 +135,7 @@ end
 local function travelToProfessorByte()
     local pos = findProfessorBytePos()
     if not pos then
-        return true, false
+        return false, false
     end
     local playerPos = getPlayerPos()
     if playerPos and (playerPos - pos).Magnitude <= 12 then

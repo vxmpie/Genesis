@@ -1,12 +1,5 @@
--- ================= SERVICES =================
-local HttpService = game:GetService("HttpService")
-
 -- ================= CONFIG MODULE =================
 local Config = {}
-local HUB_DIR = "GenesisHub"
-local CONFIG_DIR = "GenesisHub/Warnetopia"
-local CONFIG_FILE = CONFIG_DIR .. "/config.json"
-local LEGACY_CONFIG_FILE = "Genesis_Warnetopia_Config.json"
 
 Config.Defaults = {
     pause_all = false,
@@ -39,8 +32,6 @@ Config.Defaults = {
     u_stock = true,
     u_stock_min = 5,
     u_kitchen = false,
-    u_build = false,
-    u_quality = "Best I Can Afford",
     u_keep = 0,
 
     s_enabled = false,
@@ -85,6 +76,11 @@ Config.Defaults = {
     s_blacklist_home = {},
     s_whitelist_home = {},
 
+    wh_url = "",
+    wh_stock = false,
+    wh_buy = false,
+    wh_min_rarity = "Very Rare+",
+
     sell_auto = false,
     sell_tiers = { T1 = true, T2 = false, T3 = false, T4 = false },
     sell_cats = { furniture = false, decor = false, kitchen = false, home = false },
@@ -99,16 +95,6 @@ Config.Defaults = {
     b_claim = true,
     b_craft = false,
     b_resume = false,
-
-    p_afk = true,
-    p_speed = false,
-    p_speed_v = 24,
-    p_fly = false,
-    p_fly_v = 50,
-    p_infjump = false,
-    p_noclip = false,
-    p_lowgfx = false,
-    p_render3d = false,
 }
 
 local function cloneValue(val)
@@ -133,65 +119,6 @@ end
 
 function Config.get(key)
     return Config.State[key]
-end
-
-local function ensureConfigDir()
-    if type(makefolder) ~= "function" then
-        return
-    end
-    pcall(makefolder, HUB_DIR)
-    pcall(makefolder, CONFIG_DIR)
-end
-
-function Config.save()
-    if not writefile then
-        return false
-    end
-    ensureConfigDir()
-    local ok, encoded = pcall(function()
-        return HttpService:JSONEncode(Config.State)
-    end)
-    if not ok or not encoded then
-        return false
-    end
-    local writeOk = pcall(function()
-        writefile(CONFIG_FILE, encoded)
-    end)
-    return writeOk
-end
-
-function Config.load()
-    if not (isfile and readfile) then
-        return false
-    end
-    local targetFile = nil
-    if isfile(CONFIG_FILE) then
-        targetFile = CONFIG_FILE
-    elseif isfile(LEGACY_CONFIG_FILE) then
-        targetFile = LEGACY_CONFIG_FILE
-    end
-    if not targetFile then
-        return false
-    end
-    local ok, decoded = pcall(function()
-        return HttpService:JSONDecode(readfile(targetFile))
-    end)
-    if not ok or type(decoded) ~= "table" then
-        return false
-    end
-    for k, defaultVal in pairs(Config.Defaults) do
-        if decoded[k] ~= nil and type(decoded[k]) == type(defaultVal) then
-            Config.State[k] = decoded[k]
-        end
-    end
-    return true
-end
-
-function Config.reset()
-    for k, v in pairs(Config.Defaults) do
-        Config.State[k] = cloneValue(v)
-    end
-    Config.save()
 end
 
 return Config

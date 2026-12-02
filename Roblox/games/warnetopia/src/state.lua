@@ -28,6 +28,12 @@ local State = {
     suppressedDayReportConns = {},
     ownDayReportFn = nil,
     dayReportHandler = nil,
+    sessionStartClock = os.clock(),
+    initialMoney = nil,
+    rareSnipes = 0,
+    lastSnipeName = nil,
+    itemsBought = 0,
+    questsDone = 0,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -165,10 +171,19 @@ end
 
 function State.init()
     State.running = true
+    State.sessionStartClock = os.clock()
+    State.initialMoney = nil
+    State.rareSnipes = 0
+    State.lastSnipeName = nil
+    State.itemsBought = 0
+    State.questsDone = 0
 
     bindRemote("Snapshot", function(snap)
         if type(snap) == "table" then
             State.snap = snap
+            if State.initialMoney == nil and type(snap.money) == "number" then
+                State.initialMoney = snap.money
+            end
         end
     end)
 
@@ -364,6 +379,98 @@ function State.canAfford(cost, keepReserve)
     local reserve = tonumber(keepReserve) or 0
     local price = tonumber(cost) or 0
     return (money - price) >= reserve
+end
+
+function State.recordSnipe(itemName)
+    State.rareSnipes = (State.rareSnipes or 0) + 1
+    if type(itemName) == "string" and #itemName > 0 then
+        State.lastSnipeName = itemName
+    end
+end
+
+function State.recordBuy(qty)
+    State.itemsBought = (State.itemsBought or 0) + (tonumber(qty) or 1)
+end
+
+function State.recordQuest()
+    State.questsDone = (State.questsDone or 0) + 1
+end
+
+function State.getTelemetryRichText(privacyMode)
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return '<font color="#F5B82E"><b>[SYNCING]</b></font> Waiting for Warnetopia Snapshot...'
+    end
+
+    local statusTag = State.paused
+        and '<font color="#F87171"><b>[PAUSED]</b></font>'
+        or '<font color="#4ADE80"><b>[ACTIVE]</b></font>'
+    local dayNum = tonumber(snap.day) or 1
+    local levelNum = tonumber(snap.level) or 1
+    local openTag = snap.open
+        and '<font color="#4ADE80">Open</font>'
+        or '<font color="#F87171">Closed</font>'
+
+    local curMoney = tonumber(snap.money) or 0
+    local startMoney = State.initialMoney ~= nil and State.initialMoney or curMoney
+    local sessionNet = curMoney - startMoney
+    local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
+    local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+
+    local cashStr = privacyMode == true and "HIDDEN" or State.formatMoney(curMoney)
+    local netColor = sessionNet >= 0 and "#4ADE80" or "#F87171"
+    local netSign = sessionNet > 0 and "+" or ""
+    local netStr = privacyMode == true and "HIDDEN" or (netSign .. State.formatMoney(sessionNet))
+    local rateStr = privacyMode == true and "HIDDEN" or (State.formatMoney(cashPerHr) .. "/hr")
+
+    local queueCount = type(snap.queue) == "table" and #snap.queue or 0
+    local trashCount = 0
+    if type(snap.trash) == "table" then
+        trashCount = #snap.trash
+    elseif type(snap.trashCount) == "number" then
+        trashCount = snap.trashCount
+    end
+
+    local playingCount = 0
+    local brokenCount = 0
+    local stationCount = 0
+    if type(snap.stations) == "table" then
+        stationCount = #snap.stations
+        for _, st in ipairs(snap.stations) do
+            if type(st) == "table" then
+                if st.playing then
+                    playingCount = playingCount + 1
+                end
+                if st.broken then
+                    brokenCount = brokenCount + 1
+                end
+            end
+        end
+    end
+
+    local doing = State.paused and "PAUSED" or (State.doingText or "Idle")
+    if not State.paused and State.lastActionAt > 0 and (os.clock() - State.lastActionAt) > 6 then
+        doing = "Idle"
+    end
+
+    return string.format(
+        '%s Day %d | Lv.%d | Cafe: %s\nCash: <font color="#F5B82E"><b>%s</b></font> | Net: <font color="%s">%s</font>\nRate: <font color="#60A5FA">%s</font> | Rare Snipes: <font color="#C084FC">%d</font>\nQueue: %d | Playing: %d/%d | Trash: %d | Broken: %d\nDoing: <font color="#D1D5DB">%s</font>',
+        statusTag,
+        dayNum,
+        levelNum,
+        openTag,
+        cashStr,
+        netColor,
+        netStr,
+        rateStr,
+        State.rareSnipes or 0,
+        queueCount,
+        playingCount,
+        stationCount,
+        trashCount,
+        brokenCount,
+        doing
+    )
 end
 
 function State.getStatusSummary()

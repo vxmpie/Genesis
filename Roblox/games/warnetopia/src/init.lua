@@ -3,7 +3,6 @@ _G.GenesisSessionToken = (_G.GenesisSessionToken or 0) + 1
 local sessionToken = _G.GenesisSessionToken
 
 -- ================= MODULES =================
-local Blink = require("blink")
 local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
@@ -15,7 +14,6 @@ local SellService = require("services/sell_service")
 local UpgradeService = require("services/upgrade_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
-local PlayerService = require("services/player_service")
 local UI = require("ui")
 
 -- ================= TEARDOWN =================
@@ -32,10 +30,8 @@ local function unload()
     TownService.destroy()
     ByteService.destroy()
     SellService.destroy()
-    PlayerService.destroy()
     Watcher.destroy()
     Movement.clearCache()
-    Blink.clearCache()
     UI.destroy()
     if _G.GenesisUnload == unload then
         _G.GenesisUnload = nil
@@ -45,7 +41,6 @@ end
 _G.GenesisUnload = unload
 
 -- ================= BOOTSTRAP =================
-Config.load()
 State.init()
 State.setPaused(Config.get("pause_all") == true)
 CafeService.init()
@@ -76,8 +71,14 @@ task.spawn(function()
     local lastReturnCafeAt = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            pcall(CafeService.stepWorld)
-            pcall(CustomerService.stepWorld)
+            local outdoorActive = (not Movement.isInsideMyLot())
+                and (StoreService.hasPendingWork() or ByteService.hasPendingWork() or TownService.hasPendingWork())
+
+            if not outdoorActive then
+                pcall(CafeService.stepWorld)
+                pcall(CustomerService.stepWorld)
+            end
+
             pcall(StoreService.step)
             pcall(ByteService.step)
             pcall(TownService.stepWorld)
