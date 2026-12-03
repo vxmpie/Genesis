@@ -299,7 +299,7 @@ function UI.init(onUnload)
             Text = "Go to Spot Now",
             Func = function()
                 task.spawn(function()
-                    local ok, reason = Movement.goToReturnSpot(Config.get("m_cafe"))
+                    local ok, reason = Movement.goToReturnSpot(Config.get("m_cafe"), true)
                     if not ok and reason then
                         hub:notify("Home Spot", "Travel ended: " .. tostring(reason), 3, "info")
                     end

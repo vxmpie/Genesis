@@ -62,10 +62,10 @@ local function getFloorFromY(y)
     if type(y) ~= "number" then
         return 1
     end
-    if y >= 25 then
+    if y >= 20 then
         return 3
     end
-    if y >= 12 then
+    if y >= 9 then
         return 2
     end
     return 1
@@ -104,6 +104,18 @@ local function appendStairLegs(legs, lotId, fromFloor, toFloor)
         local nextF = f + step
         local stair = findStairBetween(Layout, f, nextF)
         if stair then
+            local entry = goingUp and stair.foot or stair.top
+            if entry then
+                local ex = type(entry) == "table" and (entry.x or entry.X) or (typeof(entry) == "Vector3" and entry.X)
+                local ez = type(entry) == "table" and (entry.z or entry.Z) or (typeof(entry) == "Vector3" and entry.Z)
+                local entryY = (type(Layout.floorY) == "function" and Layout.floorY(f) or ((f - 1) * 3.2)) + 0.5
+                if ex and ez then
+                    local okEntry, worldEntry = pcall(Layout.lotPoint, lotId, ex, entryY, ez)
+                    if okEntry and typeof(worldEntry) == "Vector3" then
+                        table.insert(legs, { goal = worldEntry, tol = 2.5, isFinal = false, direct = false })
+                    end
+                end
+            end
             local okPts, pts = pcall(Layout.stairWalk, stair, goingUp)
             if okPts and type(pts) == "table" then
                 for _, pt in ipairs(pts) do
@@ -111,9 +123,9 @@ local function appendStairLegs(legs, lotId, fromFloor, toFloor)
                     local py = type(pt) == "table" and (pt.y or pt.Y) or (typeof(pt) == "Vector3" and pt.Y)
                     local pz = type(pt) == "table" and (pt.z or pt.Z) or (typeof(pt) == "Vector3" and pt.Z)
                     if px and py and pz then
-                        local okWp, worldPt = pcall(Layout.lotPoint, lotId, px, py, pz)
+                        local okWp, worldPt = pcall(Layout.lotPoint, lotId, px, py + 0.5, pz)
                         if okWp and typeof(worldPt) == "Vector3" then
-                            table.insert(legs, { goal = worldPt, tol = 3.5, isFinal = false })
+                            table.insert(legs, { goal = worldPt, tol = 2.5, isFinal = false, direct = true })
                         end
                     end
                 end
@@ -410,7 +422,7 @@ local function snapGroundY(x, z, refY)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = excludes
-    local hit = Workspace:Raycast(Vector3.new(x, refY + 6, z), Vector3.new(0, -14, 0), rayParams)
+    local hit = Workspace:Raycast(Vector3.new(x, refY + 3.5, z), Vector3.new(0, -9, 0), rayParams)
     if hit and hit.Position then
         return hit.Position.Y
     end
@@ -460,8 +472,56 @@ local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, fin
     end
     if isFinalLeg then
         return flatDistance(curPos, finalGoal) <= math.max(2.5, math.min(finalArriveDist, 3.5))
+            and math.abs(curPos.Y - finalGoal.Y) <= 5.5
     end
     return flatDistance(curPos, legGoal) <= legArriveDist
+        and math.abs(curPos.Y - legGoal.Y) <= 5.5
+end
+
+local function walkDirectLeg(legGoal, legArriveDist, deadline)
+    local directDeadline = math.min(deadline, os.clock() + 4.5)
+    local _, initHum, initRoot = getCharacterParts()
+    if not initHum or not initRoot or not initRoot.Parent then
+        return false, "lost Humanoid"
+    end
+    local lastCheckPos = initRoot.Position
+    local lastCheckAt = os.clock()
+
+    while os.clock() < directDeadline and not isAborted() do
+        local _, curHum, curRoot = getCharacterParts()
+        if not curHum or not curRoot or not curRoot.Parent then
+            return false, "lost Humanoid"
+        end
+        if curHum.Sit then
+            curHum.Sit = false
+            curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end
+        local curPos = curRoot.Position
+        if flatDistance(curPos, legGoal) <= legArriveDist and math.abs(curPos.Y - legGoal.Y) <= 4.0 then
+            return true
+        end
+        curHum:MoveTo(legGoal)
+
+        local now = os.clock()
+        if (now - lastCheckAt) >= 0.8 then
+            if (curPos - lastCheckPos).Magnitude < 0.6 then
+                curHum.Jump = true
+                curHum:MoveTo(legGoal)
+            end
+            lastCheckPos = curPos
+            lastCheckAt = now
+        end
+        task.wait(0.06)
+    end
+
+    if isAborted() then
+        return false, "aborted"
+    end
+    local slideOk = travelSafeSlide(legGoal, math.max(legArriveDist, 3), 4)
+    if slideOk then
+        return true
+    end
+    return false, "direct walk timeout"
 end
 
 local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg, deadline)
@@ -625,7 +685,12 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
         local deadline = os.clock() + walkTimeout
 
         for _, leg in ipairs(legs) do
-            local legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
+            local legOk, legErr
+            if leg.direct == true then
+                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline)
+            else
+                legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
+            end
             if not legOk then
                 return false, legErr
             end
@@ -830,6 +895,17 @@ function Movement.getCurrentFloor()
     if not root or not root.Parent then
         return 1
     end
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+    local Layout = getLayoutModule()
+    if myLotId ~= nil and Layout and type(Layout.toLot) == "function" and type(Layout.floorOfY) == "function" then
+        local ok, lp = pcall(Layout.toLot, myLotId, root.Position)
+        if ok and lp then
+            local okF, fl = pcall(Layout.floorOfY, lp.Y)
+            if okF and type(fl) == "number" then
+                return fl
+            end
+        end
+    end
     return getFloorFromY(root.Position.Y)
 end
 
@@ -972,17 +1048,16 @@ function Movement.getReturnDestination()
     end
 
     local targetFloor = 1
-    local floorY = 3.2
     if destName == "Floor 2" then
         targetFloor = 2
-        floorY = 17.2
     elseif destName == "Floor 3 (Home)" then
         targetFloor = 3
-        floorY = 31.2
     end
 
     if myLotId ~= nil and Layout and type(Layout.lotPoint) == "function" then
-        local ok, pt = pcall(Layout.lotPoint, myLotId, 10, floorY, 7)
+        local gridY = (type(Layout.floorY) == "function" and Layout.floorY(targetFloor) or ((targetFloor - 1) * 3.2)) + 0.5
+        local targetZ = (targetFloor == 3) and 8.5 or 6.5
+        local ok, pt = pcall(Layout.lotPoint, myLotId, 10, gridY, targetZ)
         if ok and typeof(pt) == "Vector3" then
             return pt, targetFloor
         end
@@ -993,7 +1068,8 @@ function Movement.getReturnDestination()
         if targetFloor == 1 then
             return center, 1
         end
-        return Vector3.new(center.X, floorY, center.Z), targetFloor
+        local fallbackY = (targetFloor == 3) and 25.6 or 14.4
+        return Vector3.new(center.X, fallbackY, center.Z), targetFloor
     end
     return nil, 1
 end
@@ -1072,8 +1148,8 @@ function Movement.interactNearReturnSpot()
     return false
 end
 
-function Movement.goToReturnSpot(mode)
-    if Config.get("m_return_cafe") ~= true then
+function Movement.goToReturnSpot(mode, force)
+    if not force and Config.get("m_return_cafe") ~= true then
         return false
     end
     local dest, targetFloor = Movement.getReturnDestination()
