@@ -8,6 +8,10 @@ Config.Defaults = {
     m_stores = "Walk (Pathfind)",
     m_town = "Walk (Pathfind)",
     m_return_cafe = true,
+    m_return_dest = "Floor 3 (Home)",
+    m_return_custom = nil,
+    m_return_interact = true,
+    m_return_lock = false,
     m_walk_speed = 36,
 
     f_open = true,

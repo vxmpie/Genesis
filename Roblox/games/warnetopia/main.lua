@@ -721,7 +721,9 @@ function UIHub.attachSettingsTab(window, opts)
     end
 
     if ThemeManager and Library then
-        local themeGroup = addGroupbox(settingsTab, 2, "Themes", "palette", false)
+        local rightTabbox = addTabbox(settingsTab, "Right", "Themes")
+        settingsTab._rightTabbox = rightTabbox
+        local themeGroup = (rightTabbox and rightTabbox:AddTab("Themes")) or addGroupbox(settingsTab, 2, "Themes", "palette", false)
         pcall(function()
             elevateIdentity()
             ThemeManager:SetLibrary(Library)
@@ -2027,6 +2029,7 @@ function UniversalTab.attach(hub, opts)
         streamerMode = false,
         panicHide = false,
         lowGfx = false,
+        noWeather = false,
         render3dOff = false,
         fullbright = false,
         fpsCap = "60",
@@ -3037,9 +3040,9 @@ function UniversalTab.attach(hub, opts)
     end
 
     local moveTabbox = hub:addLeftTabbox(uTab, "Movement & Safety")
-    local moveTab = moveTabbox and moveTabbox:AddTab("Movement")
-    local wpTab = moveTabbox and moveTabbox:AddTab("Waypoints")
-    local safetyTab = moveTabbox and moveTabbox:AddTab("Safety Net")
+    local moveTab = moveTabbox and moveTabbox:AddTab("Move")
+    local wpTab = moveTabbox and moveTabbox:AddTab("Points")
+    local safetyTab = moveTabbox and moveTabbox:AddTab("Safety")
 
     if moveTab then
         local speedToggle = moveTab:AddToggle("u_speed", {
@@ -3271,7 +3274,65 @@ function UniversalTab.attach(hub, opts)
 
     local visualsTabbox = hub:addRightTabbox(uTab, "Visuals & Camera")
     local perfTab = visualsTabbox and visualsTabbox:AddTab("Visuals")
-    local camTab = visualsTabbox and visualsTabbox:AddTab("Camera & Audio")
+    local camTab = visualsTabbox and visualsTabbox:AddTab("Camera")
+
+    _G.GenesisWeatherCache = _G.GenesisWeatherCache or {}
+    local weatherCache = _G.GenesisWeatherCache
+
+    local function applyNoWeather(enabled)
+        state.noWeather = enabled == true
+        if state.noWeather then
+            pcall(function()
+                local weather = Workspace:FindFirstChild("Weather")
+                if weather then
+                    weatherCache.weatherFolder = weather
+                    weather.Parent = nil
+                end
+            end)
+            pcall(function()
+                local terrain = Workspace:FindFirstChildOfClass("Terrain") or Workspace.Terrain
+                local clouds = terrain and terrain:FindFirstChildOfClass("Clouds")
+                if clouds then
+                    if weatherCache.cloudsEnabled == nil then
+                        weatherCache.cloudsEnabled = clouds.Enabled
+                    end
+                    weatherCache.cloudsRef = clouds
+                    clouds.Enabled = false
+                end
+            end)
+            pcall(function()
+                local season = Lighting:FindFirstChild("Season")
+                if season and season:IsA("ColorCorrectionEffect") then
+                    if weatherCache.seasonEnabled == nil then
+                        weatherCache.seasonEnabled = season.Enabled
+                    end
+                    weatherCache.seasonRef = season
+                    season.Enabled = false
+                end
+            end)
+        else
+            pcall(function()
+                if weatherCache.weatherFolder and weatherCache.weatherFolder.Parent == nil then
+                    weatherCache.weatherFolder.Parent = Workspace
+                end
+                weatherCache.weatherFolder = nil
+            end)
+            pcall(function()
+                if weatherCache.cloudsRef and weatherCache.cloudsRef.Parent then
+                    weatherCache.cloudsRef.Enabled = weatherCache.cloudsEnabled ~= false
+                end
+                weatherCache.cloudsRef = nil
+                weatherCache.cloudsEnabled = nil
+            end)
+            pcall(function()
+                if weatherCache.seasonRef and weatherCache.seasonRef.Parent then
+                    weatherCache.seasonRef.Enabled = weatherCache.seasonEnabled ~= false
+                end
+                weatherCache.seasonRef = nil
+                weatherCache.seasonEnabled = nil
+            end)
+        end
+    end
 
     if perfTab then
         perfTab:AddToggle("u_lowgfx", {
@@ -3301,6 +3362,14 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Reversible fullbright lighting and fog removal",
             Callback = function(val)
                 applyFullbright(val == true)
+            end,
+        })
+        perfTab:AddToggle("u_no_weather", {
+            Text = "Disable Weather / Snow",
+            Default = false,
+            Tooltip = "Reversibly detach Workspace.Weather snow, Terrain.Clouds, and Lighting.Season",
+            Callback = function(val)
+                applyNoWeather(val == true)
             end,
         })
         hub:addDropdown(perfTab, "u_fps_cap", {
@@ -3413,8 +3482,8 @@ function UniversalTab.attach(hub, opts)
     end
 
     local socialTabbox = hub:addRightTabbox(uTab, "Server & Protection")
-    local serverTab = socialTabbox and socialTabbox:AddTab("Players & Server")
-    local protectTab = socialTabbox and socialTabbox:AddTab("Protection & Streamer")
+    local serverTab = socialTabbox and socialTabbox:AddTab("Server")
+    local protectTab = socialTabbox and socialTabbox:AddTab("Protect")
 
     if serverTab then
         local playerNames = getOtherPlayerNames()
@@ -3769,6 +3838,12 @@ function UniversalTab.attach(hub, opts)
                     end
                 end
             end
+            if state.noWeather then
+                local w = Workspace:FindFirstChild("Weather")
+                if w then
+                    applyNoWeather(true)
+                end
+            end
             task.wait(1)
         end
     end)
@@ -3787,6 +3862,7 @@ function UniversalTab.attach(hub, opts)
     function controller.getPerfMeta()
         return {
             lowGfx = state.lowGfx == true,
+            noWeather = state.noWeather == true,
             fullbright = state.fullbright == true,
             noclip = state.noclip == true,
             speed = state.speed == true,
@@ -3815,6 +3891,7 @@ function UniversalTab.attach(hub, opts)
         end
 
         restoreLowGfx(true)
+        applyNoWeather(false)
         applyFullbright(false)
         applyMuteAudio(false)
         applyUnlockZoom(false)
@@ -3870,6 +3947,10 @@ Config.Defaults = {
     m_stores = "Walk (Pathfind)",
     m_town = "Walk (Pathfind)",
     m_return_cafe = true,
+    m_return_dest = "Floor 3 (Home)",
+    m_return_custom = nil,
+    m_return_interact = true,
+    m_return_lock = false,
     m_walk_speed = 36,
 
     f_open = true,
@@ -4099,7 +4180,11 @@ task.spawn(function()
                 if insideLot then
                     stillOutside = not Movement.isInsideMyLot()
                 end
-                if stillOutside then
+                local shouldLockSpot = (not stillOutside)
+                    and Config.get("m_return_lock") == true
+                    and not Movement.isNearReturnSpot(10)
+                    and not CafeService.hasPendingWork()
+                if stillOutside or shouldLockSpot then
                     local pendingAfter = hasOutdoorWork
                     if hasOutdoorWork or insideLot then
                         pendingAfter = StoreService.hasPendingWork()
@@ -4129,6 +4214,7 @@ __modules["movement"] = function(require)
 -- ================= SERVICES =================
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
@@ -4144,7 +4230,111 @@ local Movement = {
         "Safe Slide (Noclip)",
         "TP & Wait",
     },
+    RETURN_DESTS = {
+        "Cafe Door",
+        "Floor 1",
+        "Floor 2",
+        "Floor 3 (Home)",
+        "Custom Spot",
+    },
 }
+
+local layoutModuleCache = nil
+local function getLayoutModule()
+    if layoutModuleCache ~= nil then
+        return layoutModuleCache or nil
+    end
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local layoutInst = shared and shared:FindFirstChild("Layout")
+    if layoutInst and layoutInst:IsA("ModuleScript") then
+        local ok, mod = pcall(require, layoutInst)
+        if ok and type(mod) == "table" then
+            layoutModuleCache = mod
+            return mod
+        end
+    end
+    layoutModuleCache = false
+    return nil
+end
+
+local function standUpIfSeated(hum)
+    if not hum then
+        return
+    end
+    if hum.Sit or hum.SeatPart ~= nil then
+        pcall(function()
+            hum.Sit = false
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            hum.Jump = true
+        end)
+        task.wait(0.25)
+    end
+end
+
+local function getFloorFromY(y)
+    if type(y) ~= "number" then
+        return 1
+    end
+    if y >= 25 then
+        return 3
+    end
+    if y >= 12 then
+        return 2
+    end
+    return 1
+end
+
+local function findStairBetween(Layout, f1, f2)
+    if type(Layout) ~= "table" or type(Layout.STAIRS) ~= "table" then
+        return nil
+    end
+    local lo = math.min(f1, f2)
+    local hi = math.max(f1, f2)
+    for _, st in pairs(Layout.STAIRS) do
+        if type(st) == "table" then
+            local sf = st.fromFloor or st.from or st.floor
+            local stf = st.toFloor or st.to
+            if (sf == lo and stf == hi) or (sf == hi and stf == lo) then
+                return st
+            end
+        end
+    end
+    return Layout.STAIRS[lo]
+end
+
+local function appendStairLegs(legs, lotId, fromFloor, toFloor)
+    if not lotId or fromFloor == toFloor then
+        return
+    end
+    local Layout = getLayoutModule()
+    if not Layout or type(Layout.stairWalk) ~= "function" or type(Layout.lotPoint) ~= "function" then
+        return
+    end
+    local step = fromFloor < toFloor and 1 or -1
+    local goingUp = step == 1
+    local f = fromFloor
+    while f ~= toFloor do
+        local nextF = f + step
+        local stair = findStairBetween(Layout, f, nextF)
+        if stair then
+            local okPts, pts = pcall(Layout.stairWalk, stair, goingUp)
+            if okPts and type(pts) == "table" then
+                for _, pt in ipairs(pts) do
+                    local px = type(pt) == "table" and (pt.x or pt.X) or (typeof(pt) == "Vector3" and pt.X)
+                    local py = type(pt) == "table" and (pt.y or pt.Y) or (typeof(pt) == "Vector3" and pt.Y)
+                    local pz = type(pt) == "table" and (pt.z or pt.Z) or (typeof(pt) == "Vector3" and pt.Z)
+                    if px and py and pz then
+                        local okWp, worldPt = pcall(Layout.lotPoint, lotId, px, py, pz)
+                        if okWp and typeof(worldPt) == "Vector3" then
+                            table.insert(legs, { goal = worldPt, tol = 3.5, isFinal = false })
+                        end
+                    end
+                end
+            end
+        end
+        f = nextF
+    end
+end
 
 local LocalPlayer = Players.LocalPlayer
 local moveBusy = false
@@ -4253,10 +4443,11 @@ end
 
 -- ================= TRAVEL MODES =================
 local function travelTpWait(targetPos, arriveDist)
-    local _, _, root = getCharacterParts()
+    local _, hum, root = getCharacterParts()
     if not root or not root.Parent then
         return false, "missing HumanoidRootPart"
     end
+    standUpIfSeated(hum)
 
     local dest = Vector3.new(targetPos.X, targetPos.Y + 1.5, targetPos.Z)
     local targetCf = CFrame.new(dest)
@@ -4303,6 +4494,7 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     if not char or not root or not root.Parent then
         return false, "missing HumanoidRootPart"
     end
+    standUpIfSeated(hum)
 
     local dest = Vector3.new(targetPos.X, math.max(targetPos.Y + 1.0, 2.5), targetPos.Z)
     local trackedChar = char
@@ -4667,6 +4859,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
     if not hum or not root or not root.Parent then
         return false, "missing Humanoid"
     end
+    standUpIfSeated(hum)
 
     local finalGoal = resolveWalkablePos(targetPos)
     local startPos = root.Position
@@ -4680,6 +4873,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
 
     if exitingCafe then
+        local curFloor = Movement.getCurrentFloor()
+        local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+        if curFloor > 1 and myLotId then
+            appendStairLegs(legs, myLotId, curFloor, 1)
+        end
         local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
@@ -4840,10 +5038,26 @@ function Movement.getCafeDoorWaypoints()
     return outsideDoor, insideDoor, doorX, frontZ, inwardZ
 end
 
+function Movement.getCurrentFloor()
+    local _, _, root = getCharacterParts()
+    if not root or not root.Parent then
+        return 1
+    end
+    return getFloorFromY(root.Position.Y)
+end
+
 function Movement.isInsideMyLot()
     local _, _, root = getCharacterParts()
     if not root or not root.Parent then
         return false
+    end
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+    local Layout = getLayoutModule()
+    if myLotId ~= nil and Layout and type(Layout.toLot) == "function" then
+        local ok, lp = pcall(Layout.toLot, myLotId, root.Position)
+        if ok and lp then
+            return lp.X >= -0.5 and lp.X <= 20.5 and lp.Z >= 0.2 and lp.Z <= 13.5
+        end
     end
     local lot, _, _, inwardZ, frontZ = getMyLotGeometry()
     if not lot or not frontZ or not inwardZ then
@@ -4853,7 +5067,7 @@ function Movement.isInsideMyLot()
     if not center then
         return false
     end
-    return ((root.Position.Z - frontZ) * inwardZ) >= 1.5 and math.abs(root.Position.X - center.X) <= 38
+    return ((root.Position.Z - frontZ) * inwardZ) >= 1.5 and math.abs(root.Position.X - center.X) <= 60
 end
 
 function Movement.findSpot(kind, id)
@@ -4928,52 +5142,221 @@ function Movement.goTo(targetPos, mode, arriveDist, timeoutSec)
     return res
 end
 
-function Movement.returnToCafe(mode)
+local RETURN_INTERACT_EXCLUDES = {
+    Cook = true,
+    Switch = true,
+    OpenSign = true,
+    LikeSign = true,
+    Visitor = true,
+    operator_desk = true,
+}
+
+local function isExcludedReturnPrompt(prompt)
+    local cur = prompt
+    while cur and cur ~= Workspace do
+        if RETURN_INTERACT_EXCLUDES[cur.Name] then
+            return true
+        end
+        cur = cur.Parent
+    end
+    return false
+end
+
+function Movement.getReturnDestination()
+    local destName = Config.get("m_return_dest") or "Floor 3 (Home)"
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+    local Layout = getLayoutModule()
+
+    if destName == "Custom Spot" then
+        local custom = Config.get("m_return_custom")
+        if type(custom) == "table" and tonumber(custom.x) and tonumber(custom.y) and tonumber(custom.z) then
+            local pos = Vector3.new(tonumber(custom.x), tonumber(custom.y), tonumber(custom.z))
+            return pos, tonumber(custom.floor) or getFloorFromY(pos.Y)
+        elseif typeof(custom) == "Vector3" then
+            return custom, getFloorFromY(custom.Y)
+        end
+    end
+
+    if destName == "Cafe Door" then
+        local _, insideDoor = Movement.getCafeDoorWaypoints()
+        if insideDoor then
+            return insideDoor, 1
+        end
+    end
+
+    local targetFloor = 1
+    local floorY = 3.2
+    if destName == "Floor 2" then
+        targetFloor = 2
+        floorY = 17.2
+    elseif destName == "Floor 3 (Home)" then
+        targetFloor = 3
+        floorY = 31.2
+    end
+
+    if myLotId ~= nil and Layout and type(Layout.lotPoint) == "function" then
+        local ok, pt = pcall(Layout.lotPoint, myLotId, 10, floorY, 7)
+        if ok and typeof(pt) == "Vector3" then
+            return pt, targetFloor
+        end
+    end
+
+    local center = Movement.getMyLotCenter()
+    if center then
+        if targetFloor == 1 then
+            return center, 1
+        end
+        return Vector3.new(center.X, floorY, center.Z), targetFloor
+    end
+    return nil, 1
+end
+
+function Movement.isNearReturnSpot(tol)
+    local _, _, root = getCharacterParts()
+    if not root or not root.Parent then
+        return false
+    end
+    local dest = Movement.getReturnDestination()
+    if not dest then
+        return false
+    end
+    local distTol = tonumber(tol) or 10
+    return (root.Position - dest).Magnitude <= distTol and math.abs(root.Position.Y - dest.Y) <= 5
+end
+
+function Movement.interactNearReturnSpot()
+    local _, hum, root = getCharacterParts()
+    if not hum or not root or not root.Parent then
+        return false
+    end
+    local lot = Movement.getMyLotFolder()
+    local dest = Movement.getReturnDestination()
+    if not lot or not dest then
+        return false
+    end
+
+    local bestSeat = nil
+    local bestSeatDist = math.huge
+    local bestPrompt = nil
+    local bestPromptDist = math.huge
+
+    for _, desc in ipairs(lot:GetDescendants()) do
+        if desc:IsA("Seat") and desc.Occupant == nil then
+            local pos = desc.Position
+            if math.abs(pos.Y - dest.Y) <= 5 then
+                local d = (pos - dest).Magnitude
+                if d <= 22 and d < bestSeatDist then
+                    bestSeat = desc
+                    bestSeatDist = d
+                end
+            end
+        elseif desc:IsA("ProximityPrompt") and desc.Enabled and not isExcludedReturnPrompt(desc) then
+            local pos = Movement.getPromptPosition(desc)
+            if pos and math.abs(pos.Y - dest.Y) <= 5 then
+                local d = (pos - dest).Magnitude
+                if d <= 22 and d < bestPromptDist then
+                    bestPrompt = desc
+                    bestPromptDist = d
+                end
+            end
+        end
+    end
+
+    if bestSeat then
+        local seatPrompt = bestSeat:FindFirstChildOfClass("ProximityPrompt")
+            or (bestSeat.Parent and bestSeat.Parent:FindFirstChildOfClass("ProximityPrompt"))
+        Movement.goTo(bestSeat.Position, Config.get("m_cafe"), 4, 8)
+        if seatPrompt and seatPrompt.Enabled then
+            return Movement.firePromptDirect(seatPrompt)
+        end
+        pcall(function()
+            bestSeat:Sit(hum)
+        end)
+        return true
+    end
+
+    if bestPrompt then
+        local pPos = Movement.getPromptPosition(bestPrompt)
+        if pPos then
+            Movement.goTo(pPos, Config.get("m_cafe"), 4, 8)
+        end
+        return Movement.firePromptDirect(bestPrompt)
+    end
+    return false
+end
+
+function Movement.goToReturnSpot(mode)
     if Config.get("m_return_cafe") ~= true then
         return false
     end
-    local center = Movement.getMyLotCenter()
-    if not center then
+    local dest, targetFloor = Movement.getReturnDestination()
+    if not dest then
         return false
     end
 
     local travelMode = mode or Config.get("m_cafe")
-    if travelMode == "Walk (Pathfind)" and not Movement.isInsideMyLot() then
+    local okMove, moveReason = false, nil
+
+    if travelMode == "Walk (Pathfind)" then
+        local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+        local insideNow = Movement.isInsideMyLot()
         local outsideDoor, insideDoor, doorX = Movement.getCafeDoorWaypoints()
-        if outsideDoor and insideDoor and doorX then
+        if (not insideNow and outsideDoor and insideDoor and doorX) or insideNow then
             if not acquireLock(5.0) then
                 return false, "movement mutex timeout"
             end
             local ok, res, reason = pcall(function()
-                local _, _, root = getCharacterParts()
+                local _, hum, root = getCharacterParts()
                 if not root or not root.Parent then
                     return false, "missing HumanoidRootPart"
                 end
+                standUpIfSeated(hum)
                 local startPos = root.Position
-                local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
-                local finalGoal = resolveWalkablePos(center)
+                local finalGoal = resolveWalkablePos(dest)
                 local legs = {}
 
-                if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD then
-                    local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
-                    table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
+                if not insideNow then
+                    local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+                    if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD then
+                        local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+                        table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
+                    end
+                    table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
+                    table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
+                    table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
+                    if targetFloor > 1 and myLotId then
+                        appendStairLegs(legs, myLotId, 1, targetFloor)
+                    end
+                else
+                    local curFloor = Movement.getCurrentFloor()
+                    if curFloor ~= targetFloor and myLotId then
+                        appendStairLegs(legs, myLotId, curFloor, targetFloor)
+                    end
                 end
-                table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
-                table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
-                table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
-                table.insert(legs, { goal = finalGoal, tol = 8, isFinal = true })
 
-                return runWalkLegs(legs, center, finalGoal, 8)
+                table.insert(legs, { goal = finalGoal, tol = 6, isFinal = true })
+                return runWalkLegs(legs, dest, finalGoal, 6)
             end)
             releaseLock()
             if not ok then
                 return false, tostring(res)
             end
-            return res, reason
+            okMove, moveReason = res, reason
+        else
+            okMove, moveReason = Movement.goTo(dest, travelMode, 6, 15)
         end
+    else
+        okMove, moveReason = Movement.goTo(dest, travelMode, 6, 15)
     end
 
-    return Movement.goTo(center, travelMode, 8, 15)
+    if okMove and Config.get("m_return_interact") == true then
+        Movement.interactNearReturnSpot()
+    end
+    return okMove, moveReason
+end
+
+function Movement.returnToCafe(mode)
+    return Movement.goToReturnSpot(mode)
 end
 
 function Movement.firePromptDirect(prompt)
@@ -5271,13 +5654,13 @@ function ByteService.claimNow()
         return false
     end
 
-    local inRange, traveled = travelToProfessorByte()
+    local inRange = travelToProfessorByte()
     if not inRange then
         return false
     end
 
     local curSnap = State.snap
-    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true then
+    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or type(curSnap.byte.order) ~= "table" then
         return false
     end
 
@@ -5676,13 +6059,17 @@ function CafeService.init()
     State.setDayReportSuppress(Config.get("f_day") == true)
 end
 
-function CafeService.stepFast()
-    local dayEnabled = Config.get("f_day") == true
-    State.setDayReportSuppress(dayEnabled)
+function CafeService.hasPendingWork()
+    return false
+end
 
+function CafeService.stepFast()
     if State.paused then
         return
     end
+
+    local dayEnabled = Config.get("f_day") == true
+    State.setDayReportSuppress(dayEnabled)
 
     local snap = State.snap
     if type(snap) ~= "table" then
@@ -6086,6 +6473,7 @@ local function stepFoodOrders(snap)
         end
         task.wait(0.15)
     end
+    carriedFood = nil
 end
 
 local function stepServeCustomers(snap)
@@ -6108,12 +6496,12 @@ function CustomerService.init()
 end
 
 function CustomerService.stepFast()
-    local serveEnabled = Config.get("f_serve") == true
-    State.setAssignSuppress(serveEnabled)
-
     if State.paused then
         return
     end
+
+    local serveEnabled = Config.get("f_serve") == true
+    State.setAssignSuppress(serveEnabled)
 
     local snap = State.snap
     if type(snap) ~= "table" then
@@ -6768,24 +7156,28 @@ end
 local function getStoreIdSet(prefix, storeId)
     local cfgKey = prefix .. tostring(storeId)
     local raw = Config.get(cfgKey)
-    local count = 0
+    local keys = {}
     if type(raw) == "table" then
         for k, v in pairs(raw) do
-            if (type(k) == "string" and v == true) or (type(k) == "number" and type(v) == "string") then
-                count = count + 1
+            if type(k) == "string" and v == true then
+                table.insert(keys, k)
+            elseif type(k) == "number" and type(v) == "string" then
+                table.insert(keys, v)
             end
         end
     end
+    table.sort(keys)
+    local sig = table.concat(keys, "|")
 
     local cached = storeIdSetCache[cfgKey]
-    if cached and cached.raw == raw and cached.count == count then
+    if cached and cached.raw == raw and cached.sig == sig then
         return cached.set
     end
 
     local set = extractIdSet(raw)
     storeIdSetCache[cfgKey] = {
         raw = raw,
-        count = count,
+        sig = sig,
         set = set,
     }
     return set
@@ -6972,24 +7364,25 @@ end
 -- ================= STORE TOUR RUNNER =================
 local function buyBatchAtStore(storeId, batchItems, now, travelMode)
     if #batchItems == 0 then
-        return 0, false
+        return 0, false, 0
     end
 
     local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
     local doorPos = Movement.getInstancePosition(door)
     if not doorPos then
         logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
-        return 0, false
+        return 0, false, 0
     end
 
     State.setDoing("Traveling to store: " .. tostring(storeId))
     local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
     if not arrived then
         logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
-        return 0, false
+        return 0, false, 0
     end
 
     local boughtCount = 0
+    local actualSpent = 0
     local firstBuy = true
 
     for _, entry in ipairs(batchItems) do
@@ -7017,6 +7410,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
                 local decremented = waitForShelfDecrement(storeId, entry.id, qtyBefore, 1.2)
                 if decremented then
                     boughtCount = boughtCount + 1
+                    actualSpent = actualSpent + entry.price
                     local itemName = tostring(entry.def.name or entry.id)
                     State.recordBuy(1)
                     local rank = getItemRarityRank(entry.def)
@@ -7051,7 +7445,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
         logStoreTelemetry("store_buy", storeId, "bought=" .. tostring(boughtCount), os.clock(), 0)
     end
 
-    return boughtCount, true
+    return boughtCount, true, actualSpent
 end
 
 local function runStoreTour(ignoreCooldown, specificMap)
@@ -7095,6 +7489,7 @@ local function runStoreTour(ignoreCooldown, specificMap)
             if type(shelf) == "table" and shouldVisit then
                 local discount = getStoreDiscount(snap, storeId)
                 local batchItems = {}
+                local reservedForStore = 0
                 local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
 
                 for itemId, qty in pairs(shelf) do
@@ -7138,6 +7533,7 @@ local function runStoreTour(ignoreCooldown, specificMap)
                                         end
                                     end
                                     if affordableUnits > 0 then
+                                        reservedForStore = reservedForStore + (affordableUnits * finalPrice)
                                         table.insert(batchItems, {
                                             id = itemId,
                                             def = itemDef,
@@ -7155,7 +7551,8 @@ local function runStoreTour(ignoreCooldown, specificMap)
                 end
 
                 if #batchItems > 0 then
-                    local bought = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    local bought, _, actualSpent = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    runningSpend = runningSpend - reservedForStore + (actualSpent or 0)
                     totalBought = totalBought + bought
                 elseif not specificMap and (skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0) then
                     logStoreTelemetry(
@@ -7813,6 +8210,9 @@ local function buildCollectTargets(kind, entries, idField, scanned, now)
 
     local clList = scanned and scanned[kind] or {}
     for idx, cl in ipairs(clList) do
+        if cl.id ~= nil then
+            usedIds[cl.id] = true
+        end
         local matchedId = cl.id or resolveClosestSnapId(cl.pos, entries, idField, usedIds)
         local cdKey = kind .. ":" .. tostring(matchedId or cl.name or idx)
         local last = collectCooldowns[cdKey]
@@ -8090,13 +8490,14 @@ local function stepQuests(snap, life, scanned, travelMode)
         return
     end
 
-    if active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
-        local prompt = findDeliverPrompt(active.door + 7)
+    local doorNum = tonumber(active.door)
+    if active.type == "deliver" and active.stage ~= "return" and doorNum ~= nil then
+        local prompt = findDeliverPrompt(doorNum + 7)
         local targetPos = markerPos or (prompt and Movement.getPromptPosition(prompt))
         if targetPos then
             State.setDoing("Traveling to deliver quest parcel")
             if Movement.goTo(targetPos, travelMode, 8, 20) then
-                local freshPrompt = prompt or findDeliverPrompt(active.door + 7)
+                local freshPrompt = prompt or findDeliverPrompt(doorNum + 7)
                 if freshPrompt and freshPrompt.Enabled then
                     Movement.firePromptDirect(freshPrompt)
                     State.setDoing("Delivered quest parcel")
@@ -8114,7 +8515,10 @@ local function stepQuests(snap, life, scanned, travelMode)
             if Movement.goTo(targetPos, travelMode, 8, 20) then
                 if State.send("handIn", { id = active.id }, 1.5) then
                     State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
-                    waitForQuestStageChange(active.id, active.stage, 2.0)
+                    local _, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
+                    if completed then
+                        State.recordQuest()
+                    end
                 end
             end
         end
@@ -8362,7 +8766,7 @@ end
 local function stepRooms(snap, reserve)
     local zones = type(Content) == "table" and Content.ZONES or nil
     if type(zones) ~= "table" or type(snap.zones) ~= "table" then
-        return
+        return 0
     end
 
     local level = State.getLevel()
@@ -8394,17 +8798,18 @@ local function stepRooms(snap, reserve)
             if level >= reqLevel and floorOk and needsOk and adjOk and State.canAfford(price, reserve) then
                 if State.send("buyRoom", { zone = zone.id }, 2) then
                     State.setDoing("Bought room " .. tostring(zone.name or zone.id))
-                    return
+                    return price
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepInternet(snap, reserve)
     local plans = type(Content) == "table" and Content.INTERNET_PLANS or nil
     if type(plans) ~= "table" then
-        return
+        return 0
     end
 
     local currentId = snap.internet or snap.plan
@@ -8426,18 +8831,19 @@ local function stepInternet(snap, reserve)
                 if State.canAfford(installCost, reserve) then
                     if State.send("plan", { id = plan.id }, 2) then
                         State.setDoing("Upgraded internet to " .. tostring(plan.name or plan.id))
-                        return
+                        return installCost
                     end
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepLicenses(snap, reserve)
     local games = type(Content) == "table" and Content.GAMES or nil
     if type(games) ~= "table" then
-        return
+        return 0
     end
 
     local owned = snap.licenses or {}
@@ -8449,17 +8855,18 @@ local function stepLicenses(snap, reserve)
             if level >= reqLevel and State.canAfford(price, reserve) then
                 if State.send("license", { id = lic.id }, 2) then
                     State.setDoing("Bought license " .. tostring(lic.name or lic.id))
-                    return
+                    return price
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepStaff(snap, reserve)
     local staffRoles = type(Content) == "table" and Content.STAFF_ROLES or nil
     if type(staffRoles) ~= "table" then
-        return
+        return 0
     end
 
     local hiredList = type(snap.staff) == "table" and snap.staff or {}
@@ -8490,17 +8897,18 @@ local function stepStaff(snap, reserve)
                 if level >= reqLevel and zoneOk and State.canAfford(hireCost, reserve) then
                     if State.send("hire", { role = roleDef.id }, 3) then
                         State.setDoing("Hired " .. tostring(roleDef.name or roleDef.id))
-                        return
+                        return hireCost
                     end
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepKitchen(snap, reserve)
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
-        return
+        return 0
     end
     local foods = type(Content) == "table" and Content.FOODS or {}
     local hasApplianceById = {}
@@ -8526,18 +8934,19 @@ local function stepKitchen(snap, reserve)
                 if not alreadyOwned and level >= reqLevel and State.canAfford(price, reserve) then
                     if State.send("buy", { id = item.id }, 1.5) then
                         State.setDoing("Bought kitchen " .. tostring(item.name or item.id))
-                        return
+                        return price
                     end
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepFoodStock(snap, reserve, buyAllLow)
     local foodStockItems = getFoodStockItems()
     if type(foodStockItems) ~= "table" or #foodStockItems == 0 then
-        return 0
+        return 0, 0
     end
 
     local level = State.getLevel()
@@ -8569,14 +8978,15 @@ local function stepFoodStock(snap, reserve, buyAllLow)
                         bought = bought + 1
                         State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
                         if not buyAllLow then
-                            return bought
+                            return bought, runningSpend
                         end
+                        task.wait(0.12)
                     end
                 end
             end
         end
     end
-    return bought
+    return bought, runningSpend
 end
 
 function UpgradeService.restockFoodNow()
@@ -8585,7 +8995,8 @@ function UpgradeService.restockFoodNow()
         return 0
     end
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-    return stepFoodStock(snap, reserve, true)
+    local bought = stepFoodStock(snap, reserve, true)
+    return bought
 end
 
 function UpgradeService.step()
@@ -8599,24 +9010,26 @@ function UpgradeService.step()
     end
 
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local spentSoFar = 0
 
     if Config.get("u_rooms") then
-        stepRooms(snap, reserve)
+        spentSoFar = spentSoFar + (stepRooms(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_net") then
-        stepInternet(snap, reserve)
+        spentSoFar = spentSoFar + (stepInternet(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_games") then
-        stepLicenses(snap, reserve)
+        spentSoFar = spentSoFar + (stepLicenses(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_staff") then
-        stepStaff(snap, reserve)
+        spentSoFar = spentSoFar + (stepStaff(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_kitchen") then
-        stepKitchen(snap, reserve)
+        spentSoFar = spentSoFar + (stepKitchen(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_stock") then
-        stepFoodStock(snap, reserve)
+        local _, stockSpent = stepFoodStock(snap, reserve + spentSoFar)
+        spentSoFar = spentSoFar + (stockSpent or 0)
     end
 end
 
@@ -8776,7 +9189,7 @@ function WebhookService.notifyStock(storeId, itemDef, qty, price, restockKey)
             { name = "Price", value = State.formatMoney(price or 0), inline = true },
             { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
         },
-        footer = { text = "Genesis Hub v14 - Warnetopia" },
+        footer = { text = "Genesis Hub - Warnetopia" },
     })
 end
 
@@ -8798,7 +9211,7 @@ function WebhookService.notifyBuy(storeId, itemDef, qty, price)
             { name = "Price", value = State.formatMoney(price or 0), inline = true },
             { name = "Remaining Cash", value = State.formatMoney(State.getMoney()), inline = true },
         },
-        footer = { text = "Genesis Hub v14 - Warnetopia" },
+        footer = { text = "Genesis Hub - Warnetopia" },
     })
 end
 
@@ -8811,7 +9224,7 @@ function WebhookService.sendTest()
             { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
             { name = "Level", value = tostring(State.getLevel()), inline = true },
         },
-        footer = { text = "Genesis Hub v14 - Warnetopia" },
+        footer = { text = "Genesis Hub - Warnetopia" },
     })
 end
 
@@ -8945,9 +9358,6 @@ local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
 end
 
 local function isAssignModalFrame(modal)
-    if (os.clock() - State.lastAssignAt) <= 3.0 then
-        return true
-    end
     for _, desc in ipairs(modal:GetDescendants()) do
         if desc:IsA("TextLabel") or desc:IsA("TextButton") then
             local lower = string.lower(desc.Text or "")
@@ -9049,6 +9459,8 @@ function State.setPaused(paused)
     State.paused = paused == true
     if State.paused then
         State.doingText = "Paused"
+        State.setAssignSuppress(false)
+        State.setDayReportSuppress(false)
     elseif State.doingText == "Paused" then
         State.doingText = "Idle"
     end
@@ -9384,6 +9796,9 @@ end
 
 -- ================= MODULE: ui =================
 __modules["ui"] = function(require)
+-- ================= SERVICES =================
+local Players = game:GetService("Players")
+
 -- ================= MODULES =================
 local Config = require("config")
 local Movement = require("movement")
@@ -9539,9 +9954,9 @@ function UI.init(onUnload)
         }
     end)
 
-    -- ================= CAFE TAB =================
-    local cafeTab = hub:addTab("Cafe", "zap")
-    local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "zap")
+    -- ================= WARNET TAB =================
+    local warnetTab = hub:addTab("Warnet", "monitor")
+    local custBox = hub:addLeftGroupbox(warnetTab, "Reception", "zap")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
         State.setAssignSuppress(val)
@@ -9551,12 +9966,12 @@ function UI.init(onUnload)
     end)
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
-    local hygieneBox = hub:addLeftGroupbox(cafeTab, "Cafe Hygiene", "sparkles")
+    local hygieneBox = hub:addLeftGroupbox(warnetTab, "Floor Care", "sparkles")
     addToggle(hygieneBox, "f_clean", "Auto Clean Trash", "Lot-scoped trash cleanup using Cafe movement mode")
     addToggle(hygieneBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
     addToggle(hygieneBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
 
-    local telemetryBox = hub:addRightGroupbox(cafeTab, "Session Telemetry", "activity", false, true)
+    local telemetryBox = hub:addRightGroupbox(warnetTab, "Live Status", "activity", false, true)
     addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
         State.setPaused(val)
     end)
@@ -9568,13 +9983,15 @@ function UI.init(onUnload)
         DoesWrap = true,
     }))
 
-    local extrasBox = hub:addRightGroupbox(cafeTab, "Extras", "gift")
+    local extrasBox = hub:addRightGroupbox(warnetTab, "Rewards", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
     addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
     addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
 
-    local travelBox = hub:addRightGroupbox(cafeTab, "Movement", "navigation")
-    hub:addDropdown(travelBox, "m_cafe", {
+    -- ================= TRAVEL TAB =================
+    local travelTab = hub:addTab("Travel", "navigation")
+    local routeBox = hub:addLeftGroupbox(travelTab, "Route Modes", "navigation")
+    hub:addDropdown(routeBox, "m_cafe", {
         Text = "Cafe Tasks Mode",
         Values = Movement.MODES,
         Default = Config.get("m_cafe") or "Walk (Pathfind)",
@@ -9585,7 +10002,7 @@ function UI.init(onUnload)
             end
         end,
     })
-    hub:addDropdown(travelBox, "m_stores", {
+    hub:addDropdown(routeBox, "m_stores", {
         Text = "Store Tour Mode",
         Values = Movement.MODES,
         Default = Config.get("m_stores") or "Safe Slide (Noclip)",
@@ -9596,7 +10013,7 @@ function UI.init(onUnload)
             end
         end,
     })
-    hub:addDropdown(travelBox, "m_town", {
+    hub:addDropdown(routeBox, "m_town", {
         Text = "Town & Quests Mode",
         Values = Movement.MODES,
         Default = Config.get("m_town") or "Safe Slide (Noclip)",
@@ -9607,18 +10024,136 @@ function UI.init(onUnload)
             end
         end,
     })
-    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot once all Store, Town, Quest, and Byte tasks finish")
-    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
+    addSlider(routeBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
 
-    -- ================= GROW TAB =================
-    local growTab = hub:addTab("Grow", "trending-up")
-    local expandBox = hub:addLeftGroupbox(growTab, "Expand", "trending-up")
+    local homeSpotBox = hub:addRightGroupbox(travelTab, "Home & Idle Spot", "home")
+    addToggle(homeSpotBox, "m_return_cafe", "Return to Cafe", "Return to your selected spot once outdoor tasks finish")
+    hub:addDropdown(homeSpotBox, "m_return_dest", {
+        Text = "Return Destination",
+        Values = Movement.RETURN_DESTS,
+        Default = Config.get("m_return_dest") or "Floor 3 (Home)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_return_dest", val)
+            end
+        end,
+    })
+
+    local function formatCustomSpotText()
+        local custom = Config.get("m_return_custom")
+        if type(custom) == "table" and tonumber(custom.x) and tonumber(custom.y) and tonumber(custom.z) then
+            return string.format("Custom Spot: Floor %d (%.1f, %.1f, %.1f)", tonumber(custom.floor) or 1, custom.x, custom.y, custom.z)
+        end
+        return "Custom Spot: Not Set"
+    end
+
+    local customSpotLabel = homeSpotBox and homeSpotBox:AddLabel({
+        Text = formatCustomSpotText(),
+        DoesWrap = true,
+    })
+
+    if homeSpotBox then
+        homeSpotBox:AddButton({
+            Text = "Set Current Spot",
+            Func = function()
+                local lp = Players.LocalPlayer
+                local char = lp and lp.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if not root then
+                    hub:notify("Home Spot", "Character HumanoidRootPart not found", 3, "alert-triangle")
+                    return
+                end
+                local pos = root.Position
+                local floorNum = Movement.getCurrentFloor()
+                Config.set("m_return_custom", {
+                    x = math.round(pos.X * 10) / 10,
+                    y = math.round(pos.Y * 10) / 10,
+                    z = math.round(pos.Z * 10) / 10,
+                    floor = floorNum,
+                })
+                Config.set("m_return_dest", "Custom Spot")
+                if customSpotLabel and type(customSpotLabel.SetText) == "function" then
+                    pcall(customSpotLabel.SetText, customSpotLabel, formatCustomSpotText())
+                end
+                hub:notify("Home Spot", "Saved Custom Spot on Floor " .. tostring(floorNum), 3, "check")
+            end,
+        })
+        homeSpotBox:AddButton({
+            Text = "Clear Spot",
+            Func = function()
+                Config.set("m_return_custom", nil)
+                if customSpotLabel and type(customSpotLabel.SetText) == "function" then
+                    pcall(customSpotLabel.SetText, customSpotLabel, formatCustomSpotText())
+                end
+                hub:notify("Home Spot", "Cleared Custom Spot", 3, "trash-2")
+            end,
+        })
+    end
+    addToggle(homeSpotBox, "m_return_interact", "Auto-Sit / Interact Nearby", "Sit on nearest unoccupied chair or interact nearby after arriving")
+    addToggle(homeSpotBox, "m_return_lock", "Lock Spot Inside Cafe", "Pull back to selected spot even when idle inside your cafe")
+    if homeSpotBox then
+        homeSpotBox:AddButton({
+            Text = "Go to Spot Now",
+            Func = function()
+                task.spawn(function()
+                    local ok, reason = Movement.goToReturnSpot(Config.get("m_cafe"))
+                    if not ok and reason then
+                        hub:notify("Home Spot", "Travel ended: " .. tostring(reason), 3, "info")
+                    end
+                end)
+            end,
+        })
+    end
+
+    -- ================= UPGRADE TAB =================
+    local upgradeTab = hub:addTab("Upgrade", "trending-up")
+    local expandBox = hub:addLeftGroupbox(upgradeTab, "Expansion", "trending-up")
     addToggle(expandBox, "u_staff", "Auto Hire Staff", "Hire available staff slots within budget")
     addToggle(expandBox, "u_net", "Auto Internet Upgrade", "Upgrade internet plan within budget")
     addToggle(expandBox, "u_rooms", "Auto Buy Rooms", "Unlock adjacent cafe zones within budget")
     addToggle(expandBox, "u_games", "Auto Game Licenses", "Purchase game licenses within budget")
 
-    local sellBox = hub:addLeftGroupbox(growTab, "Bulk Sell", "coins")
+    local budgetBox = hub:addLeftGroupbox(upgradeTab, "Cash Guard", "wallet")
+    if budgetBox then
+        budgetBox:AddInput("u_keep", {
+            Default = tostring(Config.get("u_keep") or 0),
+            Numeric = true,
+            Finished = true,
+            Text = "Keep Cash Reserve",
+            Placeholder = "0",
+            Callback = function(val)
+                Config.set("u_keep", math.max(0, tonumber(val) or 0))
+            end,
+        })
+    end
+    local billLabel = budgetBox and budgetBox:AddLabel({
+        Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
+        DoesWrap = true,
+    })
+
+    local upgradeRightTabbox = hub:addRightTabbox(upgradeTab, "Kitchen & Sell")
+    local kitchenBox = (upgradeRightTabbox and upgradeRightTabbox:AddTab("Kitchen")) or hub:addRightGroupbox(upgradeTab, "Kitchen", "coffee")
+    addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
+    local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
+    local stockDep = hub:addDependencyBox(kitchenBox)
+    if stockDep then
+        addSlider(stockDep, "u_stock_min", "Min Food Stock", 1, 25, " pcs")
+        if stockToggle and type(stockDep.SetupDependencies) == "function" then
+            stockDep:SetupDependencies({ { stockToggle, true } })
+        end
+    end
+    if kitchenBox then
+        kitchenBox:AddButton({
+            Text = "Restock Food Now (PC)",
+            Func = function()
+                local count = UpgradeService.restockFoodNow()
+                hub:notify("Kitchen", count > 0 and ("Restocked " .. tostring(count) .. " food item(s)") or "All food stocks meet minimum or reserve limit", 3, "coffee")
+            end,
+        })
+    end
+
+    local sellBox = (upgradeRightTabbox and upgradeRightTabbox:AddTab("Sell")) or hub:addRightGroupbox(upgradeTab, "Sell", "coins")
     addToggle(sellBox, "sell_auto", "Auto Bulk Sell", "Automatically sell matching inventory stacks safely")
     hub:addDropdown(sellBox, "sell_tiers", {
         Text = "Sell Gear Tiers (PC / Console)",
@@ -9661,47 +10196,9 @@ function UI.init(onUnload)
         })
     end
 
-    local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen & Stock", "coffee")
-    addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
-    local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
-    local stockDep = hub:addDependencyBox(kitchenBox)
-    if stockDep then
-        addSlider(stockDep, "u_stock_min", "Min Food Stock", 1, 25, " pcs")
-        if stockToggle and type(stockDep.SetupDependencies) == "function" then
-            stockDep:SetupDependencies({ { stockToggle, true } })
-        end
-    end
-    if kitchenBox then
-        kitchenBox:AddButton({
-            Text = "Restock Food Now (PC)",
-            Func = function()
-                local count = UpgradeService.restockFoodNow()
-                hub:notify("Kitchen", count > 0 and ("Restocked " .. tostring(count) .. " food item(s)") or "All food stocks meet minimum or reserve limit", 3, "coffee")
-            end,
-        })
-    end
-
-    local budgetBox = hub:addRightGroupbox(growTab, "Budget", "wallet")
-    if budgetBox then
-        budgetBox:AddInput("u_keep", {
-            Default = tostring(Config.get("u_keep") or 0),
-            Numeric = true,
-            Finished = true,
-            Text = "Keep Cash Reserve",
-            Placeholder = "0",
-            Callback = function(val)
-                Config.set("u_keep", math.max(0, tonumber(val) or 0))
-            end,
-        })
-    end
-    local billLabel = budgetBox and budgetBox:AddLabel({
-        Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
-        DoesWrap = true,
-    })
-
-    -- ================= STORES TAB =================
-    local storesTab = hub:addTab("Stores", "shopping-bag")
-    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "shopping-bag")
+    -- ================= SHOPS TAB =================
+    local storesTab = hub:addTab("Shops", "shopping-bag")
+    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Auto-Buy", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
     addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 3, " pcs")
     if storeAutoBox then
@@ -9842,9 +10339,9 @@ function UI.init(onUnload)
         end
     end
 
-    local storeRightTabbox = hub:addRightTabbox(storesTab, "Live Shelf & Alerts")
-    local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Live Shelf")
-    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Webhook Alerts")
+    local storeRightTabbox = hub:addRightTabbox(storesTab, "Shelf & Alerts")
+    local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Shelf")
+    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Alerts")
 
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
@@ -10060,7 +10557,7 @@ function UI.init(onUnload)
 
     -- ================= TOWN TAB =================
     local townTab = hub:addTab("Town", "map")
-    local collectBox = hub:addLeftGroupbox(townTab, "Quests & Collectibles", "compass")
+    local collectBox = hub:addLeftGroupbox(townTab, "Quests & Drops", "compass")
     addToggle(collectBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
     addToggle(collectBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
     if collectBox and type(collectBox.AddDivider) == "function" then
@@ -10070,7 +10567,7 @@ function UI.init(onUnload)
     addToggle(collectBox, "t_cards", "Collect Rare Cards", "Travel to ClientLife Card models and collect via prompt + remote")
     addToggle(collectBox, "t_cat", "Auto Catch Cat", "Travel to lost town cat and catch via prompt + remote")
 
-    local byteBox = hub:addLeftGroupbox(townTab, "Professor Byte", "cpu")
+    local byteBox = hub:addLeftGroupbox(townTab, "Prof. Byte", "cpu")
     addToggle(byteBox, "b_claim", "Auto Claim Mahakarya", "Claim finished Professor Byte craft orders")
     addToggle(byteBox, "b_craft", "Auto Craft Mahakarya", "Craft available Mahakarya offers within budget reserve")
     addToggle(byteBox, "b_resume", "Auto Resume Summon", "Resume banked Professor Byte summon time when away")
@@ -10096,7 +10593,7 @@ function UI.init(onUnload)
         })
     end
 
-    local townStatusBox = hub:addRightGroupbox(townTab, "Town & Byte Status", "radio")
+    local townStatusBox = hub:addRightGroupbox(townTab, "Town Radar", "radio")
     local townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
         Text = formatTownRichText(),
         DoesWrap = true,
@@ -10112,7 +10609,8 @@ function UI.init(onUnload)
     local diagFeedLabel = nil
     local benchmarkRunning = false
     if settingsTab then
-        local diagBox = hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
+        local diagBox = (settingsTab._rightTabbox and settingsTab._rightTabbox:AddTab("Debug"))
+            or hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
             diagBox:AddButton({
                 Text = "Dump Live Diagnostics",
@@ -10222,7 +10720,7 @@ function UI.init(onUnload)
         end
     end
 
-    hub:selectTab(cafeTab)
+    hub:selectTab(warnetTab)
 
     -- ================= LIVE UI REFRESH LOOP =================
     local function formatDiagFeedText()
@@ -10324,8 +10822,6 @@ function UI.init(onUnload)
             task.wait(2.5)
         end
     end)
-
-    hub:notify("GENESIS", "Warnetopia v14 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

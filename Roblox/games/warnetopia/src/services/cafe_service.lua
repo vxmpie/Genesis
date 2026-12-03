@@ -173,13 +173,17 @@ function CafeService.init()
     State.setDayReportSuppress(Config.get("f_day") == true)
 end
 
-function CafeService.stepFast()
-    local dayEnabled = Config.get("f_day") == true
-    State.setDayReportSuppress(dayEnabled)
+function CafeService.hasPendingWork()
+    return false
+end
 
+function CafeService.stepFast()
     if State.paused then
         return
     end
+
+    local dayEnabled = Config.get("f_day") == true
+    State.setDayReportSuppress(dayEnabled)
 
     local snap = State.snap
     if type(snap) ~= "table" then

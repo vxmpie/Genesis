@@ -1,3 +1,6 @@
+-- ================= SERVICES =================
+local Players = game:GetService("Players")
+
 -- ================= MODULES =================
 local Config = require("config")
 local Movement = require("movement")
@@ -153,9 +156,9 @@ function UI.init(onUnload)
         }
     end)
 
-    -- ================= CAFE TAB =================
-    local cafeTab = hub:addTab("Cafe", "zap")
-    local custBox = hub:addLeftGroupbox(cafeTab, "Customers", "zap")
+    -- ================= WARNET TAB =================
+    local warnetTab = hub:addTab("Warnet", "monitor")
+    local custBox = hub:addLeftGroupbox(warnetTab, "Reception", "zap")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
         State.setAssignSuppress(val)
@@ -165,12 +168,12 @@ function UI.init(onUnload)
     end)
     addToggle(custBox, "f_price", "No-Walkout Prices", "Apply fair prices across all stations")
 
-    local hygieneBox = hub:addLeftGroupbox(cafeTab, "Cafe Hygiene", "sparkles")
+    local hygieneBox = hub:addLeftGroupbox(warnetTab, "Floor Care", "sparkles")
     addToggle(hygieneBox, "f_clean", "Auto Clean Trash", "Lot-scoped trash cleanup using Cafe movement mode")
     addToggle(hygieneBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
     addToggle(hygieneBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
 
-    local telemetryBox = hub:addRightGroupbox(cafeTab, "Session Telemetry", "activity", false, true)
+    local telemetryBox = hub:addRightGroupbox(warnetTab, "Live Status", "activity", false, true)
     addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
         State.setPaused(val)
     end)
@@ -182,13 +185,15 @@ function UI.init(onUnload)
         DoesWrap = true,
     }))
 
-    local extrasBox = hub:addRightGroupbox(cafeTab, "Extras", "gift")
+    local extrasBox = hub:addRightGroupbox(warnetTab, "Rewards", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
     addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
     addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
 
-    local travelBox = hub:addRightGroupbox(cafeTab, "Movement", "navigation")
-    hub:addDropdown(travelBox, "m_cafe", {
+    -- ================= TRAVEL TAB =================
+    local travelTab = hub:addTab("Travel", "navigation")
+    local routeBox = hub:addLeftGroupbox(travelTab, "Route Modes", "navigation")
+    hub:addDropdown(routeBox, "m_cafe", {
         Text = "Cafe Tasks Mode",
         Values = Movement.MODES,
         Default = Config.get("m_cafe") or "Walk (Pathfind)",
@@ -199,7 +204,7 @@ function UI.init(onUnload)
             end
         end,
     })
-    hub:addDropdown(travelBox, "m_stores", {
+    hub:addDropdown(routeBox, "m_stores", {
         Text = "Store Tour Mode",
         Values = Movement.MODES,
         Default = Config.get("m_stores") or "Safe Slide (Noclip)",
@@ -210,7 +215,7 @@ function UI.init(onUnload)
             end
         end,
     })
-    hub:addDropdown(travelBox, "m_town", {
+    hub:addDropdown(routeBox, "m_town", {
         Text = "Town & Quests Mode",
         Values = Movement.MODES,
         Default = Config.get("m_town") or "Safe Slide (Noclip)",
@@ -221,18 +226,136 @@ function UI.init(onUnload)
             end
         end,
     })
-    addToggle(travelBox, "m_return_cafe", "Return to Cafe", "Return to your cafe lot once all Store, Town, Quest, and Byte tasks finish")
-    addSlider(travelBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
+    addSlider(routeBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
 
-    -- ================= GROW TAB =================
-    local growTab = hub:addTab("Grow", "trending-up")
-    local expandBox = hub:addLeftGroupbox(growTab, "Expand", "trending-up")
+    local homeSpotBox = hub:addRightGroupbox(travelTab, "Home & Idle Spot", "home")
+    addToggle(homeSpotBox, "m_return_cafe", "Return to Cafe", "Return to your selected spot once outdoor tasks finish")
+    hub:addDropdown(homeSpotBox, "m_return_dest", {
+        Text = "Return Destination",
+        Values = Movement.RETURN_DESTS,
+        Default = Config.get("m_return_dest") or "Floor 3 (Home)",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("m_return_dest", val)
+            end
+        end,
+    })
+
+    local function formatCustomSpotText()
+        local custom = Config.get("m_return_custom")
+        if type(custom) == "table" and tonumber(custom.x) and tonumber(custom.y) and tonumber(custom.z) then
+            return string.format("Custom Spot: Floor %d (%.1f, %.1f, %.1f)", tonumber(custom.floor) or 1, custom.x, custom.y, custom.z)
+        end
+        return "Custom Spot: Not Set"
+    end
+
+    local customSpotLabel = homeSpotBox and homeSpotBox:AddLabel({
+        Text = formatCustomSpotText(),
+        DoesWrap = true,
+    })
+
+    if homeSpotBox then
+        homeSpotBox:AddButton({
+            Text = "Set Current Spot",
+            Func = function()
+                local lp = Players.LocalPlayer
+                local char = lp and lp.Character
+                local root = char and char:FindFirstChild("HumanoidRootPart")
+                if not root then
+                    hub:notify("Home Spot", "Character HumanoidRootPart not found", 3, "alert-triangle")
+                    return
+                end
+                local pos = root.Position
+                local floorNum = Movement.getCurrentFloor()
+                Config.set("m_return_custom", {
+                    x = math.round(pos.X * 10) / 10,
+                    y = math.round(pos.Y * 10) / 10,
+                    z = math.round(pos.Z * 10) / 10,
+                    floor = floorNum,
+                })
+                Config.set("m_return_dest", "Custom Spot")
+                if customSpotLabel and type(customSpotLabel.SetText) == "function" then
+                    pcall(customSpotLabel.SetText, customSpotLabel, formatCustomSpotText())
+                end
+                hub:notify("Home Spot", "Saved Custom Spot on Floor " .. tostring(floorNum), 3, "check")
+            end,
+        })
+        homeSpotBox:AddButton({
+            Text = "Clear Spot",
+            Func = function()
+                Config.set("m_return_custom", nil)
+                if customSpotLabel and type(customSpotLabel.SetText) == "function" then
+                    pcall(customSpotLabel.SetText, customSpotLabel, formatCustomSpotText())
+                end
+                hub:notify("Home Spot", "Cleared Custom Spot", 3, "trash-2")
+            end,
+        })
+    end
+    addToggle(homeSpotBox, "m_return_interact", "Auto-Sit / Interact Nearby", "Sit on nearest unoccupied chair or interact nearby after arriving")
+    addToggle(homeSpotBox, "m_return_lock", "Lock Spot Inside Cafe", "Pull back to selected spot even when idle inside your cafe")
+    if homeSpotBox then
+        homeSpotBox:AddButton({
+            Text = "Go to Spot Now",
+            Func = function()
+                task.spawn(function()
+                    local ok, reason = Movement.goToReturnSpot(Config.get("m_cafe"))
+                    if not ok and reason then
+                        hub:notify("Home Spot", "Travel ended: " .. tostring(reason), 3, "info")
+                    end
+                end)
+            end,
+        })
+    end
+
+    -- ================= UPGRADE TAB =================
+    local upgradeTab = hub:addTab("Upgrade", "trending-up")
+    local expandBox = hub:addLeftGroupbox(upgradeTab, "Expansion", "trending-up")
     addToggle(expandBox, "u_staff", "Auto Hire Staff", "Hire available staff slots within budget")
     addToggle(expandBox, "u_net", "Auto Internet Upgrade", "Upgrade internet plan within budget")
     addToggle(expandBox, "u_rooms", "Auto Buy Rooms", "Unlock adjacent cafe zones within budget")
     addToggle(expandBox, "u_games", "Auto Game Licenses", "Purchase game licenses within budget")
 
-    local sellBox = hub:addLeftGroupbox(growTab, "Bulk Sell", "coins")
+    local budgetBox = hub:addLeftGroupbox(upgradeTab, "Cash Guard", "wallet")
+    if budgetBox then
+        budgetBox:AddInput("u_keep", {
+            Default = tostring(Config.get("u_keep") or 0),
+            Numeric = true,
+            Finished = true,
+            Text = "Keep Cash Reserve",
+            Placeholder = "0",
+            Callback = function(val)
+                Config.set("u_keep", math.max(0, tonumber(val) or 0))
+            end,
+        })
+    end
+    local billLabel = budgetBox and budgetBox:AddLabel({
+        Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
+        DoesWrap = true,
+    })
+
+    local upgradeRightTabbox = hub:addRightTabbox(upgradeTab, "Kitchen & Sell")
+    local kitchenBox = (upgradeRightTabbox and upgradeRightTabbox:AddTab("Kitchen")) or hub:addRightGroupbox(upgradeTab, "Kitchen", "coffee")
+    addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
+    local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
+    local stockDep = hub:addDependencyBox(kitchenBox)
+    if stockDep then
+        addSlider(stockDep, "u_stock_min", "Min Food Stock", 1, 25, " pcs")
+        if stockToggle and type(stockDep.SetupDependencies) == "function" then
+            stockDep:SetupDependencies({ { stockToggle, true } })
+        end
+    end
+    if kitchenBox then
+        kitchenBox:AddButton({
+            Text = "Restock Food Now (PC)",
+            Func = function()
+                local count = UpgradeService.restockFoodNow()
+                hub:notify("Kitchen", count > 0 and ("Restocked " .. tostring(count) .. " food item(s)") or "All food stocks meet minimum or reserve limit", 3, "coffee")
+            end,
+        })
+    end
+
+    local sellBox = (upgradeRightTabbox and upgradeRightTabbox:AddTab("Sell")) or hub:addRightGroupbox(upgradeTab, "Sell", "coins")
     addToggle(sellBox, "sell_auto", "Auto Bulk Sell", "Automatically sell matching inventory stacks safely")
     hub:addDropdown(sellBox, "sell_tiers", {
         Text = "Sell Gear Tiers (PC / Console)",
@@ -275,47 +398,9 @@ function UI.init(onUnload)
         })
     end
 
-    local kitchenBox = hub:addRightGroupbox(growTab, "Kitchen & Stock", "coffee")
-    addToggle(kitchenBox, "u_kitchen", "Auto Kitchen", "Buy missing kitchen appliances within budget")
-    local stockToggle = addToggle(kitchenBox, "u_stock", "Auto Food Stock", "Restock low cafe food inventory using live stock counts")
-    local stockDep = hub:addDependencyBox(kitchenBox)
-    if stockDep then
-        addSlider(stockDep, "u_stock_min", "Min Food Stock", 1, 25, " pcs")
-        if stockToggle and type(stockDep.SetupDependencies) == "function" then
-            stockDep:SetupDependencies({ { stockToggle, true } })
-        end
-    end
-    if kitchenBox then
-        kitchenBox:AddButton({
-            Text = "Restock Food Now (PC)",
-            Func = function()
-                local count = UpgradeService.restockFoodNow()
-                hub:notify("Kitchen", count > 0 and ("Restocked " .. tostring(count) .. " food item(s)") or "All food stocks meet minimum or reserve limit", 3, "coffee")
-            end,
-        })
-    end
-
-    local budgetBox = hub:addRightGroupbox(growTab, "Budget", "wallet")
-    if budgetBox then
-        budgetBox:AddInput("u_keep", {
-            Default = tostring(Config.get("u_keep") or 0),
-            Numeric = true,
-            Finished = true,
-            Text = "Keep Cash Reserve",
-            Placeholder = "0",
-            Callback = function(val)
-                Config.set("u_keep", math.max(0, tonumber(val) or 0))
-            end,
-        })
-    end
-    local billLabel = budgetBox and budgetBox:AddLabel({
-        Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
-        DoesWrap = true,
-    })
-
-    -- ================= STORES TAB =================
-    local storesTab = hub:addTab("Stores", "shopping-bag")
-    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Store Automation", "shopping-bag")
+    -- ================= SHOPS TAB =================
+    local storesTab = hub:addTab("Shops", "shopping-bag")
+    local storeAutoBox = hub:addLeftGroupbox(storesTab, "Auto-Buy", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
     addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 3, " pcs")
     if storeAutoBox then
@@ -456,9 +541,9 @@ function UI.init(onUnload)
         end
     end
 
-    local storeRightTabbox = hub:addRightTabbox(storesTab, "Live Shelf & Alerts")
-    local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Live Shelf")
-    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Webhook Alerts")
+    local storeRightTabbox = hub:addRightTabbox(storesTab, "Shelf & Alerts")
+    local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Shelf")
+    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Alerts")
 
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
@@ -674,7 +759,7 @@ function UI.init(onUnload)
 
     -- ================= TOWN TAB =================
     local townTab = hub:addTab("Town", "map")
-    local collectBox = hub:addLeftGroupbox(townTab, "Quests & Collectibles", "compass")
+    local collectBox = hub:addLeftGroupbox(townTab, "Quests & Drops", "compass")
     addToggle(collectBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
     addToggle(collectBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
     if collectBox and type(collectBox.AddDivider) == "function" then
@@ -684,7 +769,7 @@ function UI.init(onUnload)
     addToggle(collectBox, "t_cards", "Collect Rare Cards", "Travel to ClientLife Card models and collect via prompt + remote")
     addToggle(collectBox, "t_cat", "Auto Catch Cat", "Travel to lost town cat and catch via prompt + remote")
 
-    local byteBox = hub:addLeftGroupbox(townTab, "Professor Byte", "cpu")
+    local byteBox = hub:addLeftGroupbox(townTab, "Prof. Byte", "cpu")
     addToggle(byteBox, "b_claim", "Auto Claim Mahakarya", "Claim finished Professor Byte craft orders")
     addToggle(byteBox, "b_craft", "Auto Craft Mahakarya", "Craft available Mahakarya offers within budget reserve")
     addToggle(byteBox, "b_resume", "Auto Resume Summon", "Resume banked Professor Byte summon time when away")
@@ -710,7 +795,7 @@ function UI.init(onUnload)
         })
     end
 
-    local townStatusBox = hub:addRightGroupbox(townTab, "Town & Byte Status", "radio")
+    local townStatusBox = hub:addRightGroupbox(townTab, "Town Radar", "radio")
     local townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
         Text = formatTownRichText(),
         DoesWrap = true,
@@ -726,7 +811,8 @@ function UI.init(onUnload)
     local diagFeedLabel = nil
     local benchmarkRunning = false
     if settingsTab then
-        local diagBox = hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
+        local diagBox = (settingsTab._rightTabbox and settingsTab._rightTabbox:AddTab("Debug"))
+            or hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
             diagBox:AddButton({
                 Text = "Dump Live Diagnostics",
@@ -836,7 +922,7 @@ function UI.init(onUnload)
         end
     end
 
-    hub:selectTab(cafeTab)
+    hub:selectTab(warnetTab)
 
     -- ================= LIVE UI REFRESH LOOP =================
     local function formatDiagFeedText()
@@ -938,8 +1024,6 @@ function UI.init(onUnload)
             task.wait(2.5)
         end
     end)
-
-    hub:notify("GENESIS", "Warnetopia v14 loaded (Cash: " .. State.formatMoney(State.getMoney()) .. ")", 4, "zap")
 end
 
 function UI.destroy()

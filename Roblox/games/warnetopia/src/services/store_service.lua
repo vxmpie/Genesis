@@ -306,24 +306,28 @@ end
 local function getStoreIdSet(prefix, storeId)
     local cfgKey = prefix .. tostring(storeId)
     local raw = Config.get(cfgKey)
-    local count = 0
+    local keys = {}
     if type(raw) == "table" then
         for k, v in pairs(raw) do
-            if (type(k) == "string" and v == true) or (type(k) == "number" and type(v) == "string") then
-                count = count + 1
+            if type(k) == "string" and v == true then
+                table.insert(keys, k)
+            elseif type(k) == "number" and type(v) == "string" then
+                table.insert(keys, v)
             end
         end
     end
+    table.sort(keys)
+    local sig = table.concat(keys, "|")
 
     local cached = storeIdSetCache[cfgKey]
-    if cached and cached.raw == raw and cached.count == count then
+    if cached and cached.raw == raw and cached.sig == sig then
         return cached.set
     end
 
     local set = extractIdSet(raw)
     storeIdSetCache[cfgKey] = {
         raw = raw,
-        count = count,
+        sig = sig,
         set = set,
     }
     return set
@@ -510,24 +514,25 @@ end
 -- ================= STORE TOUR RUNNER =================
 local function buyBatchAtStore(storeId, batchItems, now, travelMode)
     if #batchItems == 0 then
-        return 0, false
+        return 0, false, 0
     end
 
     local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
     local doorPos = Movement.getInstancePosition(door)
     if not doorPos then
         logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
-        return 0, false
+        return 0, false, 0
     end
 
     State.setDoing("Traveling to store: " .. tostring(storeId))
     local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
     if not arrived then
         logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
-        return 0, false
+        return 0, false, 0
     end
 
     local boughtCount = 0
+    local actualSpent = 0
     local firstBuy = true
 
     for _, entry in ipairs(batchItems) do
@@ -555,6 +560,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
                 local decremented = waitForShelfDecrement(storeId, entry.id, qtyBefore, 1.2)
                 if decremented then
                     boughtCount = boughtCount + 1
+                    actualSpent = actualSpent + entry.price
                     local itemName = tostring(entry.def.name or entry.id)
                     State.recordBuy(1)
                     local rank = getItemRarityRank(entry.def)
@@ -589,7 +595,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
         logStoreTelemetry("store_buy", storeId, "bought=" .. tostring(boughtCount), os.clock(), 0)
     end
 
-    return boughtCount, true
+    return boughtCount, true, actualSpent
 end
 
 local function runStoreTour(ignoreCooldown, specificMap)
@@ -633,6 +639,7 @@ local function runStoreTour(ignoreCooldown, specificMap)
             if type(shelf) == "table" and shouldVisit then
                 local discount = getStoreDiscount(snap, storeId)
                 local batchItems = {}
+                local reservedForStore = 0
                 local skippedFilter, skippedAfford, skippedReq = 0, 0, 0
 
                 for itemId, qty in pairs(shelf) do
@@ -676,6 +683,7 @@ local function runStoreTour(ignoreCooldown, specificMap)
                                         end
                                     end
                                     if affordableUnits > 0 then
+                                        reservedForStore = reservedForStore + (affordableUnits * finalPrice)
                                         table.insert(batchItems, {
                                             id = itemId,
                                             def = itemDef,
@@ -693,7 +701,8 @@ local function runStoreTour(ignoreCooldown, specificMap)
                 end
 
                 if #batchItems > 0 then
-                    local bought = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    local bought, _, actualSpent = buyBatchAtStore(storeId, batchItems, now, travelMode)
+                    runningSpend = runningSpend - reservedForStore + (actualSpent or 0)
                     totalBought = totalBought + bought
                 elseif not specificMap and (skippedAfford > 0 or skippedFilter > 0 or skippedReq > 0) then
                     logStoreTelemetry(

@@ -109,7 +109,11 @@ task.spawn(function()
                 if insideLot then
                     stillOutside = not Movement.isInsideMyLot()
                 end
-                if stillOutside then
+                local shouldLockSpot = (not stillOutside)
+                    and Config.get("m_return_lock") == true
+                    and not Movement.isNearReturnSpot(10)
+                    and not CafeService.hasPendingWork()
+                if stillOutside or shouldLockSpot then
                     local pendingAfter = hasOutdoorWork
                     if hasOutdoorWork or insideLot then
                         pendingAfter = StoreService.hasPendingWork()

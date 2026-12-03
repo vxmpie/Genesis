@@ -68,7 +68,7 @@ end
 local function stepRooms(snap, reserve)
     local zones = type(Content) == "table" and Content.ZONES or nil
     if type(zones) ~= "table" or type(snap.zones) ~= "table" then
-        return
+        return 0
     end
 
     local level = State.getLevel()
@@ -100,17 +100,18 @@ local function stepRooms(snap, reserve)
             if level >= reqLevel and floorOk and needsOk and adjOk and State.canAfford(price, reserve) then
                 if State.send("buyRoom", { zone = zone.id }, 2) then
                     State.setDoing("Bought room " .. tostring(zone.name or zone.id))
-                    return
+                    return price
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepInternet(snap, reserve)
     local plans = type(Content) == "table" and Content.INTERNET_PLANS or nil
     if type(plans) ~= "table" then
-        return
+        return 0
     end
 
     local currentId = snap.internet or snap.plan
@@ -132,18 +133,19 @@ local function stepInternet(snap, reserve)
                 if State.canAfford(installCost, reserve) then
                     if State.send("plan", { id = plan.id }, 2) then
                         State.setDoing("Upgraded internet to " .. tostring(plan.name or plan.id))
-                        return
+                        return installCost
                     end
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepLicenses(snap, reserve)
     local games = type(Content) == "table" and Content.GAMES or nil
     if type(games) ~= "table" then
-        return
+        return 0
     end
 
     local owned = snap.licenses or {}
@@ -155,17 +157,18 @@ local function stepLicenses(snap, reserve)
             if level >= reqLevel and State.canAfford(price, reserve) then
                 if State.send("license", { id = lic.id }, 2) then
                     State.setDoing("Bought license " .. tostring(lic.name or lic.id))
-                    return
+                    return price
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepStaff(snap, reserve)
     local staffRoles = type(Content) == "table" and Content.STAFF_ROLES or nil
     if type(staffRoles) ~= "table" then
-        return
+        return 0
     end
 
     local hiredList = type(snap.staff) == "table" and snap.staff or {}
@@ -196,17 +199,18 @@ local function stepStaff(snap, reserve)
                 if level >= reqLevel and zoneOk and State.canAfford(hireCost, reserve) then
                     if State.send("hire", { role = roleDef.id }, 3) then
                         State.setDoing("Hired " .. tostring(roleDef.name or roleDef.id))
-                        return
+                        return hireCost
                     end
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepKitchen(snap, reserve)
     if type(Catalog) ~= "table" or type(Catalog.ITEMS) ~= "table" then
-        return
+        return 0
     end
     local foods = type(Content) == "table" and Content.FOODS or {}
     local hasApplianceById = {}
@@ -232,18 +236,19 @@ local function stepKitchen(snap, reserve)
                 if not alreadyOwned and level >= reqLevel and State.canAfford(price, reserve) then
                     if State.send("buy", { id = item.id }, 1.5) then
                         State.setDoing("Bought kitchen " .. tostring(item.name or item.id))
-                        return
+                        return price
                     end
                 end
             end
         end
     end
+    return 0
 end
 
 local function stepFoodStock(snap, reserve, buyAllLow)
     local foodStockItems = getFoodStockItems()
     if type(foodStockItems) ~= "table" or #foodStockItems == 0 then
-        return 0
+        return 0, 0
     end
 
     local level = State.getLevel()
@@ -275,14 +280,15 @@ local function stepFoodStock(snap, reserve, buyAllLow)
                         bought = bought + 1
                         State.setDoing(string.format("Restocked %s (%d/%d)", tostring(item.name or foodId), curStock, minStock))
                         if not buyAllLow then
-                            return bought
+                            return bought, runningSpend
                         end
+                        task.wait(0.12)
                     end
                 end
             end
         end
     end
-    return bought
+    return bought, runningSpend
 end
 
 function UpgradeService.restockFoodNow()
@@ -291,7 +297,8 @@ function UpgradeService.restockFoodNow()
         return 0
     end
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-    return stepFoodStock(snap, reserve, true)
+    local bought = stepFoodStock(snap, reserve, true)
+    return bought
 end
 
 function UpgradeService.step()
@@ -305,24 +312,26 @@ function UpgradeService.step()
     end
 
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+    local spentSoFar = 0
 
     if Config.get("u_rooms") then
-        stepRooms(snap, reserve)
+        spentSoFar = spentSoFar + (stepRooms(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_net") then
-        stepInternet(snap, reserve)
+        spentSoFar = spentSoFar + (stepInternet(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_games") then
-        stepLicenses(snap, reserve)
+        spentSoFar = spentSoFar + (stepLicenses(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_staff") then
-        stepStaff(snap, reserve)
+        spentSoFar = spentSoFar + (stepStaff(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_kitchen") then
-        stepKitchen(snap, reserve)
+        spentSoFar = spentSoFar + (stepKitchen(snap, reserve + spentSoFar) or 0)
     end
     if Config.get("u_stock") then
-        stepFoodStock(snap, reserve)
+        local _, stockSpent = stepFoodStock(snap, reserve + spentSoFar)
+        spentSoFar = spentSoFar + (stockSpent or 0)
     end
 end
 

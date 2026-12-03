@@ -322,6 +322,7 @@ local function stepFoodOrders(snap)
         end
         task.wait(0.15)
     end
+    carriedFood = nil
 end
 
 local function stepServeCustomers(snap)
@@ -344,12 +345,12 @@ function CustomerService.init()
 end
 
 function CustomerService.stepFast()
-    local serveEnabled = Config.get("f_serve") == true
-    State.setAssignSuppress(serveEnabled)
-
     if State.paused then
         return
     end
+
+    local serveEnabled = Config.get("f_serve") == true
+    State.setAssignSuppress(serveEnabled)
 
     local snap = State.snap
     if type(snap) ~= "table" then

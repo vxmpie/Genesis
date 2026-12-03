@@ -697,7 +697,9 @@ function UIHub.attachSettingsTab(window, opts)
     end
 
     if ThemeManager and Library then
-        local themeGroup = addGroupbox(settingsTab, 2, "Themes", "palette", false)
+        local rightTabbox = addTabbox(settingsTab, "Right", "Themes")
+        settingsTab._rightTabbox = rightTabbox
+        local themeGroup = (rightTabbox and rightTabbox:AddTab("Themes")) or addGroupbox(settingsTab, 2, "Themes", "palette", false)
         pcall(function()
             elevateIdentity()
             ThemeManager:SetLibrary(Library)

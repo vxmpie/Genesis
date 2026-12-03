@@ -146,7 +146,7 @@ function WebhookService.notifyStock(storeId, itemDef, qty, price, restockKey)
             { name = "Price", value = State.formatMoney(price or 0), inline = true },
             { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
         },
-        footer = { text = "Genesis Hub v14 - Warnetopia" },
+        footer = { text = "Genesis Hub - Warnetopia" },
     })
 end
 
@@ -168,7 +168,7 @@ function WebhookService.notifyBuy(storeId, itemDef, qty, price)
             { name = "Price", value = State.formatMoney(price or 0), inline = true },
             { name = "Remaining Cash", value = State.formatMoney(State.getMoney()), inline = true },
         },
-        footer = { text = "Genesis Hub v14 - Warnetopia" },
+        footer = { text = "Genesis Hub - Warnetopia" },
     })
 end
 
@@ -181,7 +181,7 @@ function WebhookService.sendTest()
             { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
             { name = "Level", value = tostring(State.getLevel()), inline = true },
         },
-        footer = { text = "Genesis Hub v14 - Warnetopia" },
+        footer = { text = "Genesis Hub - Warnetopia" },
     })
 end
 

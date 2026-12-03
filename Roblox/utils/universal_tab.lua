@@ -175,6 +175,7 @@ function UniversalTab.attach(hub, opts)
         streamerMode = false,
         panicHide = false,
         lowGfx = false,
+        noWeather = false,
         render3dOff = false,
         fullbright = false,
         fpsCap = "60",
@@ -1185,9 +1186,9 @@ function UniversalTab.attach(hub, opts)
     end
 
     local moveTabbox = hub:addLeftTabbox(uTab, "Movement & Safety")
-    local moveTab = moveTabbox and moveTabbox:AddTab("Movement")
-    local wpTab = moveTabbox and moveTabbox:AddTab("Waypoints")
-    local safetyTab = moveTabbox and moveTabbox:AddTab("Safety Net")
+    local moveTab = moveTabbox and moveTabbox:AddTab("Move")
+    local wpTab = moveTabbox and moveTabbox:AddTab("Points")
+    local safetyTab = moveTabbox and moveTabbox:AddTab("Safety")
 
     if moveTab then
         local speedToggle = moveTab:AddToggle("u_speed", {
@@ -1419,7 +1420,65 @@ function UniversalTab.attach(hub, opts)
 
     local visualsTabbox = hub:addRightTabbox(uTab, "Visuals & Camera")
     local perfTab = visualsTabbox and visualsTabbox:AddTab("Visuals")
-    local camTab = visualsTabbox and visualsTabbox:AddTab("Camera & Audio")
+    local camTab = visualsTabbox and visualsTabbox:AddTab("Camera")
+
+    _G.GenesisWeatherCache = _G.GenesisWeatherCache or {}
+    local weatherCache = _G.GenesisWeatherCache
+
+    local function applyNoWeather(enabled)
+        state.noWeather = enabled == true
+        if state.noWeather then
+            pcall(function()
+                local weather = Workspace:FindFirstChild("Weather")
+                if weather then
+                    weatherCache.weatherFolder = weather
+                    weather.Parent = nil
+                end
+            end)
+            pcall(function()
+                local terrain = Workspace:FindFirstChildOfClass("Terrain") or Workspace.Terrain
+                local clouds = terrain and terrain:FindFirstChildOfClass("Clouds")
+                if clouds then
+                    if weatherCache.cloudsEnabled == nil then
+                        weatherCache.cloudsEnabled = clouds.Enabled
+                    end
+                    weatherCache.cloudsRef = clouds
+                    clouds.Enabled = false
+                end
+            end)
+            pcall(function()
+                local season = Lighting:FindFirstChild("Season")
+                if season and season:IsA("ColorCorrectionEffect") then
+                    if weatherCache.seasonEnabled == nil then
+                        weatherCache.seasonEnabled = season.Enabled
+                    end
+                    weatherCache.seasonRef = season
+                    season.Enabled = false
+                end
+            end)
+        else
+            pcall(function()
+                if weatherCache.weatherFolder and weatherCache.weatherFolder.Parent == nil then
+                    weatherCache.weatherFolder.Parent = Workspace
+                end
+                weatherCache.weatherFolder = nil
+            end)
+            pcall(function()
+                if weatherCache.cloudsRef and weatherCache.cloudsRef.Parent then
+                    weatherCache.cloudsRef.Enabled = weatherCache.cloudsEnabled ~= false
+                end
+                weatherCache.cloudsRef = nil
+                weatherCache.cloudsEnabled = nil
+            end)
+            pcall(function()
+                if weatherCache.seasonRef and weatherCache.seasonRef.Parent then
+                    weatherCache.seasonRef.Enabled = weatherCache.seasonEnabled ~= false
+                end
+                weatherCache.seasonRef = nil
+                weatherCache.seasonEnabled = nil
+            end)
+        end
+    end
 
     if perfTab then
         perfTab:AddToggle("u_lowgfx", {
@@ -1449,6 +1508,14 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Reversible fullbright lighting and fog removal",
             Callback = function(val)
                 applyFullbright(val == true)
+            end,
+        })
+        perfTab:AddToggle("u_no_weather", {
+            Text = "Disable Weather / Snow",
+            Default = false,
+            Tooltip = "Reversibly detach Workspace.Weather snow, Terrain.Clouds, and Lighting.Season",
+            Callback = function(val)
+                applyNoWeather(val == true)
             end,
         })
         hub:addDropdown(perfTab, "u_fps_cap", {
@@ -1561,8 +1628,8 @@ function UniversalTab.attach(hub, opts)
     end
 
     local socialTabbox = hub:addRightTabbox(uTab, "Server & Protection")
-    local serverTab = socialTabbox and socialTabbox:AddTab("Players & Server")
-    local protectTab = socialTabbox and socialTabbox:AddTab("Protection & Streamer")
+    local serverTab = socialTabbox and socialTabbox:AddTab("Server")
+    local protectTab = socialTabbox and socialTabbox:AddTab("Protect")
 
     if serverTab then
         local playerNames = getOtherPlayerNames()
@@ -1917,6 +1984,12 @@ function UniversalTab.attach(hub, opts)
                     end
                 end
             end
+            if state.noWeather then
+                local w = Workspace:FindFirstChild("Weather")
+                if w then
+                    applyNoWeather(true)
+                end
+            end
             task.wait(1)
         end
     end)
@@ -1935,6 +2008,7 @@ function UniversalTab.attach(hub, opts)
     function controller.getPerfMeta()
         return {
             lowGfx = state.lowGfx == true,
+            noWeather = state.noWeather == true,
             fullbright = state.fullbright == true,
             noclip = state.noclip == true,
             speed = state.speed == true,
@@ -1963,6 +2037,7 @@ function UniversalTab.attach(hub, opts)
         end
 
         restoreLowGfx(true)
+        applyNoWeather(false)
         applyFullbright(false)
         applyMuteAudio(false)
         applyUnlockZoom(false)

@@ -50,14 +50,6 @@ end
 
 print("[GENESIS] Initializing Genesis Core...")
 
-pcall(function()
-    game:GetService("StarterGui"):SetCore("SendNotification", {
-        Title = "GENESIS",
-        Text = "Loading Genesis Hub...",
-        Duration = 3,
-    })
-end)
-
 -- ================= RECONNECT MODULE =================
 local UTILS_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/utils/reconnect.lua"
 task.spawn(function()

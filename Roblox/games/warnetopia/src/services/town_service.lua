@@ -220,6 +220,9 @@ local function buildCollectTargets(kind, entries, idField, scanned, now)
 
     local clList = scanned and scanned[kind] or {}
     for idx, cl in ipairs(clList) do
+        if cl.id ~= nil then
+            usedIds[cl.id] = true
+        end
         local matchedId = cl.id or resolveClosestSnapId(cl.pos, entries, idField, usedIds)
         local cdKey = kind .. ":" .. tostring(matchedId or cl.name or idx)
         local last = collectCooldowns[cdKey]
@@ -497,13 +500,14 @@ local function stepQuests(snap, life, scanned, travelMode)
         return
     end
 
-    if active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
-        local prompt = findDeliverPrompt(active.door + 7)
+    local doorNum = tonumber(active.door)
+    if active.type == "deliver" and active.stage ~= "return" and doorNum ~= nil then
+        local prompt = findDeliverPrompt(doorNum + 7)
         local targetPos = markerPos or (prompt and Movement.getPromptPosition(prompt))
         if targetPos then
             State.setDoing("Traveling to deliver quest parcel")
             if Movement.goTo(targetPos, travelMode, 8, 20) then
-                local freshPrompt = prompt or findDeliverPrompt(active.door + 7)
+                local freshPrompt = prompt or findDeliverPrompt(doorNum + 7)
                 if freshPrompt and freshPrompt.Enabled then
                     Movement.firePromptDirect(freshPrompt)
                     State.setDoing("Delivered quest parcel")
@@ -521,7 +525,10 @@ local function stepQuests(snap, life, scanned, travelMode)
             if Movement.goTo(targetPos, travelMode, 8, 20) then
                 if State.send("handIn", { id = active.id }, 1.5) then
                     State.setDoing("Handed in quest: " .. tostring(active.name or active.id))
-                    waitForQuestStageChange(active.id, active.stage, 2.0)
+                    local _, completed = waitForQuestStageChange(active.id, active.stage, 2.0)
+                    if completed then
+                        State.recordQuest()
+                    end
                 end
             end
         end

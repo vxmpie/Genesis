@@ -218,13 +218,13 @@ function ByteService.claimNow()
         return false
     end
 
-    local inRange, traveled = travelToProfessorByte()
+    local inRange = travelToProfessorByte()
     if not inRange then
         return false
     end
 
     local curSnap = State.snap
-    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true then
+    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or type(curSnap.byte.order) ~= "table" then
         return false
     end
 

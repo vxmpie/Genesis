@@ -119,9 +119,6 @@ local function setRemoteSuppress(remoteName, enabled, flagKey, listKey, ownFn)
 end
 
 local function isAssignModalFrame(modal)
-    if (os.clock() - State.lastAssignAt) <= 3.0 then
-        return true
-    end
     for _, desc in ipairs(modal:GetDescendants()) do
         if desc:IsA("TextLabel") or desc:IsA("TextButton") then
             local lower = string.lower(desc.Text or "")
@@ -223,6 +220,8 @@ function State.setPaused(paused)
     State.paused = paused == true
     if State.paused then
         State.doingText = "Paused"
+        State.setAssignSuppress(false)
+        State.setDayReportSuppress(false)
     elseif State.doingText == "Paused" then
         State.doingText = "Idle"
     end

@@ -1,6 +1,7 @@
 -- ================= SERVICES =================
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
@@ -16,7 +17,111 @@ local Movement = {
         "Safe Slide (Noclip)",
         "TP & Wait",
     },
+    RETURN_DESTS = {
+        "Cafe Door",
+        "Floor 1",
+        "Floor 2",
+        "Floor 3 (Home)",
+        "Custom Spot",
+    },
 }
+
+local layoutModuleCache = nil
+local function getLayoutModule()
+    if layoutModuleCache ~= nil then
+        return layoutModuleCache or nil
+    end
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local layoutInst = shared and shared:FindFirstChild("Layout")
+    if layoutInst and layoutInst:IsA("ModuleScript") then
+        local ok, mod = pcall(require, layoutInst)
+        if ok and type(mod) == "table" then
+            layoutModuleCache = mod
+            return mod
+        end
+    end
+    layoutModuleCache = false
+    return nil
+end
+
+local function standUpIfSeated(hum)
+    if not hum then
+        return
+    end
+    if hum.Sit or hum.SeatPart ~= nil then
+        pcall(function()
+            hum.Sit = false
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            hum.Jump = true
+        end)
+        task.wait(0.25)
+    end
+end
+
+local function getFloorFromY(y)
+    if type(y) ~= "number" then
+        return 1
+    end
+    if y >= 25 then
+        return 3
+    end
+    if y >= 12 then
+        return 2
+    end
+    return 1
+end
+
+local function findStairBetween(Layout, f1, f2)
+    if type(Layout) ~= "table" or type(Layout.STAIRS) ~= "table" then
+        return nil
+    end
+    local lo = math.min(f1, f2)
+    local hi = math.max(f1, f2)
+    for _, st in pairs(Layout.STAIRS) do
+        if type(st) == "table" then
+            local sf = st.fromFloor or st.from or st.floor
+            local stf = st.toFloor or st.to
+            if (sf == lo and stf == hi) or (sf == hi and stf == lo) then
+                return st
+            end
+        end
+    end
+    return Layout.STAIRS[lo]
+end
+
+local function appendStairLegs(legs, lotId, fromFloor, toFloor)
+    if not lotId or fromFloor == toFloor then
+        return
+    end
+    local Layout = getLayoutModule()
+    if not Layout or type(Layout.stairWalk) ~= "function" or type(Layout.lotPoint) ~= "function" then
+        return
+    end
+    local step = fromFloor < toFloor and 1 or -1
+    local goingUp = step == 1
+    local f = fromFloor
+    while f ~= toFloor do
+        local nextF = f + step
+        local stair = findStairBetween(Layout, f, nextF)
+        if stair then
+            local okPts, pts = pcall(Layout.stairWalk, stair, goingUp)
+            if okPts and type(pts) == "table" then
+                for _, pt in ipairs(pts) do
+                    local px = type(pt) == "table" and (pt.x or pt.X) or (typeof(pt) == "Vector3" and pt.X)
+                    local py = type(pt) == "table" and (pt.y or pt.Y) or (typeof(pt) == "Vector3" and pt.Y)
+                    local pz = type(pt) == "table" and (pt.z or pt.Z) or (typeof(pt) == "Vector3" and pt.Z)
+                    if px and py and pz then
+                        local okWp, worldPt = pcall(Layout.lotPoint, lotId, px, py, pz)
+                        if okWp and typeof(worldPt) == "Vector3" then
+                            table.insert(legs, { goal = worldPt, tol = 3.5, isFinal = false })
+                        end
+                    end
+                end
+            end
+        end
+        f = nextF
+    end
+end
 
 local LocalPlayer = Players.LocalPlayer
 local moveBusy = false
@@ -125,10 +230,11 @@ end
 
 -- ================= TRAVEL MODES =================
 local function travelTpWait(targetPos, arriveDist)
-    local _, _, root = getCharacterParts()
+    local _, hum, root = getCharacterParts()
     if not root or not root.Parent then
         return false, "missing HumanoidRootPart"
     end
+    standUpIfSeated(hum)
 
     local dest = Vector3.new(targetPos.X, targetPos.Y + 1.5, targetPos.Z)
     local targetCf = CFrame.new(dest)
@@ -175,6 +281,7 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     if not char or not root or not root.Parent then
         return false, "missing HumanoidRootPart"
     end
+    standUpIfSeated(hum)
 
     local dest = Vector3.new(targetPos.X, math.max(targetPos.Y + 1.0, 2.5), targetPos.Z)
     local trackedChar = char
@@ -539,6 +646,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
     if not hum or not root or not root.Parent then
         return false, "missing Humanoid"
     end
+    standUpIfSeated(hum)
 
     local finalGoal = resolveWalkablePos(targetPos)
     local startPos = root.Position
@@ -552,6 +660,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         and insideDoor ~= nil and outsideDoor ~= nil and doorX ~= nil
 
     if exitingCafe then
+        local curFloor = Movement.getCurrentFloor()
+        local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+        if curFloor > 1 and myLotId then
+            appendStairLegs(legs, myLotId, curFloor, 1)
+        end
         local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
@@ -712,10 +825,26 @@ function Movement.getCafeDoorWaypoints()
     return outsideDoor, insideDoor, doorX, frontZ, inwardZ
 end
 
+function Movement.getCurrentFloor()
+    local _, _, root = getCharacterParts()
+    if not root or not root.Parent then
+        return 1
+    end
+    return getFloorFromY(root.Position.Y)
+end
+
 function Movement.isInsideMyLot()
     local _, _, root = getCharacterParts()
     if not root or not root.Parent then
         return false
+    end
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+    local Layout = getLayoutModule()
+    if myLotId ~= nil and Layout and type(Layout.toLot) == "function" then
+        local ok, lp = pcall(Layout.toLot, myLotId, root.Position)
+        if ok and lp then
+            return lp.X >= -0.5 and lp.X <= 20.5 and lp.Z >= 0.2 and lp.Z <= 13.5
+        end
     end
     local lot, _, _, inwardZ, frontZ = getMyLotGeometry()
     if not lot or not frontZ or not inwardZ then
@@ -725,7 +854,7 @@ function Movement.isInsideMyLot()
     if not center then
         return false
     end
-    return ((root.Position.Z - frontZ) * inwardZ) >= 1.5 and math.abs(root.Position.X - center.X) <= 38
+    return ((root.Position.Z - frontZ) * inwardZ) >= 1.5 and math.abs(root.Position.X - center.X) <= 60
 end
 
 function Movement.findSpot(kind, id)
@@ -800,52 +929,221 @@ function Movement.goTo(targetPos, mode, arriveDist, timeoutSec)
     return res
 end
 
-function Movement.returnToCafe(mode)
+local RETURN_INTERACT_EXCLUDES = {
+    Cook = true,
+    Switch = true,
+    OpenSign = true,
+    LikeSign = true,
+    Visitor = true,
+    operator_desk = true,
+}
+
+local function isExcludedReturnPrompt(prompt)
+    local cur = prompt
+    while cur and cur ~= Workspace do
+        if RETURN_INTERACT_EXCLUDES[cur.Name] then
+            return true
+        end
+        cur = cur.Parent
+    end
+    return false
+end
+
+function Movement.getReturnDestination()
+    local destName = Config.get("m_return_dest") or "Floor 3 (Home)"
+    local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+    local Layout = getLayoutModule()
+
+    if destName == "Custom Spot" then
+        local custom = Config.get("m_return_custom")
+        if type(custom) == "table" and tonumber(custom.x) and tonumber(custom.y) and tonumber(custom.z) then
+            local pos = Vector3.new(tonumber(custom.x), tonumber(custom.y), tonumber(custom.z))
+            return pos, tonumber(custom.floor) or getFloorFromY(pos.Y)
+        elseif typeof(custom) == "Vector3" then
+            return custom, getFloorFromY(custom.Y)
+        end
+    end
+
+    if destName == "Cafe Door" then
+        local _, insideDoor = Movement.getCafeDoorWaypoints()
+        if insideDoor then
+            return insideDoor, 1
+        end
+    end
+
+    local targetFloor = 1
+    local floorY = 3.2
+    if destName == "Floor 2" then
+        targetFloor = 2
+        floorY = 17.2
+    elseif destName == "Floor 3 (Home)" then
+        targetFloor = 3
+        floorY = 31.2
+    end
+
+    if myLotId ~= nil and Layout and type(Layout.lotPoint) == "function" then
+        local ok, pt = pcall(Layout.lotPoint, myLotId, 10, floorY, 7)
+        if ok and typeof(pt) == "Vector3" then
+            return pt, targetFloor
+        end
+    end
+
+    local center = Movement.getMyLotCenter()
+    if center then
+        if targetFloor == 1 then
+            return center, 1
+        end
+        return Vector3.new(center.X, floorY, center.Z), targetFloor
+    end
+    return nil, 1
+end
+
+function Movement.isNearReturnSpot(tol)
+    local _, _, root = getCharacterParts()
+    if not root or not root.Parent then
+        return false
+    end
+    local dest = Movement.getReturnDestination()
+    if not dest then
+        return false
+    end
+    local distTol = tonumber(tol) or 10
+    return (root.Position - dest).Magnitude <= distTol and math.abs(root.Position.Y - dest.Y) <= 5
+end
+
+function Movement.interactNearReturnSpot()
+    local _, hum, root = getCharacterParts()
+    if not hum or not root or not root.Parent then
+        return false
+    end
+    local lot = Movement.getMyLotFolder()
+    local dest = Movement.getReturnDestination()
+    if not lot or not dest then
+        return false
+    end
+
+    local bestSeat = nil
+    local bestSeatDist = math.huge
+    local bestPrompt = nil
+    local bestPromptDist = math.huge
+
+    for _, desc in ipairs(lot:GetDescendants()) do
+        if desc:IsA("Seat") and desc.Occupant == nil then
+            local pos = desc.Position
+            if math.abs(pos.Y - dest.Y) <= 5 then
+                local d = (pos - dest).Magnitude
+                if d <= 22 and d < bestSeatDist then
+                    bestSeat = desc
+                    bestSeatDist = d
+                end
+            end
+        elseif desc:IsA("ProximityPrompt") and desc.Enabled and not isExcludedReturnPrompt(desc) then
+            local pos = Movement.getPromptPosition(desc)
+            if pos and math.abs(pos.Y - dest.Y) <= 5 then
+                local d = (pos - dest).Magnitude
+                if d <= 22 and d < bestPromptDist then
+                    bestPrompt = desc
+                    bestPromptDist = d
+                end
+            end
+        end
+    end
+
+    if bestSeat then
+        local seatPrompt = bestSeat:FindFirstChildOfClass("ProximityPrompt")
+            or (bestSeat.Parent and bestSeat.Parent:FindFirstChildOfClass("ProximityPrompt"))
+        Movement.goTo(bestSeat.Position, Config.get("m_cafe"), 4, 8)
+        if seatPrompt and seatPrompt.Enabled then
+            return Movement.firePromptDirect(seatPrompt)
+        end
+        pcall(function()
+            bestSeat:Sit(hum)
+        end)
+        return true
+    end
+
+    if bestPrompt then
+        local pPos = Movement.getPromptPosition(bestPrompt)
+        if pPos then
+            Movement.goTo(pPos, Config.get("m_cafe"), 4, 8)
+        end
+        return Movement.firePromptDirect(bestPrompt)
+    end
+    return false
+end
+
+function Movement.goToReturnSpot(mode)
     if Config.get("m_return_cafe") ~= true then
         return false
     end
-    local center = Movement.getMyLotCenter()
-    if not center then
+    local dest, targetFloor = Movement.getReturnDestination()
+    if not dest then
         return false
     end
 
     local travelMode = mode or Config.get("m_cafe")
-    if travelMode == "Walk (Pathfind)" and not Movement.isInsideMyLot() then
+    local okMove, moveReason = false, nil
+
+    if travelMode == "Walk (Pathfind)" then
+        local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+        local insideNow = Movement.isInsideMyLot()
         local outsideDoor, insideDoor, doorX = Movement.getCafeDoorWaypoints()
-        if outsideDoor and insideDoor and doorX then
+        if (not insideNow and outsideDoor and insideDoor and doorX) or insideNow then
             if not acquireLock(5.0) then
                 return false, "movement mutex timeout"
             end
             local ok, res, reason = pcall(function()
-                local _, _, root = getCharacterParts()
+                local _, hum, root = getCharacterParts()
                 if not root or not root.Parent then
                     return false, "missing HumanoidRootPart"
                 end
+                standUpIfSeated(hum)
                 local startPos = root.Position
-                local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
-                local finalGoal = resolveWalkablePos(center)
+                local finalGoal = resolveWalkablePos(dest)
                 local legs = {}
 
-                if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD then
-                    local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
-                    table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
+                if not insideNow then
+                    local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+                    if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD then
+                        local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+                        table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
+                    end
+                    table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
+                    table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
+                    table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
+                    if targetFloor > 1 and myLotId then
+                        appendStairLegs(legs, myLotId, 1, targetFloor)
+                    end
+                else
+                    local curFloor = Movement.getCurrentFloor()
+                    if curFloor ~= targetFloor and myLotId then
+                        appendStairLegs(legs, myLotId, curFloor, targetFloor)
+                    end
                 end
-                table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
-                table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
-                table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
-                table.insert(legs, { goal = finalGoal, tol = 8, isFinal = true })
 
-                return runWalkLegs(legs, center, finalGoal, 8)
+                table.insert(legs, { goal = finalGoal, tol = 6, isFinal = true })
+                return runWalkLegs(legs, dest, finalGoal, 6)
             end)
             releaseLock()
             if not ok then
                 return false, tostring(res)
             end
-            return res, reason
+            okMove, moveReason = res, reason
+        else
+            okMove, moveReason = Movement.goTo(dest, travelMode, 6, 15)
         end
+    else
+        okMove, moveReason = Movement.goTo(dest, travelMode, 6, 15)
     end
 
-    return Movement.goTo(center, travelMode, 8, 15)
+    if okMove and Config.get("m_return_interact") == true then
+        Movement.interactNearReturnSpot()
+    end
+    return okMove, moveReason
+end
+
+function Movement.returnToCafe(mode)
+    return Movement.goToReturnSpot(mode)
 end
 
 function Movement.firePromptDirect(prompt)
