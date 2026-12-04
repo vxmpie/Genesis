@@ -579,26 +579,12 @@ function TownService.stepFast()
     stepQuestAccept(snap.life)
 end
 
-function TownService.stepWorld()
-    if State.paused then
-        return
-    end
-
-    local snap = State.snap
-    if type(snap) ~= "table" or type(snap.life) ~= "table" then
-        return
-    end
-
-    local life = snap.life
-    local now = os.clock()
-    local scanned = scanClientLife()
-    local travelMode = Config.get("m_town")
-
+local function stepCollectibles(snap, life, scanned, travelMode, now)
     if Config.get("t_gifts") then
         local targets = buildCollectTargets("gift", life.gifts, "id", scanned, now)
         if #targets > 0 then
             runCollectTour("gift", "gifts", "gift", targets, travelMode, "t_gifts")
-            return
+            return true
         end
     end
 
@@ -606,7 +592,7 @@ function TownService.stepWorld()
         local targets = buildCollectTargets("card", life.cardsOut, "card", scanned, now)
         if #targets > 0 then
             runCollectTour("card", "cardsOut", "card", targets, travelMode, "t_cards")
-            return
+            return true
         end
     end
 
@@ -627,15 +613,57 @@ function TownService.stepWorld()
                     State.setDoing("Caught lost town cat")
                     task.wait(0.6)
                 end
-                return
+                return true
             end
         end
     end
 
-    stepQuests(snap, life, scanned, travelMode)
+    return false
 end
 
-function TownService.hasPendingWork()
+function TownService.hasPendingQuests()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return false
+    end
+    local life = snap.life
+
+    if Config.get("q_accept") and not life.active and type(life.offers) == "table" and #life.offers > 0 then
+        return true
+    end
+
+    if Config.get("q_complete") and type(life.active) == "table" then
+        local scanned = scanClientLife()
+        local active = life.active
+        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+        if active.type == "fetch" and active.stage == "buy" and active.item then
+            local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
+            if State.canAfford(cost, reserve) then
+                return true
+            end
+        elseif active.type == "cat" and active.stage == "find" then
+            local catPos = resolveCatPosition(life, scanned)
+            if (scanned and scanned.questMarkerPos) or catPos then
+                return true
+            end
+        elseif active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
+            if (scanned and scanned.questMarkerPos) or findDeliverPrompt(active.door + 7) then
+                return true
+            end
+        elseif (active.stage == "return" or active.ready == true) and active.id ~= nil then
+            if (scanned and scanned.questMarkerPos) or getNpcPosition(active, scanned) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+function TownService.hasPendingCollectibles()
     if State.paused then
         return false
     end
@@ -663,31 +691,80 @@ function TownService.hasPendingWork()
         end
     end
 
-    if Config.get("q_complete") and type(life.active) == "table" then
-        local active = life.active
-        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-        if active.type == "fetch" and active.stage == "buy" and active.item then
-            local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
-            if State.canAfford(cost, reserve) then
-                return true
-            end
-        elseif active.type == "cat" and active.stage == "find" then
-            local catPos = resolveCatPosition(life, scanned)
-            if (scanned and scanned.questMarkerPos) or catPos then
-                return true
-            end
-        elseif active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
-            if (scanned and scanned.questMarkerPos) or findDeliverPrompt(active.door + 7) then
-                return true
-            end
-        elseif (active.stage == "return" or active.ready == true) and active.id ~= nil then
-            if (scanned and scanned.questMarkerPos) or getNpcPosition(active, scanned) then
-                return true
+    return false
+end
+
+function TownService.stepQuestsOnly()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    local life = snap.life
+    if not life.active then
+        if stepQuestAccept(life) then
+            local deadline = os.clock() + 1.5
+            while os.clock() < deadline and State.running and not State.paused do
+                local freshSnap = State.snap
+                if type(freshSnap) == "table" and type(freshSnap.life) == "table" and type(freshSnap.life.active) == "table" then
+                    break
+                end
+                task.wait(0.05)
             end
         end
     end
 
-    return false
+    snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+    life = snap.life
+    local scanned = scanClientLife()
+    local travelMode = Config.get("m_town")
+    stepQuests(snap, life, scanned, travelMode)
+end
+
+function TownService.stepCollectiblesOnly()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    stepCollectibles(snap, snap.life, scanClientLife(), Config.get("m_town"), os.clock())
+end
+
+function TownService.stepWorld()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    local life = snap.life
+    local now = os.clock()
+    local scanned = scanClientLife()
+    local travelMode = Config.get("m_town")
+
+    if stepCollectibles(snap, life, scanned, travelMode, now) then
+        return
+    end
+
+    stepQuests(snap, life, scanned, travelMode)
+end
+
+function TownService.hasPendingWork()
+    return TownService.hasPendingQuests() or TownService.hasPendingCollectibles()
 end
 
 function TownService.step()

@@ -111,6 +111,29 @@ local function handleDayReportData(_data)
     end
 end
 
+local REPAIR_KEYWORDS = { "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }
+local CLEAN_KEYWORDS = { "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }
+
+local function hasMatchingLotPrompt(lotFolder, keywords, now)
+    local prompts = ensureLotPromptIndex(lotFolder)
+    for inst in pairs(prompts) do
+        if not inst or not inst.Parent then
+            prompts[inst] = nil
+        elseif inst.Enabled and inst:GetAttribute("Visitor") ~= true then
+            local last = promptCooldowns[inst]
+            if not last or (now - last) >= 2.0 then
+                local textMatch = matchesKeyword(inst.ActionText, keywords)
+                    or matchesKeyword(inst.ObjectText, keywords)
+                    or matchesKeyword(inst.Name, keywords)
+                if textMatch and Movement.getPromptPosition(inst) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function triggerLotPrompts(keywords, doingLabel)
     local lotFolder = Movement.getMyLotFolder()
     if not lotFolder then
@@ -174,6 +197,24 @@ function CafeService.init()
 end
 
 function CafeService.hasPendingWork()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return false
+    end
+    local lotFolder = Movement.getMyLotFolder()
+    if not lotFolder then
+        return false
+    end
+    local now = os.clock()
+    if Config.get("f_repair") and hasMatchingLotPrompt(lotFolder, REPAIR_KEYWORDS, now) then
+        return true
+    end
+    if Config.get("f_clean") and hasMatchingLotPrompt(lotFolder, CLEAN_KEYWORDS, now) then
+        return true
+    end
     return false
 end
 
@@ -235,13 +276,13 @@ function CafeService.stepWorld()
     end
 
     if Config.get("f_repair") then
-        if triggerLotPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station") then
+        if triggerLotPrompts(REPAIR_KEYWORDS, "Repairing station") then
             return
         end
     end
 
     if Config.get("f_clean") then
-        triggerLotPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
+        triggerLotPrompts(CLEAN_KEYWORDS, "Cleaning trash")
     end
 end
 

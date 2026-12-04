@@ -344,6 +344,42 @@ function CustomerService.init()
     State.setAssignSuppress(Config.get("f_serve") == true)
 end
 
+function CustomerService.hasPendingWork()
+    if State.paused or not Config.get("f_food") then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.orders) ~= "table" or #snap.orders == 0 then
+        return false
+    end
+    local lotFolder = Movement.getMyLotFolder()
+    if not lotFolder then
+        return false
+    end
+    local stock = type(snap.stock) == "table" and snap.stock or {}
+    for _, order in ipairs(snap.orders) do
+        if type(order) == "table" and order.name and order.food then
+            local stockQty = tonumber(stock[order.food]) or 0
+            if stockQty > 0 or isHoldingFood(order.food) then
+                local deliverPrompt = findDeliverPromptForCustomer(lotFolder, order.name)
+                if deliverPrompt then
+                    if isHoldingFood(order.food) then
+                        return true
+                    end
+                    local cookPrompt, switchPrompt, isExactMenu = findAppliancePrompts(lotFolder, order.food)
+                    if cookPrompt then
+                        local keywords = FOOD_KEYWORDS[order.food] or { tostring(order.food) }
+                        if isExactMenu or switchPrompt or matchesAny(cookPrompt.ActionText, keywords) then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
 function CustomerService.stepFast()
     if State.paused then
         return

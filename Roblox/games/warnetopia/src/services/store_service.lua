@@ -1107,6 +1107,13 @@ local function scanWebhookStock()
     end
 end
 
+function StoreService.stepWebhook()
+    if State.paused then
+        return
+    end
+    scanWebhookStock()
+end
+
 function StoreService.step()
     if State.paused then
         return

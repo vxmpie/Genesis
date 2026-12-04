@@ -77,6 +77,7 @@ task.spawn(function()
             profileCall("upgrade", UpgradeService.step)
             profileCall("sell", SellService.step)
             profileCall("town_fast", TownService.stepFast)
+            profileCall("store_webhook", StoreService.stepWebhook)
         end
         task.wait(0.50)
     end
@@ -85,53 +86,48 @@ end)
 -- ================= WORLD MOVEMENT LOOP =================
 task.spawn(function()
     local lastReturnCafeAt = 0
+    local idleSince = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            local insideLot = Movement.isInsideMyLot()
-            local hasOutdoorWork = false
-            if not insideLot then
-                hasOutdoorWork = StoreService.hasPendingWork()
-                    or ByteService.hasPendingWork()
-                    or TownService.hasPendingWork()
-            end
-
-            if insideLot or not hasOutdoorWork then
+            if StoreService.hasPendingWork() then
+                idleSince = 0
+                profileCall("store", StoreService.step)
+            elseif TownService.hasPendingQuests() then
+                idleSince = 0
+                profileCall("town_quests", TownService.stepQuestsOnly)
+            elseif ByteService.hasPendingWork() then
+                idleSince = 0
+                profileCall("byte", ByteService.step)
+            elseif TownService.hasPendingCollectibles() then
+                idleSince = 0
+                profileCall("town_collect", TownService.stepCollectiblesOnly)
+            elseif CafeService.hasPendingWork() then
+                idleSince = 0
                 profileCall("cafe_world", CafeService.stepWorld)
+            elseif CustomerService.hasPendingWork() then
+                idleSince = 0
                 profileCall("customer_world", CustomerService.stepWorld)
-            end
-
-            profileCall("store", StoreService.step)
-            profileCall("byte", ByteService.step)
-            profileCall("town_world", TownService.stepWorld)
-
-            if Config.get("m_return_cafe") == true and State.running and not State.paused then
-                local stillOutside = not insideLot
-                if insideLot then
-                    stillOutside = not Movement.isInsideMyLot()
+            else
+                local now = os.clock()
+                if idleSince == 0 then
+                    idleSince = now
                 end
-                local shouldLockSpot = (not stillOutside)
-                    and Config.get("m_return_lock") == true
-                    and not Movement.isNearReturnSpot(10)
-                    and not CafeService.hasPendingWork()
-                if stillOutside or shouldLockSpot then
-                    local pendingAfter = hasOutdoorWork
-                    if hasOutdoorWork or insideLot then
-                        pendingAfter = StoreService.hasPendingWork()
-                            or TownService.hasPendingWork()
-                            or ByteService.hasPendingWork()
-                    end
-                    if not pendingAfter then
-                        local now = os.clock()
-                        if (now - lastReturnCafeAt) >= 4.0 then
-                            lastReturnCafeAt = now
-                            State.setDoing("Returning to cafe (all outdoor tasks complete)")
-                            profileCall("return_cafe", function()
-                                Movement.returnToCafe(Config.get("m_town"))
-                            end)
-                        end
+                if (now - idleSince) >= 1.5 and Config.get("m_return_cafe") == true and State.running and not State.paused then
+                    local stillOutside = not Movement.isInsideMyLot()
+                    local shouldLockSpot = (not stillOutside)
+                        and Config.get("m_return_lock") == true
+                        and not Movement.isNearReturnSpot(10)
+                    if (stillOutside or shouldLockSpot) and (now - lastReturnCafeAt) >= 4.0 then
+                        lastReturnCafeAt = now
+                        State.setDoing("Returning to cafe (all tasks complete)")
+                        profileCall("return_cafe", function()
+                            Movement.returnToCafe(Config.get("m_town"))
+                        end)
                     end
                 end
             end
+        else
+            idleSince = 0
         end
         task.wait(0.50)
     end

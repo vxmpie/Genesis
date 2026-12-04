@@ -4148,6 +4148,7 @@ task.spawn(function()
             profileCall("upgrade", UpgradeService.step)
             profileCall("sell", SellService.step)
             profileCall("town_fast", TownService.stepFast)
+            profileCall("store_webhook", StoreService.stepWebhook)
         end
         task.wait(0.50)
     end
@@ -4156,53 +4157,48 @@ end)
 -- ================= WORLD MOVEMENT LOOP =================
 task.spawn(function()
     local lastReturnCafeAt = 0
+    local idleSince = 0
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            local insideLot = Movement.isInsideMyLot()
-            local hasOutdoorWork = false
-            if not insideLot then
-                hasOutdoorWork = StoreService.hasPendingWork()
-                    or ByteService.hasPendingWork()
-                    or TownService.hasPendingWork()
-            end
-
-            if insideLot or not hasOutdoorWork then
+            if StoreService.hasPendingWork() then
+                idleSince = 0
+                profileCall("store", StoreService.step)
+            elseif TownService.hasPendingQuests() then
+                idleSince = 0
+                profileCall("town_quests", TownService.stepQuestsOnly)
+            elseif ByteService.hasPendingWork() then
+                idleSince = 0
+                profileCall("byte", ByteService.step)
+            elseif TownService.hasPendingCollectibles() then
+                idleSince = 0
+                profileCall("town_collect", TownService.stepCollectiblesOnly)
+            elseif CafeService.hasPendingWork() then
+                idleSince = 0
                 profileCall("cafe_world", CafeService.stepWorld)
+            elseif CustomerService.hasPendingWork() then
+                idleSince = 0
                 profileCall("customer_world", CustomerService.stepWorld)
-            end
-
-            profileCall("store", StoreService.step)
-            profileCall("byte", ByteService.step)
-            profileCall("town_world", TownService.stepWorld)
-
-            if Config.get("m_return_cafe") == true and State.running and not State.paused then
-                local stillOutside = not insideLot
-                if insideLot then
-                    stillOutside = not Movement.isInsideMyLot()
+            else
+                local now = os.clock()
+                if idleSince == 0 then
+                    idleSince = now
                 end
-                local shouldLockSpot = (not stillOutside)
-                    and Config.get("m_return_lock") == true
-                    and not Movement.isNearReturnSpot(10)
-                    and not CafeService.hasPendingWork()
-                if stillOutside or shouldLockSpot then
-                    local pendingAfter = hasOutdoorWork
-                    if hasOutdoorWork or insideLot then
-                        pendingAfter = StoreService.hasPendingWork()
-                            or TownService.hasPendingWork()
-                            or ByteService.hasPendingWork()
-                    end
-                    if not pendingAfter then
-                        local now = os.clock()
-                        if (now - lastReturnCafeAt) >= 4.0 then
-                            lastReturnCafeAt = now
-                            State.setDoing("Returning to cafe (all outdoor tasks complete)")
-                            profileCall("return_cafe", function()
-                                Movement.returnToCafe(Config.get("m_town"))
-                            end)
-                        end
+                if (now - idleSince) >= 1.5 and Config.get("m_return_cafe") == true and State.running and not State.paused then
+                    local stillOutside = not Movement.isInsideMyLot()
+                    local shouldLockSpot = (not stillOutside)
+                        and Config.get("m_return_lock") == true
+                        and not Movement.isNearReturnSpot(10)
+                    if (stillOutside or shouldLockSpot) and (now - lastReturnCafeAt) >= 4.0 then
+                        lastReturnCafeAt = now
+                        State.setDoing("Returning to cafe (all tasks complete)")
+                        profileCall("return_cafe", function()
+                            Movement.returnToCafe(Config.get("m_town"))
+                        end)
                     end
                 end
             end
+        else
+            idleSince = 0
         end
         task.wait(0.50)
     end
@@ -4265,9 +4261,8 @@ local function standUpIfSeated(hum)
         pcall(function()
             hum.Sit = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-            hum.Jump = true
         end)
-        task.wait(0.25)
+        task.wait(0.20)
     end
 end
 
@@ -4338,7 +4333,7 @@ local function appendStairLegs(legs, lotId, fromFloor, toFloor)
                     if px and py and pz then
                         local okWp, worldPt = pcall(Layout.lotPoint, lotId, px, py + 0.5, pz)
                         if okWp and typeof(worldPt) == "Vector3" then
-                            table.insert(legs, { goal = worldPt, tol = 2.5, isFinal = false, direct = true })
+                            table.insert(legs, { goal = worldPt, tol = 2.5, isFinal = false, direct = true, descending = (not goingUp) })
                         end
                     end
                 end
@@ -4508,7 +4503,7 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     end
     standUpIfSeated(hum)
 
-    local dest = Vector3.new(targetPos.X, math.max(targetPos.Y + 1.0, 2.5), targetPos.Z)
+    local dest = Vector3.new(targetPos.X, math.max(targetPos.Y, 2.5), targetPos.Z)
     local trackedChar = char
     local savedCollide = saveAndDisableCollision(char)
     local deadline = os.clock() + timeoutSec
@@ -4591,11 +4586,16 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
         end)
     end
 
-    local _, _, settleRoot = getCharacterParts()
+    local _, settleHum, settleRoot = getCharacterParts()
     if settleRoot and settleRoot.Parent then
         zeroVelocity(settleRoot)
     end
     restoreCollision(savedCollide)
+    if settleHum and settleHum.Parent then
+        pcall(function()
+            settleHum:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+    end
 
     if arrived then
         task.wait(0.12)
@@ -4691,42 +4691,77 @@ local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, fin
         and math.abs(curPos.Y - legGoal.Y) <= 5.5
 end
 
-local function walkDirectLeg(legGoal, legArriveDist, deadline)
+local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending)
     local directDeadline = math.min(deadline, os.clock() + 4.5)
     local _, initHum, initRoot = getCharacterParts()
     if not initHum or not initRoot or not initRoot.Parent then
         return false, "lost Humanoid"
     end
-    local lastCheckPos = initRoot.Position
-    local lastCheckAt = os.clock()
-
-    while os.clock() < directDeadline and not isAborted() do
-        local _, curHum, curRoot = getCharacterParts()
-        if not curHum or not curRoot or not curRoot.Parent then
-            return false, "lost Humanoid"
-        end
-        if curHum.Sit then
-            curHum.Sit = false
-            curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
-        end
-        local curPos = curRoot.Position
-        if flatDistance(curPos, legGoal) <= legArriveDist and math.abs(curPos.Y - legGoal.Y) <= 4.0 then
-            return true
-        end
-        curHum:MoveTo(legGoal)
-
-        local now = os.clock()
-        if (now - lastCheckAt) >= 0.8 then
-            if (curPos - lastCheckPos).Magnitude < 0.6 then
-                curHum.Jump = true
-                curHum:MoveTo(legGoal)
-            end
-            lastCheckPos = curPos
-            lastCheckAt = now
-        end
-        task.wait(0.06)
+    local origSpeed = initHum.WalkSpeed
+    if isDescending == true and origSpeed > 16 then
+        pcall(function()
+            initHum.WalkSpeed = 16
+        end)
     end
 
+    local function restoreSpeed()
+        if isDescending == true then
+            local _, curHum = getCharacterParts()
+            local targetHum = curHum or initHum
+            if targetHum and targetHum.Parent then
+                pcall(function()
+                    targetHum.WalkSpeed = origSpeed
+                end)
+            end
+        end
+    end
+
+    local lastCheckPos = initRoot.Position
+    local lastCheckAt = os.clock()
+    local reached = false
+    local ok, err = pcall(function()
+        while os.clock() < directDeadline and not isAborted() do
+            local _, curHum, curRoot = getCharacterParts()
+            if not curHum or not curRoot or not curRoot.Parent then
+                error("lost Humanoid")
+            end
+            if isDescending == true and curHum.WalkSpeed > 16 then
+                curHum.WalkSpeed = 16
+            end
+            if curHum.Sit then
+                curHum.Sit = false
+                curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+            local curPos = curRoot.Position
+            if flatDistance(curPos, legGoal) <= legArriveDist and math.abs(curPos.Y - legGoal.Y) <= 4.0 then
+                reached = true
+                return
+            end
+            curHum:MoveTo(legGoal)
+
+            local now = os.clock()
+            if (now - lastCheckAt) >= 0.8 then
+                if (curPos - lastCheckPos).Magnitude < 0.6 then
+                    if not isDescending then
+                        curHum.Jump = true
+                    end
+                    curHum:MoveTo(legGoal)
+                end
+                lastCheckPos = curPos
+                lastCheckAt = now
+            end
+            task.wait(0.06)
+        end
+    end)
+
+    restoreSpeed()
+
+    if reached then
+        return true
+    end
+    if not ok then
+        return false, tostring(err)
+    end
     if isAborted() then
         return false, "aborted"
     end
@@ -4900,7 +4935,7 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
         for _, leg in ipairs(legs) do
             local legOk, legErr
             if leg.direct == true then
-                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline)
+                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline, leg.descending)
             else
                 legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
             end
@@ -4947,6 +4982,13 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
+    elseif Movement.isInsideMyLot() then
+        local curFloor = Movement.getCurrentFloor()
+        local targetFloor = getFloorFromY(targetPos.Y)
+        local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+        if curFloor ~= targetFloor and myLotId then
+            appendStairLegs(legs, myLotId, curFloor, targetFloor)
+        end
     end
 
     if horizDist > CORRIDOR_DIST_THRESHOLD then
@@ -6073,6 +6115,29 @@ local function handleDayReportData(_data)
     end
 end
 
+local REPAIR_KEYWORDS = { "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }
+local CLEAN_KEYWORDS = { "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }
+
+local function hasMatchingLotPrompt(lotFolder, keywords, now)
+    local prompts = ensureLotPromptIndex(lotFolder)
+    for inst in pairs(prompts) do
+        if not inst or not inst.Parent then
+            prompts[inst] = nil
+        elseif inst.Enabled and inst:GetAttribute("Visitor") ~= true then
+            local last = promptCooldowns[inst]
+            if not last or (now - last) >= 2.0 then
+                local textMatch = matchesKeyword(inst.ActionText, keywords)
+                    or matchesKeyword(inst.ObjectText, keywords)
+                    or matchesKeyword(inst.Name, keywords)
+                if textMatch and Movement.getPromptPosition(inst) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 local function triggerLotPrompts(keywords, doingLabel)
     local lotFolder = Movement.getMyLotFolder()
     if not lotFolder then
@@ -6136,6 +6201,24 @@ function CafeService.init()
 end
 
 function CafeService.hasPendingWork()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return false
+    end
+    local lotFolder = Movement.getMyLotFolder()
+    if not lotFolder then
+        return false
+    end
+    local now = os.clock()
+    if Config.get("f_repair") and hasMatchingLotPrompt(lotFolder, REPAIR_KEYWORDS, now) then
+        return true
+    end
+    if Config.get("f_clean") and hasMatchingLotPrompt(lotFolder, CLEAN_KEYWORDS, now) then
+        return true
+    end
     return false
 end
 
@@ -6197,13 +6280,13 @@ function CafeService.stepWorld()
     end
 
     if Config.get("f_repair") then
-        if triggerLotPrompts({ "repair", "fix", "perbaiki", "memperbaiki", "benerin", "rusak" }, "Repairing station") then
+        if triggerLotPrompts(REPAIR_KEYWORDS, "Repairing station") then
             return
         end
     end
 
     if Config.get("f_clean") then
-        triggerLotPrompts({ "clean", "trash", "mop", "sweep", "bersih", "bersihkan", "sampah", "pel" }, "Cleaning trash")
+        triggerLotPrompts(CLEAN_KEYWORDS, "Cleaning trash")
     end
 end
 
@@ -6569,6 +6652,42 @@ end
 function CustomerService.init()
     State.setAssignHandler(handleAssignData)
     State.setAssignSuppress(Config.get("f_serve") == true)
+end
+
+function CustomerService.hasPendingWork()
+    if State.paused or not Config.get("f_food") then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.orders) ~= "table" or #snap.orders == 0 then
+        return false
+    end
+    local lotFolder = Movement.getMyLotFolder()
+    if not lotFolder then
+        return false
+    end
+    local stock = type(snap.stock) == "table" and snap.stock or {}
+    for _, order in ipairs(snap.orders) do
+        if type(order) == "table" and order.name and order.food then
+            local stockQty = tonumber(stock[order.food]) or 0
+            if stockQty > 0 or isHoldingFood(order.food) then
+                local deliverPrompt = findDeliverPromptForCustomer(lotFolder, order.name)
+                if deliverPrompt then
+                    if isHoldingFood(order.food) then
+                        return true
+                    end
+                    local cookPrompt, switchPrompt, isExactMenu = findAppliancePrompts(lotFolder, order.food)
+                    if cookPrompt then
+                        local keywords = FOOD_KEYWORDS[order.food] or { tostring(order.food) }
+                        if isExactMenu or switchPrompt or matchesAny(cookPrompt.ActionText, keywords) then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
 end
 
 function CustomerService.stepFast()
@@ -8033,6 +8152,13 @@ local function scanWebhookStock()
     end
 end
 
+function StoreService.stepWebhook()
+    if State.paused then
+        return
+    end
+    scanWebhookStock()
+end
+
 function StoreService.step()
     if State.paused then
         return
@@ -8645,26 +8771,12 @@ function TownService.stepFast()
     stepQuestAccept(snap.life)
 end
 
-function TownService.stepWorld()
-    if State.paused then
-        return
-    end
-
-    local snap = State.snap
-    if type(snap) ~= "table" or type(snap.life) ~= "table" then
-        return
-    end
-
-    local life = snap.life
-    local now = os.clock()
-    local scanned = scanClientLife()
-    local travelMode = Config.get("m_town")
-
+local function stepCollectibles(snap, life, scanned, travelMode, now)
     if Config.get("t_gifts") then
         local targets = buildCollectTargets("gift", life.gifts, "id", scanned, now)
         if #targets > 0 then
             runCollectTour("gift", "gifts", "gift", targets, travelMode, "t_gifts")
-            return
+            return true
         end
     end
 
@@ -8672,7 +8784,7 @@ function TownService.stepWorld()
         local targets = buildCollectTargets("card", life.cardsOut, "card", scanned, now)
         if #targets > 0 then
             runCollectTour("card", "cardsOut", "card", targets, travelMode, "t_cards")
-            return
+            return true
         end
     end
 
@@ -8693,15 +8805,57 @@ function TownService.stepWorld()
                     State.setDoing("Caught lost town cat")
                     task.wait(0.6)
                 end
-                return
+                return true
             end
         end
     end
 
-    stepQuests(snap, life, scanned, travelMode)
+    return false
 end
 
-function TownService.hasPendingWork()
+function TownService.hasPendingQuests()
+    if State.paused then
+        return false
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return false
+    end
+    local life = snap.life
+
+    if Config.get("q_accept") and not life.active and type(life.offers) == "table" and #life.offers > 0 then
+        return true
+    end
+
+    if Config.get("q_complete") and type(life.active) == "table" then
+        local scanned = scanClientLife()
+        local active = life.active
+        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+        if active.type == "fetch" and active.stage == "buy" and active.item then
+            local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
+            if State.canAfford(cost, reserve) then
+                return true
+            end
+        elseif active.type == "cat" and active.stage == "find" then
+            local catPos = resolveCatPosition(life, scanned)
+            if (scanned and scanned.questMarkerPos) or catPos then
+                return true
+            end
+        elseif active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
+            if (scanned and scanned.questMarkerPos) or findDeliverPrompt(active.door + 7) then
+                return true
+            end
+        elseif (active.stage == "return" or active.ready == true) and active.id ~= nil then
+            if (scanned and scanned.questMarkerPos) or getNpcPosition(active, scanned) then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+function TownService.hasPendingCollectibles()
     if State.paused then
         return false
     end
@@ -8729,31 +8883,80 @@ function TownService.hasPendingWork()
         end
     end
 
-    if Config.get("q_complete") and type(life.active) == "table" then
-        local active = life.active
-        local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-        if active.type == "fetch" and active.stage == "buy" and active.item then
-            local cost = tonumber(active.cost) or getQuestItemPrice(active.item)
-            if State.canAfford(cost, reserve) then
-                return true
-            end
-        elseif active.type == "cat" and active.stage == "find" then
-            local catPos = resolveCatPosition(life, scanned)
-            if (scanned and scanned.questMarkerPos) or catPos then
-                return true
-            end
-        elseif active.type == "deliver" and active.stage ~= "return" and active.door ~= nil then
-            if (scanned and scanned.questMarkerPos) or findDeliverPrompt(active.door + 7) then
-                return true
-            end
-        elseif (active.stage == "return" or active.ready == true) and active.id ~= nil then
-            if (scanned and scanned.questMarkerPos) or getNpcPosition(active, scanned) then
-                return true
+    return false
+end
+
+function TownService.stepQuestsOnly()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    local life = snap.life
+    if not life.active then
+        if stepQuestAccept(life) then
+            local deadline = os.clock() + 1.5
+            while os.clock() < deadline and State.running and not State.paused do
+                local freshSnap = State.snap
+                if type(freshSnap) == "table" and type(freshSnap.life) == "table" and type(freshSnap.life.active) == "table" then
+                    break
+                end
+                task.wait(0.05)
             end
         end
     end
 
-    return false
+    snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+    life = snap.life
+    local scanned = scanClientLife()
+    local travelMode = Config.get("m_town")
+    stepQuests(snap, life, scanned, travelMode)
+end
+
+function TownService.stepCollectiblesOnly()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    stepCollectibles(snap, snap.life, scanClientLife(), Config.get("m_town"), os.clock())
+end
+
+function TownService.stepWorld()
+    if State.paused then
+        return
+    end
+
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.life) ~= "table" then
+        return
+    end
+
+    local life = snap.life
+    local now = os.clock()
+    local scanned = scanClientLife()
+    local travelMode = Config.get("m_town")
+
+    if stepCollectibles(snap, life, scanned, travelMode, now) then
+        return
+    end
+
+    stepQuests(snap, life, scanned, travelMode)
+end
+
+function TownService.hasPendingWork()
+    return TownService.hasPendingQuests() or TownService.hasPendingCollectibles()
 end
 
 function TownService.step()

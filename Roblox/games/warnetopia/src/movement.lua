@@ -52,9 +52,8 @@ local function standUpIfSeated(hum)
         pcall(function()
             hum.Sit = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-            hum.Jump = true
         end)
-        task.wait(0.25)
+        task.wait(0.20)
     end
 end
 
@@ -125,7 +124,7 @@ local function appendStairLegs(legs, lotId, fromFloor, toFloor)
                     if px and py and pz then
                         local okWp, worldPt = pcall(Layout.lotPoint, lotId, px, py + 0.5, pz)
                         if okWp and typeof(worldPt) == "Vector3" then
-                            table.insert(legs, { goal = worldPt, tol = 2.5, isFinal = false, direct = true })
+                            table.insert(legs, { goal = worldPt, tol = 2.5, isFinal = false, direct = true, descending = (not goingUp) })
                         end
                     end
                 end
@@ -295,7 +294,7 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
     end
     standUpIfSeated(hum)
 
-    local dest = Vector3.new(targetPos.X, math.max(targetPos.Y + 1.0, 2.5), targetPos.Z)
+    local dest = Vector3.new(targetPos.X, math.max(targetPos.Y, 2.5), targetPos.Z)
     local trackedChar = char
     local savedCollide = saveAndDisableCollision(char)
     local deadline = os.clock() + timeoutSec
@@ -378,11 +377,16 @@ local function travelSafeSlide(targetPos, arriveDist, timeoutSec)
         end)
     end
 
-    local _, _, settleRoot = getCharacterParts()
+    local _, settleHum, settleRoot = getCharacterParts()
     if settleRoot and settleRoot.Parent then
         zeroVelocity(settleRoot)
     end
     restoreCollision(savedCollide)
+    if settleHum and settleHum.Parent then
+        pcall(function()
+            settleHum:ChangeState(Enum.HumanoidStateType.Running)
+        end)
+    end
 
     if arrived then
         task.wait(0.12)
@@ -478,42 +482,77 @@ local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, fin
         and math.abs(curPos.Y - legGoal.Y) <= 5.5
 end
 
-local function walkDirectLeg(legGoal, legArriveDist, deadline)
+local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending)
     local directDeadline = math.min(deadline, os.clock() + 4.5)
     local _, initHum, initRoot = getCharacterParts()
     if not initHum or not initRoot or not initRoot.Parent then
         return false, "lost Humanoid"
     end
-    local lastCheckPos = initRoot.Position
-    local lastCheckAt = os.clock()
-
-    while os.clock() < directDeadline and not isAborted() do
-        local _, curHum, curRoot = getCharacterParts()
-        if not curHum or not curRoot or not curRoot.Parent then
-            return false, "lost Humanoid"
-        end
-        if curHum.Sit then
-            curHum.Sit = false
-            curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
-        end
-        local curPos = curRoot.Position
-        if flatDistance(curPos, legGoal) <= legArriveDist and math.abs(curPos.Y - legGoal.Y) <= 4.0 then
-            return true
-        end
-        curHum:MoveTo(legGoal)
-
-        local now = os.clock()
-        if (now - lastCheckAt) >= 0.8 then
-            if (curPos - lastCheckPos).Magnitude < 0.6 then
-                curHum.Jump = true
-                curHum:MoveTo(legGoal)
-            end
-            lastCheckPos = curPos
-            lastCheckAt = now
-        end
-        task.wait(0.06)
+    local origSpeed = initHum.WalkSpeed
+    if isDescending == true and origSpeed > 16 then
+        pcall(function()
+            initHum.WalkSpeed = 16
+        end)
     end
 
+    local function restoreSpeed()
+        if isDescending == true then
+            local _, curHum = getCharacterParts()
+            local targetHum = curHum or initHum
+            if targetHum and targetHum.Parent then
+                pcall(function()
+                    targetHum.WalkSpeed = origSpeed
+                end)
+            end
+        end
+    end
+
+    local lastCheckPos = initRoot.Position
+    local lastCheckAt = os.clock()
+    local reached = false
+    local ok, err = pcall(function()
+        while os.clock() < directDeadline and not isAborted() do
+            local _, curHum, curRoot = getCharacterParts()
+            if not curHum or not curRoot or not curRoot.Parent then
+                error("lost Humanoid")
+            end
+            if isDescending == true and curHum.WalkSpeed > 16 then
+                curHum.WalkSpeed = 16
+            end
+            if curHum.Sit then
+                curHum.Sit = false
+                curHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            end
+            local curPos = curRoot.Position
+            if flatDistance(curPos, legGoal) <= legArriveDist and math.abs(curPos.Y - legGoal.Y) <= 4.0 then
+                reached = true
+                return
+            end
+            curHum:MoveTo(legGoal)
+
+            local now = os.clock()
+            if (now - lastCheckAt) >= 0.8 then
+                if (curPos - lastCheckPos).Magnitude < 0.6 then
+                    if not isDescending then
+                        curHum.Jump = true
+                    end
+                    curHum:MoveTo(legGoal)
+                end
+                lastCheckPos = curPos
+                lastCheckAt = now
+            end
+            task.wait(0.06)
+        end
+    end)
+
+    restoreSpeed()
+
+    if reached then
+        return true
+    end
+    if not ok then
+        return false, tostring(err)
+    end
     if isAborted() then
         return false, "aborted"
     end
@@ -687,7 +726,7 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
         for _, leg in ipairs(legs) do
             local legOk, legErr
             if leg.direct == true then
-                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline)
+                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline, leg.descending)
             else
                 legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
             end
@@ -734,6 +773,13 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
+    elseif Movement.isInsideMyLot() then
+        local curFloor = Movement.getCurrentFloor()
+        local targetFloor = getFloorFromY(targetPos.Y)
+        local myLotId = LocalPlayer and LocalPlayer:GetAttribute("LotId")
+        if curFloor ~= targetFloor and myLotId then
+            appendStairLegs(legs, myLotId, curFloor, targetFloor)
+        end
     end
 
     if horizDist > CORRIDOR_DIST_THRESHOLD then
