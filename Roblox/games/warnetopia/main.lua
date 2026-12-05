@@ -4354,33 +4354,43 @@ local storeDoorCache = {}
 
 local SLIDE_SPEED = 60
 local TP_SETTLE_SEC = 0.30
-local MAIN_ROAD_Z = -24.85
-local SOUTH_SIDEWALK_Z = -7.0
-local NORTH_SIDEWALK_Z = -42.7
-local SIDEWALK_CORRIDOR_THRESHOLD = 65
+local MAIN_ROAD_Z = -24
+local CORRIDOR_DIST_THRESHOLD = 70
 local SOUTH_FACADE_Z = -0.88
 local NORTH_FACADE_Z = -48.83
 local FACADE_Z_TOL = 3.5
 local SIDEWALK_OFFSET = 4.5
-local PATH_AGENT_PARAMS_NO_JUMP = {
-    AgentRadius = 2.0,
-    AgentHeight = 5,
-    AgentCanJump = false,
-    AgentCanClimb = false,
-    WaypointSpacing = 6,
-}
-local PATH_AGENT_PARAMS_JUMP = {
-    AgentRadius = 2.0,
+local PATH_AGENT_PARAMS = {
+    AgentRadius = 1.5,
     AgentHeight = 5,
     AgentCanJump = true,
     AgentCanClimb = false,
-    WaypointSpacing = 6,
+    WaypointSpacing = 4,
+}
+local PATH_AGENT_PARAMS_NARROW = {
+    AgentRadius = 1.1,
+    AgentHeight = 5,
+    AgentCanJump = true,
+    AgentCanClimb = false,
+    WaypointSpacing = 4,
 }
 local SIDEWALK_OFFSETS = {
     Vector3.new(4, 0, 0),
     Vector3.new(-4, 0, 0),
     Vector3.new(0, 0, 4),
     Vector3.new(0, 0, -4),
+    Vector3.new(4, 0, 4),
+    Vector3.new(4, 0, -4),
+    Vector3.new(-4, 0, 4),
+    Vector3.new(-4, 0, -4),
+    Vector3.new(8, 0, 0),
+    Vector3.new(-8, 0, 0),
+    Vector3.new(0, 0, 8),
+    Vector3.new(0, 0, -8),
+    Vector3.new(8, 0, 8),
+    Vector3.new(8, 0, -8),
+    Vector3.new(-8, 0, 8),
+    Vector3.new(-8, 0, -8),
 }
 
 local function getCharacterParts()
@@ -4625,10 +4635,6 @@ local function flatDistance(a, b)
     return math.sqrt(dx * dx + dz * dz)
 end
 
-local function getSidewalkZ(z)
-    return (z >= MAIN_ROAD_Z) and SOUTH_SIDEWALK_Z or NORTH_SIDEWALK_Z
-end
-
 local function safeJump(hum)
     if not hum or not hum.Parent then
         return false
@@ -4690,7 +4696,7 @@ local function snapGroundY(x, z, refY)
 end
 
 local function hasClearLineOfSight(fromPos, toPos)
-    if flatDistance(fromPos, toPos) > 35 or math.abs(fromPos.Y - toPos.Y) > 1.2 then
+    if flatDistance(fromPos, toPos) > 12 or math.abs(fromPos.Y - toPos.Y) > 1.0 then
         return false
     end
     local dirXZ = Vector3.new(toPos.X - fromPos.X, 0, toPos.Z - fromPos.Z)
@@ -4701,7 +4707,10 @@ local function hasClearLineOfSight(fromPos, toPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
-    if Workspace:Raycast(Vector3.new(fromPos.X, baseY + 0.8, fromPos.Z), dirXZ, rayParams) then
+    if Workspace:Raycast(Vector3.new(fromPos.X, baseY + 0.35, fromPos.Z), dirXZ, rayParams) then
+        return false
+    end
+    if Workspace:Raycast(Vector3.new(fromPos.X, baseY + 0.9, fromPos.Z), dirXZ, rayParams) then
         return false
     end
     local unitXZ = dirXZ.Unit
@@ -4715,35 +4724,101 @@ local function hasClearLineOfSight(fromPos, toPos)
     return true
 end
 
-local function simplifyWaypoints(waypoints)
-    if #waypoints <= 2 then
-        return waypoints
+local function shouldJumpForWaypoint(rootPos, wpPos)
+    if (wpPos.Y - rootPos.Y) > 0.55 then
+        return true
     end
-    local pruned = { waypoints[1] }
-    for i = 2, #waypoints - 1 do
-        local wp = waypoints[i]
+    local dirXZ = Vector3.new(wpPos.X - rootPos.X, 0, wpPos.Z - rootPos.Z)
+    if dirXZ.Magnitude < 0.1 then
+        return false
+    end
+    local baseY = snapGroundY(rootPos.X, rootPos.Z, rootPos.Y)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    local hit = Workspace:Raycast(
+        Vector3.new(rootPos.X, baseY + 0.5, rootPos.Z),
+        dirXZ.Unit * 3.5,
+        rayParams
+    )
+    return hit ~= nil
+end
+
+local function findClearEscapePoint(rootPos, goalPos)
+    local baseY = snapGroundY(rootPos.X, rootPos.Z, rootPos.Y)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    local toGoal = Vector3.new(goalPos.X - rootPos.X, 0, goalPos.Z - rootPos.Z)
+    local goalDir = toGoal.Magnitude > 0.1 and toGoal.Unit or Vector3.new(0, 0, -1)
+
+    local bestPoint = nil
+    local bestScore = -math.huge
+    for step = 0, 7 do
+        local angle = step * (math.pi / 4)
+        local dir = Vector3.new(math.cos(angle), 0, math.sin(angle))
+        local hitMid = Workspace:Raycast(Vector3.new(rootPos.X, baseY + 1.5, rootPos.Z), dir * 10, rayParams)
+        local hitLow = Workspace:Raycast(Vector3.new(rootPos.X, baseY + 0.5, rootPos.Z), dir * 10, rayParams)
+        local clearDist = 10
+        if hitMid then
+            clearDist = math.min(clearDist, hitMid.Distance)
+        end
+        if hitLow then
+            clearDist = math.min(clearDist, hitLow.Distance)
+        end
+        if clearDist >= 4.5 then
+            local walkDist = clearDist < 6 and (clearDist - 1.0) or math.clamp(clearDist - 1.5, 6, 10)
+            local score = clearDist + (dir:Dot(goalDir) * 1.5)
+            if score > bestScore then
+                bestScore = score
+                local px = rootPos.X + dir.X * walkDist
+                local pz = rootPos.Z + dir.Z * walkDist
+                bestPoint = Vector3.new(px, snapGroundY(px, pz, rootPos.Y), pz)
+            end
+        end
+    end
+    return bestPoint
+end
+
+local function simplifyWaypoints(rawWaypoints)
+    local count = #rawWaypoints
+    if count <= 2 then
+        local simple = {}
+        for i = 1, count do
+            local wp = rawWaypoints[i]
+            table.insert(simple, { Position = wp.Position, Action = wp.Action, rawIndex = i })
+        end
+        return simple
+    end
+    local pruned = {
+        { Position = rawWaypoints[1].Position, Action = rawWaypoints[1].Action, rawIndex = 1 },
+    }
+    for i = 2, count - 1 do
+        local wp = rawWaypoints[i]
+        local entry = { Position = wp.Position, Action = wp.Action, rawIndex = i }
         if wp.Action == Enum.PathWaypointAction.Jump then
-            table.insert(pruned, wp)
+            table.insert(pruned, entry)
         else
             local prevPos = pruned[#pruned].Position
-            if flatDistance(prevPos, wp.Position) >= 28 then
-                table.insert(pruned, wp)
+            if flatDistance(prevPos, wp.Position) >= 18 then
+                table.insert(pruned, entry)
             else
-                local nextPos = waypoints[i + 1].Position
+                local nextPos = rawWaypoints[i + 1].Position
                 local v1 = Vector3.new(wp.Position.X - prevPos.X, 0, wp.Position.Z - prevPos.Z)
                 local v2 = Vector3.new(nextPos.X - wp.Position.X, 0, nextPos.Z - wp.Position.Z)
                 if v1.Magnitude > 0.05 and v2.Magnitude > 0.05 then
                     local dot = math.clamp(v1.Unit:Dot(v2.Unit), -1, 1)
-                    if math.acos(dot) >= 0.12 then
-                        table.insert(pruned, wp)
+                    if math.acos(dot) >= 0.10 then
+                        table.insert(pruned, entry)
                     end
                 else
-                    table.insert(pruned, wp)
+                    table.insert(pruned, entry)
                 end
             end
         end
     end
-    table.insert(pruned, waypoints[#waypoints])
+    local lastWp = rawWaypoints[count]
+    table.insert(pruned, { Position = lastWp.Position, Action = lastWp.Action, rawIndex = count })
     return pruned
 end
 
@@ -4771,21 +4846,30 @@ local function tryDirectPath(agentParams, startPos, goalPos)
 end
 
 local function computePathWithOffsets(startPos, goalPos)
-    local noJumpPath = tryDirectPath(PATH_AGENT_PARAMS_NO_JUMP, startPos, goalPos)
-    if noJumpPath then
-        return noJumpPath
+    local directPath = tryDirectPath(PATH_AGENT_PARAMS, startPos, goalPos)
+    if directPath then
+        return directPath
     end
-    local jumpPath = tryDirectPath(PATH_AGENT_PARAMS_JUMP, startPos, goalPos)
-    if jumpPath then
-        return jumpPath
+    local narrowPath = tryDirectPath(PATH_AGENT_PARAMS_NARROW, startPos, goalPos)
+    if narrowPath then
+        return narrowPath
     end
     for _, offset in ipairs(SIDEWALK_OFFSETS) do
         local cx = goalPos.X + offset.X
         local cz = goalPos.Z + offset.Z
         local candidate = Vector3.new(cx, snapGroundY(cx, cz, goalPos.Y), cz)
-        local altPath = tryDirectPath(PATH_AGENT_PARAMS_JUMP, startPos, candidate)
+        local altPath = tryDirectPath(PATH_AGENT_PARAMS, startPos, candidate)
         if altPath then
             return altPath
+        end
+    end
+    for _, offset in ipairs(SIDEWALK_OFFSETS) do
+        local cx = goalPos.X + offset.X
+        local cz = goalPos.Z + offset.Z
+        local candidate = Vector3.new(cx, snapGroundY(cx, cz, goalPos.Y), cz)
+        local altNarrowPath = tryDirectPath(PATH_AGENT_PARAMS_NARROW, startPos, candidate)
+        if altNarrowPath then
+            return altNarrowPath
         end
     end
     return nil
@@ -4804,7 +4888,8 @@ local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, fin
 end
 
 local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending, noJump)
-    local directDeadline = math.min(deadline, os.clock() + 4.5)
+    local directTimeout = noJump and 2.8 or 4.5
+    local directDeadline = math.min(deadline, os.clock() + directTimeout)
     local _, initHum, initRoot = getCharacterParts()
     if not initHum or not initRoot or not initRoot.Parent then
         return false, "lost Humanoid"
@@ -4833,6 +4918,7 @@ local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending, noJ
 
     local lastCheckPos = initRoot.Position
     local lastCheckAt = os.clock()
+    local stuckCount = 0
     local reached = false
     local ok, err = pcall(function()
         while os.clock() < directDeadline and not isAborted() do
@@ -4855,11 +4941,18 @@ local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending, noJ
             curHum:MoveTo(legGoal)
 
             local now = os.clock()
-            if (now - lastCheckAt) >= 0.8 then
+            if (now - lastCheckAt) >= 0.7 then
                 if (curPos - lastCheckPos).Magnitude < 0.6 then
+                    stuckCount = stuckCount + 1
+                    local toGoal = Vector3.new(legGoal.X - curPos.X, 0, legGoal.Z - curPos.Z)
+                    local dir = toGoal.Magnitude > 0.1 and toGoal.Unit or curRoot.CFrame.LookVector
+                    local sideSign = (stuckCount % 2 == 1) and 1 or -1
+                    local sideVec = Vector3.new(-dir.Z * sideSign, 0, dir.X * sideSign)
                     if not isDescending and not noJump then
                         safeJump(curHum)
                     end
+                    curHum:MoveTo(curPos + sideVec * 3.5)
+                    task.wait(0.20)
                     curHum:MoveTo(legGoal)
                 end
                 lastCheckPos = curPos
@@ -4880,18 +4973,14 @@ local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending, noJ
     if isAborted() then
         return false, "aborted"
     end
-    local slideOk = travelSafeSlide(legGoal, math.max(legArriveDist, 3), 4)
-    if slideOk then
-        return true
-    end
-    return false, "direct walk timeout"
+    return false, "direct_blocked"
 end
 
 local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg, deadline)
     local retries = 0
     local maxRetries = 3
-    local nudges = 0
-    local maxNudges = 2
+    local recoveries = 0
+    local maxRecoveries = 3
 
     while os.clock() < deadline and not isAborted() do
         local _, curHum, curRoot = getCharacterParts()
@@ -4909,9 +4998,9 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
             return true
         end
 
-        if hasClearLineOfSight(curRoot.Position, legGoal) then
+        if isFinalLeg and flatDistance(curRoot.Position, legGoal) <= 12 and hasClearLineOfSight(curRoot.Position, legGoal) then
             curHum:MoveTo(legGoal)
-            local losDeadline = math.min(deadline, os.clock() + 4.5)
+            local losDeadline = math.min(deadline, os.clock() + 3.0)
             local lastCheckPos = curRoot.Position
             local lastCheckAt = os.clock()
             local losBlocked = false
@@ -4926,9 +5015,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                     loopHum:ChangeState(Enum.HumanoidStateType.GettingUp)
                 end
                 if hasReachedLeg(loopRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
-                    if isFinalLeg then
-                        loopHum:MoveTo(loopRoot.Position)
-                    end
+                    loopHum:MoveTo(loopRoot.Position)
                     return true
                 end
                 loopHum:MoveTo(legGoal)
@@ -4955,9 +5042,9 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
         if path then
             local waypoints = simplifyWaypoints(path:GetWaypoints())
             local recompute = false
-            local currentIdx = 2
+            local currentRawIdx = waypoints[2] and waypoints[2].rawIndex or 2
             local blockedConn = path.Blocked:Connect(function(blockedIdx)
-                if blockedIdx >= currentIdx then
+                if blockedIdx >= currentRawIdx and blockedIdx <= (currentRawIdx + 12) then
                     recompute = true
                 end
             end)
@@ -4971,7 +5058,8 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
             end
 
             for idx = 2, #waypoints do
-                currentIdx = idx
+                local wp = waypoints[idx]
+                currentRawIdx = wp.rawIndex or idx
                 if os.clock() >= deadline or isAborted() then
                     disconnectBlocked()
                     return false, isAborted() and "aborted" or "walk timeout"
@@ -4990,8 +5078,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                     return true
                 end
 
-                local wp = waypoints[idx]
-                if wp.Action == Enum.PathWaypointAction.Jump then
+                if wp.Action == Enum.PathWaypointAction.Jump and shouldJumpForWaypoint(stepRoot.Position, wp.Position) then
                     safeJump(stepHum)
                 end
                 stepHum:MoveTo(wp.Position)
@@ -5088,31 +5175,29 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                 end
                 return true
             end
-            if finalRoot then
-                local remDist = flatDistance(finalRoot.Position, legGoal)
-                if remDist <= 24 then
-                    Watcher.recordAction("pathfind_unstuck", {
-                        dist = math.floor(remDist),
+            if finalRoot and finalHum and recoveries < maxRecoveries and os.clock() < deadline then
+                local escapePos = findClearEscapePoint(finalRoot.Position, legGoal)
+                if escapePos then
+                    recoveries = recoveries + 1
+                    Watcher.recordAction("pathfind_recover", {
+                        dist = math.floor(flatDistance(finalRoot.Position, legGoal)),
                         leg = isFinalLeg and "final" or "mid",
+                        attempt = recoveries,
                     })
-                    local slideOk = travelSafeSlide(legGoal, math.max(legArriveDist, 4), 6)
-                    if slideOk then
-                        return true
+                    local escapeDeadline = math.min(deadline, os.clock() + 1.0)
+                    finalHum:MoveTo(escapePos)
+                    while os.clock() < escapeDeadline and not isAborted() do
+                        local _, escHum, escRoot = getCharacterParts()
+                        if not escHum or not escRoot then
+                            break
+                        end
+                        if flatDistance(escRoot.Position, escapePos) <= 2.5 then
+                            break
+                        end
+                        escHum:MoveTo(escapePos)
+                        task.wait(0.05)
                     end
-                elseif nudges < maxNudges then
-                    nudges = nudges + 1
-                    local dirXZ = Vector3.new(legGoal.X - finalRoot.Position.X, 0, legGoal.Z - finalRoot.Position.Z)
-                    if dirXZ.Magnitude > 0.1 then
-                        local nx = finalRoot.Position.X + dirXZ.Unit.X * 14
-                        local nz = finalRoot.Position.Z + dirXZ.Unit.Z * 14
-                        local nudgeGoal = Vector3.new(nx, snapGroundY(nx, nz, finalRoot.Position.Y), nz)
-                        Watcher.recordAction("pathfind_unstuck", {
-                            dist = 14,
-                            leg = isFinalLeg and "final_nudge" or "mid_nudge",
-                        })
-                        travelSafeSlide(nudgeGoal, 3, 4)
-                        retries = 0
-                    end
+                    retries = 0
                 end
             end
             if retries > maxRetries then
@@ -5147,6 +5232,9 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
             local legOk, legErr
             if leg.direct == true then
                 legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline, leg.descending, leg.noJump)
+                if not legOk and leg.fallbackToPathfind then
+                    legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
+                end
             else
                 legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
             end
@@ -5190,11 +5278,10 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         if curFloor > 1 and myLotId then
             appendStairLegs(legs, myLotId, curFloor, 1)
         end
-        local exitSwZ = getSidewalkZ(outsideDoor.Z)
-        local sidewalkExit = Vector3.new(doorX, snapGroundY(doorX, exitSwZ, 3.2), exitSwZ)
+        local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
-        table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true })
-        table.insert(legs, { goal = sidewalkExit, tol = 5, isFinal = false, direct = true, noJump = true })
+        table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true, fallbackToPathfind = true })
+        table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
     elseif Movement.isInsideMyLot() then
         local curFloor = Movement.getCurrentFloor()
         local targetFloor = getFloorFromY(targetPos.Y)
@@ -5204,19 +5291,13 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         end
     end
 
-    if horizDist > SIDEWALK_CORRIDOR_THRESHOLD and math.abs(finalGoal.X - startPos.X) > 45 then
-        local startSwZ = getSidewalkZ(exitingCafe and outsideDoor.Z or startPos.Z)
-        local goalSwZ = getSidewalkZ(finalGoal.Z)
-        if not exitingCafe and math.abs(startPos.Z - startSwZ) > 12 then
-            local legStart = Vector3.new(startPos.X, snapGroundY(startPos.X, startSwZ, startPos.Y), startSwZ)
+    if horizDist > CORRIDOR_DIST_THRESHOLD and math.abs(finalGoal.X - startPos.X) > 45 then
+        if not exitingCafe and math.abs(startPos.Z - MAIN_ROAD_Z) > 12 then
+            local legStart = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
             table.insert(legs, { goal = legStart, tol = 6, isFinal = false })
         end
-        local legAlong = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, startSwZ, startPos.Y), startSwZ)
+        local legAlong = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
         table.insert(legs, { goal = legAlong, tol = 6, isFinal = false })
-        if startSwZ ~= goalSwZ then
-            local legCross = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, goalSwZ, finalGoal.Y), goalSwZ)
-            table.insert(legs, { goal = legCross, tol = 6, isFinal = false })
-        end
     end
     table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
 
@@ -5662,22 +5743,16 @@ function Movement.goToReturnSpot(mode, force)
                 local legs = {}
 
                 if not insideNow then
-                    local entrySwZ = getSidewalkZ(outsideDoor.Z)
-                    local sidewalkEntry = Vector3.new(doorX, snapGroundY(doorX, entrySwZ, 3.2), entrySwZ)
-                    if flatDistance(startPos, sidewalkEntry) > SIDEWALK_CORRIDOR_THRESHOLD and math.abs(doorX - startPos.X) > 45 then
-                        local startSwZ = getSidewalkZ(startPos.Z)
-                        if math.abs(startPos.Z - startSwZ) > 12 then
-                            local startSidewalk = Vector3.new(startPos.X, snapGroundY(startPos.X, startSwZ, startPos.Y), startSwZ)
-                            table.insert(legs, { goal = startSidewalk, tol = 6, isFinal = false })
-                        end
-                        if startSwZ ~= entrySwZ then
-                            local crossSidewalk = Vector3.new(doorX, snapGroundY(doorX, startSwZ, startPos.Y), startSwZ)
-                            table.insert(legs, { goal = crossSidewalk, tol = 6, isFinal = false })
+                    local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+                    if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD and math.abs(doorX - startPos.X) > 45 then
+                        if math.abs(startPos.Z - MAIN_ROAD_Z) > 12 then
+                            local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+                            table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
                         end
                     end
-                    table.insert(legs, { goal = sidewalkEntry, tol = 6, isFinal = false })
+                    table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
                     table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
-                    table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true })
+                    table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true, fallbackToPathfind = true })
                     if targetFloor > 1 and myLotId then
                         appendStairLegs(legs, myLotId, 1, targetFloor)
                     end
