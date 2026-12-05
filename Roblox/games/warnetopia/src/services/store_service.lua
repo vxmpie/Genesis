@@ -24,6 +24,7 @@ local cachedCatalogFirstName = nil
 local cachedCatalogLastName = nil
 local notifier = nil
 local tourRunning = false
+local remoteBuyBlocked = false
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -512,35 +513,84 @@ function StoreService.evaluateItem(storeId, itemId, itemDef)
 end
 
 -- ================= STORE TOUR RUNNER =================
+local function recordUnitPurchase(storeId, entry)
+    local itemName = tostring(entry.def.name or entry.id)
+    State.recordBuy(1)
+    local rank = getItemRarityRank(entry.def)
+    if rank >= 2 then
+        State.recordSnipe(itemName)
+    end
+    if Config.get("wh_buy") == true and rank >= getMinRarityRank(Config.get("wh_min_rarity")) then
+        WebhookService.notifyBuy(storeId, entry.def, 1, entry.price)
+    end
+    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
+    if notifier and isNotableItem(entry.id, entry.def) then
+        pcall(
+            notifier,
+            "Store Snipe",
+            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
+            4,
+            "shopping-bag"
+        )
+    end
+end
+
 local function buyBatchAtStore(storeId, batchItems, now, travelMode)
     if #batchItems == 0 then
-        return 0, false, 0
-    end
-
-    local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
-    local doorPos = Movement.getInstancePosition(door)
-    if not doorPos then
-        logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
-        return 0, false, 0
-    end
-
-    State.setDoing("Traveling to store: " .. tostring(storeId))
-    local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
-    if not arrived then
-        logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
         return 0, false, 0
     end
 
     local boughtCount = 0
     local actualSpent = 0
     local firstBuy = true
+    local probedRemoteSuccess = false
 
-    for _, entry in ipairs(batchItems) do
+    if Config.get("s_remote_buy") == true and not remoteBuyBlocked then
+        local firstEntry = batchItems[1]
+        local qtyBefore = getLiveShelfQty(storeId, firstEntry.id)
+        if qtyBefore > 0 then
+            firstBuy = false
+            if State.send("storeBuy", { store = storeId, item = firstEntry.id }, 0.05) then
+                itemCooldowns[firstEntry.cdKey] = os.clock()
+                if waitForShelfDecrement(storeId, firstEntry.id, qtyBefore, 1.2) then
+                    probedRemoteSuccess = true
+                    boughtCount = boughtCount + 1
+                    actualSpent = actualSpent + firstEntry.price
+                    recordUnitPurchase(storeId, firstEntry)
+                else
+                    remoteBuyBlocked = true
+                    logStoreTelemetry("store_skip", storeId, "remote_buy_blocked_fallback", os.clock(), 0)
+                end
+            else
+                remoteBuyBlocked = true
+                logStoreTelemetry("store_skip", storeId, "remote_buy_blocked_fallback", os.clock(), 0)
+            end
+        end
+    end
+
+    if not probedRemoteSuccess then
+        local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
+        local doorPos = Movement.getInstancePosition(door)
+        if not doorPos then
+            logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
+            return 0, false, 0
+        end
+
+        State.setDoing("Traveling to store: " .. tostring(storeId))
+        local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
+        if not arrived then
+            logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
+            return 0, false, 0
+        end
+    end
+
+    for itemIdx, entry in ipairs(batchItems) do
         if not State.running or State.paused then
             break
         end
 
-        for _ = 1, entry.buyCount do
+        local startUnit = (probedRemoteSuccess and itemIdx == 1) and 2 or 1
+        for _ = startUnit, entry.buyCount do
             if not State.running or State.paused then
                 break
             end
@@ -561,25 +611,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
                 if decremented then
                     boughtCount = boughtCount + 1
                     actualSpent = actualSpent + entry.price
-                    local itemName = tostring(entry.def.name or entry.id)
-                    State.recordBuy(1)
-                    local rank = getItemRarityRank(entry.def)
-                    if rank >= 2 then
-                        State.recordSnipe(itemName)
-                    end
-                    if Config.get("wh_buy") == true and rank >= getMinRarityRank(Config.get("wh_min_rarity")) then
-                        WebhookService.notifyBuy(storeId, entry.def, 1, entry.price)
-                    end
-                    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
-                    if notifier and isNotableItem(entry.id, entry.def) then
-                        pcall(
-                            notifier,
-                            "Store Snipe",
-                            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
-                            4,
-                            "shopping-bag"
-                        )
-                    end
+                    recordUnitPurchase(storeId, entry)
                 else
                     logStoreTelemetry("store_skip", storeId, "no decrement:" .. tostring(entry.id), os.clock(), 5)
                     break
@@ -1136,6 +1168,7 @@ function StoreService.destroy()
     cachedCatalogFirstName = nil
     cachedCatalogLastName = nil
     tourRunning = false
+    remoteBuyBlocked = false
     notifier = nil
     WebhookService.destroy()
 end

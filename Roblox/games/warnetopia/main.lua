@@ -3978,6 +3978,7 @@ Config.Defaults = {
     u_keep = 0,
 
     s_enabled = false,
+    s_remote_buy = false,
     s_mk_max_qty = 3,
     s_edit_store = "Toko Komputer (computer)",
     s_dash_view = "All Stores",
@@ -4346,23 +4347,34 @@ end
 local LocalPlayer = Players.LocalPlayer
 local moveBusy = false
 local walkingPath = false
+local descendingActive = false
+local lastJumpAt = 0
 local spotCache = {}
 local storeDoorCache = {}
 
 local SLIDE_SPEED = 60
 local TP_SETTLE_SEC = 0.30
-local MAIN_ROAD_Z = -24
+local MAIN_ROAD_Z = -24.85
+local SOUTH_SIDEWALK_Z = -7.0
+local NORTH_SIDEWALK_Z = -42.7
+local SIDEWALK_CORRIDOR_THRESHOLD = 28
 local SOUTH_FACADE_Z = -0.88
 local NORTH_FACADE_Z = -48.83
 local FACADE_Z_TOL = 3.5
 local SIDEWALK_OFFSET = 4.5
-local CORRIDOR_DIST_THRESHOLD = 70
-local PATH_AGENT_PARAMS = {
+local PATH_AGENT_PARAMS_NO_JUMP = {
+    AgentRadius = 1.5,
+    AgentHeight = 5,
+    AgentCanJump = false,
+    AgentCanClimb = false,
+    WaypointSpacing = 6,
+}
+local PATH_AGENT_PARAMS_JUMP = {
     AgentRadius = 1.5,
     AgentHeight = 5,
     AgentCanJump = true,
     AgentCanClimb = false,
-    WaypointSpacing = 4,
+    WaypointSpacing = 6,
 }
 local SIDEWALK_OFFSETS = {
     Vector3.new(4, 0, 0),
@@ -4613,7 +4625,31 @@ local function flatDistance(a, b)
     return math.sqrt(dx * dx + dz * dz)
 end
 
-local function snapGroundY(x, z, refY)
+local function getSidewalkZ(z)
+    return (z >= MAIN_ROAD_Z) and SOUTH_SIDEWALK_Z or NORTH_SIDEWALK_Z
+end
+
+local function safeJump(hum)
+    if not hum or not hum.Parent then
+        return false
+    end
+    local now = os.clock()
+    if (now - lastJumpAt) < 1.1 then
+        return false
+    end
+    if hum.FloorMaterial == Enum.Material.Air then
+        return false
+    end
+    local state = hum:GetState()
+    if state == Enum.HumanoidStateType.Jumping or state == Enum.HumanoidStateType.Freefall then
+        return false
+    end
+    lastJumpAt = now
+    hum.Jump = true
+    return true
+end
+
+local function buildRaycastExcludes(includeLotPeople)
     local excludes = {}
     local char = LocalPlayer and LocalPlayer.Character
     if char then
@@ -4632,14 +4668,73 @@ local function snapGroundY(x, z, refY)
             table.insert(excludes, plr.Character)
         end
     end
+    if includeLotPeople then
+        local lot = Movement.getMyLotFolder()
+        local people = lot and lot:FindFirstChild("People")
+        if people then
+            table.insert(excludes, people)
+        end
+    end
+    return excludes
+end
+
+local function snapGroundY(x, z, refY)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
-    rayParams.FilterDescendantsInstances = excludes
+    rayParams.FilterDescendantsInstances = buildRaycastExcludes(false)
     local hit = Workspace:Raycast(Vector3.new(x, refY + 3.5, z), Vector3.new(0, -9, 0), rayParams)
     if hit and hit.Position then
         return hit.Position.Y
     end
     return refY
+end
+
+local function hasClearLineOfSight(fromPos, toPos)
+    if flatDistance(fromPos, toPos) > 65 or math.abs(fromPos.Y - toPos.Y) > 2.5 then
+        return false
+    end
+    local dirXZ = Vector3.new(toPos.X - fromPos.X, 0, toPos.Z - fromPos.Z)
+    if dirXZ.Magnitude < 0.1 then
+        return true
+    end
+    local baseY = snapGroundY(fromPos.X, fromPos.Z, fromPos.Y)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    local hitLow = Workspace:Raycast(Vector3.new(fromPos.X, baseY + 1.5, fromPos.Z), dirXZ, rayParams)
+    if hitLow then
+        return false
+    end
+    local hitHigh = Workspace:Raycast(Vector3.new(fromPos.X, baseY + 3.2, fromPos.Z), dirXZ, rayParams)
+    return hitHigh == nil
+end
+
+local function simplifyWaypoints(waypoints)
+    if #waypoints <= 2 then
+        return waypoints
+    end
+    local pruned = { waypoints[1] }
+    for i = 2, #waypoints - 1 do
+        local wp = waypoints[i]
+        if wp.Action == Enum.PathWaypointAction.Jump then
+            table.insert(pruned, wp)
+        else
+            local prevPos = pruned[#pruned].Position
+            local nextPos = waypoints[i + 1].Position
+            local v1 = Vector3.new(wp.Position.X - prevPos.X, 0, wp.Position.Z - prevPos.Z)
+            local v2 = Vector3.new(nextPos.X - wp.Position.X, 0, nextPos.Z - wp.Position.Z)
+            if v1.Magnitude > 0.05 and v2.Magnitude > 0.05 then
+                local dot = math.clamp(v1.Unit:Dot(v2.Unit), -1, 1)
+                if math.acos(dot) >= 0.12 then
+                    table.insert(pruned, wp)
+                end
+            else
+                table.insert(pruned, wp)
+            end
+        end
+    end
+    table.insert(pruned, waypoints[#waypoints])
+    return pruned
 end
 
 local function resolveWalkablePos(pos)
@@ -4654,8 +4749,8 @@ local function resolveWalkablePos(pos)
     return Vector3.new(x, groundY, z)
 end
 
-local function computePathWithOffsets(startPos, goalPos)
-    local path = PathfindingService:CreatePath(PATH_AGENT_PARAMS)
+local function tryComputePathWithOffsets(agentParams, startPos, goalPos)
+    local path = PathfindingService:CreatePath(agentParams)
     local computeOk = pcall(function()
         path:ComputeAsync(startPos, goalPos)
     end)
@@ -4667,7 +4762,7 @@ local function computePathWithOffsets(startPos, goalPos)
         local cx = goalPos.X + offset.X
         local cz = goalPos.Z + offset.Z
         local candidate = Vector3.new(cx, snapGroundY(cx, cz, goalPos.Y), cz)
-        local altPath = PathfindingService:CreatePath(PATH_AGENT_PARAMS)
+        local altPath = PathfindingService:CreatePath(agentParams)
         local altOk = pcall(function()
             altPath:ComputeAsync(startPos, candidate)
         end)
@@ -4677,6 +4772,14 @@ local function computePathWithOffsets(startPos, goalPos)
     end
 
     return nil
+end
+
+local function computePathWithOffsets(startPos, goalPos)
+    local noJumpPath = tryComputePathWithOffsets(PATH_AGENT_PARAMS_NO_JUMP, startPos, goalPos)
+    if noJumpPath then
+        return noJumpPath
+    end
+    return tryComputePathWithOffsets(PATH_AGENT_PARAMS_JUMP, startPos, goalPos)
 end
 
 local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg)
@@ -4691,21 +4794,24 @@ local function hasReachedLeg(curPos, legGoal, legArriveDist, finalTargetPos, fin
         and math.abs(curPos.Y - legGoal.Y) <= 5.5
 end
 
-local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending)
+local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending, noJump)
     local directDeadline = math.min(deadline, os.clock() + 4.5)
     local _, initHum, initRoot = getCharacterParts()
     if not initHum or not initRoot or not initRoot.Parent then
         return false, "lost Humanoid"
     end
     local origSpeed = initHum.WalkSpeed
-    if isDescending == true and origSpeed > 16 then
+    descendingActive = (isDescending == true)
+    if descendingActive and origSpeed > 16 then
         pcall(function()
             initHum.WalkSpeed = 16
         end)
     end
 
     local function restoreSpeed()
-        if isDescending == true then
+        local wasDescending = descendingActive
+        descendingActive = false
+        if wasDescending then
             local _, curHum = getCharacterParts()
             local targetHum = curHum or initHum
             if targetHum and targetHum.Parent then
@@ -4725,7 +4831,7 @@ local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending)
             if not curHum or not curRoot or not curRoot.Parent then
                 error("lost Humanoid")
             end
-            if isDescending == true and curHum.WalkSpeed > 16 then
+            if descendingActive and curHum.WalkSpeed > 16 then
                 curHum.WalkSpeed = 16
             end
             if curHum.Sit then
@@ -4742,8 +4848,8 @@ local function walkDirectLeg(legGoal, legArriveDist, deadline, isDescending)
             local now = os.clock()
             if (now - lastCheckAt) >= 0.8 then
                 if (curPos - lastCheckPos).Magnitude < 0.6 then
-                    if not isDescending then
-                        curHum.Jump = true
+                    if not isDescending and not noJump then
+                        safeJump(curHum)
                     end
                     curHum:MoveTo(legGoal)
                 end
@@ -4775,6 +4881,8 @@ end
 local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg, deadline)
     local retries = 0
     local maxRetries = 3
+    local nudges = 0
+    local maxNudges = 2
 
     while os.clock() < deadline and not isAborted() do
         local _, curHum, curRoot = getCharacterParts()
@@ -4792,9 +4900,51 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
             return true
         end
 
+        if hasClearLineOfSight(curRoot.Position, legGoal) then
+            curHum:MoveTo(legGoal)
+            local losDeadline = math.min(deadline, os.clock() + 4.5)
+            local lastCheckPos = curRoot.Position
+            local lastCheckAt = os.clock()
+            local losBlocked = false
+
+            while os.clock() < losDeadline and not isAborted() do
+                local _, loopHum, loopRoot = getCharacterParts()
+                if not loopHum or not loopRoot then
+                    return false, "lost Humanoid"
+                end
+                if loopHum.Sit then
+                    loopHum.Sit = false
+                    loopHum:ChangeState(Enum.HumanoidStateType.GettingUp)
+                end
+                if hasReachedLeg(loopRoot.Position, legGoal, legArriveDist, finalTargetPos, finalGoal, finalArriveDist, isFinalLeg) then
+                    if isFinalLeg then
+                        loopHum:MoveTo(loopRoot.Position)
+                    end
+                    return true
+                end
+                loopHum:MoveTo(legGoal)
+
+                local now = os.clock()
+                if (now - lastCheckAt) >= 0.65 then
+                    local moved = flatDistance(loopRoot.Position, lastCheckPos)
+                    lastCheckPos = loopRoot.Position
+                    lastCheckAt = now
+                    if moved < 0.75 then
+                        losBlocked = true
+                        break
+                    end
+                end
+                task.wait(0.03)
+            end
+
+            if not losBlocked and isAborted() then
+                return false, "aborted"
+            end
+        end
+
         local path = computePathWithOffsets(curRoot.Position, legGoal)
         if path then
-            local waypoints = path:GetWaypoints()
+            local waypoints = simplifyWaypoints(path:GetWaypoints())
             local recompute = false
 
             for idx = 2, #waypoints do
@@ -4815,7 +4965,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
 
                 local wp = waypoints[idx]
                 if wp.Action == Enum.PathWaypointAction.Jump then
-                    stepHum.Jump = true
+                    safeJump(stepHum)
                 end
                 stepHum:MoveTo(wp.Position)
 
@@ -4840,7 +4990,8 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                         return true
                     end
 
-                    if flatDistance(wp.Position, loopRoot.Position) <= 2.5 then
+                    local wpTol = math.clamp(loopHum.WalkSpeed * 0.14, 2.5, 6.0)
+                    if flatDistance(wp.Position, loopRoot.Position) <= wpTol then
                         break
                     end
 
@@ -4851,14 +5002,16 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                         lastCheckAt = now
                         if moved < 0.75 then
                             stuckCount = stuckCount + 1
-                            loopHum.Jump = true
-                            loopHum:MoveTo(wp.Position)
-                            if stuckCount >= 2 then
-                                local toWp = Vector3.new(wp.Position.X - loopRoot.Position.X, 0, wp.Position.Z - loopRoot.Position.Z)
-                                local dir = toWp.Magnitude > 0.1 and toWp.Unit or loopRoot.CFrame.LookVector
-                                local sideSign = (retries % 2 == 0) and 1 or -1
-                                local sideVec = Vector3.new(-dir.Z * sideSign, 0, dir.X * sideSign)
-                                loopHum.Jump = true
+                            local toWp = Vector3.new(wp.Position.X - loopRoot.Position.X, 0, wp.Position.Z - loopRoot.Position.Z)
+                            local dir = toWp.Magnitude > 0.1 and toWp.Unit or loopRoot.CFrame.LookVector
+                            local sideSign = ((retries + stuckCount) % 2 == 0) and 1 or -1
+                            local sideVec = Vector3.new(-dir.Z * sideSign, 0, dir.X * sideSign)
+                            if stuckCount == 1 then
+                                loopHum:MoveTo(loopRoot.Position + sideVec * 4)
+                                task.wait(0.25)
+                                loopHum:MoveTo(wp.Position)
+                            else
+                                safeJump(loopHum)
                                 loopHum:MoveTo(loopRoot.Position + sideVec * 6 - dir * 1.5)
                                 task.wait(0.35)
                                 recompute = true
@@ -4866,7 +5019,7 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                             end
                         end
                     end
-                    task.wait(0.08)
+                    task.wait(0.03)
                 end
 
                 if recompute then
@@ -4897,16 +5050,35 @@ local function walkSingleLeg(legGoal, legArriveDist, finalTargetPos, finalGoal, 
                 return true
             end
             if finalRoot then
-                Watcher.recordAction("pathfind_unstuck", {
-                    dist = math.floor(flatDistance(finalRoot.Position, legGoal)),
-                    leg = isFinalLeg and "final" or "mid",
-                })
-                local slideOk = travelSafeSlide(legGoal, math.max(legArriveDist, 4), 6)
-                if slideOk then
-                    return true
+                local remDist = flatDistance(finalRoot.Position, legGoal)
+                if remDist <= 24 then
+                    Watcher.recordAction("pathfind_unstuck", {
+                        dist = math.floor(remDist),
+                        leg = isFinalLeg and "final" or "mid",
+                    })
+                    local slideOk = travelSafeSlide(legGoal, math.max(legArriveDist, 4), 6)
+                    if slideOk then
+                        return true
+                    end
+                elseif nudges < maxNudges then
+                    nudges = nudges + 1
+                    local dirXZ = Vector3.new(legGoal.X - finalRoot.Position.X, 0, legGoal.Z - finalRoot.Position.Z)
+                    if dirXZ.Magnitude > 0.1 then
+                        local nx = finalRoot.Position.X + dirXZ.Unit.X * 14
+                        local nz = finalRoot.Position.Z + dirXZ.Unit.Z * 14
+                        local nudgeGoal = Vector3.new(nx, snapGroundY(nx, nz, finalRoot.Position.Y), nz)
+                        Watcher.recordAction("pathfind_unstuck", {
+                            dist = 14,
+                            leg = isFinalLeg and "final_nudge" or "mid_nudge",
+                        })
+                        travelSafeSlide(nudgeGoal, 3, 4)
+                        retries = 0
+                    end
                 end
             end
-            return false, "walk pathfind failed"
+            if retries > maxRetries then
+                return false, "walk pathfind failed"
+            end
         end
         task.wait(0.2)
     end
@@ -4935,7 +5107,7 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
         for _, leg in ipairs(legs) do
             local legOk, legErr
             if leg.direct == true then
-                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline, leg.descending)
+                legOk, legErr = walkDirectLeg(leg.goal, leg.tol, deadline, leg.descending, leg.noJump)
             else
                 legOk, legErr = walkSingleLeg(leg.goal, leg.tol, finalTargetPos, finalGoal, arriveDist, leg.isFinal, deadline)
             end
@@ -4946,6 +5118,7 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
 
         return true
     end)
+    descendingActive = false
     walkingPath = false
 
     if not ok then
@@ -4978,10 +5151,11 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         if curFloor > 1 and myLotId then
             appendStairLegs(legs, myLotId, curFloor, 1)
         end
-        local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+        local exitSwZ = getSidewalkZ(outsideDoor.Z)
+        local sidewalkExit = Vector3.new(doorX, snapGroundY(doorX, exitSwZ, 3.2), exitSwZ)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
-        table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
-        table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
+        table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true })
+        table.insert(legs, { goal = sidewalkExit, tol = 5, isFinal = false, direct = true, noJump = true })
     elseif Movement.isInsideMyLot() then
         local curFloor = Movement.getCurrentFloor()
         local targetFloor = getFloorFromY(targetPos.Y)
@@ -4991,12 +5165,14 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
         end
     end
 
-    if horizDist > CORRIDOR_DIST_THRESHOLD then
-        if not exitingCafe then
-            local leg1 = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+    if horizDist > SIDEWALK_CORRIDOR_THRESHOLD then
+        local startSwZ = getSidewalkZ(exitingCafe and outsideDoor.Z or startPos.Z)
+        local goalSwZ = getSidewalkZ(finalGoal.Z)
+        if startSwZ ~= goalSwZ and not exitingCafe then
+            local leg1 = Vector3.new(startPos.X, snapGroundY(startPos.X, startSwZ, startPos.Y), startSwZ)
             table.insert(legs, { goal = leg1, tol = 6, isFinal = false })
         end
-        local leg2 = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, finalGoal.Y), MAIN_ROAD_Z)
+        local leg2 = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, goalSwZ, finalGoal.Y), goalSwZ)
         table.insert(legs, { goal = leg2, tol = 6, isFinal = false })
     end
     table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
@@ -5039,6 +5215,13 @@ end
 
 function Movement.isWalkingPath()
     return walkingPath == true
+end
+
+function Movement.getActiveWalkSpeed()
+    if descendingActive then
+        return 16
+    end
+    return tonumber(Config.get("m_walk_speed")) or 36
 end
 
 function Movement.getInstancePosition(inst)
@@ -5140,8 +5323,10 @@ function Movement.getCafeDoorWaypoints()
     if not lot or not doorX or not frontZ or not inwardZ then
         return nil, nil, nil, nil, nil
     end
-    local outsideDoor = Vector3.new(doorX, 3.2, frontZ - 4.0 * inwardZ)
-    local insideDoor = Vector3.new(doorX, 3.2, frontZ + 5.0 * inwardZ)
+    local outZ = frontZ - 4.0 * inwardZ
+    local inZ = frontZ + 5.0 * inwardZ
+    local outsideDoor = Vector3.new(doorX, snapGroundY(doorX, outZ, 3.2), outZ)
+    local insideDoor = Vector3.new(doorX, snapGroundY(doorX, inZ, 3.2), inZ)
     return outsideDoor, insideDoor, doorX, frontZ, inwardZ
 end
 
@@ -5434,14 +5619,18 @@ function Movement.goToReturnSpot(mode, force)
                 local legs = {}
 
                 if not insideNow then
-                    local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
-                    if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD then
-                        local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
-                        table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
+                    local entrySwZ = getSidewalkZ(outsideDoor.Z)
+                    local sidewalkEntry = Vector3.new(doorX, snapGroundY(doorX, entrySwZ, 3.2), entrySwZ)
+                    if flatDistance(startPos, sidewalkEntry) > SIDEWALK_CORRIDOR_THRESHOLD then
+                        local startSwZ = getSidewalkZ(startPos.Z)
+                        if startSwZ ~= entrySwZ then
+                            local startSidewalk = Vector3.new(startPos.X, snapGroundY(startPos.X, startSwZ, startPos.Y), startSwZ)
+                            table.insert(legs, { goal = startSidewalk, tol = 6, isFinal = false })
+                        end
                     end
-                    table.insert(legs, { goal = roadEntry, tol = 6, isFinal = false })
+                    table.insert(legs, { goal = sidewalkEntry, tol = 6, isFinal = false })
                     table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false })
-                    table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
+                    table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true })
                     if targetFloor > 1 and myLotId then
                         appendStairLegs(legs, myLotId, 1, targetFloor)
                     end
@@ -7069,6 +7258,7 @@ local cachedCatalogFirstName = nil
 local cachedCatalogLastName = nil
 local notifier = nil
 local tourRunning = false
+local remoteBuyBlocked = false
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -7557,35 +7747,84 @@ function StoreService.evaluateItem(storeId, itemId, itemDef)
 end
 
 -- ================= STORE TOUR RUNNER =================
+local function recordUnitPurchase(storeId, entry)
+    local itemName = tostring(entry.def.name or entry.id)
+    State.recordBuy(1)
+    local rank = getItemRarityRank(entry.def)
+    if rank >= 2 then
+        State.recordSnipe(itemName)
+    end
+    if Config.get("wh_buy") == true and rank >= getMinRarityRank(Config.get("wh_min_rarity")) then
+        WebhookService.notifyBuy(storeId, entry.def, 1, entry.price)
+    end
+    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
+    if notifier and isNotableItem(entry.id, entry.def) then
+        pcall(
+            notifier,
+            "Store Snipe",
+            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
+            4,
+            "shopping-bag"
+        )
+    end
+end
+
 local function buyBatchAtStore(storeId, batchItems, now, travelMode)
     if #batchItems == 0 then
-        return 0, false, 0
-    end
-
-    local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
-    local doorPos = Movement.getInstancePosition(door)
-    if not doorPos then
-        logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
-        return 0, false, 0
-    end
-
-    State.setDoing("Traveling to store: " .. tostring(storeId))
-    local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
-    if not arrived then
-        logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
         return 0, false, 0
     end
 
     local boughtCount = 0
     local actualSpent = 0
     local firstBuy = true
+    local probedRemoteSuccess = false
 
-    for _, entry in ipairs(batchItems) do
+    if Config.get("s_remote_buy") == true and not remoteBuyBlocked then
+        local firstEntry = batchItems[1]
+        local qtyBefore = getLiveShelfQty(storeId, firstEntry.id)
+        if qtyBefore > 0 then
+            firstBuy = false
+            if State.send("storeBuy", { store = storeId, item = firstEntry.id }, 0.05) then
+                itemCooldowns[firstEntry.cdKey] = os.clock()
+                if waitForShelfDecrement(storeId, firstEntry.id, qtyBefore, 1.2) then
+                    probedRemoteSuccess = true
+                    boughtCount = boughtCount + 1
+                    actualSpent = actualSpent + firstEntry.price
+                    recordUnitPurchase(storeId, firstEntry)
+                else
+                    remoteBuyBlocked = true
+                    logStoreTelemetry("store_skip", storeId, "remote_buy_blocked_fallback", os.clock(), 0)
+                end
+            else
+                remoteBuyBlocked = true
+                logStoreTelemetry("store_skip", storeId, "remote_buy_blocked_fallback", os.clock(), 0)
+            end
+        end
+    end
+
+    if not probedRemoteSuccess then
+        local door = Movement.findSpot("store", storeId) or Movement.findStoreDoor(storeId)
+        local doorPos = Movement.getInstancePosition(door)
+        if not doorPos then
+            logStoreTelemetry("store_skip", storeId, "missing spot", now, 10)
+            return 0, false, 0
+        end
+
+        State.setDoing("Traveling to store: " .. tostring(storeId))
+        local arrived, moveErr = Movement.goTo(doorPos, travelMode, 8, 20)
+        if not arrived then
+            logStoreTelemetry("store_skip", storeId, "travel failed:" .. tostring(moveErr), now, 5)
+            return 0, false, 0
+        end
+    end
+
+    for itemIdx, entry in ipairs(batchItems) do
         if not State.running or State.paused then
             break
         end
 
-        for _ = 1, entry.buyCount do
+        local startUnit = (probedRemoteSuccess and itemIdx == 1) and 2 or 1
+        for _ = startUnit, entry.buyCount do
             if not State.running or State.paused then
                 break
             end
@@ -7606,25 +7845,7 @@ local function buyBatchAtStore(storeId, batchItems, now, travelMode)
                 if decremented then
                     boughtCount = boughtCount + 1
                     actualSpent = actualSpent + entry.price
-                    local itemName = tostring(entry.def.name or entry.id)
-                    State.recordBuy(1)
-                    local rank = getItemRarityRank(entry.def)
-                    if rank >= 2 then
-                        State.recordSnipe(itemName)
-                    end
-                    if Config.get("wh_buy") == true and rank >= getMinRarityRank(Config.get("wh_min_rarity")) then
-                        WebhookService.notifyBuy(storeId, entry.def, 1, entry.price)
-                    end
-                    State.setDoing(string.format("Bought %s (%s)", itemName, storeId))
-                    if notifier and isNotableItem(entry.id, entry.def) then
-                        pcall(
-                            notifier,
-                            "Store Snipe",
-                            string.format("%s (%s) - %s", itemName, storeId, State.formatMoney(entry.price)),
-                            4,
-                            "shopping-bag"
-                        )
-                    end
+                    recordUnitPurchase(storeId, entry)
                 else
                     logStoreTelemetry("store_skip", storeId, "no decrement:" .. tostring(entry.id), os.clock(), 5)
                     break
@@ -8181,6 +8402,7 @@ function StoreService.destroy()
     cachedCatalogFirstName = nil
     cachedCatalogLastName = nil
     tourRunning = false
+    remoteBuyBlocked = false
     notifier = nil
     WebhookService.destroy()
 end
@@ -10206,7 +10428,7 @@ function UI.init(onUnload)
             return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
         end,
         isExternalWalk = function()
-            return Movement.isWalkingPath(), tonumber(Config.get("m_walk_speed")) or 36
+            return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
         end,
     })
 
@@ -10479,6 +10701,7 @@ function UI.init(onUnload)
     local storesTab = hub:addTab("Shops", "shopping-bag")
     local storeAutoBox = hub:addLeftGroupbox(storesTab, "Auto-Buy", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
+    addToggle(storeAutoBox, "s_remote_buy", "Try Remote Buy (No Walk)", "Attempt instant remote storeBuy before walking; auto-falls back if server enforces distance")
     addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 3, " pcs")
     if storeAutoBox then
         storeAutoBox:AddButton({

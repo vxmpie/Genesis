@@ -129,7 +129,7 @@ function UI.init(onUnload)
             return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
         end,
         isExternalWalk = function()
-            return Movement.isWalkingPath(), tonumber(Config.get("m_walk_speed")) or 36
+            return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
         end,
     })
 
@@ -402,6 +402,7 @@ function UI.init(onUnload)
     local storesTab = hub:addTab("Shops", "shopping-bag")
     local storeAutoBox = hub:addLeftGroupbox(storesTab, "Auto-Buy", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
+    addToggle(storeAutoBox, "s_remote_buy", "Try Remote Buy (No Walk)", "Attempt instant remote storeBuy before walking; auto-falls back if server enforces distance")
     addSlider(storeAutoBox, "s_mk_max_qty", "Max Mahakarya Qty", 1, 3, " pcs")
     if storeAutoBox then
         storeAutoBox:AddButton({
