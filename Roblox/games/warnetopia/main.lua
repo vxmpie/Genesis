@@ -4671,10 +4671,6 @@ local function buildRaycastExcludes(includeLotPeople)
     if life then
         table.insert(excludes, life)
     end
-    local byte = Workspace:FindFirstChild("ProfessorByte")
-    if byte then
-        table.insert(excludes, byte)
-    end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
             table.insert(excludes, plr.Character)
@@ -5260,14 +5256,16 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
     return reached, reason
 end
 
-local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
+local function travelWalkPathfind(targetPos, arriveDist, timeoutSec, opts)
     local _, hum, root = getCharacterParts()
     if not hum or not root or not root.Parent then
         return false, "missing Humanoid"
     end
     standUpIfSeated(hum)
 
-    local finalGoal = resolveWalkablePos(targetPos)
+    local finalGoal = (type(opts) == "table" and opts.exactGoal == true)
+        and Vector3.new(targetPos.X, snapGroundY(targetPos.X, targetPos.Z, targetPos.Y), targetPos.Z)
+        or resolveWalkablePos(targetPos)
     local startPos = root.Position
     local horizDist = flatDistance(startPos, finalGoal)
     local legs = {}
@@ -5310,7 +5308,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
     return runWalkLegs(legs, targetPos, finalGoal, arriveDist)
 end
 
-local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
+local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec, opts)
     local pos = toVector3(targetPos)
     if not pos then
         return false, "invalid target position"
@@ -5330,7 +5328,7 @@ local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
     local travelMode = mode or "Safe Slide (Noclip)"
 
     if travelMode == "Walk (Pathfind)" then
-        return travelWalkPathfind(pos, distTol, timeout)
+        return travelWalkPathfind(pos, distTol, timeout, opts)
     end
     if travelMode == "TP & Wait" then
         return travelTpWait(pos, distTol)
@@ -5563,11 +5561,11 @@ function Movement.findStoreDoor(storeId)
     return nil
 end
 
-function Movement.goTo(targetPos, mode, arriveDist, timeoutSec)
+function Movement.goTo(targetPos, mode, arriveDist, timeoutSec, opts)
     if not acquireLock(5.0) then
         return false, "movement mutex timeout"
     end
-    local ok, res = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec)
+    local ok, res = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec, opts)
     releaseLock()
     if not ok then
         return false, tostring(res)
@@ -6251,15 +6249,14 @@ local function findProfessorByteStandPos()
     if promptPos then
         local perpDir = Vector3.new(-frontDir.Z, 0, frontDir.X)
         local frontOffsets = {
-            { d = 0, lat = 0 },
-            { d = 1.5, lat = 0 },
-            { d = 3.0, lat = 0 },
+            { d = 3.5, lat = 0 },
             { d = 4.5, lat = 0 },
-            { d = 6.0, lat = 0 },
-            { d = 2.0, lat = 2.0 },
-            { d = 2.0, lat = -2.0 },
-            { d = 4.0, lat = 2.0 },
-            { d = 4.0, lat = -2.0 },
+            { d = 2.5, lat = 0 },
+            { d = 5.5, lat = 0 },
+            { d = 3.5, lat = 2.5 },
+            { d = 3.5, lat = -2.5 },
+            { d = 4.5, lat = 2.5 },
+            { d = 4.5, lat = -2.5 },
         }
         for _, off in ipairs(frontOffsets) do
             local cx = promptPos.X + frontDir.X * off.d + perpDir.X * off.lat
@@ -6367,9 +6364,14 @@ local function travelToProfessorByte()
         return true, false
     end
     local standPos = findProfessorByteStandPos() or interactAnchor
-    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.5, 45)
+    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.0, 45, { exactGoal = true })
     local afterPos = getPlayerPos()
     local afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
+    if afterPos ~= nil and afterAnchorDist > maxInteractDist and afterAnchorDist <= 18 then
+        reached = Movement.goTo(standPos, Config.get("m_town"), 1.5, 8, { exactGoal = true })
+        afterPos = getPlayerPos()
+        afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
+    end
     local inRange = afterPos ~= nil and afterAnchorDist <= maxInteractDist
     local roundedAnchorDist = afterAnchorDist >= 0 and (math.round(afterAnchorDist * 10) / 10) or -1
     local afterDist = getPlayerDistToByte(bytePos)
@@ -12046,6 +12048,7 @@ local Workspace = game:GetService("Workspace")
 local Watcher = {}
 Watcher.ringSeq = 0
 local MAX_LOGS = 40
+local BYTE_HISTORY_CAP = 12
 local FRAME_SAMPLE_CAP = 60
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
@@ -12054,6 +12057,7 @@ local DIAG_FULL_PATH = "/storage/emulated/0/Delta/Workspace/" .. DIAG_REL_PATH
 
 local LocalPlayer = Players.LocalPlayer
 local ringBuffer = {}
+local byteHistory = {}
 local ringSeq = 0
 
 local frameSamples = table.create(FRAME_SAMPLE_CAP, 0)
@@ -12092,21 +12096,29 @@ end
 local function pushEntry(kind, name, detail)
     ringSeq = ringSeq + 1
     Watcher.ringSeq = ringSeq
-    table.insert(ringBuffer, {
+    local entry = {
         seq = ringSeq,
         clock = os.clock(),
         time = os.date("%H:%M:%S"),
         kind = kind,
         name = tostring(name or ""),
         detail = tostring(detail or ""),
-    })
+    }
+    table.insert(ringBuffer, entry)
     while #ringBuffer > MAX_LOGS do
         table.remove(ringBuffer, 1)
     end
+    return entry
 end
 
 function Watcher.recordAction(actionName, payload)
-    pushEntry("ACT", actionName, formatPayload(payload))
+    local entry = pushEntry("ACT", actionName, formatPayload(payload))
+    if type(actionName) == "string" and string.sub(actionName, 1, 5) == "byte_" then
+        table.insert(byteHistory, entry)
+        while #byteHistory > BYTE_HISTORY_CAP do
+            table.remove(byteHistory, 1)
+        end
+    end
 end
 
 function Watcher.recordToast(data)
@@ -12501,6 +12513,7 @@ function Watcher.dumpDiagnostics(snap)
         perf = Watcher.getPerfSnapshot(),
         snap = snapSlice,
         logs = Watcher.getLogs(),
+        byteHistory = byteHistory,
     }
 
     local ok, encoded = pcall(function()
@@ -12545,6 +12558,7 @@ function Watcher.destroy()
     perfMetaProvider = nil
     abBenchmarkResults = nil
     ringBuffer = {}
+    byteHistory = {}
     ringSeq = 0
     Watcher.ringSeq = 0
 end

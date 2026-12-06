@@ -380,15 +380,14 @@ local function findProfessorByteStandPos()
     if promptPos then
         local perpDir = Vector3.new(-frontDir.Z, 0, frontDir.X)
         local frontOffsets = {
-            { d = 0, lat = 0 },
-            { d = 1.5, lat = 0 },
-            { d = 3.0, lat = 0 },
+            { d = 3.5, lat = 0 },
             { d = 4.5, lat = 0 },
-            { d = 6.0, lat = 0 },
-            { d = 2.0, lat = 2.0 },
-            { d = 2.0, lat = -2.0 },
-            { d = 4.0, lat = 2.0 },
-            { d = 4.0, lat = -2.0 },
+            { d = 2.5, lat = 0 },
+            { d = 5.5, lat = 0 },
+            { d = 3.5, lat = 2.5 },
+            { d = 3.5, lat = -2.5 },
+            { d = 4.5, lat = 2.5 },
+            { d = 4.5, lat = -2.5 },
         }
         for _, off in ipairs(frontOffsets) do
             local cx = promptPos.X + frontDir.X * off.d + perpDir.X * off.lat
@@ -496,9 +495,14 @@ local function travelToProfessorByte()
         return true, false
     end
     local standPos = findProfessorByteStandPos() or interactAnchor
-    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.5, 45)
+    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.0, 45, { exactGoal = true })
     local afterPos = getPlayerPos()
     local afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
+    if afterPos ~= nil and afterAnchorDist > maxInteractDist and afterAnchorDist <= 18 then
+        reached = Movement.goTo(standPos, Config.get("m_town"), 1.5, 8, { exactGoal = true })
+        afterPos = getPlayerPos()
+        afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
+    end
     local inRange = afterPos ~= nil and afterAnchorDist <= maxInteractDist
     local roundedAnchorDist = afterAnchorDist >= 0 and (math.round(afterAnchorDist * 10) / 10) or -1
     local afterDist = getPlayerDistToByte(bytePos)

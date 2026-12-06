@@ -459,10 +459,6 @@ local function buildRaycastExcludes(includeLotPeople)
     if life then
         table.insert(excludes, life)
     end
-    local byte = Workspace:FindFirstChild("ProfessorByte")
-    if byte then
-        table.insert(excludes, byte)
-    end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
             table.insert(excludes, plr.Character)
@@ -1048,14 +1044,16 @@ local function runWalkLegs(legs, finalTargetPos, finalGoal, arriveDist)
     return reached, reason
 end
 
-local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
+local function travelWalkPathfind(targetPos, arriveDist, timeoutSec, opts)
     local _, hum, root = getCharacterParts()
     if not hum or not root or not root.Parent then
         return false, "missing Humanoid"
     end
     standUpIfSeated(hum)
 
-    local finalGoal = resolveWalkablePos(targetPos)
+    local finalGoal = (type(opts) == "table" and opts.exactGoal == true)
+        and Vector3.new(targetPos.X, snapGroundY(targetPos.X, targetPos.Z, targetPos.Y), targetPos.Z)
+        or resolveWalkablePos(targetPos)
     local startPos = root.Position
     local horizDist = flatDistance(startPos, finalGoal)
     local legs = {}
@@ -1098,7 +1096,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec)
     return runWalkLegs(legs, targetPos, finalGoal, arriveDist)
 end
 
-local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
+local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec, opts)
     local pos = toVector3(targetPos)
     if not pos then
         return false, "invalid target position"
@@ -1118,7 +1116,7 @@ local function goToUnlocked(targetPos, mode, arriveDist, timeoutSec)
     local travelMode = mode or "Safe Slide (Noclip)"
 
     if travelMode == "Walk (Pathfind)" then
-        return travelWalkPathfind(pos, distTol, timeout)
+        return travelWalkPathfind(pos, distTol, timeout, opts)
     end
     if travelMode == "TP & Wait" then
         return travelTpWait(pos, distTol)
@@ -1351,11 +1349,11 @@ function Movement.findStoreDoor(storeId)
     return nil
 end
 
-function Movement.goTo(targetPos, mode, arriveDist, timeoutSec)
+function Movement.goTo(targetPos, mode, arriveDist, timeoutSec, opts)
     if not acquireLock(5.0) then
         return false, "movement mutex timeout"
     end
-    local ok, res = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec)
+    local ok, res = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec, opts)
     releaseLock()
     if not ok then
         return false, tostring(res)

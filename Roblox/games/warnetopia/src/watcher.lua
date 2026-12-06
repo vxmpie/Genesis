@@ -10,6 +10,7 @@ local Workspace = game:GetService("Workspace")
 local Watcher = {}
 Watcher.ringSeq = 0
 local MAX_LOGS = 40
+local BYTE_HISTORY_CAP = 12
 local FRAME_SAMPLE_CAP = 60
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
@@ -18,6 +19,7 @@ local DIAG_FULL_PATH = "/storage/emulated/0/Delta/Workspace/" .. DIAG_REL_PATH
 
 local LocalPlayer = Players.LocalPlayer
 local ringBuffer = {}
+local byteHistory = {}
 local ringSeq = 0
 
 local frameSamples = table.create(FRAME_SAMPLE_CAP, 0)
@@ -56,21 +58,29 @@ end
 local function pushEntry(kind, name, detail)
     ringSeq = ringSeq + 1
     Watcher.ringSeq = ringSeq
-    table.insert(ringBuffer, {
+    local entry = {
         seq = ringSeq,
         clock = os.clock(),
         time = os.date("%H:%M:%S"),
         kind = kind,
         name = tostring(name or ""),
         detail = tostring(detail or ""),
-    })
+    }
+    table.insert(ringBuffer, entry)
     while #ringBuffer > MAX_LOGS do
         table.remove(ringBuffer, 1)
     end
+    return entry
 end
 
 function Watcher.recordAction(actionName, payload)
-    pushEntry("ACT", actionName, formatPayload(payload))
+    local entry = pushEntry("ACT", actionName, formatPayload(payload))
+    if type(actionName) == "string" and string.sub(actionName, 1, 5) == "byte_" then
+        table.insert(byteHistory, entry)
+        while #byteHistory > BYTE_HISTORY_CAP do
+            table.remove(byteHistory, 1)
+        end
+    end
 end
 
 function Watcher.recordToast(data)
@@ -465,6 +475,7 @@ function Watcher.dumpDiagnostics(snap)
         perf = Watcher.getPerfSnapshot(),
         snap = snapSlice,
         logs = Watcher.getLogs(),
+        byteHistory = byteHistory,
     }
 
     local ok, encoded = pcall(function()
@@ -509,6 +520,7 @@ function Watcher.destroy()
     perfMetaProvider = nil
     abBenchmarkResults = nil
     ringBuffer = {}
+    byteHistory = {}
     ringSeq = 0
     Watcher.ringSeq = 0
 end
