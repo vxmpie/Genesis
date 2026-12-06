@@ -745,37 +745,139 @@ local function invokeBeforeTeleport(fn)
     end
 end
 
-local function showWindowConfirmDialog(window, id, title, description, onConfirm, icon)
-    if window and type(window.AddDialog) == "function" then
-        local ok = pcall(function()
-            elevateIdentity()
-            window:AddDialog(tostring(id or "GenesisConfirm"), {
-                Title = tostring(title or "Confirm Action"),
-                Description = tostring(description or "Are you sure?"),
-                Icon = icon or "alert-triangle",
-                Buttons = {
-                    Cancel = {
-                        Title = "Cancel",
-                        Variant = "Secondary",
-                        Callback = function()
-                        end,
-                    },
-                    Confirm = {
-                        Title = "Confirm",
-                        Variant = "Destructive",
-                        Callback = function()
-                            if type(onConfirm) == "function" then
-                                onConfirm()
-                            end
-                        end,
-                    },
-                },
-            })
+local activeConfirmModal = nil
+
+local function closeActiveConfirmModal()
+    if activeConfirmModal then
+        pcall(function()
+            activeConfirmModal:Destroy()
         end)
-        if ok then
-            return true
+        activeConfirmModal = nil
+    end
+end
+
+local function showWindowConfirmDialog(window, id, title, description, onConfirm, icon)
+    closeActiveConfirmModal()
+    local Library = window and window._genesisLibrary
+    local scheme = (type(Library) == "table" and type(Library.Scheme) == "table") and Library.Scheme or nil
+    local bgColor = (scheme and scheme.MainColor) or Color3.fromHex(GENESIS_GOLD_HEX.MainColor)
+    local outlineColor = (scheme and scheme.OutlineColor) or Color3.fromHex(GENESIS_GOLD_HEX.OutlineColor)
+    local fontColor = (scheme and scheme.FontColor) or Color3.fromHex(GENESIS_GOLD_HEX.FontColor)
+    local accentColor = (scheme and scheme.AccentColor) or Color3.fromHex(GENESIS_GOLD_HEX.AccentColor)
+
+    local parentGui = CoreGui
+    if type(gethui) == "function" then
+        local okHui, hui = pcall(gethui)
+        if okHui and hui then
+            parentGui = hui
         end
     end
+
+    local okModal = pcall(function()
+        elevateIdentity()
+        local modalGui = Instance.new("ScreenGui")
+        modalGui.Name = "GenesisConfirmModal_" .. tostring(id or "Confirm")
+        modalGui.DisplayOrder = 999
+        modalGui.IgnoreGuiInset = true
+        modalGui.ResetOnSpawn = false
+        modalGui.Parent = parentGui
+        activeConfirmModal = modalGui
+
+        local backdrop = Instance.new("TextButton")
+        backdrop.Name = "Backdrop"
+        backdrop.Size = UDim2.fromScale(1, 1)
+        backdrop.BackgroundColor3 = Color3.new(0, 0, 0)
+        backdrop.BackgroundTransparency = 0.45
+        backdrop.Text = ""
+        backdrop.AutoButtonColor = false
+        backdrop.Parent = modalGui
+
+        local card = Instance.new("Frame")
+        card.Name = "Card"
+        card.Size = UDim2.fromOffset(320, 148)
+        card.Position = UDim2.fromScale(0.5, 0.5)
+        card.AnchorPoint = Vector2.new(0.5, 0.5)
+        card.BackgroundColor3 = bgColor
+        card.BorderSizePixel = 0
+        card.Parent = modalGui
+
+        local cardCorner = Instance.new("UICorner")
+        cardCorner.CornerRadius = UDim.new(0, 10)
+        cardCorner.Parent = card
+
+        local cardStroke = Instance.new("UIStroke")
+        cardStroke.Color = accentColor
+        cardStroke.Thickness = 1.5
+        cardStroke.Parent = card
+
+        local titleLbl = Instance.new("TextLabel")
+        titleLbl.Size = UDim2.new(1, -28, 0, 26)
+        titleLbl.Position = UDim2.fromOffset(14, 12)
+        titleLbl.BackgroundTransparency = 1
+        titleLbl.Font = Enum.Font.GothamBold
+        titleLbl.TextSize = 15
+        titleLbl.TextColor3 = fontColor
+        titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+        titleLbl.Text = tostring(title or "Confirm Action")
+        titleLbl.Parent = card
+
+        local descLbl = Instance.new("TextLabel")
+        descLbl.Size = UDim2.new(1, -28, 0, 46)
+        descLbl.Position = UDim2.fromOffset(14, 42)
+        descLbl.BackgroundTransparency = 1
+        descLbl.Font = Enum.Font.Gotham
+        descLbl.TextSize = 13
+        descLbl.TextColor3 = Color3.fromHex("D1D5DB")
+        descLbl.TextXAlignment = Enum.TextXAlignment.Left
+        descLbl.TextYAlignment = Enum.TextYAlignment.Top
+        descLbl.TextWrapped = true
+        descLbl.Text = tostring(description or "Are you sure?")
+        descLbl.Parent = card
+
+        local cancelBtn = Instance.new("TextButton")
+        cancelBtn.Size = UDim2.new(0.5, -20, 0, 34)
+        cancelBtn.Position = UDim2.new(0, 14, 1, -46)
+        cancelBtn.BackgroundColor3 = outlineColor
+        cancelBtn.Font = Enum.Font.GothamBold
+        cancelBtn.TextSize = 13
+        cancelBtn.TextColor3 = fontColor
+        cancelBtn.Text = "Cancel"
+        cancelBtn.Parent = card
+        local cCorner = Instance.new("UICorner")
+        cCorner.CornerRadius = UDim.new(0, 7)
+        cCorner.Parent = cancelBtn
+
+        local confirmBtn = Instance.new("TextButton")
+        confirmBtn.Size = UDim2.new(0.5, -20, 0, 34)
+        confirmBtn.Position = UDim2.new(0.5, 6, 1, -46)
+        confirmBtn.BackgroundColor3 = Color3.fromHex("DC2626")
+        confirmBtn.Font = Enum.Font.GothamBold
+        confirmBtn.TextSize = 13
+        confirmBtn.TextColor3 = Color3.new(1, 1, 1)
+        confirmBtn.Text = "Confirm"
+        confirmBtn.Parent = card
+        local okCorner = Instance.new("UICorner")
+        okCorner.CornerRadius = UDim.new(0, 7)
+        okCorner.Parent = confirmBtn
+
+        backdrop.MouseButton1Click:Connect(function()
+            closeActiveConfirmModal()
+        end)
+        cancelBtn.MouseButton1Click:Connect(function()
+            closeActiveConfirmModal()
+        end)
+        confirmBtn.MouseButton1Click:Connect(function()
+            closeActiveConfirmModal()
+            if type(onConfirm) == "function" then
+                onConfirm()
+            end
+        end)
+    end)
+
+    if okModal then
+        return true
+    end
+    closeActiveConfirmModal()
     if type(onConfirm) == "function" then
         onConfirm()
     end
