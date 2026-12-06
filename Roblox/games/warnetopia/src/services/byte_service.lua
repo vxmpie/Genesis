@@ -8,6 +8,7 @@ local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
+local WebhookService = require("services/webhook_service")
 
 local ByteService = {}
 local notifier = nil
@@ -372,10 +373,12 @@ local function findProfessorByteStandPos()
     local groundParams = RaycastParams.new()
     groundParams.FilterType = Enum.RaycastFilterType.Exclude
     groundParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, true)
+    groundParams.RespectCanCollide = true
 
     local charParams = RaycastParams.new()
     charParams.FilterType = Enum.RaycastFilterType.Exclude
     charParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, false)
+    charParams.RespectCanCollide = true
 
     if promptPos then
         local perpDir = Vector3.new(-frontDir.Z, 0, frontDir.X)
@@ -495,11 +498,11 @@ local function travelToProfessorByte()
         return true, false
     end
     local standPos = findProfessorByteStandPos() or interactAnchor
-    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.0, 45, { exactGoal = true })
+    local reached, moveErr = Movement.goTo(standPos, Config.get("m_town"), 2.0, 45, { exactGoal = true })
     local afterPos = getPlayerPos()
     local afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
-    if afterPos ~= nil and afterAnchorDist > maxInteractDist and afterAnchorDist <= 18 then
-        reached = Movement.goTo(standPos, Config.get("m_town"), 1.5, 8, { exactGoal = true })
+    if afterPos ~= nil and afterAnchorDist > maxInteractDist and afterAnchorDist <= 28 then
+        reached, moveErr = Movement.goTo(standPos, Config.get("m_town"), 1.5, 12, { exactGoal = true })
         afterPos = getPlayerPos()
         afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
     end
@@ -519,9 +522,14 @@ local function travelToProfessorByte()
         })
         return true, true
     end
+    local px = afterPos and (math.round(afterPos.X * 10) / 10) or -1
+    local pz = afterPos and (math.round(afterPos.Z * 10) / 10) or -1
     Watcher.recordAction("byte_travel", {
         ok = false,
         reason = "out_of_range",
+        err = tostring(moveErr or "none"),
+        px = px,
+        pz = pz,
         dist = afterDist,
         anchorDist = roundedAnchorDist,
         standX = standX,
@@ -593,7 +601,12 @@ end
 local function onClaimConfirmed(itemId)
     travelBackoffUntil = 0
     local itemName = getItemName(itemId)
+    State.recordMahakaryaClaim()
     State.setDoing("Claimed Mahakarya: " .. itemName)
+    WebhookService.notifyByte("Mahakarya Claimed", {
+        { name = "Item", value = itemName, inline = true },
+        { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+    }, nil, 5025616)
     if notifier then
         pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
     end
@@ -733,6 +746,11 @@ local function onCraftConfirmed(pick)
     travelBackoffUntil = 0
     local itemName = tostring(pick.mk.name or pick.itemId)
     State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(pick.fee)))
+    WebhookService.notifyByte("Mahakarya Craft Started", {
+        { name = "Item", value = itemName, inline = true },
+        { name = "Fee", value = State.formatMoney(pick.fee or 0), inline = true },
+        { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+    }, nil, 15048717)
     if notifier then
         pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
     end
@@ -952,6 +970,55 @@ function ByteService.hasPendingWork()
     end
 
     return false
+end
+
+function ByteService.stepWebhook()
+    if State.paused or Config.get("wh_byte") ~= true then
+        return
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+        return
+    end
+
+    local byte = snap.byte
+    local offers = type(byte.offers) == "table" and byte.offers or {}
+    local offerIds = {}
+    local offerLines = {}
+    local priorityMap = Config.get("b_priority_items")
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+
+    for slot, itemId in ipairs(offers) do
+        table.insert(offerIds, tostring(itemId))
+        local _, statusStr, _, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
+        local name = (mk and mk.name) or getItemName(itemId)
+        local tags = {}
+        if isPinnedItem(itemId, priorityMap) then
+            table.insert(tags, "PIN")
+        end
+        if getTipBonus(itemId) > 0 then
+            table.insert(tags, "+20% Tip")
+        end
+        local tagStr = #tags > 0 and (" [" .. table.concat(tags, "] [") .. "]") or ""
+        table.insert(offerLines, string.format("[%d] %s%s - %s", slot, tostring(name), tagStr, statusStr))
+    end
+
+    local byteEnds = ReplicatedStorage:GetAttribute("ByteEnds")
+    local dedupKey
+    if type(byteEnds) == "number" and byteEnds > 0 then
+        dedupKey = "visit:" .. tostring(math.floor(byteEnds)) .. ":" .. table.concat(offerIds, ",")
+    else
+        dedupKey = "offers:" .. table.concat(offerIds, ",")
+    end
+
+    local now = Workspace:GetServerTimeNow()
+    local _, timeLeft = isBytePresent(snap, now)
+    local fields = {
+        { name = "Time Left", value = timeLeft > 0 and formatDuration(timeLeft) or "Active", inline = true },
+        { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+        { name = "Offers", value = #offerLines > 0 and table.concat(offerLines, "\n") or "None", inline = false },
+    }
+    WebhookService.notifyByte("Professor Byte Present", fields, dedupKey)
 end
 
 function ByteService.step()

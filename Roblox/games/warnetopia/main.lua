@@ -20,6 +20,29 @@ local function __require(name)
     return result
 end
 
+-- ================= MODULE: build_info =================
+__modules["build_info"] = function(require)
+return {
+    app = "Warnetopia",
+    version = "v32",
+    commit = "236c37a",
+    builtAt = "2026-12-06 09:40",
+    repo = "vxmpie/Genesis",
+    branch = "main",
+    loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
+    changelog = {
+        { hash = "236c37a", date = "2026-12-06", message = "fix(warnetopia): prevent facade shift on exactGoal, restore ProfessorByte raycast collisions, and log byteHistory" },
+        { hash = "d3f4da9", date = "2026-12-06", message = "fix(warnetopia): anchor Professor Byte stand pos on PromptAt and fix getPlayerPos order" },
+        { hash = "af7243f", date = "2026-12-06", message = "fix(warnetopia): target walkable stand spot for Professor Byte and add byte diagnostics" },
+        { hash = "c75a4b4", date = "2026-12-06", message = "fix(warnetopia): add remote-first prof byte and stop craft bounce loop" },
+        { hash = "8f4f74c", date = "2026-12-06", message = "fix(warnetopia): v27 fix Professor Byte travel/starvation and add craft priority" },
+        { hash = "c42740e", date = "2026-12-05", message = "fix(warnetopia): v26 zero-TP smart pathfinding and blocked-index fix" },
+        { hash = "228fdac", date = "2026-12-05", message = "fix(warnetopia): v25 fix false cafe-exit detour and pathfind regressions" },
+        { hash = "700ab8a", date = "2026-12-05", message = "feat(warnetopia): v24 pro pathfinding overhaul and remote store buy probe" },
+    },
+}
+end
+
 -- ================= MODULE: ui_hub =================
 __modules["ui_hub"] = function(require)
 -- ================= SERVICES =================
@@ -1854,9 +1877,11 @@ end
 __modules["universal_tab"] = function(require)
 -- ================= SERVICES =================
 local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
+local ProximityPromptService = game:GetService("ProximityPromptService")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
 local TeleportService = game:GetService("TeleportService")
@@ -2011,6 +2036,17 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    local buildInfo = type(opts.buildInfo) == "table" and opts.buildInfo or {
+        app = "Universal",
+        version = "dev",
+        commit = "dev",
+        builtAt = "local",
+        repo = "vxmpie/Genesis",
+        branch = "main",
+        loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
+        changelog = {},
+    }
+
     local state = {
         running = true,
         speed = false,
@@ -2021,11 +2057,14 @@ function UniversalTab.attach(hub, opts)
         flyVal = 50,
         noclip = false,
         infJump = false,
+        instantPrompt = false,
+        clickTp = false,
         antiAfk = true,
         antiVoid = false,
         antiFling = false,
         staffDetect = false,
         staffAutoLeave = false,
+        autoRejoin = false,
         streamerMode = false,
         panicHide = false,
         lowGfx = false,
@@ -2045,7 +2084,12 @@ function UniversalTab.attach(hub, opts)
 
     local connections = {}
     local noclipParts = newWeakKeyTable()
+    local savedPromptHold = newWeakKeyTable()
     local noclipWasOn = false
+    local staffKickTriggered = false
+    local updateStatusText = "Not checked"
+    local checkingUpdates = false
+    local reloadingLatest = false
     local steppedPaused = false
     local lastAuxStepAt = 0
     local flyBodyVel = nil
@@ -2258,6 +2302,7 @@ function UniversalTab.attach(hub, opts)
                 )
             end
             if state.staffAutoLeave and LocalPlayer then
+                staffKickTriggered = true
                 pcall(function()
                     LocalPlayer:Kick("\nGenesis Staff Detector: " .. plr.Name .. " (" .. tostring(role) .. ")")
                 end)
@@ -2838,6 +2883,96 @@ function UniversalTab.attach(hub, opts)
         noclipWasOn = false
     end
 
+    local function restoreInstantPrompts()
+        for prompt, origHold in pairs(savedPromptHold) do
+            if prompt and prompt.Parent then
+                pcall(function()
+                    prompt.HoldDuration = origHold
+                end)
+            end
+        end
+        savedPromptHold = newWeakKeyTable()
+    end
+
+    local function getHttpRequestFn()
+        if type(request) == "function" then
+            return request
+        end
+        if type(http_request) == "function" then
+            return http_request
+        end
+        if type(syn) == "table" and type(syn.request) == "function" then
+            return syn.request
+        end
+        if type(http) == "table" and type(http.request) == "function" then
+            return http.request
+        end
+        return nil
+    end
+
+    local function fetchUrlText(url, headers)
+        local reqFn = getHttpRequestFn()
+        if reqFn then
+            local ok, res = pcall(reqFn, {
+                Url = url,
+                Method = "GET",
+                Headers = headers or {},
+            })
+            if ok and type(res) == "table" then
+                local status = tonumber(res.StatusCode or res.Status) or 0
+                local body = res.Body or res.body
+                if type(body) == "string" and #body > 0 and (status == 0 or (status >= 200 and status < 300)) then
+                    return true, body
+                end
+                return false, "HTTP " .. tostring(status)
+            end
+        end
+        local okGet, bodyGet = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if okGet and type(bodyGet) == "string" and #bodyGet > 0 then
+            return true, bodyGet
+        end
+        return false, "HTTP request failed"
+    end
+
+    local function escapeRichText(str)
+        local s = tostring(str or "")
+        s = string.gsub(s, "&", "&amp;")
+        s = string.gsub(s, "<", "&lt;")
+        s = string.gsub(s, ">", "&gt;")
+        return s
+    end
+
+    local function formatUpdatesRichText()
+        local appName = escapeRichText(buildInfo.app or "Universal")
+        local verStr = escapeRichText(buildInfo.version or "dev")
+        local commitStr = escapeRichText(buildInfo.commit or "dev")
+        local builtAtStr = escapeRichText(buildInfo.builtAt or "local")
+        local lines = {
+            string.format('<font color="#F5B82E"><b>%s %s</b></font> (%s)', appName, verStr, commitStr),
+            string.format('Built: %s | GitHub: %s', builtAtStr, updateStatusText),
+        }
+        local logList = type(buildInfo.changelog) == "table" and buildInfo.changelog or {}
+        if #logList > 0 then
+            table.insert(lines, '<font color="#9CA3AF">Recent Changes:</font>')
+            local limit = math.min(#logList, 6)
+            for i = 1, limit do
+                local item = logList[i]
+                if type(item) == "table" then
+                    local h = escapeRichText(item.hash or "")
+                    local d = escapeRichText(item.date or "")
+                    local m = escapeRichText(item.message or "")
+                    if #m > 58 then
+                        m = string.sub(m, 1, 55) .. "..."
+                    end
+                    table.insert(lines, string.format('<font color="#60A5FA">%s</font> %s - %s', h, d, m))
+                end
+            end
+        end
+        return table.concat(lines, "\n")
+    end
+
     local function clearFlyInstances()
         if flyBodyVel then
             pcall(function()
@@ -3148,6 +3283,25 @@ function UniversalTab.attach(hub, opts)
                 state.infJump = val == true
             end,
         })
+        moveTab:AddToggle("u_instant_prompt", {
+            Text = "Instant ProximityPrompt",
+            Default = false,
+            Tooltip = "Set HoldDuration to 0 on shown ProximityPrompts and restore when disabled",
+            Callback = function(val)
+                state.instantPrompt = val == true
+                if not state.instantPrompt then
+                    restoreInstantPrompts()
+                end
+            end,
+        })
+        moveTab:AddToggle("u_click_tp", {
+            Text = "Ctrl + Click TP",
+            Default = false,
+            Tooltip = "Hold Ctrl and left-click to teleport to cursor target (up to 500 studs)",
+            Callback = function(val)
+                state.clickTp = val == true
+            end,
+        })
         moveTab:AddToggle("u_antiafk", {
             Text = "Anti-AFK",
             Default = true,
@@ -3268,6 +3422,100 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Clamp abnormal fling velocity and disable other players' collisions",
             Callback = function(val)
                 state.antiFling = val == true
+            end,
+        })
+    end
+
+    local updatesBox = hub:addRightGroupbox(uTab, "Updates & Changelog", "history")
+    local updatesLabel = nil
+    if updatesBox then
+        updatesLabel = enableRichText(updatesBox:AddLabel({
+            Text = formatUpdatesRichText(),
+            DoesWrap = true,
+        }))
+
+        local function refreshUpdatesLabel()
+            if updatesLabel and type(updatesLabel.SetText) == "function" then
+                pcall(updatesLabel.SetText, updatesLabel, formatUpdatesRichText())
+            end
+        end
+
+        updatesBox:AddButton({
+            Text = "Check GitHub Updates",
+            Func = function()
+                if checkingUpdates then
+                    hub:notify("Updates", "Already checking GitHub...", 2, "clock")
+                    return
+                end
+                checkingUpdates = true
+                updateStatusText = '<font color="#F5B82E">Checking...</font>'
+                refreshUpdatesLabel()
+                task.spawn(function()
+                    local repo = tostring(buildInfo.repo or "vxmpie/Genesis")
+                    local branch = tostring(buildInfo.branch or "main")
+                    local apiUrl = string.format("https://api.github.com/repos/%s/commits/%s", repo, branch)
+                    local ok, bodyOrErr = fetchUrlText(apiUrl, { ["User-Agent"] = "GenesisHub" })
+                    if ok then
+                        local okDec, data = pcall(function()
+                            return HttpService:JSONDecode(bodyOrErr)
+                        end)
+                        local fullSha = (okDec and type(data) == "table" and type(data.sha) == "string") and data.sha or nil
+                        if fullSha and #fullSha >= 7 then
+                            local remoteShort = string.sub(fullSha, 1, 7)
+                            local localShort = string.sub(tostring(buildInfo.commit or "dev"), 1, 7)
+                            if string.lower(remoteShort) == string.lower(localShort) then
+                                updateStatusText = string.format('<font color="#4ADE80">Up to date (%s)</font>', remoteShort)
+                                hub:notify("Updates", "Up to date (" .. remoteShort .. ")", 3, "check")
+                            else
+                                updateStatusText = string.format('<font color="#F5B82E">Update available (%s -> %s)</font>', escapeRichText(localShort), remoteShort)
+                                hub:notify("Updates", string.format("New commit available: %s -> %s", localShort, remoteShort), 5, "download")
+                            end
+                        else
+                            updateStatusText = '<font color="#F87171">Invalid GitHub response</font>'
+                            hub:notify("Updates", "Failed to parse GitHub commit response", 4, "alert-triangle")
+                        end
+                    else
+                        updateStatusText = '<font color="#F87171">Check failed</font>'
+                        hub:notify("Updates", "GitHub check failed: " .. tostring(bodyOrErr), 4, "alert-triangle")
+                    end
+                    refreshUpdatesLabel()
+                    checkingUpdates = false
+                end)
+            end,
+        })
+
+        updatesBox:AddButton({
+            Text = "Hot-Reload Latest",
+            Func = function()
+                if reloadingLatest then
+                    hub:notify("Hot-Reload", "Reload already in progress...", 2, "clock")
+                    return
+                end
+                reloadingLatest = true
+                hub:notify("Hot-Reload", "Fetching latest loader...", 3, "refresh-cw")
+                task.spawn(function()
+                    local baseUrl = tostring(buildInfo.loaderUrl or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua")
+                    local sep = string.find(baseUrl, "?", 1, true) and "&" or "?"
+                    local reloadUrl = baseUrl .. sep .. "t=" .. tostring(os.time())
+                    local ok, bodyOrErr = fetchUrlText(reloadUrl, { ["User-Agent"] = "GenesisHub" })
+                    if not ok then
+                        reloadingLatest = false
+                        hub:notify("Hot-Reload", "Fetch failed: " .. tostring(bodyOrErr), 4, "alert-triangle")
+                        return
+                    end
+                    local loaderFn, compileErr = loadstring(bodyOrErr)
+                    if type(loaderFn) ~= "function" then
+                        reloadingLatest = false
+                        hub:notify("Hot-Reload", "Compile failed: " .. tostring(compileErr), 5, "alert-triangle")
+                        return
+                    end
+                    hub:notify("Hot-Reload", "Compiled latest script, reloading now...", 3, "check")
+                    local runOk, runErr = pcall(loaderFn)
+                    reloadingLatest = false
+                    if not runOk then
+                        hub:notify("Hot-Reload", "Execution failed: " .. tostring(runErr), 5, "alert-triangle")
+                    end
+                end)
             end,
         })
     end
@@ -3568,6 +3816,14 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        protectTab:AddToggle("u_auto_rejoin", {
+            Text = "Auto-Rejoin on Disconnect",
+            Default = false,
+            Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
+            Callback = function(val)
+                state.autoRejoin = val == true
+            end,
+        })
         staffStatusLabel = enableRichText(protectTab:AddLabel({
             Text = formatStaffStatusText(),
             DoesWrap = true,
@@ -3663,6 +3919,70 @@ function UniversalTab.attach(hub, opts)
         if hum then
             hum:ChangeState(Enum.HumanoidStateType.Jumping)
         end
+    end))
+
+    table.insert(connections, ProximityPromptService.PromptShown:Connect(function(prompt)
+        if not state.running or not state.instantPrompt then
+            return
+        end
+        if prompt and prompt:IsA("ProximityPrompt") then
+            pcall(function()
+                if savedPromptHold[prompt] == nil then
+                    savedPromptHold[prompt] = prompt.HoldDuration
+                end
+                prompt.HoldDuration = 0
+            end)
+        end
+    end))
+
+    table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed or not state.running or not state.clickTp then
+            return
+        end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+            return
+        end
+        if not (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+            return
+        end
+        local cam = Workspace.CurrentCamera
+        local char = LocalPlayer and LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not cam or not char or not root then
+            return
+        end
+        local mousePos = UserInputService:GetMouseLocation()
+        local unitRay = cam:ViewportPointToRay(mousePos.X, mousePos.Y)
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rayParams.FilterDescendantsInstances = { char }
+        local hit = Workspace:Raycast(unitRay.Origin, unitRay.Direction * 500, rayParams)
+        if hit and hit.Position then
+            root.CFrame = CFrame.new(hit.Position + Vector3.new(0, 3.2, 0))
+        end
+    end))
+
+    table.insert(connections, GuiService.ErrorMessageChanged:Connect(function(errMsg)
+        if not state.running or state.autoRejoin ~= true then
+            return
+        end
+        if type(errMsg) ~= "string" or #errMsg == 0 then
+            return
+        end
+        if _G.GenesisRejoining == true or staffKickTriggered == true then
+            return
+        end
+        _G.GenesisRejoining = true
+        task.spawn(function()
+            task.wait(1.5)
+            for attempt = 1, 4 do
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                task.wait(2.0 * attempt)
+            end
+            _G.GenesisRejoining = false
+        end)
     end))
 
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
@@ -3895,6 +4215,7 @@ function UniversalTab.attach(hub, opts)
         applyFullbright(false)
         applyMuteAudio(false)
         applyUnlockZoom(false)
+        restoreInstantPrompts()
         restoreNoclipParts()
         clearFlyInstances()
         fixCamera()
@@ -4023,6 +4344,7 @@ Config.Defaults = {
     wh_url = "",
     wh_stock = false,
     wh_buy = false,
+    wh_byte = false,
     wh_min_rarity = "Very Rare+",
 
     sell_auto = false,
@@ -4152,6 +4474,7 @@ task.spawn(function()
             profileCall("sell", SellService.step)
             profileCall("town_fast", TownService.stepFast)
             profileCall("store_webhook", StoreService.stepWebhook)
+            profileCall("byte_webhook", ByteService.stepWebhook)
         end
         task.wait(0.50)
     end
@@ -4690,11 +5013,24 @@ local function snapGroundY(x, z, refY)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(false)
+    rayParams.RespectCanCollide = true
     local hit = Workspace:Raycast(Vector3.new(x, refY + 3.5, z), Vector3.new(0, -9, 0), rayParams)
     if hit and hit.Position then
         return hit.Position.Y
     end
     return refY
+end
+
+local function snapRoadY(x, z)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = buildRaycastExcludes(false)
+    rayParams.RespectCanCollide = true
+    local hit = Workspace:Raycast(Vector3.new(x, 8, z), Vector3.new(0, -16, 0), rayParams)
+    if hit and hit.Position then
+        return hit.Position.Y
+    end
+    return 0
 end
 
 local function hasClearLineOfSight(fromPos, toPos)
@@ -4709,6 +5045,7 @@ local function hasClearLineOfSight(fromPos, toPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    rayParams.RespectCanCollide = true
     if Workspace:Raycast(Vector3.new(fromPos.X, baseY + 0.35, fromPos.Z), dirXZ, rayParams) then
         return false
     end
@@ -4738,6 +5075,7 @@ local function shouldJumpForWaypoint(rootPos, wpPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    rayParams.RespectCanCollide = true
     local hit = Workspace:Raycast(
         Vector3.new(rootPos.X, baseY + 0.5, rootPos.Z),
         dirXZ.Unit * 3.5,
@@ -4751,6 +5089,7 @@ local function findClearEscapePoint(rootPos, goalPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    rayParams.RespectCanCollide = true
     local toGoal = Vector3.new(goalPos.X - rootPos.X, 0, goalPos.Z - rootPos.Z)
     local goalDir = toGoal.Magnitude > 0.1 and toGoal.Unit or Vector3.new(0, 0, -1)
 
@@ -5282,7 +5621,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec, opts)
         if curFloor > 1 and myLotId then
             appendStairLegs(legs, myLotId, curFloor, 1)
         end
-        local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+        local roadExit = Vector3.new(doorX, snapRoadY(doorX, MAIN_ROAD_Z), MAIN_ROAD_Z)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true, fallbackToPathfind = true })
         table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
@@ -5297,10 +5636,10 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec, opts)
 
     if horizDist > CORRIDOR_DIST_THRESHOLD and math.abs(finalGoal.X - startPos.X) > 45 then
         if not exitingCafe and math.abs(startPos.Z - MAIN_ROAD_Z) > 12 then
-            local legStart = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+            local legStart = Vector3.new(startPos.X, snapRoadY(startPos.X, MAIN_ROAD_Z), MAIN_ROAD_Z)
             table.insert(legs, { goal = legStart, tol = 6, isFinal = false })
         end
-        local legAlong = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+        local legAlong = Vector3.new(finalGoal.X, snapRoadY(finalGoal.X, MAIN_ROAD_Z), MAIN_ROAD_Z)
         table.insert(legs, { goal = legAlong, tol = 6, isFinal = false })
     end
     table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
@@ -5565,12 +5904,12 @@ function Movement.goTo(targetPos, mode, arriveDist, timeoutSec, opts)
     if not acquireLock(5.0) then
         return false, "movement mutex timeout"
     end
-    local ok, res = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec, opts)
+    local ok, res, reason = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec, opts)
     releaseLock()
     if not ok then
         return false, tostring(res)
     end
-    return res
+    return res, reason
 end
 
 local RETURN_INTERACT_EXCLUDES = {
@@ -5747,10 +6086,10 @@ function Movement.goToReturnSpot(mode, force)
                 local legs = {}
 
                 if not insideNow then
-                    local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+                    local roadEntry = Vector3.new(doorX, snapRoadY(doorX, MAIN_ROAD_Z), MAIN_ROAD_Z)
                     if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD and math.abs(doorX - startPos.X) > 45 then
                         if math.abs(startPos.Z - MAIN_ROAD_Z) > 12 then
-                            local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+                            local startRoad = Vector3.new(startPos.X, snapRoadY(startPos.X, MAIN_ROAD_Z), MAIN_ROAD_Z)
                             table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
                         end
                     end
@@ -5877,6 +6216,7 @@ local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
+local WebhookService = require("services/webhook_service")
 
 local ByteService = {}
 local notifier = nil
@@ -6241,10 +6581,12 @@ local function findProfessorByteStandPos()
     local groundParams = RaycastParams.new()
     groundParams.FilterType = Enum.RaycastFilterType.Exclude
     groundParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, true)
+    groundParams.RespectCanCollide = true
 
     local charParams = RaycastParams.new()
     charParams.FilterType = Enum.RaycastFilterType.Exclude
     charParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, false)
+    charParams.RespectCanCollide = true
 
     if promptPos then
         local perpDir = Vector3.new(-frontDir.Z, 0, frontDir.X)
@@ -6364,11 +6706,11 @@ local function travelToProfessorByte()
         return true, false
     end
     local standPos = findProfessorByteStandPos() or interactAnchor
-    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.0, 45, { exactGoal = true })
+    local reached, moveErr = Movement.goTo(standPos, Config.get("m_town"), 2.0, 45, { exactGoal = true })
     local afterPos = getPlayerPos()
     local afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
-    if afterPos ~= nil and afterAnchorDist > maxInteractDist and afterAnchorDist <= 18 then
-        reached = Movement.goTo(standPos, Config.get("m_town"), 1.5, 8, { exactGoal = true })
+    if afterPos ~= nil and afterAnchorDist > maxInteractDist and afterAnchorDist <= 28 then
+        reached, moveErr = Movement.goTo(standPos, Config.get("m_town"), 1.5, 12, { exactGoal = true })
         afterPos = getPlayerPos()
         afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
     end
@@ -6388,9 +6730,14 @@ local function travelToProfessorByte()
         })
         return true, true
     end
+    local px = afterPos and (math.round(afterPos.X * 10) / 10) or -1
+    local pz = afterPos and (math.round(afterPos.Z * 10) / 10) or -1
     Watcher.recordAction("byte_travel", {
         ok = false,
         reason = "out_of_range",
+        err = tostring(moveErr or "none"),
+        px = px,
+        pz = pz,
         dist = afterDist,
         anchorDist = roundedAnchorDist,
         standX = standX,
@@ -6462,7 +6809,12 @@ end
 local function onClaimConfirmed(itemId)
     travelBackoffUntil = 0
     local itemName = getItemName(itemId)
+    State.recordMahakaryaClaim()
     State.setDoing("Claimed Mahakarya: " .. itemName)
+    WebhookService.notifyByte("Mahakarya Claimed", {
+        { name = "Item", value = itemName, inline = true },
+        { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+    }, nil, 5025616)
     if notifier then
         pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
     end
@@ -6602,6 +6954,11 @@ local function onCraftConfirmed(pick)
     travelBackoffUntil = 0
     local itemName = tostring(pick.mk.name or pick.itemId)
     State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(pick.fee)))
+    WebhookService.notifyByte("Mahakarya Craft Started", {
+        { name = "Item", value = itemName, inline = true },
+        { name = "Fee", value = State.formatMoney(pick.fee or 0), inline = true },
+        { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+    }, nil, 15048717)
     if notifier then
         pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
     end
@@ -6821,6 +7178,55 @@ function ByteService.hasPendingWork()
     end
 
     return false
+end
+
+function ByteService.stepWebhook()
+    if State.paused or Config.get("wh_byte") ~= true then
+        return
+    end
+    local snap = State.snap
+    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+        return
+    end
+
+    local byte = snap.byte
+    local offers = type(byte.offers) == "table" and byte.offers or {}
+    local offerIds = {}
+    local offerLines = {}
+    local priorityMap = Config.get("b_priority_items")
+    local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
+
+    for slot, itemId in ipairs(offers) do
+        table.insert(offerIds, tostring(itemId))
+        local _, statusStr, _, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
+        local name = (mk and mk.name) or getItemName(itemId)
+        local tags = {}
+        if isPinnedItem(itemId, priorityMap) then
+            table.insert(tags, "PIN")
+        end
+        if getTipBonus(itemId) > 0 then
+            table.insert(tags, "+20% Tip")
+        end
+        local tagStr = #tags > 0 and (" [" .. table.concat(tags, "] [") .. "]") or ""
+        table.insert(offerLines, string.format("[%d] %s%s - %s", slot, tostring(name), tagStr, statusStr))
+    end
+
+    local byteEnds = ReplicatedStorage:GetAttribute("ByteEnds")
+    local dedupKey
+    if type(byteEnds) == "number" and byteEnds > 0 then
+        dedupKey = "visit:" .. tostring(math.floor(byteEnds)) .. ":" .. table.concat(offerIds, ",")
+    else
+        dedupKey = "offers:" .. table.concat(offerIds, ",")
+    end
+
+    local now = Workspace:GetServerTimeNow()
+    local _, timeLeft = isBytePresent(snap, now)
+    local fields = {
+        { name = "Time Left", value = timeLeft > 0 and formatDuration(timeLeft) or "Active", inline = true },
+        { name = "Cash", value = State.formatMoney(State.getMoney()), inline = true },
+        { name = "Offers", value = #offerLines > 0 and table.concat(offerLines, "\n") or "None", inline = false },
+    }
+    WebhookService.notifyByte("Professor Byte Present", fields, dedupKey)
 end
 
 function ByteService.step()
@@ -8361,6 +8767,12 @@ function StoreService.evaluateItem(storeId, itemId, itemDef)
 
     local blacklistSet = getStoreIdSet("s_blacklist_", storeId)
     if blacklistSet[itemId] == true then
+        if Config.get("s_mk_" .. tostring(storeId)) == true
+            and mahakaryaIngredients[itemId] == true
+            and getOwnedQty(itemId) < getMahakaryaCap(itemId)
+        then
+            return true, "Mahakarya"
+        end
         return false, "Blacklist"
     end
 
@@ -8915,6 +9327,126 @@ function StoreService.clearStoreList(storeId, listPrefix)
     local empty = {}
     Config.set(listPrefix .. storeId, empty)
     return empty
+end
+
+function StoreService.clearComputerTiers()
+    local empty = {}
+    Config.set("s_tiers_computer", empty)
+    return empty
+end
+
+local function resolveItemStoreId(itemDef)
+    if type(itemDef) ~= "table" then
+        return "town"
+    end
+    local itemCat = itemDef.cat or itemDef.category or itemDef.store
+    if type(itemCat) == "string" then
+        local lowerCat = string.lower(itemCat)
+        for _, storeId in ipairs(STORE_ORDER) do
+            if getStoreCategorySet(storeId)[lowerCat] == true then
+                return storeId
+            end
+        end
+    end
+    return "town"
+end
+
+function StoreService.getMahakaryaShoppingText()
+    ensureCatalogData()
+    if type(CatalogMahakarya) ~= "table" or #CatalogMahakarya == 0 then
+        return '<font color="#9CA3AF">Mahakarya catalog unavailable</font>'
+    end
+
+    local snap = State.snap
+    local activeOfferIds = {}
+    if type(snap) == "table" and type(snap.byte) == "table" and type(snap.byte.offers) == "table" then
+        for _, offerId in ipairs(snap.byte.offers) do
+            activeOfferIds[offerId] = true
+        end
+    end
+
+    local qtyByDiff = type(GameConfig) == "table" and type(GameConfig.MAHAKARYA) == "table" and GameConfig.MAHAKARYA.qty or nil
+    local byIngredient = {}
+
+    for _, entry in ipairs(CatalogMahakarya) do
+        if type(entry) == "table" and type(entry.recipe) == "table" then
+            local isActive = activeOfferIds[entry.id] == true
+            local req = (type(qtyByDiff) == "table" and tonumber(qtyByDiff[entry.diff])) or 1
+            for _, ingId in ipairs(entry.recipe) do
+                if type(ingId) == "string" then
+                    local existing = byIngredient[ingId]
+                    if not existing then
+                        byIngredient[ingId] = {
+                            id = ingId,
+                            req = req,
+                            isActive = isActive,
+                        }
+                    else
+                        if isActive then
+                            existing.isActive = true
+                        end
+                        if req > existing.req then
+                            existing.req = req
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local missing = {}
+    for ingId, info in pairs(byIngredient) do
+        local have = getOwnedQty(ingId)
+        if have < info.req then
+            local itemDef = resolveItemDef(ingId)
+            local name = (type(itemDef) == "table" and itemDef.name) or ingId
+            local storeId = resolveItemStoreId(itemDef)
+            local liveQty = getLiveShelfQty(storeId, ingId)
+            table.insert(missing, {
+                id = ingId,
+                name = tostring(name),
+                have = have,
+                req = info.req,
+                isActive = info.isActive,
+                storeId = storeId,
+                liveQty = liveQty,
+            })
+        end
+    end
+
+    if #missing == 0 then
+        return '<font color="#4ADE80">All Mahakarya ingredients stocked</font>'
+    end
+
+    table.sort(missing, function(a, b)
+        if a.isActive ~= b.isActive then
+            return a.isActive
+        end
+        local aLive = a.liveQty > 0
+        local bLive = b.liveQty > 0
+        if aLive ~= bLive then
+            return aLive
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+
+    local lines = {}
+    local limit = math.min(#missing, 8)
+    for i = 1, limit do
+        local m = missing[i]
+        local offerTag = m.isActive and '<font color="#C084FC">[OFFER]</font> ' or ""
+        local liveTag = m.liveQty > 0
+            and string.format(' <font color="#4ADE80"><b>[LIVE x%d]</b></font>', m.liveQty)
+            or ""
+        table.insert(
+            lines,
+            string.format("%s%s %d/%d (%s)%s", offerTag, m.name, m.have, m.req, m.storeId, liveTag)
+        )
+    end
+    if #missing > limit then
+        table.insert(lines, string.format('<font color="#9CA3AF">... +%d more needed</font>', #missing - limit))
+    end
+    return table.concat(lines, "\n")
 end
 
 function StoreService.getStoreDefs()
@@ -10217,6 +10749,7 @@ local State = require("state")
 -- ================= WEBHOOK SERVICE =================
 local WebhookService = {}
 local sentStockKeys = {}
+local sentByteKeys = {}
 
 local COLOR_GOLD = 15048717
 local COLOR_PURPLE = 11032055
@@ -10381,6 +10914,25 @@ function WebhookService.notifyBuy(storeId, itemDef, qty, price)
     })
 end
 
+function WebhookService.notifyByte(title, fields, dedupKey, color)
+    if Config.get("wh_byte") ~= true then
+        return false
+    end
+    if dedupKey ~= nil then
+        local key = tostring(dedupKey)
+        if sentByteKeys[key] then
+            return false
+        end
+        sentByteKeys[key] = true
+    end
+    return postEmbed({
+        title = tostring(title or "Professor Byte"),
+        color = tonumber(color) or COLOR_PURPLE,
+        fields = type(fields) == "table" and fields or {},
+        footer = { text = "Genesis Hub - Warnetopia" },
+    })
+end
+
 function WebhookService.sendTest()
     return postEmbed({
         title = "Genesis Webhook Test",
@@ -10396,6 +10948,7 @@ end
 
 function WebhookService.destroy()
     sentStockKeys = {}
+    sentByteKeys = {}
 end
 
 return WebhookService
@@ -10439,6 +10992,7 @@ local State = {
     lastSnipeName = nil,
     itemsBought = 0,
     questsDone = 0,
+    mahakaryaClaimed = 0,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -10580,6 +11134,7 @@ function State.init()
     State.lastSnipeName = nil
     State.itemsBought = 0
     State.questsDone = 0
+    State.mahakaryaClaimed = 0
 
     bindRemote("Snapshot", function(snap)
         if type(snap) == "table" then
@@ -10801,6 +11356,50 @@ function State.recordQuest()
     State.questsDone = (State.questsDone or 0) + 1
 end
 
+function State.recordMahakaryaClaim()
+    State.mahakaryaClaimed = (State.mahakaryaClaimed or 0) + 1
+end
+
+function State.resetSessionStats()
+    State.sessionStartClock = os.clock()
+    State.initialMoney = State.getMoney()
+    State.rareSnipes = 0
+    State.lastSnipeName = nil
+    State.itemsBought = 0
+    State.questsDone = 0
+    State.mahakaryaClaimed = 0
+end
+
+local function formatUptime(sec)
+    local total = math.max(0, math.floor(tonumber(sec) or 0))
+    local h = total // 3600
+    local m = (total % 3600) // 60
+    local s = total % 60
+    return string.format("%02d:%02d:%02d", h, m, s)
+end
+
+local function computeTodayNet(snap)
+    local todayIncome = 0
+    local todayExpense = 0
+    if type(snap) == "table" and type(snap.today) == "table" then
+        if type(snap.today.income) == "table" then
+            for _, v in pairs(snap.today.income) do
+                if type(v) == "number" then
+                    todayIncome = todayIncome + v
+                end
+            end
+        end
+        if type(snap.today.expense) == "table" then
+            for _, v in pairs(snap.today.expense) do
+                if type(v) == "number" then
+                    todayExpense = todayExpense + v
+                end
+            end
+        end
+    end
+    return todayIncome - todayExpense
+end
+
 function State.getTelemetryRichText(privacyMode)
     local snap = State.snap
     if type(snap) ~= "table" then
@@ -10821,12 +11420,19 @@ function State.getTelemetryRichText(privacyMode)
     local sessionNet = curMoney - startMoney
     local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
     local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+    local uptimeStr = formatUptime(elapsedSec)
+    local todayNet = computeTodayNet(snap)
+    local tomorrowBill = State.getTomorrowBill(snap)
 
     local cashStr = privacyMode == true and "HIDDEN" or State.formatMoney(curMoney)
     local netColor = sessionNet >= 0 and "#4ADE80" or "#F87171"
     local netSign = sessionNet > 0 and "+" or ""
     local netStr = privacyMode == true and "HIDDEN" or (netSign .. State.formatMoney(sessionNet))
     local rateStr = privacyMode == true and "HIDDEN" or (State.formatMoney(cashPerHr) .. "/hr")
+    local todayColor = todayNet >= 0 and "#4ADE80" or "#F87171"
+    local todaySign = todayNet > 0 and "+" or ""
+    local todayStr = privacyMode == true and "HIDDEN" or (todaySign .. State.formatMoney(todayNet))
+    local billStr = privacyMode == true and "HIDDEN" or State.formatMoney(tomorrowBill)
 
     local queueCount = type(snap.queue) == "table" and #snap.queue or 0
     local trashCount = 0
@@ -10859,16 +11465,21 @@ function State.getTelemetryRichText(privacyMode)
     end
 
     return string.format(
-        '%s Day %d | Lv.%d | Cafe: %s\nCash: <font color="#F5B82E"><b>%s</b></font> | Net: <font color="%s">%s</font>\nRate: <font color="#60A5FA">%s</font> | Rare Snipes: <font color="#C084FC">%d</font>\nQueue: %d | Playing: %d/%d | Trash: %d | Broken: %d\nDoing: <font color="#D1D5DB">%s</font>',
+        '%s Day %d | Lv.%d | Cafe: %s | Up: %s\nCash: <font color="#F5B82E"><b>%s</b></font> | Net: <font color="%s">%s</font>\nRate: <font color="#60A5FA">%s</font> | Today: <font color="%s">%s</font> | Bill: %s\nSnipes: <font color="#C084FC">%d</font> | MK Claimed: <font color="#F5B82E">%d</font>\nQueue: %d | Playing: %d/%d | Trash: %d | Broken: %d\nDoing: <font color="#D1D5DB">%s</font>',
         statusTag,
         dayNum,
         levelNum,
         openTag,
+        uptimeStr,
         cashStr,
         netColor,
         netStr,
         rateStr,
+        todayColor,
+        todayStr,
+        billStr,
         State.rareSnipes or 0,
+        State.mahakaryaClaimed or 0,
         queueCount,
         playingCount,
         stationCount,
@@ -10979,6 +11590,7 @@ local WebhookService = require("services/webhook_service")
 local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
+local okBi, BuildInfo = pcall(require, "build_info")
 
 local UI = {
     hub = nil,
@@ -11050,10 +11662,12 @@ end
 local function formatTownRichText()
     local townText = TownService.getSummaryText()
     local byteText = ByteService.getSummaryText()
+    local shopListText = StoreService.getMahakaryaShoppingText()
     return string.format(
-        '<font color="#F5B82E"><b>Town</b></font>\n%s\n\n<font color="#C084FC"><b>Professor Byte</b></font>\n%s',
+        '<font color="#F5B82E"><b>Town</b></font>\n%s\n\n<font color="#C084FC"><b>Professor Byte</b></font>\n%s\n\n<font color="#60A5FA"><b>Mahakarya Shopping List</b></font>\n%s',
         tostring(townText or ""),
-        tostring(byteText or "")
+        tostring(byteText or ""),
+        tostring(shopListText or "")
     )
 end
 
@@ -11084,6 +11698,7 @@ function UI.init(onUnload)
     -- ================= UNIVERSAL TAB (TAB #1) =================
     UI.universalCtrl = UniversalTab.attach(hub, {
         dumper = UniversalDumper,
+        buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
         onTiming = Watcher.recordTiming,
         getAfkText = function()
             local snap = State.snap
@@ -11148,6 +11763,18 @@ function UI.init(onUnload)
         Text = State.getTelemetryRichText(hub.privacyMode),
         DoesWrap = true,
     }))
+    if telemetryBox then
+        telemetryBox:AddButton({
+            Text = "Reset Session Stats",
+            Func = function()
+                State.resetSessionStats()
+                if telemetryLabel and type(telemetryLabel.SetText) == "function" then
+                    pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                end
+                hub:notify("Live Status", "Reset session stats", 2, "refresh-cw")
+            end,
+        })
+    end
 
     local extrasBox = hub:addRightGroupbox(warnetTab, "Rewards", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
@@ -11439,17 +12066,29 @@ function UI.init(onUnload)
                 end,
             })
             if def.id == "computer" then
-                hub:addDropdown(dep, "s_tiers_computer", {
+                local tierDropdown = hub:addDropdown(dep, "s_tiers_computer", {
                     Text = "PC Tiers",
                     Values = { "T1", "T2", "T3", "T4" },
-                    Default = Config.get("s_tiers_computer") or { T4 = true },
+                    Default = cleanMultiMap(Config.get("s_tiers_computer")),
                     Multi = true,
+                    AllowNull = true,
                     Callback = function(val)
                         Config.set("s_tiers_computer", cleanMultiMap(val))
                     end,
                 })
+                dep:AddButton({
+                    Text = "Clear Tiers",
+                    Func = function()
+                        local empty = StoreService.clearComputerTiers()
+                        local opt = (hub.Options and hub.Options.s_tiers_computer) or tierDropdown
+                        if opt and type(opt.SetValue) == "function" then
+                            pcall(opt.SetValue, opt, empty)
+                        end
+                        hub:notify("Store Rules", "Cleared PC Tiers (All Tiers allowed)", 2, "trash-2")
+                    end,
+                })
             end
-            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Buy needed Mahakarya recipe ingredients up to recipe cap")
+            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Buy needed Mahakarya recipe ingredients up to recipe cap (overrides Blacklist)")
             local blDropdown = hub:addDropdown(dep, blKey, {
                 Text = "Blacklist (Skip)",
                 Values = storeChoices,
@@ -11697,6 +12336,7 @@ function UI.init(onUnload)
         })
         addToggle(webhookTab, "wh_stock", "Notify Rare Stock", "Send Discord alert once per restock when matching rare items appear")
         addToggle(webhookTab, "wh_buy", "Notify Rare Buys", "Send Discord alert when Store Automation buys a matching rare item")
+        addToggle(webhookTab, "wh_byte", "Notify Prof. Byte", "Send Discord alert for Professor Byte arrival, crafts, and claims")
         hub:addDropdown(webhookTab, "wh_min_rarity", {
             Text = "Min Rarity",
             Values = StoreService.RARITY_THRESHOLDS,
@@ -11991,12 +12631,25 @@ function UI.init(onUnload)
                     local activeStr = (type(life) == "table" and type(life.active) == "table")
                         and (tostring(life.active.id) .. ":" .. tostring(life.active.stage))
                         or "none"
+                    local shopNext = (type(curSnap) == "table" and type(curSnap.shops) == "table")
+                        and math.floor(tonumber(curSnap.shops.next) or 0)
+                        or 0
+                    local invTotal = 0
+                    if type(curSnap) == "table" and type(curSnap.inventory) == "table" then
+                        for _, q in pairs(curSnap.inventory) do
+                            if type(q) == "number" then
+                                invTotal = invTotal + q
+                            end
+                        end
+                    end
                     local curTownSig = tostring(type(life) == "table" and life.done)
                         .. "|" .. tostring(type(life) == "table" and type(life.gifts) == "table" and #life.gifts or 0)
                         .. "|" .. tostring(type(life) == "table" and type(life.cardsOut) == "table" and #life.cardsOut or 0)
                         .. "|" .. activeStr
                         .. "|" .. tostring(type(byte) == "table" and byte.here)
                         .. "|" .. tostring(type(byte) == "table" and byte.next)
+                        .. "|" .. tostring(shopNext)
+                        .. "|" .. tostring(invTotal)
                     if curTownSig ~= lastTownSig then
                         lastTownSig = curTownSig
                         setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
@@ -12087,8 +12740,8 @@ local function formatPayload(payload)
     end
     table.sort(parts)
     local joined = table.concat(parts, ", ")
-    if #joined > 72 then
-        joined = string.sub(joined, 1, 69) .. "..."
+    if #joined > 160 then
+        joined = string.sub(joined, 1, 157) .. "..."
     end
     return joined
 end

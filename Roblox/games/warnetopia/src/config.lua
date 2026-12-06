@@ -84,6 +84,7 @@ Config.Defaults = {
     wh_url = "",
     wh_stock = false,
     wh_buy = false,
+    wh_byte = false,
     wh_min_rarity = "Very Rare+",
 
     sell_auto = false,

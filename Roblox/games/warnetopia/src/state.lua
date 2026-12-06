@@ -34,6 +34,7 @@ local State = {
     lastSnipeName = nil,
     itemsBought = 0,
     questsDone = 0,
+    mahakaryaClaimed = 0,
 }
 
 local LocalPlayer = Players.LocalPlayer
@@ -175,6 +176,7 @@ function State.init()
     State.lastSnipeName = nil
     State.itemsBought = 0
     State.questsDone = 0
+    State.mahakaryaClaimed = 0
 
     bindRemote("Snapshot", function(snap)
         if type(snap) == "table" then
@@ -396,6 +398,50 @@ function State.recordQuest()
     State.questsDone = (State.questsDone or 0) + 1
 end
 
+function State.recordMahakaryaClaim()
+    State.mahakaryaClaimed = (State.mahakaryaClaimed or 0) + 1
+end
+
+function State.resetSessionStats()
+    State.sessionStartClock = os.clock()
+    State.initialMoney = State.getMoney()
+    State.rareSnipes = 0
+    State.lastSnipeName = nil
+    State.itemsBought = 0
+    State.questsDone = 0
+    State.mahakaryaClaimed = 0
+end
+
+local function formatUptime(sec)
+    local total = math.max(0, math.floor(tonumber(sec) or 0))
+    local h = total // 3600
+    local m = (total % 3600) // 60
+    local s = total % 60
+    return string.format("%02d:%02d:%02d", h, m, s)
+end
+
+local function computeTodayNet(snap)
+    local todayIncome = 0
+    local todayExpense = 0
+    if type(snap) == "table" and type(snap.today) == "table" then
+        if type(snap.today.income) == "table" then
+            for _, v in pairs(snap.today.income) do
+                if type(v) == "number" then
+                    todayIncome = todayIncome + v
+                end
+            end
+        end
+        if type(snap.today.expense) == "table" then
+            for _, v in pairs(snap.today.expense) do
+                if type(v) == "number" then
+                    todayExpense = todayExpense + v
+                end
+            end
+        end
+    end
+    return todayIncome - todayExpense
+end
+
 function State.getTelemetryRichText(privacyMode)
     local snap = State.snap
     if type(snap) ~= "table" then
@@ -416,12 +462,19 @@ function State.getTelemetryRichText(privacyMode)
     local sessionNet = curMoney - startMoney
     local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
     local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+    local uptimeStr = formatUptime(elapsedSec)
+    local todayNet = computeTodayNet(snap)
+    local tomorrowBill = State.getTomorrowBill(snap)
 
     local cashStr = privacyMode == true and "HIDDEN" or State.formatMoney(curMoney)
     local netColor = sessionNet >= 0 and "#4ADE80" or "#F87171"
     local netSign = sessionNet > 0 and "+" or ""
     local netStr = privacyMode == true and "HIDDEN" or (netSign .. State.formatMoney(sessionNet))
     local rateStr = privacyMode == true and "HIDDEN" or (State.formatMoney(cashPerHr) .. "/hr")
+    local todayColor = todayNet >= 0 and "#4ADE80" or "#F87171"
+    local todaySign = todayNet > 0 and "+" or ""
+    local todayStr = privacyMode == true and "HIDDEN" or (todaySign .. State.formatMoney(todayNet))
+    local billStr = privacyMode == true and "HIDDEN" or State.formatMoney(tomorrowBill)
 
     local queueCount = type(snap.queue) == "table" and #snap.queue or 0
     local trashCount = 0
@@ -454,16 +507,21 @@ function State.getTelemetryRichText(privacyMode)
     end
 
     return string.format(
-        '%s Day %d | Lv.%d | Cafe: %s\nCash: <font color="#F5B82E"><b>%s</b></font> | Net: <font color="%s">%s</font>\nRate: <font color="#60A5FA">%s</font> | Rare Snipes: <font color="#C084FC">%d</font>\nQueue: %d | Playing: %d/%d | Trash: %d | Broken: %d\nDoing: <font color="#D1D5DB">%s</font>',
+        '%s Day %d | Lv.%d | Cafe: %s | Up: %s\nCash: <font color="#F5B82E"><b>%s</b></font> | Net: <font color="%s">%s</font>\nRate: <font color="#60A5FA">%s</font> | Today: <font color="%s">%s</font> | Bill: %s\nSnipes: <font color="#C084FC">%d</font> | MK Claimed: <font color="#F5B82E">%d</font>\nQueue: %d | Playing: %d/%d | Trash: %d | Broken: %d\nDoing: <font color="#D1D5DB">%s</font>',
         statusTag,
         dayNum,
         levelNum,
         openTag,
+        uptimeStr,
         cashStr,
         netColor,
         netStr,
         rateStr,
+        todayColor,
+        todayStr,
+        billStr,
         State.rareSnipes or 0,
+        State.mahakaryaClaimed or 0,
         queueCount,
         playingCount,
         stationCount,

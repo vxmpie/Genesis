@@ -8,6 +8,7 @@ local State = require("state")
 -- ================= WEBHOOK SERVICE =================
 local WebhookService = {}
 local sentStockKeys = {}
+local sentByteKeys = {}
 
 local COLOR_GOLD = 15048717
 local COLOR_PURPLE = 11032055
@@ -172,6 +173,25 @@ function WebhookService.notifyBuy(storeId, itemDef, qty, price)
     })
 end
 
+function WebhookService.notifyByte(title, fields, dedupKey, color)
+    if Config.get("wh_byte") ~= true then
+        return false
+    end
+    if dedupKey ~= nil then
+        local key = tostring(dedupKey)
+        if sentByteKeys[key] then
+            return false
+        end
+        sentByteKeys[key] = true
+    end
+    return postEmbed({
+        title = tostring(title or "Professor Byte"),
+        color = tonumber(color) or COLOR_PURPLE,
+        fields = type(fields) == "table" and fields or {},
+        footer = { text = "Genesis Hub - Warnetopia" },
+    })
+end
+
 function WebhookService.sendTest()
     return postEmbed({
         title = "Genesis Webhook Test",
@@ -187,6 +207,7 @@ end
 
 function WebhookService.destroy()
     sentStockKeys = {}
+    sentByteKeys = {}
 end
 
 return WebhookService

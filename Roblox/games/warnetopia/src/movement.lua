@@ -478,11 +478,24 @@ local function snapGroundY(x, z, refY)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(false)
+    rayParams.RespectCanCollide = true
     local hit = Workspace:Raycast(Vector3.new(x, refY + 3.5, z), Vector3.new(0, -9, 0), rayParams)
     if hit and hit.Position then
         return hit.Position.Y
     end
     return refY
+end
+
+local function snapRoadY(x, z)
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = buildRaycastExcludes(false)
+    rayParams.RespectCanCollide = true
+    local hit = Workspace:Raycast(Vector3.new(x, 8, z), Vector3.new(0, -16, 0), rayParams)
+    if hit and hit.Position then
+        return hit.Position.Y
+    end
+    return 0
 end
 
 local function hasClearLineOfSight(fromPos, toPos)
@@ -497,6 +510,7 @@ local function hasClearLineOfSight(fromPos, toPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    rayParams.RespectCanCollide = true
     if Workspace:Raycast(Vector3.new(fromPos.X, baseY + 0.35, fromPos.Z), dirXZ, rayParams) then
         return false
     end
@@ -526,6 +540,7 @@ local function shouldJumpForWaypoint(rootPos, wpPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    rayParams.RespectCanCollide = true
     local hit = Workspace:Raycast(
         Vector3.new(rootPos.X, baseY + 0.5, rootPos.Z),
         dirXZ.Unit * 3.5,
@@ -539,6 +554,7 @@ local function findClearEscapePoint(rootPos, goalPos)
     local rayParams = RaycastParams.new()
     rayParams.FilterType = Enum.RaycastFilterType.Exclude
     rayParams.FilterDescendantsInstances = buildRaycastExcludes(true)
+    rayParams.RespectCanCollide = true
     local toGoal = Vector3.new(goalPos.X - rootPos.X, 0, goalPos.Z - rootPos.Z)
     local goalDir = toGoal.Magnitude > 0.1 and toGoal.Unit or Vector3.new(0, 0, -1)
 
@@ -1070,7 +1086,7 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec, opts)
         if curFloor > 1 and myLotId then
             appendStairLegs(legs, myLotId, curFloor, 1)
         end
-        local roadExit = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+        local roadExit = Vector3.new(doorX, snapRoadY(doorX, MAIN_ROAD_Z), MAIN_ROAD_Z)
         table.insert(legs, { goal = insideDoor, tol = 3.5, isFinal = false })
         table.insert(legs, { goal = outsideDoor, tol = 3.5, isFinal = false, direct = true, noJump = true, fallbackToPathfind = true })
         table.insert(legs, { goal = roadExit, tol = 6, isFinal = false })
@@ -1085,10 +1101,10 @@ local function travelWalkPathfind(targetPos, arriveDist, timeoutSec, opts)
 
     if horizDist > CORRIDOR_DIST_THRESHOLD and math.abs(finalGoal.X - startPos.X) > 45 then
         if not exitingCafe and math.abs(startPos.Z - MAIN_ROAD_Z) > 12 then
-            local legStart = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+            local legStart = Vector3.new(startPos.X, snapRoadY(startPos.X, MAIN_ROAD_Z), MAIN_ROAD_Z)
             table.insert(legs, { goal = legStart, tol = 6, isFinal = false })
         end
-        local legAlong = Vector3.new(finalGoal.X, snapGroundY(finalGoal.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+        local legAlong = Vector3.new(finalGoal.X, snapRoadY(finalGoal.X, MAIN_ROAD_Z), MAIN_ROAD_Z)
         table.insert(legs, { goal = legAlong, tol = 6, isFinal = false })
     end
     table.insert(legs, { goal = finalGoal, tol = arriveDist, isFinal = true })
@@ -1353,12 +1369,12 @@ function Movement.goTo(targetPos, mode, arriveDist, timeoutSec, opts)
     if not acquireLock(5.0) then
         return false, "movement mutex timeout"
     end
-    local ok, res = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec, opts)
+    local ok, res, reason = pcall(goToUnlocked, targetPos, mode, arriveDist, timeoutSec, opts)
     releaseLock()
     if not ok then
         return false, tostring(res)
     end
-    return res
+    return res, reason
 end
 
 local RETURN_INTERACT_EXCLUDES = {
@@ -1535,10 +1551,10 @@ function Movement.goToReturnSpot(mode, force)
                 local legs = {}
 
                 if not insideNow then
-                    local roadEntry = Vector3.new(doorX, snapGroundY(doorX, MAIN_ROAD_Z, 3.2), MAIN_ROAD_Z)
+                    local roadEntry = Vector3.new(doorX, snapRoadY(doorX, MAIN_ROAD_Z), MAIN_ROAD_Z)
                     if flatDistance(startPos, roadEntry) > CORRIDOR_DIST_THRESHOLD and math.abs(doorX - startPos.X) > 45 then
                         if math.abs(startPos.Z - MAIN_ROAD_Z) > 12 then
-                            local startRoad = Vector3.new(startPos.X, snapGroundY(startPos.X, MAIN_ROAD_Z, startPos.Y), MAIN_ROAD_Z)
+                            local startRoad = Vector3.new(startPos.X, snapRoadY(startPos.X, MAIN_ROAD_Z), MAIN_ROAD_Z)
                             table.insert(legs, { goal = startRoad, tol = 6, isFinal = false })
                         end
                     end

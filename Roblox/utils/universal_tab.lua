@@ -1,8 +1,10 @@
 -- ================= SERVICES =================
 local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
+local ProximityPromptService = game:GetService("ProximityPromptService")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
 local TeleportService = game:GetService("TeleportService")
@@ -157,6 +159,17 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    local buildInfo = type(opts.buildInfo) == "table" and opts.buildInfo or {
+        app = "Universal",
+        version = "dev",
+        commit = "dev",
+        builtAt = "local",
+        repo = "vxmpie/Genesis",
+        branch = "main",
+        loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
+        changelog = {},
+    }
+
     local state = {
         running = true,
         speed = false,
@@ -167,11 +180,14 @@ function UniversalTab.attach(hub, opts)
         flyVal = 50,
         noclip = false,
         infJump = false,
+        instantPrompt = false,
+        clickTp = false,
         antiAfk = true,
         antiVoid = false,
         antiFling = false,
         staffDetect = false,
         staffAutoLeave = false,
+        autoRejoin = false,
         streamerMode = false,
         panicHide = false,
         lowGfx = false,
@@ -191,7 +207,12 @@ function UniversalTab.attach(hub, opts)
 
     local connections = {}
     local noclipParts = newWeakKeyTable()
+    local savedPromptHold = newWeakKeyTable()
     local noclipWasOn = false
+    local staffKickTriggered = false
+    local updateStatusText = "Not checked"
+    local checkingUpdates = false
+    local reloadingLatest = false
     local steppedPaused = false
     local lastAuxStepAt = 0
     local flyBodyVel = nil
@@ -404,6 +425,7 @@ function UniversalTab.attach(hub, opts)
                 )
             end
             if state.staffAutoLeave and LocalPlayer then
+                staffKickTriggered = true
                 pcall(function()
                     LocalPlayer:Kick("\nGenesis Staff Detector: " .. plr.Name .. " (" .. tostring(role) .. ")")
                 end)
@@ -984,6 +1006,96 @@ function UniversalTab.attach(hub, opts)
         noclipWasOn = false
     end
 
+    local function restoreInstantPrompts()
+        for prompt, origHold in pairs(savedPromptHold) do
+            if prompt and prompt.Parent then
+                pcall(function()
+                    prompt.HoldDuration = origHold
+                end)
+            end
+        end
+        savedPromptHold = newWeakKeyTable()
+    end
+
+    local function getHttpRequestFn()
+        if type(request) == "function" then
+            return request
+        end
+        if type(http_request) == "function" then
+            return http_request
+        end
+        if type(syn) == "table" and type(syn.request) == "function" then
+            return syn.request
+        end
+        if type(http) == "table" and type(http.request) == "function" then
+            return http.request
+        end
+        return nil
+    end
+
+    local function fetchUrlText(url, headers)
+        local reqFn = getHttpRequestFn()
+        if reqFn then
+            local ok, res = pcall(reqFn, {
+                Url = url,
+                Method = "GET",
+                Headers = headers or {},
+            })
+            if ok and type(res) == "table" then
+                local status = tonumber(res.StatusCode or res.Status) or 0
+                local body = res.Body or res.body
+                if type(body) == "string" and #body > 0 and (status == 0 or (status >= 200 and status < 300)) then
+                    return true, body
+                end
+                return false, "HTTP " .. tostring(status)
+            end
+        end
+        local okGet, bodyGet = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if okGet and type(bodyGet) == "string" and #bodyGet > 0 then
+            return true, bodyGet
+        end
+        return false, "HTTP request failed"
+    end
+
+    local function escapeRichText(str)
+        local s = tostring(str or "")
+        s = string.gsub(s, "&", "&amp;")
+        s = string.gsub(s, "<", "&lt;")
+        s = string.gsub(s, ">", "&gt;")
+        return s
+    end
+
+    local function formatUpdatesRichText()
+        local appName = escapeRichText(buildInfo.app or "Universal")
+        local verStr = escapeRichText(buildInfo.version or "dev")
+        local commitStr = escapeRichText(buildInfo.commit or "dev")
+        local builtAtStr = escapeRichText(buildInfo.builtAt or "local")
+        local lines = {
+            string.format('<font color="#F5B82E"><b>%s %s</b></font> (%s)', appName, verStr, commitStr),
+            string.format('Built: %s | GitHub: %s', builtAtStr, updateStatusText),
+        }
+        local logList = type(buildInfo.changelog) == "table" and buildInfo.changelog or {}
+        if #logList > 0 then
+            table.insert(lines, '<font color="#9CA3AF">Recent Changes:</font>')
+            local limit = math.min(#logList, 6)
+            for i = 1, limit do
+                local item = logList[i]
+                if type(item) == "table" then
+                    local h = escapeRichText(item.hash or "")
+                    local d = escapeRichText(item.date or "")
+                    local m = escapeRichText(item.message or "")
+                    if #m > 58 then
+                        m = string.sub(m, 1, 55) .. "..."
+                    end
+                    table.insert(lines, string.format('<font color="#60A5FA">%s</font> %s - %s', h, d, m))
+                end
+            end
+        end
+        return table.concat(lines, "\n")
+    end
+
     local function clearFlyInstances()
         if flyBodyVel then
             pcall(function()
@@ -1294,6 +1406,25 @@ function UniversalTab.attach(hub, opts)
                 state.infJump = val == true
             end,
         })
+        moveTab:AddToggle("u_instant_prompt", {
+            Text = "Instant ProximityPrompt",
+            Default = false,
+            Tooltip = "Set HoldDuration to 0 on shown ProximityPrompts and restore when disabled",
+            Callback = function(val)
+                state.instantPrompt = val == true
+                if not state.instantPrompt then
+                    restoreInstantPrompts()
+                end
+            end,
+        })
+        moveTab:AddToggle("u_click_tp", {
+            Text = "Ctrl + Click TP",
+            Default = false,
+            Tooltip = "Hold Ctrl and left-click to teleport to cursor target (up to 500 studs)",
+            Callback = function(val)
+                state.clickTp = val == true
+            end,
+        })
         moveTab:AddToggle("u_antiafk", {
             Text = "Anti-AFK",
             Default = true,
@@ -1414,6 +1545,100 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Clamp abnormal fling velocity and disable other players' collisions",
             Callback = function(val)
                 state.antiFling = val == true
+            end,
+        })
+    end
+
+    local updatesBox = hub:addRightGroupbox(uTab, "Updates & Changelog", "history")
+    local updatesLabel = nil
+    if updatesBox then
+        updatesLabel = enableRichText(updatesBox:AddLabel({
+            Text = formatUpdatesRichText(),
+            DoesWrap = true,
+        }))
+
+        local function refreshUpdatesLabel()
+            if updatesLabel and type(updatesLabel.SetText) == "function" then
+                pcall(updatesLabel.SetText, updatesLabel, formatUpdatesRichText())
+            end
+        end
+
+        updatesBox:AddButton({
+            Text = "Check GitHub Updates",
+            Func = function()
+                if checkingUpdates then
+                    hub:notify("Updates", "Already checking GitHub...", 2, "clock")
+                    return
+                end
+                checkingUpdates = true
+                updateStatusText = '<font color="#F5B82E">Checking...</font>'
+                refreshUpdatesLabel()
+                task.spawn(function()
+                    local repo = tostring(buildInfo.repo or "vxmpie/Genesis")
+                    local branch = tostring(buildInfo.branch or "main")
+                    local apiUrl = string.format("https://api.github.com/repos/%s/commits/%s", repo, branch)
+                    local ok, bodyOrErr = fetchUrlText(apiUrl, { ["User-Agent"] = "GenesisHub" })
+                    if ok then
+                        local okDec, data = pcall(function()
+                            return HttpService:JSONDecode(bodyOrErr)
+                        end)
+                        local fullSha = (okDec and type(data) == "table" and type(data.sha) == "string") and data.sha or nil
+                        if fullSha and #fullSha >= 7 then
+                            local remoteShort = string.sub(fullSha, 1, 7)
+                            local localShort = string.sub(tostring(buildInfo.commit or "dev"), 1, 7)
+                            if string.lower(remoteShort) == string.lower(localShort) then
+                                updateStatusText = string.format('<font color="#4ADE80">Up to date (%s)</font>', remoteShort)
+                                hub:notify("Updates", "Up to date (" .. remoteShort .. ")", 3, "check")
+                            else
+                                updateStatusText = string.format('<font color="#F5B82E">Update available (%s -> %s)</font>', escapeRichText(localShort), remoteShort)
+                                hub:notify("Updates", string.format("New commit available: %s -> %s", localShort, remoteShort), 5, "download")
+                            end
+                        else
+                            updateStatusText = '<font color="#F87171">Invalid GitHub response</font>'
+                            hub:notify("Updates", "Failed to parse GitHub commit response", 4, "alert-triangle")
+                        end
+                    else
+                        updateStatusText = '<font color="#F87171">Check failed</font>'
+                        hub:notify("Updates", "GitHub check failed: " .. tostring(bodyOrErr), 4, "alert-triangle")
+                    end
+                    refreshUpdatesLabel()
+                    checkingUpdates = false
+                end)
+            end,
+        })
+
+        updatesBox:AddButton({
+            Text = "Hot-Reload Latest",
+            Func = function()
+                if reloadingLatest then
+                    hub:notify("Hot-Reload", "Reload already in progress...", 2, "clock")
+                    return
+                end
+                reloadingLatest = true
+                hub:notify("Hot-Reload", "Fetching latest loader...", 3, "refresh-cw")
+                task.spawn(function()
+                    local baseUrl = tostring(buildInfo.loaderUrl or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua")
+                    local sep = string.find(baseUrl, "?", 1, true) and "&" or "?"
+                    local reloadUrl = baseUrl .. sep .. "t=" .. tostring(os.time())
+                    local ok, bodyOrErr = fetchUrlText(reloadUrl, { ["User-Agent"] = "GenesisHub" })
+                    if not ok then
+                        reloadingLatest = false
+                        hub:notify("Hot-Reload", "Fetch failed: " .. tostring(bodyOrErr), 4, "alert-triangle")
+                        return
+                    end
+                    local loaderFn, compileErr = loadstring(bodyOrErr)
+                    if type(loaderFn) ~= "function" then
+                        reloadingLatest = false
+                        hub:notify("Hot-Reload", "Compile failed: " .. tostring(compileErr), 5, "alert-triangle")
+                        return
+                    end
+                    hub:notify("Hot-Reload", "Compiled latest script, reloading now...", 3, "check")
+                    local runOk, runErr = pcall(loaderFn)
+                    reloadingLatest = false
+                    if not runOk then
+                        hub:notify("Hot-Reload", "Execution failed: " .. tostring(runErr), 5, "alert-triangle")
+                    end
+                end)
             end,
         })
     end
@@ -1714,6 +1939,14 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        protectTab:AddToggle("u_auto_rejoin", {
+            Text = "Auto-Rejoin on Disconnect",
+            Default = false,
+            Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
+            Callback = function(val)
+                state.autoRejoin = val == true
+            end,
+        })
         staffStatusLabel = enableRichText(protectTab:AddLabel({
             Text = formatStaffStatusText(),
             DoesWrap = true,
@@ -1809,6 +2042,70 @@ function UniversalTab.attach(hub, opts)
         if hum then
             hum:ChangeState(Enum.HumanoidStateType.Jumping)
         end
+    end))
+
+    table.insert(connections, ProximityPromptService.PromptShown:Connect(function(prompt)
+        if not state.running or not state.instantPrompt then
+            return
+        end
+        if prompt and prompt:IsA("ProximityPrompt") then
+            pcall(function()
+                if savedPromptHold[prompt] == nil then
+                    savedPromptHold[prompt] = prompt.HoldDuration
+                end
+                prompt.HoldDuration = 0
+            end)
+        end
+    end))
+
+    table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed or not state.running or not state.clickTp then
+            return
+        end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 then
+            return
+        end
+        if not (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) then
+            return
+        end
+        local cam = Workspace.CurrentCamera
+        local char = LocalPlayer and LocalPlayer.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not cam or not char or not root then
+            return
+        end
+        local mousePos = UserInputService:GetMouseLocation()
+        local unitRay = cam:ViewportPointToRay(mousePos.X, mousePos.Y)
+        local rayParams = RaycastParams.new()
+        rayParams.FilterType = Enum.RaycastFilterType.Exclude
+        rayParams.FilterDescendantsInstances = { char }
+        local hit = Workspace:Raycast(unitRay.Origin, unitRay.Direction * 500, rayParams)
+        if hit and hit.Position then
+            root.CFrame = CFrame.new(hit.Position + Vector3.new(0, 3.2, 0))
+        end
+    end))
+
+    table.insert(connections, GuiService.ErrorMessageChanged:Connect(function(errMsg)
+        if not state.running or state.autoRejoin ~= true then
+            return
+        end
+        if type(errMsg) ~= "string" or #errMsg == 0 then
+            return
+        end
+        if _G.GenesisRejoining == true or staffKickTriggered == true then
+            return
+        end
+        _G.GenesisRejoining = true
+        task.spawn(function()
+            task.wait(1.5)
+            for attempt = 1, 4 do
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                task.wait(2.0 * attempt)
+            end
+            _G.GenesisRejoining = false
+        end)
     end))
 
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
@@ -2041,6 +2338,7 @@ function UniversalTab.attach(hub, opts)
         applyFullbright(false)
         applyMuteAudio(false)
         applyUnlockZoom(false)
+        restoreInstantPrompts()
         restoreNoclipParts()
         clearFlyInstances()
         fixCamera()

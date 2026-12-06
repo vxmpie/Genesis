@@ -462,6 +462,12 @@ function StoreService.evaluateItem(storeId, itemId, itemDef)
 
     local blacklistSet = getStoreIdSet("s_blacklist_", storeId)
     if blacklistSet[itemId] == true then
+        if Config.get("s_mk_" .. tostring(storeId)) == true
+            and mahakaryaIngredients[itemId] == true
+            and getOwnedQty(itemId) < getMahakaryaCap(itemId)
+        then
+            return true, "Mahakarya"
+        end
         return false, "Blacklist"
     end
 
@@ -1016,6 +1022,126 @@ function StoreService.clearStoreList(storeId, listPrefix)
     local empty = {}
     Config.set(listPrefix .. storeId, empty)
     return empty
+end
+
+function StoreService.clearComputerTiers()
+    local empty = {}
+    Config.set("s_tiers_computer", empty)
+    return empty
+end
+
+local function resolveItemStoreId(itemDef)
+    if type(itemDef) ~= "table" then
+        return "town"
+    end
+    local itemCat = itemDef.cat or itemDef.category or itemDef.store
+    if type(itemCat) == "string" then
+        local lowerCat = string.lower(itemCat)
+        for _, storeId in ipairs(STORE_ORDER) do
+            if getStoreCategorySet(storeId)[lowerCat] == true then
+                return storeId
+            end
+        end
+    end
+    return "town"
+end
+
+function StoreService.getMahakaryaShoppingText()
+    ensureCatalogData()
+    if type(CatalogMahakarya) ~= "table" or #CatalogMahakarya == 0 then
+        return '<font color="#9CA3AF">Mahakarya catalog unavailable</font>'
+    end
+
+    local snap = State.snap
+    local activeOfferIds = {}
+    if type(snap) == "table" and type(snap.byte) == "table" and type(snap.byte.offers) == "table" then
+        for _, offerId in ipairs(snap.byte.offers) do
+            activeOfferIds[offerId] = true
+        end
+    end
+
+    local qtyByDiff = type(GameConfig) == "table" and type(GameConfig.MAHAKARYA) == "table" and GameConfig.MAHAKARYA.qty or nil
+    local byIngredient = {}
+
+    for _, entry in ipairs(CatalogMahakarya) do
+        if type(entry) == "table" and type(entry.recipe) == "table" then
+            local isActive = activeOfferIds[entry.id] == true
+            local req = (type(qtyByDiff) == "table" and tonumber(qtyByDiff[entry.diff])) or 1
+            for _, ingId in ipairs(entry.recipe) do
+                if type(ingId) == "string" then
+                    local existing = byIngredient[ingId]
+                    if not existing then
+                        byIngredient[ingId] = {
+                            id = ingId,
+                            req = req,
+                            isActive = isActive,
+                        }
+                    else
+                        if isActive then
+                            existing.isActive = true
+                        end
+                        if req > existing.req then
+                            existing.req = req
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local missing = {}
+    for ingId, info in pairs(byIngredient) do
+        local have = getOwnedQty(ingId)
+        if have < info.req then
+            local itemDef = resolveItemDef(ingId)
+            local name = (type(itemDef) == "table" and itemDef.name) or ingId
+            local storeId = resolveItemStoreId(itemDef)
+            local liveQty = getLiveShelfQty(storeId, ingId)
+            table.insert(missing, {
+                id = ingId,
+                name = tostring(name),
+                have = have,
+                req = info.req,
+                isActive = info.isActive,
+                storeId = storeId,
+                liveQty = liveQty,
+            })
+        end
+    end
+
+    if #missing == 0 then
+        return '<font color="#4ADE80">All Mahakarya ingredients stocked</font>'
+    end
+
+    table.sort(missing, function(a, b)
+        if a.isActive ~= b.isActive then
+            return a.isActive
+        end
+        local aLive = a.liveQty > 0
+        local bLive = b.liveQty > 0
+        if aLive ~= bLive then
+            return aLive
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+
+    local lines = {}
+    local limit = math.min(#missing, 8)
+    for i = 1, limit do
+        local m = missing[i]
+        local offerTag = m.isActive and '<font color="#C084FC">[OFFER]</font> ' or ""
+        local liveTag = m.liveQty > 0
+            and string.format(' <font color="#4ADE80"><b>[LIVE x%d]</b></font>', m.liveQty)
+            or ""
+        table.insert(
+            lines,
+            string.format("%s%s %d/%d (%s)%s", offerTag, m.name, m.have, m.req, m.storeId, liveTag)
+        )
+    end
+    if #missing > limit then
+        table.insert(lines, string.format('<font color="#9CA3AF">... +%d more needed</font>', #missing - limit))
+    end
+    return table.concat(lines, "\n")
 end
 
 function StoreService.getStoreDefs()

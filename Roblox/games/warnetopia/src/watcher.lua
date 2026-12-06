@@ -49,8 +49,8 @@ local function formatPayload(payload)
     end
     table.sort(parts)
     local joined = table.concat(parts, ", ")
-    if #joined > 72 then
-        joined = string.sub(joined, 1, 69) .. "..."
+    if #joined > 160 then
+        joined = string.sub(joined, 1, 157) .. "..."
     end
     return joined
 end

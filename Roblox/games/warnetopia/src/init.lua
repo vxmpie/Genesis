@@ -78,6 +78,7 @@ task.spawn(function()
             profileCall("sell", SellService.step)
             profileCall("town_fast", TownService.stepFast)
             profileCall("store_webhook", StoreService.stepWebhook)
+            profileCall("byte_webhook", ByteService.stepWebhook)
         end
         task.wait(0.50)
     end

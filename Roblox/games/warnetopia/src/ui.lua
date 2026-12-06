@@ -15,6 +15,7 @@ local WebhookService = require("services/webhook_service")
 local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
+local okBi, BuildInfo = pcall(require, "build_info")
 
 local UI = {
     hub = nil,
@@ -86,10 +87,12 @@ end
 local function formatTownRichText()
     local townText = TownService.getSummaryText()
     local byteText = ByteService.getSummaryText()
+    local shopListText = StoreService.getMahakaryaShoppingText()
     return string.format(
-        '<font color="#F5B82E"><b>Town</b></font>\n%s\n\n<font color="#C084FC"><b>Professor Byte</b></font>\n%s',
+        '<font color="#F5B82E"><b>Town</b></font>\n%s\n\n<font color="#C084FC"><b>Professor Byte</b></font>\n%s\n\n<font color="#60A5FA"><b>Mahakarya Shopping List</b></font>\n%s',
         tostring(townText or ""),
-        tostring(byteText or "")
+        tostring(byteText or ""),
+        tostring(shopListText or "")
     )
 end
 
@@ -120,6 +123,7 @@ function UI.init(onUnload)
     -- ================= UNIVERSAL TAB (TAB #1) =================
     UI.universalCtrl = UniversalTab.attach(hub, {
         dumper = UniversalDumper,
+        buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
         onTiming = Watcher.recordTiming,
         getAfkText = function()
             local snap = State.snap
@@ -184,6 +188,18 @@ function UI.init(onUnload)
         Text = State.getTelemetryRichText(hub.privacyMode),
         DoesWrap = true,
     }))
+    if telemetryBox then
+        telemetryBox:AddButton({
+            Text = "Reset Session Stats",
+            Func = function()
+                State.resetSessionStats()
+                if telemetryLabel and type(telemetryLabel.SetText) == "function" then
+                    pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                end
+                hub:notify("Live Status", "Reset session stats", 2, "refresh-cw")
+            end,
+        })
+    end
 
     local extrasBox = hub:addRightGroupbox(warnetTab, "Rewards", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
@@ -475,17 +491,29 @@ function UI.init(onUnload)
                 end,
             })
             if def.id == "computer" then
-                hub:addDropdown(dep, "s_tiers_computer", {
+                local tierDropdown = hub:addDropdown(dep, "s_tiers_computer", {
                     Text = "PC Tiers",
                     Values = { "T1", "T2", "T3", "T4" },
-                    Default = Config.get("s_tiers_computer") or { T4 = true },
+                    Default = cleanMultiMap(Config.get("s_tiers_computer")),
                     Multi = true,
+                    AllowNull = true,
                     Callback = function(val)
                         Config.set("s_tiers_computer", cleanMultiMap(val))
                     end,
                 })
+                dep:AddButton({
+                    Text = "Clear Tiers",
+                    Func = function()
+                        local empty = StoreService.clearComputerTiers()
+                        local opt = (hub.Options and hub.Options.s_tiers_computer) or tierDropdown
+                        if opt and type(opt.SetValue) == "function" then
+                            pcall(opt.SetValue, opt, empty)
+                        end
+                        hub:notify("Store Rules", "Cleared PC Tiers (All Tiers allowed)", 2, "trash-2")
+                    end,
+                })
             end
-            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Buy needed Mahakarya recipe ingredients up to recipe cap")
+            addToggle(dep, mkKey, "Buy Mahakarya Ingredients", "Buy needed Mahakarya recipe ingredients up to recipe cap (overrides Blacklist)")
             local blDropdown = hub:addDropdown(dep, blKey, {
                 Text = "Blacklist (Skip)",
                 Values = storeChoices,
@@ -733,6 +761,7 @@ function UI.init(onUnload)
         })
         addToggle(webhookTab, "wh_stock", "Notify Rare Stock", "Send Discord alert once per restock when matching rare items appear")
         addToggle(webhookTab, "wh_buy", "Notify Rare Buys", "Send Discord alert when Store Automation buys a matching rare item")
+        addToggle(webhookTab, "wh_byte", "Notify Prof. Byte", "Send Discord alert for Professor Byte arrival, crafts, and claims")
         hub:addDropdown(webhookTab, "wh_min_rarity", {
             Text = "Min Rarity",
             Values = StoreService.RARITY_THRESHOLDS,
@@ -1027,12 +1056,25 @@ function UI.init(onUnload)
                     local activeStr = (type(life) == "table" and type(life.active) == "table")
                         and (tostring(life.active.id) .. ":" .. tostring(life.active.stage))
                         or "none"
+                    local shopNext = (type(curSnap) == "table" and type(curSnap.shops) == "table")
+                        and math.floor(tonumber(curSnap.shops.next) or 0)
+                        or 0
+                    local invTotal = 0
+                    if type(curSnap) == "table" and type(curSnap.inventory) == "table" then
+                        for _, q in pairs(curSnap.inventory) do
+                            if type(q) == "number" then
+                                invTotal = invTotal + q
+                            end
+                        end
+                    end
                     local curTownSig = tostring(type(life) == "table" and life.done)
                         .. "|" .. tostring(type(life) == "table" and type(life.gifts) == "table" and #life.gifts or 0)
                         .. "|" .. tostring(type(life) == "table" and type(life.cardsOut) == "table" and #life.cardsOut or 0)
                         .. "|" .. activeStr
                         .. "|" .. tostring(type(byte) == "table" and byte.here)
                         .. "|" .. tostring(type(byte) == "table" and byte.next)
+                        .. "|" .. tostring(shopNext)
+                        .. "|" .. tostring(invTotal)
                     if curTownSig ~= lastTownSig then
                         lastTownSig = curTownSig
                         setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())

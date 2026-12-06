@@ -1,4 +1,5 @@
 import argparse
+from datetime import datetime
 import os
 import subprocess
 import sys
@@ -16,8 +17,86 @@ STRAY_ROOT_FILES = (
 )
 
 
+def sanitize_lua_str(val: str) -> str:
+    cleaned = str(val or "").replace("\r", " ").replace("\n", " ").strip()
+    ascii_only = "".join(ch for ch in cleaned if 32 <= ord(ch) <= 126)
+    return ascii_only.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def collect_build_info(repo_root: Path) -> dict:
+    commit = "dev"
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            commit = sanitize_lua_str(res.stdout.strip())
+    except Exception:
+        commit = "dev"
+
+    changelog: list[dict[str, str]] = []
+    try:
+        res = subprocess.run(
+            ["git", "log", "-n", "8", "--pretty=format:%h|%cs|%s"],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout:
+            for line in res.stdout.splitlines():
+                parts = line.split("|", 2)
+                if len(parts) == 3:
+                    changelog.append({
+                        "hash": sanitize_lua_str(parts[0]),
+                        "date": sanitize_lua_str(parts[1]),
+                        "message": sanitize_lua_str(parts[2]),
+                    })
+    except Exception:
+        changelog = []
+
+    return {
+        "app": "Warnetopia",
+        "version": "v32",
+        "commit": commit,
+        "builtAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "repo": "vxmpie/Genesis",
+        "branch": "main",
+        "loaderUrl": "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
+        "changelog": changelog,
+    }
+
+
+def render_build_info_lua(info: dict) -> str:
+    lines = [
+        "return {",
+        f'    app = "{sanitize_lua_str(info["app"])}",',
+        f'    version = "{sanitize_lua_str(info["version"])}",',
+        f'    commit = "{sanitize_lua_str(info["commit"])}",',
+        f'    builtAt = "{sanitize_lua_str(info["builtAt"])}",',
+        f'    repo = "{sanitize_lua_str(info["repo"])}",',
+        f'    branch = "{sanitize_lua_str(info["branch"])}",',
+        f'    loaderUrl = "{sanitize_lua_str(info["loaderUrl"])}",',
+        "    changelog = {",
+    ]
+    for entry in info.get("changelog", []):
+        h = sanitize_lua_str(entry.get("hash", ""))
+        d = sanitize_lua_str(entry.get("date", ""))
+        m = sanitize_lua_str(entry.get("message", ""))
+        lines.append(f'        {{ hash = "{h}", date = "{d}", message = "{m}" }},')
+    lines.append("    },")
+    lines.append("}")
+    return "\n".join(lines)
+
+
 def collect_modules(base_dir: Path, src_dir: Path) -> list[tuple[str, str]]:
     modules: list[tuple[str, str]] = []
+    repo_root = base_dir.parent.parent.parent
+    modules.append(("build_info", render_build_info_lua(collect_build_info(repo_root))))
     utils_dir = base_dir.parent.parent / "utils"
     for mod_name, filename in (
         ("ui_hub", "ui_hub.lua"),
