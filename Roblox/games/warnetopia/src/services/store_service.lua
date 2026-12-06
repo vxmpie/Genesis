@@ -9,6 +9,7 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local WebhookService = require("services/webhook_service")
+local PerfService = require("services/perf_service")
 
 -- ================= STORE SERVICE =================
 local StoreService = {}
@@ -1234,8 +1235,12 @@ function StoreService.buyAllNow()
     return StoreService.buyMatchingNow()
 end
 
+local lastChimedRestockKey = nil
+
 local function scanWebhookStock()
-    if Config.get("wh_stock") ~= true then
+    local wantWebhook = Config.get("wh_stock") == true
+    local wantChime = Config.get("f_alert_chime") == true
+    if not wantWebhook and not wantChime then
         return
     end
     local snap = State.snap
@@ -1246,6 +1251,7 @@ local function scanWebhookStock()
     local nextSec = tonumber(snap.shops.next) or 0
     local restockKey = tostring(math.floor((Workspace:GetServerTimeNow() + nextSec) / 30))
     local shelves = snap.shops.shelves
+    local spottedRare = false
 
     for _, storeId in ipairs(STORE_ORDER) do
         local shelf = shelves[storeId]
@@ -1255,13 +1261,21 @@ local function scanWebhookStock()
                 if type(qty) == "number" and qty > 0 then
                     local itemDef = resolveItemDef(itemId)
                     if type(itemDef) == "table" and getItemRarityRank(itemDef) >= minRank then
-                        local basePrice = tonumber(itemDef.price) or 0
-                        local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
-                        WebhookService.notifyStock(storeId, itemDef, qty, finalPrice, restockKey)
+                        spottedRare = true
+                        if wantWebhook then
+                            local basePrice = tonumber(itemDef.price) or 0
+                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                            WebhookService.notifyStock(storeId, itemDef, qty, finalPrice, restockKey)
+                        end
                     end
                 end
             end
         end
+    end
+
+    if spottedRare and wantChime and lastChimedRestockKey ~= restockKey then
+        lastChimedRestockKey = restockKey
+        pcall(PerfService.playChime, "rare")
     end
 end
 
@@ -1295,6 +1309,7 @@ function StoreService.destroy()
     cachedCatalogLastName = nil
     tourRunning = false
     remoteBuyBlocked = false
+    lastChimedRestockKey = nil
     notifier = nil
     WebhookService.destroy()
 end

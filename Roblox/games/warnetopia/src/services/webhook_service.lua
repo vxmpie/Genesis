@@ -9,6 +9,7 @@ local State = require("state")
 local WebhookService = {}
 local sentStockKeys = {}
 local sentByteKeys = {}
+local lastSummarySentAt = 0
 
 local COLOR_GOLD = 15048717
 local COLOR_PURPLE = 11032055
@@ -192,6 +193,42 @@ function WebhookService.notifyByte(title, fields, dedupKey, color)
     })
 end
 
+function WebhookService.notifySessionSummary(fields)
+    return postEmbed({
+        title = "Hourly Session Profit Report",
+        color = COLOR_GOLD,
+        fields = type(fields) == "table" and fields or {},
+        footer = { text = "Genesis Hub - Warnetopia" },
+    })
+end
+
+function WebhookService.sendSessionSummaryNow(fps)
+    local fields = State.getSessionSummaryFields(fps)
+    local ok, err = WebhookService.notifySessionSummary(fields)
+    if ok then
+        lastSummarySentAt = os.clock()
+    end
+    return ok, err
+end
+
+function WebhookService.stepSummary(fps)
+    if Config.get("wh_summary") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if lastSummarySentAt == 0 then
+        lastSummarySentAt = now
+        return false
+    end
+    local intervalSec = math.clamp(tonumber(Config.get("wh_summary_min")) or 60, 10, 360) * 60
+    if (now - lastSummarySentAt) < intervalSec then
+        return false
+    end
+    lastSummarySentAt = now
+    local fields = State.getSessionSummaryFields(fps)
+    return WebhookService.notifySessionSummary(fields)
+end
+
 function WebhookService.sendTest()
     return postEmbed({
         title = "Genesis Webhook Test",
@@ -208,6 +245,7 @@ end
 function WebhookService.destroy()
     sentStockKeys = {}
     sentByteKeys = {}
+    lastSummarySentAt = 0
 end
 
 return WebhookService

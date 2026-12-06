@@ -25,6 +25,67 @@ local GENESIS_GOLD_HEX = {
     BackgroundImage = "",
 }
 
+local GENESIS_THEMES = {
+    {
+        name = "Genesis Gold",
+        idx = 0,
+        hex = GENESIS_GOLD_HEX,
+    },
+    {
+        name = "Obsidian Cyan",
+        idx = 1,
+        hex = {
+            FontColor = "f1f5f9",
+            MainColor = "121922",
+            AccentColor = "06b6d4",
+            BackgroundColor = "0a0e14",
+            OutlineColor = "1e2d3d",
+            BackgroundImage = "",
+        },
+    },
+    {
+        name = "Emerald Noir",
+        idx = 2,
+        hex = {
+            FontColor = "ecfdf5",
+            MainColor = "111c18",
+            AccentColor = "10b981",
+            BackgroundColor = "090f0d",
+            OutlineColor = "1e322b",
+            BackgroundImage = "",
+        },
+    },
+    {
+        name = "Crimson Carbon",
+        idx = 3,
+        hex = {
+            FontColor = "fff1f2",
+            MainColor = "1b1215",
+            AccentColor = "f43f5e",
+            BackgroundColor = "100a0c",
+            OutlineColor = "331d23",
+            BackgroundImage = "",
+        },
+    },
+}
+
+local ICON_SEMANTIC_COLORS = {
+    check = "4ADE80",
+    sparkles = "4ADE80",
+    coins = "F5B82E",
+    download = "F5B82E",
+    ["refresh-cw"] = "F5B82E",
+    zap = "F5B82E",
+    ["shopping-bag"] = "F5B82E",
+    ["alert-triangle"] = "F87171",
+    ["shield-alert"] = "F87171",
+    ["trash-2"] = "F87171",
+    ban = "F87171",
+    cpu = "C084FC",
+    bell = "C084FC",
+    radio = "C084FC",
+}
+
 local UI_SCALES = {
     ["75%"] = 75,
     ["85%"] = 85,
@@ -544,15 +605,33 @@ local function addTabbox(tab, side, name)
     return nil
 end
 
+local function resolveIconColor(icon)
+    if type(icon) ~= "string" then
+        return nil
+    end
+    local hex = ICON_SEMANTIC_COLORS[icon]
+    if not hex then
+        return nil
+    end
+    local ok, col = pcall(Color3.fromHex, hex)
+    return ok and col or nil
+end
+
 function UIHub.notify(hub, title, text, duration, icon)
     if hub and hub.Library and type(hub.Library.Notify) == "function" then
         local payload = {
             Title = tostring(title or "GENESIS"),
             Description = tostring(text or ""),
             Time = duration or 3,
+            Closable = true,
         }
         if icon ~= nil then
+            payload.BigIcon = icon
             payload.Icon = icon
+            local col = resolveIconColor(icon)
+            if col then
+                payload.IconColor = col
+            end
         end
         local ok = pcall(function()
             hub.Library:Notify(payload)
@@ -570,6 +649,137 @@ function UIHub.notify(hub, title, text, duration, icon)
     end)
 end
 
+function UIHub.createLoading(hubOrLibrary, opts)
+    local lib = nil
+    local cfg = opts
+    if type(hubOrLibrary) == "table" then
+        if type(hubOrLibrary.Library) == "table" then
+            lib = hubOrLibrary.Library
+        elseif type(hubOrLibrary.CreateLoading) == "function" then
+            lib = hubOrLibrary
+        elseif cfg == nil then
+            cfg = hubOrLibrary
+        end
+    end
+    cfg = type(cfg) == "table" and cfg or {}
+
+    local noop = {
+        setStep = function()
+        end,
+        finish = function()
+        end,
+    }
+    if not lib or type(lib.CreateLoading) ~= "function" then
+        return noop
+    end
+
+    local okCreate, loader = pcall(function()
+        elevateIdentity()
+        return lib:CreateLoading({
+            Title = tostring(cfg.Title or cfg.title or "GENESIS HUB"),
+            Icon = cfg.Icon or cfg.icon or "zap",
+            TotalSteps = tonumber(cfg.TotalSteps or cfg.totalSteps) or 4,
+            AutoResizeHeight = true,
+            AlwaysOnTop = true,
+        })
+    end)
+    if not okCreate or type(loader) ~= "table" then
+        return noop
+    end
+
+    local finished = false
+    return {
+        raw = loader,
+        setStep = function(_, stepNum, message)
+            if finished then
+                return
+            end
+            pcall(function()
+                if type(loader.SetStep) == "function" then
+                    loader:SetStep(stepNum, tostring(message or ""))
+                elseif type(loader.UpdateStep) == "function" then
+                    loader:UpdateStep(stepNum, tostring(message or ""))
+                elseif type(loader.NextStep) == "function" then
+                    loader:NextStep(tostring(message or ""))
+                end
+            end)
+        end,
+        finish = function()
+            if finished then
+                return
+            end
+            finished = true
+            pcall(function()
+                if type(loader.Finish) == "function" then
+                    loader:Finish()
+                elseif type(loader.Close) == "function" then
+                    loader:Close()
+                elseif type(loader.Destroy) == "function" then
+                    loader:Destroy()
+                end
+            end)
+        end,
+    }
+end
+
+function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
+    if not container or type(container.AddButton) ~= "function" then
+        return nil, nil
+    end
+    local primaryBtn = safeCall(container.AddButton, container, primarySpec)
+    local secondaryBtn = nil
+    if primaryBtn and type(primaryBtn.AddButton) == "function" then
+        secondaryBtn = safeCall(primaryBtn.AddButton, primaryBtn, secondarySpec)
+    end
+    if not secondaryBtn then
+        secondaryBtn = safeCall(container.AddButton, container, secondarySpec)
+    end
+    return primaryBtn, secondaryBtn
+end
+
+local function invokeBeforeTeleport(fn)
+    if type(fn) == "function" then
+        pcall(fn)
+    end
+end
+
+local function showWindowConfirmDialog(window, id, title, description, onConfirm, icon)
+    if window and type(window.AddDialog) == "function" then
+        local ok = pcall(function()
+            elevateIdentity()
+            window:AddDialog(tostring(id or "GenesisConfirm"), {
+                Title = tostring(title or "Confirm Action"),
+                Description = tostring(description or "Are you sure?"),
+                Icon = icon or "alert-triangle",
+                Buttons = {
+                    Cancel = {
+                        Title = "Cancel",
+                        Variant = "Secondary",
+                        Callback = function()
+                        end,
+                    },
+                    Confirm = {
+                        Title = "Confirm",
+                        Variant = "Destructive",
+                        Callback = function()
+                            if type(onConfirm) == "function" then
+                                onConfirm()
+                            end
+                        end,
+                    },
+                },
+            })
+        end)
+        if ok then
+            return true
+        end
+    end
+    if type(onConfirm) == "function" then
+        onConfirm()
+    end
+    return false
+end
+
 function UIHub.attachSettingsTab(window, opts)
     opts = opts or {}
     local Library = opts.library or (window and window._genesisLibrary)
@@ -582,7 +792,17 @@ function UIHub.attachSettingsTab(window, opts)
         return nil
     end
 
-    local settingsTab = safeCall(window.AddTab, window, "Settings", "settings")
+    local settingsTab = nil
+    if type(opts.description) == "string" and #opts.description > 0 then
+        settingsTab = safeCall(window.AddTab, window, {
+            Name = "Settings",
+            Icon = "settings",
+            Description = opts.description,
+        })
+    end
+    if not settingsTab then
+        settingsTab = safeCall(window.AddTab, window, "Settings", "settings")
+    end
     if not settingsTab then
         return nil
     end
@@ -624,13 +844,23 @@ function UIHub.attachSettingsTab(window, opts)
             Text = "Unload",
             Risky = true,
             Func = function()
-                if type(opts.onUnload) == "function" then
-                    opts.onUnload()
-                elseif type(_G.GenesisUnload) == "function" then
-                    _G.GenesisUnload()
-                end
+                showWindowConfirmDialog(
+                    window,
+                    "GenesisUnloadConfirm",
+                    "Unload Genesis Hub",
+                    "Stop all active loops and close the Genesis Hub UI?",
+                    function()
+                        if type(opts.onUnload) == "function" then
+                            opts.onUnload()
+                        elseif type(_G.GenesisUnload) == "function" then
+                            _G.GenesisUnload()
+                        end
+                    end,
+                    "alert-triangle"
+                )
             end,
         })
+        settingsTab._menuGroup = menuGroup
     end
 
     local serverGroup = addGroupbox(settingsTab, 1, "Server", "server", false)
@@ -638,16 +868,18 @@ function UIHub.attachSettingsTab(window, opts)
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Rejoin",
             Func = function()
+                invokeBeforeTeleport(opts.onBeforeTeleport)
                 rejoinServer()
             end,
         })
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Server Hop",
             Func = function()
+                invokeBeforeTeleport(opts.onBeforeTeleport)
                 hopServer(function(t, d, sec)
                     if Library and type(Library.Notify) == "function" then
                         pcall(function()
-                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "refresh-cw" })
+                            Library:Notify({ Title = t, Description = d, Time = sec, BigIcon = "refresh-cw", Icon = "refresh-cw", Closable = true })
                         end)
                     end
                 end)
@@ -656,10 +888,11 @@ function UIHub.attachSettingsTab(window, opts)
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Low-Player Server Hop",
             Func = function()
+                invokeBeforeTeleport(opts.onBeforeTeleport)
                 hopLowPlayerServer(function(t, d, sec)
                     if Library and type(Library.Notify) == "function" then
                         pcall(function()
-                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "users" })
+                            Library:Notify({ Title = t, Description = d, Time = sec, BigIcon = "users", Icon = "users", Closable = true })
                         end)
                     end
                 end)
@@ -705,7 +938,9 @@ function UIHub.attachSettingsTab(window, opts)
             ThemeManager:SetLibrary(Library)
             ThemeManager:SetFolder(folder)
             if type(ThemeManager.BuiltInThemes) == "table" then
-                ThemeManager.BuiltInThemes["Genesis Gold"] = { 0, GENESIS_GOLD_HEX }
+                for _, themeDef in ipairs(GENESIS_THEMES) do
+                    ThemeManager.BuiltInThemes[themeDef.name] = { themeDef.idx, themeDef.hex }
+                end
             end
             ThemeManager:SetDefaultTheme({
                 BackgroundColor = Color3.fromHex(GENESIS_GOLD_HEX.BackgroundColor),
@@ -795,6 +1030,32 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         setPanicHidden = function()
         end,
+        createLoading = function()
+            return {
+                setStep = function()
+                end,
+                finish = function()
+                end,
+            }
+        end,
+        addDraggablePill = function()
+            return nil
+        end,
+        setTabBanner = function()
+            return false
+        end,
+        showConfirmDialog = function(_, _, _, _, onConfirm)
+            if type(onConfirm) == "function" then
+                onConfirm()
+            end
+            return false
+        end,
+        setKeybindMenuVisible = function()
+            return false
+        end,
+        addPairedButtons = function()
+            return nil, nil
+        end,
         isVisible = function(self)
             return self.fallbackGui ~= nil and self.fallbackGui.Parent ~= nil
         end,
@@ -831,7 +1092,11 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
-        CornerRadius = 8,
+        Font = Enum.Font.Gotham,
+        CornerRadius = 10,
+        EnableSidebarResize = true,
+        TabSwipeFrom = "auto",
+        TabTransitionTime = 0.20,
         Snapping = true,
         NotifySide = "Right",
         DisableSearch = false,
@@ -851,8 +1116,8 @@ function UIHub.create(opts)
         },
         TabButtonsStyle = {
             Gap = 4,
-            Padding = 4,
-            CornerRadius = 6,
+            Padding = 5,
+            CornerRadius = 7,
             Indicator = true,
             IndicatorWidth = 3,
             IndicatorHeight = 20,
@@ -895,13 +1160,123 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
+        _floats = {},
         mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
         panicHidden = false,
     }
 
-    function hub:addTab(name, icon)
+    function hub:createLoading(loadOpts)
+        return UIHub.createLoading(self, loadOpts)
+    end
+
+    function hub:addTab(name, icon, description)
+        if type(description) == "string" and #description > 0 then
+            local tab = safeCall(self.Window.AddTab, self.Window, {
+                Name = name,
+                Icon = icon,
+                Description = description,
+            })
+            if tab then
+                return tab
+            end
+        end
         return safeCall(self.Window.AddTab, self.Window, name, icon)
+    end
+
+    function hub:addDraggablePill(text, icon)
+        if not self.Library or type(self.Library.AddDraggableLabel) ~= "function" then
+            return nil
+        end
+        local raw = safeCall(self.Library.AddDraggableLabel, self.Library, {
+            Text = tostring(text or "GENESIS"),
+            Icon = icon or "activity",
+        })
+        if not raw then
+            return nil
+        end
+        local pill = {
+            raw = raw,
+        }
+        function pill:setText(nextText)
+            pcall(function()
+                if type(raw.SetText) == "function" then
+                    raw:SetText(tostring(nextText or ""))
+                elseif raw.Label and typeof(raw.Label) == "Instance" and raw.Label:IsA("TextLabel") then
+                    raw.Label.Text = tostring(nextText or "")
+                elseif raw.TextLabel and typeof(raw.TextLabel) == "Instance" and raw.TextLabel:IsA("TextLabel") then
+                    raw.TextLabel.Text = tostring(nextText or "")
+                end
+            end)
+        end
+        function pill:setVisible(vis)
+            pcall(function()
+                local want = vis == true
+                if type(raw.SetVisible) == "function" then
+                    raw:SetVisible(want)
+                elseif typeof(raw) == "Instance" and raw:IsA("GuiObject") then
+                    raw.Visible = want
+                elseif type(raw) == "table" then
+                    local frame = raw.Holder or raw.Frame or raw.Button or raw.Label
+                    if frame and typeof(frame) == "Instance" and frame:IsA("GuiObject") then
+                        frame.Visible = want
+                    end
+                end
+            end)
+        end
+        function pill:destroy()
+            pcall(function()
+                if type(raw.Destroy) == "function" then
+                    raw:Destroy()
+                elseif typeof(raw) == "Instance" then
+                    raw:Destroy()
+                elseif type(raw) == "table" then
+                    local frame = raw.Holder or raw.Frame or raw.Button
+                    if frame and typeof(frame) == "Instance" then
+                        frame:Destroy()
+                    end
+                end
+            end)
+        end
+        table.insert(self._floats, pill)
+        return pill
+    end
+
+    function hub:setTabBanner(tab, visible, title, text)
+        if not tab or type(tab.UpdateWarningBox) ~= "function" then
+            return false
+        end
+        local ok = pcall(function()
+            elevateIdentity()
+            tab:UpdateWarningBox({
+                Visible = visible == true,
+                Title = tostring(title or ""),
+                Text = tostring(text or ""),
+                IsNormal = true,
+            })
+        end)
+        return ok
+    end
+
+    function hub:showConfirmDialog(id, title, description, onConfirm, icon)
+        return showWindowConfirmDialog(self.Window, id, title, description, onConfirm, icon)
+    end
+
+    function hub:setKeybindMenuVisible(visible)
+        if not self.Library then
+            return false
+        end
+        local ok = pcall(function()
+            self.Library.ShowToggleFrameInKeybinds = true
+            if self.Library.KeybindFrame then
+                self.Library.KeybindFrame.Visible = visible == true
+            end
+        end)
+        return ok
+    end
+
+    function hub:addPairedButtons(container, primarySpec, secondarySpec)
+        return UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     end
 
     function hub:addSubTab(tab, name, icon)
@@ -1053,6 +1428,18 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
+        if type(self._floats) == "table" then
+            for _, fl in ipairs(self._floats) do
+                pcall(function()
+                    if type(fl.destroy) == "function" then
+                        fl:destroy()
+                    elseif type(fl.Destroy) == "function" then
+                        fl:Destroy()
+                    end
+                end)
+            end
+            self._floats = {}
+        end
         if self.floatingToggle then
             pcall(function()
                 if type(self.floatingToggle.Destroy) == "function" then

@@ -414,13 +414,30 @@ end
 
 local function formatUptime(sec)
     local total = math.max(0, math.floor(tonumber(sec) or 0))
-    local h = total // 3600
-    local m = (total % 3600) // 60
+    local h = math.floor(total / 3600)
+    local m = math.floor((total % 3600) / 60)
     local s = total % 60
     return string.format("%02d:%02d:%02d", h, m, s)
 end
 
-local function computeTodayNet(snap)
+local function formatCompactMoney(amount)
+    local n = tonumber(amount) or 0
+    local neg = n < 0
+    local absN = math.abs(n)
+    local out
+    if absN >= 1e9 then
+        out = string.format("%.2fB", absN / 1e9)
+    elseif absN >= 1e6 then
+        out = string.format("%.1fM", absN / 1e6)
+    elseif absN >= 1e3 then
+        out = string.format("%.1fK", absN / 1e3)
+    else
+        out = tostring(math.floor(absN + 0.5))
+    end
+    return (neg and "-$" or "$") .. out
+end
+
+local function computeTodayTotals(snap)
     local todayIncome = 0
     local todayExpense = 0
     if type(snap) == "table" and type(snap.today) == "table" then
@@ -439,7 +456,12 @@ local function computeTodayNet(snap)
             end
         end
     end
-    return todayIncome - todayExpense
+    return todayIncome, todayExpense, todayIncome - todayExpense
+end
+
+local function computeTodayNet(snap)
+    local _, _, net = computeTodayTotals(snap)
+    return net
 end
 
 function State.getTelemetryRichText(privacyMode)
@@ -594,6 +616,111 @@ function State.getStatusSummary()
         State.formatMoney(todayNet),
         doing
     )
+end
+
+function State.getFinanceRichText(privacyMode)
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return '<font color="#9CA3AF">Finance data waiting for snapshot...</font>'
+    end
+
+    local curMoney = tonumber(snap.money) or 0
+    local inc, exp, net = computeTodayTotals(snap)
+    local b = type(snap.bills) == "table" and snap.bills or {}
+    local rent = tonumber(b.rent) or 0
+    local power = tonumber(b.power) or 0
+    local internet = tonumber(b.internet) or 0
+    local salaries = tonumber(b.salaries) or 0
+    local totalBill = rent + power + internet + salaries
+
+    local safetyBadge
+    if totalBill <= 0 or curMoney >= totalBill * 3 then
+        safetyBadge = '<font color="#4ADE80"><b>[SAFE]</b></font>'
+    elseif curMoney >= totalBill then
+        safetyBadge = '<font color="#F5B82E"><b>[CAUTION]</b></font>'
+    else
+        safetyBadge = '<font color="#F87171"><b>[LOW CASH]</b></font>'
+    end
+
+    local hide = privacyMode == true
+    local incStr = hide and "HIDDEN" or State.formatMoney(inc)
+    local expStr = hide and "HIDDEN" or State.formatMoney(exp)
+    local netSign = net > 0 and "+" or ""
+    local netColor = net >= 0 and "#4ADE80" or "#F87171"
+    local netStr = hide and "HIDDEN" or (netSign .. State.formatMoney(net))
+    local billStr = hide and "HIDDEN" or State.formatMoney(totalBill)
+    local billParts = hide and "HIDDEN" or string.format(
+        "Rent %s | Pwr %s | Net %s | Staff %s",
+        formatCompactMoney(rent),
+        formatCompactMoney(power),
+        formatCompactMoney(internet),
+        formatCompactMoney(salaries)
+    )
+    local repNum = math.round((tonumber(snap.rep) or 0) * 10) / 10
+
+    return string.format(
+        '<font color="#F5B82E"><b>Finance &amp; Cafe Health</b></font> %s\nToday: <font color="#4ADE80">+%s</font> / <font color="#F87171">-%s</font> | Net: <font color="%s">%s</font>\nTomorrow Bill: <b>%s</b>\n<font color="#9CA3AF">%s</font>\nRep: <b>%.1f</b> | Bought: %d | Snipes: %d | Quests: %d | MK: %d',
+        safetyBadge,
+        incStr,
+        expStr,
+        netColor,
+        netStr,
+        billStr,
+        billParts,
+        repNum,
+        State.itemsBought or 0,
+        State.rareSnipes or 0,
+        State.questsDone or 0,
+        State.mahakaryaClaimed or 0
+    )
+end
+
+function State.getSessionSummaryFields(fps)
+    local snap = State.snap
+    local curMoney = State.getMoney()
+    local startMoney = State.initialMoney ~= nil and State.initialMoney or curMoney
+    local sessionNet = curMoney - startMoney
+    local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
+    local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+    local tomorrowBill = State.getTomorrowBill(snap)
+    local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+    local levelNum = State.getLevel()
+
+    return {
+        { name = "Cash", value = State.formatMoney(curMoney), inline = true },
+        { name = "Session Net", value = (sessionNet > 0 and "+" or "") .. State.formatMoney(sessionNet), inline = true },
+        { name = "Rate", value = State.formatMoney(cashPerHr) .. "/hr", inline = true },
+        { name = "Day / Level", value = string.format("Day %d | Lv.%d", dayNum, levelNum), inline = true },
+        { name = "Tomorrow Bill", value = State.formatMoney(tomorrowBill), inline = true },
+        { name = "Uptime / FPS", value = string.format("%s | %.1f FPS", formatUptime(elapsedSec), tonumber(fps) or 0), inline = true },
+        {
+            name = "Session Totals",
+            value = string.format(
+                "Bought: %d | Rare Snipes: %d | Quests: %d | MK Claimed: %d",
+                State.itemsBought or 0,
+                State.rareSnipes or 0,
+                State.questsDone or 0,
+                State.mahakaryaClaimed or 0
+            ),
+            inline = false,
+        },
+    }
+end
+
+function State.getMiniHudText(privacyMode, fps, byteText, restockSec)
+    local curMoney = State.getMoney()
+    local startMoney = State.initialMoney ~= nil and State.initialMoney or curMoney
+    local sessionNet = curMoney - startMoney
+    local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
+    local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+    local fpsNum = math.floor((tonumber(fps) or 0) + 0.5)
+    local cashStr = privacyMode == true and "HIDDEN" or formatCompactMoney(curMoney)
+    local rateSign = cashPerHr >= 0 and "+" or ""
+    local rateStr = privacyMode == true and "HIDDEN" or (rateSign .. formatCompactMoney(cashPerHr) .. "/hr")
+    local sec = math.max(0, math.floor(tonumber(restockSec) or 0))
+    local shopStr = string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+    local byteStr = (type(byteText) == "string" and #byteText > 0) and byteText or "--:--"
+    return string.format("FPS %d | %s (%s) | Byte: %s | Shop: %s", fpsNum, cashStr, rateStr, byteStr, shopStr)
 end
 
 function State.destroy()

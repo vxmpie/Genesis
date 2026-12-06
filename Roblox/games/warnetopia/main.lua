@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
-    version = "v32",
-    commit = "2330a6c",
-    builtAt = "2026-12-06 10:19",
+    version = "v33",
+    commit = "8079a6d",
+    builtAt = "2026-12-06 16:30",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "8079a6d", date = "2026-12-06", message = "fix(roblox): guard GuiService.ErrorMessageChanged and UniversalTab.attach with pcall" },
         { hash = "2330a6c", date = "2026-12-06", message = "feat(warnetopia): v32 fix elevated road-snap, add Updates Dashboard, shop rules, and QoL pack" },
         { hash = "236c37a", date = "2026-12-06", message = "fix(warnetopia): prevent facade shift on exactGoal, restore ProfessorByte raycast collisions, and log byteHistory" },
         { hash = "d3f4da9", date = "2026-12-06", message = "fix(warnetopia): anchor Professor Byte stand pos on PromptAt and fix getPlayerPos order" },
@@ -38,7 +39,6 @@ return {
         { hash = "c75a4b4", date = "2026-12-06", message = "fix(warnetopia): add remote-first prof byte and stop craft bounce loop" },
         { hash = "8f4f74c", date = "2026-12-06", message = "fix(warnetopia): v27 fix Professor Byte travel/starvation and add craft priority" },
         { hash = "c42740e", date = "2026-12-05", message = "fix(warnetopia): v26 zero-TP smart pathfinding and blocked-index fix" },
-        { hash = "228fdac", date = "2026-12-05", message = "fix(warnetopia): v25 fix false cafe-exit detour and pathfind regressions" },
     },
 }
 end
@@ -70,6 +70,67 @@ local GENESIS_GOLD_HEX = {
     BackgroundColor = "0d0d0f",
     OutlineColor = "2c2820",
     BackgroundImage = "",
+}
+
+local GENESIS_THEMES = {
+    {
+        name = "Genesis Gold",
+        idx = 0,
+        hex = GENESIS_GOLD_HEX,
+    },
+    {
+        name = "Obsidian Cyan",
+        idx = 1,
+        hex = {
+            FontColor = "f1f5f9",
+            MainColor = "121922",
+            AccentColor = "06b6d4",
+            BackgroundColor = "0a0e14",
+            OutlineColor = "1e2d3d",
+            BackgroundImage = "",
+        },
+    },
+    {
+        name = "Emerald Noir",
+        idx = 2,
+        hex = {
+            FontColor = "ecfdf5",
+            MainColor = "111c18",
+            AccentColor = "10b981",
+            BackgroundColor = "090f0d",
+            OutlineColor = "1e322b",
+            BackgroundImage = "",
+        },
+    },
+    {
+        name = "Crimson Carbon",
+        idx = 3,
+        hex = {
+            FontColor = "fff1f2",
+            MainColor = "1b1215",
+            AccentColor = "f43f5e",
+            BackgroundColor = "100a0c",
+            OutlineColor = "331d23",
+            BackgroundImage = "",
+        },
+    },
+}
+
+local ICON_SEMANTIC_COLORS = {
+    check = "4ADE80",
+    sparkles = "4ADE80",
+    coins = "F5B82E",
+    download = "F5B82E",
+    ["refresh-cw"] = "F5B82E",
+    zap = "F5B82E",
+    ["shopping-bag"] = "F5B82E",
+    ["alert-triangle"] = "F87171",
+    ["shield-alert"] = "F87171",
+    ["trash-2"] = "F87171",
+    ban = "F87171",
+    cpu = "C084FC",
+    bell = "C084FC",
+    radio = "C084FC",
 }
 
 local UI_SCALES = {
@@ -591,15 +652,33 @@ local function addTabbox(tab, side, name)
     return nil
 end
 
+local function resolveIconColor(icon)
+    if type(icon) ~= "string" then
+        return nil
+    end
+    local hex = ICON_SEMANTIC_COLORS[icon]
+    if not hex then
+        return nil
+    end
+    local ok, col = pcall(Color3.fromHex, hex)
+    return ok and col or nil
+end
+
 function UIHub.notify(hub, title, text, duration, icon)
     if hub and hub.Library and type(hub.Library.Notify) == "function" then
         local payload = {
             Title = tostring(title or "GENESIS"),
             Description = tostring(text or ""),
             Time = duration or 3,
+            Closable = true,
         }
         if icon ~= nil then
+            payload.BigIcon = icon
             payload.Icon = icon
+            local col = resolveIconColor(icon)
+            if col then
+                payload.IconColor = col
+            end
         end
         local ok = pcall(function()
             hub.Library:Notify(payload)
@@ -617,6 +696,137 @@ function UIHub.notify(hub, title, text, duration, icon)
     end)
 end
 
+function UIHub.createLoading(hubOrLibrary, opts)
+    local lib = nil
+    local cfg = opts
+    if type(hubOrLibrary) == "table" then
+        if type(hubOrLibrary.Library) == "table" then
+            lib = hubOrLibrary.Library
+        elseif type(hubOrLibrary.CreateLoading) == "function" then
+            lib = hubOrLibrary
+        elseif cfg == nil then
+            cfg = hubOrLibrary
+        end
+    end
+    cfg = type(cfg) == "table" and cfg or {}
+
+    local noop = {
+        setStep = function()
+        end,
+        finish = function()
+        end,
+    }
+    if not lib or type(lib.CreateLoading) ~= "function" then
+        return noop
+    end
+
+    local okCreate, loader = pcall(function()
+        elevateIdentity()
+        return lib:CreateLoading({
+            Title = tostring(cfg.Title or cfg.title or "GENESIS HUB"),
+            Icon = cfg.Icon or cfg.icon or "zap",
+            TotalSteps = tonumber(cfg.TotalSteps or cfg.totalSteps) or 4,
+            AutoResizeHeight = true,
+            AlwaysOnTop = true,
+        })
+    end)
+    if not okCreate or type(loader) ~= "table" then
+        return noop
+    end
+
+    local finished = false
+    return {
+        raw = loader,
+        setStep = function(_, stepNum, message)
+            if finished then
+                return
+            end
+            pcall(function()
+                if type(loader.SetStep) == "function" then
+                    loader:SetStep(stepNum, tostring(message or ""))
+                elseif type(loader.UpdateStep) == "function" then
+                    loader:UpdateStep(stepNum, tostring(message or ""))
+                elseif type(loader.NextStep) == "function" then
+                    loader:NextStep(tostring(message or ""))
+                end
+            end)
+        end,
+        finish = function()
+            if finished then
+                return
+            end
+            finished = true
+            pcall(function()
+                if type(loader.Finish) == "function" then
+                    loader:Finish()
+                elseif type(loader.Close) == "function" then
+                    loader:Close()
+                elseif type(loader.Destroy) == "function" then
+                    loader:Destroy()
+                end
+            end)
+        end,
+    }
+end
+
+function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
+    if not container or type(container.AddButton) ~= "function" then
+        return nil, nil
+    end
+    local primaryBtn = safeCall(container.AddButton, container, primarySpec)
+    local secondaryBtn = nil
+    if primaryBtn and type(primaryBtn.AddButton) == "function" then
+        secondaryBtn = safeCall(primaryBtn.AddButton, primaryBtn, secondarySpec)
+    end
+    if not secondaryBtn then
+        secondaryBtn = safeCall(container.AddButton, container, secondarySpec)
+    end
+    return primaryBtn, secondaryBtn
+end
+
+local function invokeBeforeTeleport(fn)
+    if type(fn) == "function" then
+        pcall(fn)
+    end
+end
+
+local function showWindowConfirmDialog(window, id, title, description, onConfirm, icon)
+    if window and type(window.AddDialog) == "function" then
+        local ok = pcall(function()
+            elevateIdentity()
+            window:AddDialog(tostring(id or "GenesisConfirm"), {
+                Title = tostring(title or "Confirm Action"),
+                Description = tostring(description or "Are you sure?"),
+                Icon = icon or "alert-triangle",
+                Buttons = {
+                    Cancel = {
+                        Title = "Cancel",
+                        Variant = "Secondary",
+                        Callback = function()
+                        end,
+                    },
+                    Confirm = {
+                        Title = "Confirm",
+                        Variant = "Destructive",
+                        Callback = function()
+                            if type(onConfirm) == "function" then
+                                onConfirm()
+                            end
+                        end,
+                    },
+                },
+            })
+        end)
+        if ok then
+            return true
+        end
+    end
+    if type(onConfirm) == "function" then
+        onConfirm()
+    end
+    return false
+end
+
 function UIHub.attachSettingsTab(window, opts)
     opts = opts or {}
     local Library = opts.library or (window and window._genesisLibrary)
@@ -629,7 +839,17 @@ function UIHub.attachSettingsTab(window, opts)
         return nil
     end
 
-    local settingsTab = safeCall(window.AddTab, window, "Settings", "settings")
+    local settingsTab = nil
+    if type(opts.description) == "string" and #opts.description > 0 then
+        settingsTab = safeCall(window.AddTab, window, {
+            Name = "Settings",
+            Icon = "settings",
+            Description = opts.description,
+        })
+    end
+    if not settingsTab then
+        settingsTab = safeCall(window.AddTab, window, "Settings", "settings")
+    end
     if not settingsTab then
         return nil
     end
@@ -671,13 +891,23 @@ function UIHub.attachSettingsTab(window, opts)
             Text = "Unload",
             Risky = true,
             Func = function()
-                if type(opts.onUnload) == "function" then
-                    opts.onUnload()
-                elseif type(_G.GenesisUnload) == "function" then
-                    _G.GenesisUnload()
-                end
+                showWindowConfirmDialog(
+                    window,
+                    "GenesisUnloadConfirm",
+                    "Unload Genesis Hub",
+                    "Stop all active loops and close the Genesis Hub UI?",
+                    function()
+                        if type(opts.onUnload) == "function" then
+                            opts.onUnload()
+                        elseif type(_G.GenesisUnload) == "function" then
+                            _G.GenesisUnload()
+                        end
+                    end,
+                    "alert-triangle"
+                )
             end,
         })
+        settingsTab._menuGroup = menuGroup
     end
 
     local serverGroup = addGroupbox(settingsTab, 1, "Server", "server", false)
@@ -685,16 +915,18 @@ function UIHub.attachSettingsTab(window, opts)
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Rejoin",
             Func = function()
+                invokeBeforeTeleport(opts.onBeforeTeleport)
                 rejoinServer()
             end,
         })
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Server Hop",
             Func = function()
+                invokeBeforeTeleport(opts.onBeforeTeleport)
                 hopServer(function(t, d, sec)
                     if Library and type(Library.Notify) == "function" then
                         pcall(function()
-                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "refresh-cw" })
+                            Library:Notify({ Title = t, Description = d, Time = sec, BigIcon = "refresh-cw", Icon = "refresh-cw", Closable = true })
                         end)
                     end
                 end)
@@ -703,10 +935,11 @@ function UIHub.attachSettingsTab(window, opts)
         safeCall(serverGroup.AddButton, serverGroup, {
             Text = "Low-Player Server Hop",
             Func = function()
+                invokeBeforeTeleport(opts.onBeforeTeleport)
                 hopLowPlayerServer(function(t, d, sec)
                     if Library and type(Library.Notify) == "function" then
                         pcall(function()
-                            Library:Notify({ Title = t, Description = d, Time = sec, Icon = "users" })
+                            Library:Notify({ Title = t, Description = d, Time = sec, BigIcon = "users", Icon = "users", Closable = true })
                         end)
                     end
                 end)
@@ -752,7 +985,9 @@ function UIHub.attachSettingsTab(window, opts)
             ThemeManager:SetLibrary(Library)
             ThemeManager:SetFolder(folder)
             if type(ThemeManager.BuiltInThemes) == "table" then
-                ThemeManager.BuiltInThemes["Genesis Gold"] = { 0, GENESIS_GOLD_HEX }
+                for _, themeDef in ipairs(GENESIS_THEMES) do
+                    ThemeManager.BuiltInThemes[themeDef.name] = { themeDef.idx, themeDef.hex }
+                end
             end
             ThemeManager:SetDefaultTheme({
                 BackgroundColor = Color3.fromHex(GENESIS_GOLD_HEX.BackgroundColor),
@@ -842,6 +1077,32 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         setPanicHidden = function()
         end,
+        createLoading = function()
+            return {
+                setStep = function()
+                end,
+                finish = function()
+                end,
+            }
+        end,
+        addDraggablePill = function()
+            return nil
+        end,
+        setTabBanner = function()
+            return false
+        end,
+        showConfirmDialog = function(_, _, _, _, onConfirm)
+            if type(onConfirm) == "function" then
+                onConfirm()
+            end
+            return false
+        end,
+        setKeybindMenuVisible = function()
+            return false
+        end,
+        addPairedButtons = function()
+            return nil, nil
+        end,
         isVisible = function(self)
             return self.fallbackGui ~= nil and self.fallbackGui.Parent ~= nil
         end,
@@ -878,7 +1139,11 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
-        CornerRadius = 8,
+        Font = Enum.Font.Gotham,
+        CornerRadius = 10,
+        EnableSidebarResize = true,
+        TabSwipeFrom = "auto",
+        TabTransitionTime = 0.20,
         Snapping = true,
         NotifySide = "Right",
         DisableSearch = false,
@@ -898,8 +1163,8 @@ function UIHub.create(opts)
         },
         TabButtonsStyle = {
             Gap = 4,
-            Padding = 4,
-            CornerRadius = 6,
+            Padding = 5,
+            CornerRadius = 7,
             Indicator = true,
             IndicatorWidth = 3,
             IndicatorHeight = 20,
@@ -942,13 +1207,123 @@ function UIHub.create(opts)
         Options = Library.Options,
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
+        _floats = {},
         mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
         panicHidden = false,
     }
 
-    function hub:addTab(name, icon)
+    function hub:createLoading(loadOpts)
+        return UIHub.createLoading(self, loadOpts)
+    end
+
+    function hub:addTab(name, icon, description)
+        if type(description) == "string" and #description > 0 then
+            local tab = safeCall(self.Window.AddTab, self.Window, {
+                Name = name,
+                Icon = icon,
+                Description = description,
+            })
+            if tab then
+                return tab
+            end
+        end
         return safeCall(self.Window.AddTab, self.Window, name, icon)
+    end
+
+    function hub:addDraggablePill(text, icon)
+        if not self.Library or type(self.Library.AddDraggableLabel) ~= "function" then
+            return nil
+        end
+        local raw = safeCall(self.Library.AddDraggableLabel, self.Library, {
+            Text = tostring(text or "GENESIS"),
+            Icon = icon or "activity",
+        })
+        if not raw then
+            return nil
+        end
+        local pill = {
+            raw = raw,
+        }
+        function pill:setText(nextText)
+            pcall(function()
+                if type(raw.SetText) == "function" then
+                    raw:SetText(tostring(nextText or ""))
+                elseif raw.Label and typeof(raw.Label) == "Instance" and raw.Label:IsA("TextLabel") then
+                    raw.Label.Text = tostring(nextText or "")
+                elseif raw.TextLabel and typeof(raw.TextLabel) == "Instance" and raw.TextLabel:IsA("TextLabel") then
+                    raw.TextLabel.Text = tostring(nextText or "")
+                end
+            end)
+        end
+        function pill:setVisible(vis)
+            pcall(function()
+                local want = vis == true
+                if type(raw.SetVisible) == "function" then
+                    raw:SetVisible(want)
+                elseif typeof(raw) == "Instance" and raw:IsA("GuiObject") then
+                    raw.Visible = want
+                elseif type(raw) == "table" then
+                    local frame = raw.Holder or raw.Frame or raw.Button or raw.Label
+                    if frame and typeof(frame) == "Instance" and frame:IsA("GuiObject") then
+                        frame.Visible = want
+                    end
+                end
+            end)
+        end
+        function pill:destroy()
+            pcall(function()
+                if type(raw.Destroy) == "function" then
+                    raw:Destroy()
+                elseif typeof(raw) == "Instance" then
+                    raw:Destroy()
+                elseif type(raw) == "table" then
+                    local frame = raw.Holder or raw.Frame or raw.Button
+                    if frame and typeof(frame) == "Instance" then
+                        frame:Destroy()
+                    end
+                end
+            end)
+        end
+        table.insert(self._floats, pill)
+        return pill
+    end
+
+    function hub:setTabBanner(tab, visible, title, text)
+        if not tab or type(tab.UpdateWarningBox) ~= "function" then
+            return false
+        end
+        local ok = pcall(function()
+            elevateIdentity()
+            tab:UpdateWarningBox({
+                Visible = visible == true,
+                Title = tostring(title or ""),
+                Text = tostring(text or ""),
+                IsNormal = true,
+            })
+        end)
+        return ok
+    end
+
+    function hub:showConfirmDialog(id, title, description, onConfirm, icon)
+        return showWindowConfirmDialog(self.Window, id, title, description, onConfirm, icon)
+    end
+
+    function hub:setKeybindMenuVisible(visible)
+        if not self.Library then
+            return false
+        end
+        local ok = pcall(function()
+            self.Library.ShowToggleFrameInKeybinds = true
+            if self.Library.KeybindFrame then
+                self.Library.KeybindFrame.Visible = visible == true
+            end
+        end)
+        return ok
+    end
+
+    function hub:addPairedButtons(container, primarySpec, secondarySpec)
+        return UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     end
 
     function hub:addSubTab(tab, name, icon)
@@ -1100,6 +1475,18 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
+        if type(self._floats) == "table" then
+            for _, fl in ipairs(self._floats) do
+                pcall(function()
+                    if type(fl.destroy) == "function" then
+                        fl:destroy()
+                    elseif type(fl.Destroy) == "function" then
+                        fl:Destroy()
+                    end
+                end)
+            end
+            self._floats = {}
+        end
         if self.floatingToggle then
             pcall(function()
                 if type(self.floatingToggle.Destroy) == "function" then
@@ -1884,6 +2271,7 @@ local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
+local Stats = game:GetService("Stats")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
@@ -2022,6 +2410,363 @@ local function newWeakKeyTable()
     return setmetatable({}, { __mode = "k" })
 end
 
+-- ================= V33 PRO PACK ENGINES =================
+local function getServerPingMs()
+    local ok, val = pcall(function()
+        return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(val) == "number" then
+        return math.floor(val + 0.5)
+    end
+    return 0
+end
+
+local function buildJoinScript(placeId, jobId)
+    return string.format(
+        'game:GetService("TeleportService"):TeleportToPlaceInstance(%d, "%s", game.Players.LocalPlayer)',
+        tonumber(placeId) or 0,
+        tostring(jobId or "")
+    )
+end
+
+local function createHidePlayersEngine(state)
+    local hiddenParts = newWeakKeyTable()
+    local disabledFx = newWeakKeyTable()
+    local charConns = {}
+
+    local function hideDescendant(inst)
+        if not inst or not inst.Parent then
+            return
+        end
+        if inst:IsA("BasePart") then
+            pcall(function()
+                if hiddenParts[inst] == nil then
+                    hiddenParts[inst] = {
+                        canCollide = inst.CanCollide,
+                        castShadow = inst.CastShadow,
+                    }
+                end
+                inst.LocalTransparencyModifier = 1
+                inst.CastShadow = false
+                inst.CanCollide = false
+            end)
+        elseif inst:IsA("BillboardGui")
+            or inst:IsA("SurfaceGui")
+            or inst:IsA("ParticleEmitter")
+            or inst:IsA("Highlight")
+        then
+            pcall(function()
+                if disabledFx[inst] == nil then
+                    disabledFx[inst] = inst.Enabled
+                end
+                inst.Enabled = false
+            end)
+        end
+    end
+
+    local function disconnectPlayer(plr)
+        local list = charConns[plr]
+        if type(list) == "table" then
+            for _, c in ipairs(list) do
+                pcall(function()
+                    c:Disconnect()
+                end)
+            end
+        end
+        charConns[plr] = nil
+    end
+
+    local function bindCharacter(plr, char)
+        if not char or plr == LocalPlayer then
+            return
+        end
+        for _, desc in ipairs(char:GetDescendants()) do
+            hideDescendant(desc)
+        end
+        charConns[plr] = charConns[plr] or {}
+        table.insert(charConns[plr], char.DescendantAdded:Connect(function(desc)
+            if state.hidePlayers then
+                hideDescendant(desc)
+            end
+        end))
+    end
+
+    local function bindPlayer(plr)
+        if not plr or plr == LocalPlayer then
+            return
+        end
+        disconnectPlayer(plr)
+        charConns[plr] = {}
+        if plr.Character then
+            bindCharacter(plr, plr.Character)
+        end
+        table.insert(charConns[plr], plr.CharacterAdded:Connect(function(newChar)
+            if state.hidePlayers then
+                task.defer(bindCharacter, plr, newChar)
+            end
+        end))
+    end
+
+    local function restoreAll()
+        for plr in pairs(charConns) do
+            disconnectPlayer(plr)
+        end
+        for part, orig in pairs(hiddenParts) do
+            if part and part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 0
+                    if type(orig) == "table" then
+                        part.CanCollide = orig.canCollide
+                        part.CastShadow = orig.castShadow
+                    end
+                end)
+            end
+            hiddenParts[part] = nil
+        end
+        for fx, origEnabled in pairs(disabledFx) do
+            if fx and fx.Parent then
+                pcall(function()
+                    fx.Enabled = origEnabled
+                end)
+            end
+            disabledFx[fx] = nil
+        end
+    end
+
+    return {
+        apply = function(enabled)
+            state.hidePlayers = enabled == true
+            if state.hidePlayers then
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    bindPlayer(plr)
+                end
+            else
+                restoreAll()
+            end
+        end,
+        onPlayerAdded = function(plr)
+            if state.hidePlayers then
+                bindPlayer(plr)
+            end
+        end,
+        onPlayerRemoving = function(plr)
+            disconnectPlayer(plr)
+        end,
+        destroy = function()
+            state.hidePlayers = false
+            restoreAll()
+        end,
+    }
+end
+
+local function createPlayerEspEngine(state)
+    local entries = {}
+    local loopGen = 0
+
+    local function clearOne(plr)
+        local entry = entries[plr]
+        if not entry then
+            return
+        end
+        pcall(function()
+            if entry.highlight then
+                entry.highlight:Destroy()
+            end
+        end)
+        pcall(function()
+            if entry.billboard then
+                entry.billboard:Destroy()
+            end
+        end)
+        entries[plr] = nil
+    end
+
+    local function clearAll()
+        for plr in pairs(entries) do
+            clearOne(plr)
+        end
+    end
+
+    local function updateOne(plr, myPos)
+        if not plr or plr == LocalPlayer then
+            return
+        end
+        local char = plr.Character
+        local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+        if not char or not head then
+            clearOne(plr)
+            return
+        end
+
+        local entry = entries[plr]
+        if not entry or entry.char ~= char or not entry.highlight or not entry.highlight.Parent or not entry.billboard or not entry.billboard.Parent then
+            clearOne(plr)
+            local hl = Instance.new("Highlight")
+            hl.Name = "GenesisPlayerEsp"
+            hl.Adornee = char
+            hl.FillColor = Color3.fromHex("E5A00D")
+            hl.FillTransparency = 0.78
+            hl.OutlineColor = Color3.new(1, 1, 1)
+            hl.OutlineTransparency = 0.15
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = getUiContainer()
+
+            local bb = Instance.new("BillboardGui")
+            bb.Name = "GenesisPlayerEspTag"
+            bb.Adornee = head
+            bb.Size = UDim2.fromOffset(140, 22)
+            bb.StudsOffset = Vector3.new(0, 2.6, 0)
+            bb.AlwaysOnTop = true
+            bb.Parent = getUiContainer()
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.fromScale(1, 1)
+            lbl.BackgroundTransparency = 1
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 12
+            lbl.TextColor3 = Color3.fromHex("F3F3F5")
+            lbl.TextStrokeTransparency = 0.35
+            lbl.Parent = bb
+
+            entry = {
+                char = char,
+                highlight = hl,
+                billboard = bb,
+                label = lbl,
+            }
+            entries[plr] = entry
+        end
+
+        local dist = myPos and math.floor((head.Position - myPos).Magnitude + 0.5) or 0
+        local displayName = state.streamerMode and "Player" or (plr.DisplayName or plr.Name)
+        pcall(function()
+            entry.label.Text = string.format("%s [%dm]", tostring(displayName), dist)
+        end)
+    end
+
+    local function stepAll()
+        local myChar = LocalPlayer and LocalPlayer.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local myPos = myRoot and myRoot.Position or nil
+        local activeSet = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                activeSet[plr] = true
+                updateOne(plr, myPos)
+            end
+        end
+        for plr in pairs(entries) do
+            if not activeSet[plr] then
+                clearOne(plr)
+            end
+        end
+    end
+
+    return {
+        setEnabled = function(enabled)
+            state.playerEsp = enabled == true
+            loopGen = loopGen + 1
+            local myGen = loopGen
+            if not state.playerEsp then
+                clearAll()
+                return
+            end
+            task.spawn(function()
+                while state.running and state.playerEsp and loopGen == myGen do
+                    pcall(stepAll)
+                    task.wait(0.5)
+                end
+                if not state.playerEsp then
+                    clearAll()
+                end
+            end)
+        end,
+        onPlayerRemoving = function(plr)
+            clearOne(plr)
+        end,
+        destroy = function()
+            state.playerEsp = false
+            loopGen = loopGen + 1
+            clearAll()
+        end,
+    }
+end
+
+local function createPromptReachEngine(state)
+    local savedDist = newWeakKeyTable()
+
+    local function applyOne(prompt)
+        if not state.promptReach or not prompt or not prompt:IsA("ProximityPrompt") then
+            return
+        end
+        pcall(function()
+            if savedDist[prompt] == nil then
+                savedDist[prompt] = prompt.MaxActivationDistance
+            end
+            local base = savedDist[prompt] or 10
+            local mult = math.clamp(tonumber(state.promptReachMult) or 2.0, 1.0, 4.0)
+            prompt.MaxActivationDistance = base * mult
+        end)
+    end
+
+    local function sweepWorkspace()
+        task.spawn(function()
+            local descendants = Workspace:GetDescendants()
+            for i = 1, #descendants do
+                if not state.running or not state.promptReach then
+                    return
+                end
+                local inst = descendants[i]
+                if inst and inst:IsA("ProximityPrompt") then
+                    applyOne(inst)
+                end
+                if (i % 500) == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
+
+    local function restoreAll()
+        for prompt, origDist in pairs(savedDist) do
+            if prompt and prompt.Parent then
+                pcall(function()
+                    prompt.MaxActivationDistance = origDist
+                end)
+            end
+            savedDist[prompt] = nil
+        end
+    end
+
+    return {
+        applyToPrompt = applyOne,
+        setEnabled = function(enabled)
+            state.promptReach = enabled == true
+            if state.promptReach then
+                sweepWorkspace()
+            else
+                restoreAll()
+            end
+        end,
+        setMult = function(mult)
+            state.promptReachMult = math.clamp(tonumber(mult) or 2.0, 1.0, 4.0)
+            if state.promptReach then
+                for prompt, origDist in pairs(savedDist) do
+                    if prompt and prompt.Parent then
+                        pcall(function()
+                            prompt.MaxActivationDistance = (origDist or 10) * state.promptReachMult
+                        end)
+                    end
+                end
+            end
+        end,
+        destroy = function()
+            state.promptReach = false
+            restoreAll()
+        end,
+    }
+end
+
 function UniversalTab.attach(hub, opts)
     opts = opts or {}
     if not hub or hub.isFallback then
@@ -2058,6 +2803,8 @@ function UniversalTab.attach(hub, opts)
         noclip = false,
         infJump = false,
         instantPrompt = false,
+        promptReach = false,
+        promptReachMult = 2.0,
         clickTp = false,
         antiAfk = true,
         antiVoid = false,
@@ -2069,6 +2816,8 @@ function UniversalTab.attach(hub, opts)
         panicHide = false,
         lowGfx = false,
         noWeather = false,
+        hidePlayers = false,
+        playerEsp = false,
         render3dOff = false,
         fullbright = false,
         fpsCap = "60",
@@ -2083,6 +2832,15 @@ function UniversalTab.attach(hub, opts)
     }
 
     local connections = {}
+    local pro = {
+        hidePlayers = createHidePlayersEngine(state),
+        esp = createPlayerEspEngine(state),
+        reach = createPromptReachEngine(state),
+        telemetryLabel = nil,
+        lastTelemetryText = nil,
+        lastTelemetryAt = 0,
+        fpsSample = 60,
+    }
     local noclipParts = newWeakKeyTable()
     local savedPromptHold = newWeakKeyTable()
     local noclipWasOn = false
@@ -3082,7 +3840,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     -- ================= UI CONSTRUCTION =================
-    local uTab = hub:addTab("Universal", "globe")
+    local uTab = hub:addTab("Universal", "globe", "Inspector, Movement, Visuals, Server & Safety")
     if not uTab then
         return nil
     end
@@ -3294,6 +4052,31 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        local reachToggle = moveTab:AddToggle("u_prompt_reach", {
+            Text = "Extended Prompt Reach",
+            Default = false,
+            Tooltip = "Scale ProximityPrompt MaxActivationDistance (1x-4x) and restore when disabled",
+            Callback = function(val)
+                pro.reach.setEnabled(val == true)
+            end,
+        })
+        local reachDep = hub:addDependencyBox(moveTab)
+        if reachDep then
+            reachDep:AddSlider("u_prompt_reach_mult", {
+                Text = "Reach Multiplier",
+                Default = 2.0,
+                Min = 1.0,
+                Max = 4.0,
+                Rounding = 1,
+                Suffix = "x",
+                Callback = function(val)
+                    pro.reach.setMult(val)
+                end,
+            })
+            if reachToggle and type(reachDep.SetupDependencies) == "function" then
+                reachDep:SetupDependencies({ { reachToggle, true } })
+            end
+        end
         moveTab:AddToggle("u_click_tp", {
             Text = "Ctrl + Click TP",
             Default = false,
@@ -3440,7 +4223,7 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        updatesBox:AddButton({
+        hub:addPairedButtons(updatesBox, {
             Text = "Check GitHub Updates",
             Func = function()
                 if checkingUpdates then
@@ -3482,9 +4265,7 @@ function UniversalTab.attach(hub, opts)
                     checkingUpdates = false
                 end)
             end,
-        })
-
-        updatesBox:AddButton({
+        }, {
             Text = "Hot-Reload Latest",
             Func = function()
                 if reloadingLatest then
@@ -3618,6 +4399,22 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Reversibly detach Workspace.Weather snow, Terrain.Clouds, and Lighting.Season",
             Callback = function(val)
                 applyNoWeather(val == true)
+            end,
+        })
+        perfTab:AddToggle("u_hide_players", {
+            Text = "Hide Other Players",
+            Default = false,
+            Tooltip = "Continuously hide all other player characters and restore when disabled",
+            Callback = function(val)
+                pro.hidePlayers.apply(val == true)
+            end,
+        })
+        perfTab:AddToggle("u_player_esp", {
+            Text = "Player ESP & Nametags",
+            Default = false,
+            Tooltip = "Lightweight 0.5s-refreshed Highlight and distance nametag for other players",
+            Callback = function(val)
+                pro.esp.setEnabled(val == true)
             end,
         })
         hub:addDropdown(perfTab, "u_fps_cap", {
@@ -3768,8 +4565,25 @@ function UniversalTab.attach(hub, opts)
         })
 
         if type(serverTab.AddDivider) == "function" then
-            serverTab:AddDivider("Server")
+            serverTab:AddDivider("Server Telemetry")
         end
+        pro.telemetryLabel = serverTab:AddLabel({
+            Text = "Ping: --ms | FPS: -- | Players: 0/0",
+            DoesWrap = true,
+        })
+        hub:addPairedButtons(serverTab, {
+            Text = "Copy JobId",
+            Func = function()
+                local ok = copyText(game.JobId)
+                hub:notify("Server", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
+            end,
+        }, {
+            Text = "Copy Join Script",
+            Func = function()
+                local ok = copyText(buildJoinScript(game.PlaceId, game.JobId))
+                hub:notify("Server", ok and "Copied Lua Join Script" or "Clipboard unavailable", 2, "copy")
+            end,
+        })
         serverTab:AddInput("u_job_id", {
             Default = "",
             Text = "Join JobId",
@@ -3885,6 +4699,7 @@ function UniversalTab.attach(hub, opts)
 
     table.insert(connections, Players.PlayerAdded:Connect(function(plr)
         refreshPlayerLists(false)
+        pro.hidePlayers.onPlayerAdded(plr)
         if state.staffDetect then
             task.spawn(function()
                 checkPlayerStaff(plr, true)
@@ -3893,6 +4708,8 @@ function UniversalTab.attach(hub, opts)
     end))
 
     table.insert(connections, Players.PlayerRemoving:Connect(function(plr)
+        pro.hidePlayers.onPlayerRemoving(plr)
+        pro.esp.onPlayerRemoving(plr)
         if state.spectateTarget == plr.Name then
             fixCamera()
             if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
@@ -3923,16 +4740,21 @@ function UniversalTab.attach(hub, opts)
 
     local okPrompt, promptConn = pcall(function()
         return ProximityPromptService.PromptShown:Connect(function(prompt)
-            if not state.running or not state.instantPrompt then
+            if not state.running then
                 return
             end
             if prompt and prompt:IsA("ProximityPrompt") then
-                pcall(function()
-                    if savedPromptHold[prompt] == nil then
-                        savedPromptHold[prompt] = prompt.HoldDuration
-                    end
-                    prompt.HoldDuration = 0
-                end)
+                if state.instantPrompt then
+                    pcall(function()
+                        if savedPromptHold[prompt] == nil then
+                            savedPromptHold[prompt] = prompt.HoldDuration
+                        end
+                        prompt.HoldDuration = 0
+                    end)
+                end
+                if state.promptReach then
+                    pro.reach.applyToPrompt(prompt)
+                end
             end
         end)
     end)
@@ -4142,6 +4964,12 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
+    table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+        if type(dt) == "number" and dt > 0.0001 then
+            pro.fpsSample = (pro.fpsSample * 0.9) + ((1 / dt) * 0.1)
+        end
+    end))
+
     task.spawn(function()
         local lastFullbrightAt = 0
         local lastAntiFlingScanAt = 0
@@ -4152,6 +4980,28 @@ function UniversalTab.attach(hub, opts)
                 if nextInfo ~= lastInfoText then
                     lastInfoText = nextInfo
                     pcall(infoLabel.SetText, infoLabel, nextInfo)
+                end
+            end
+            if visible and pro.telemetryLabel and type(pro.telemetryLabel.SetText) == "function" then
+                local nowTel = os.clock()
+                if (nowTel - pro.lastTelemetryAt) >= 2.0 then
+                    pro.lastTelemetryAt = nowTel
+                    local shortJob = state.streamerMode
+                        and "HIDDEN"
+                        or (#tostring(game.JobId) > 12 and (string.sub(tostring(game.JobId), 1, 12) .. "...") or tostring(game.JobId))
+                    local telText = string.format(
+                        "Ping: %dms | FPS: %d | Players: %d/%d\nPlaceId: %d | JobId: %s",
+                        getServerPingMs(),
+                        math.floor((pro.fpsSample or 0) + 0.5),
+                        #Players:GetPlayers(),
+                        Players.MaxPlayers or 0,
+                        game.PlaceId,
+                        shortJob
+                    )
+                    if telText ~= pro.lastTelemetryText then
+                        pro.lastTelemetryText = telText
+                        pcall(pro.telemetryLabel.SetText, pro.telemetryLabel, telText)
+                    end
                 end
             end
             if state.render3dOff and afkOverlayLabel then
@@ -4214,10 +5064,69 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    function controller.setHidePlayers(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_hide_players
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            pro.hidePlayers.apply(want)
+        end
+    end
+
+    function controller.setLowGfx(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_lowgfx
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            state.lowGfx = want
+            if want then
+                applyLowGfx()
+            else
+                restoreLowGfx()
+            end
+        end
+    end
+
+    function controller.setNoWeather(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_no_weather
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            applyNoWeather(want)
+        end
+    end
+
+    function controller.setRender3dOff(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_render3d
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            applyRender3d(want)
+        end
+    end
+
+    function controller.setFpsCap(capStr)
+        local val = tostring(capStr or "60")
+        local opt = hub.Options and hub.Options.u_fps_cap
+        if opt and type(opt.SetValue) == "function" then
+            pcall(opt.SetValue, opt, val)
+        else
+            state.fpsCap = val
+            applyFpsCap()
+        end
+    end
+
     function controller.getPerfMeta()
         return {
             lowGfx = state.lowGfx == true,
             noWeather = state.noWeather == true,
+            hidePlayers = state.hidePlayers == true,
+            playerEsp = state.playerEsp == true,
+            promptReach = state.promptReach == true,
             fullbright = state.fullbright == true,
             noclip = state.noclip == true,
             speed = state.speed == true,
@@ -4240,6 +5149,10 @@ function UniversalTab.attach(hub, opts)
             end)
         end
         connections = {}
+
+        pro.hidePlayers.destroy()
+        pro.esp.destroy()
+        pro.reach.destroy()
 
         if Dumper and type(Dumper.destroy) == "function" then
             pcall(Dumper.destroy)
@@ -4398,6 +5311,19 @@ Config.Defaults = {
     b_resume = false,
     b_priority = "Tip% First, Then Others",
     b_priority_items = {},
+
+    p_hide_npcs = false,
+    p_hide_traffic = false,
+    p_hide_other_lots = false,
+    p_kill_fx_loops = false,
+    p_extreme_afk = false,
+    f_autosave = true,
+    f_autosave_min = 5,
+    f_clean_popups = true,
+    f_alert_chime = false,
+    ui_mini_hud = true,
+    wh_summary = false,
+    wh_summary_min = 60,
 }
 
 local function cloneValue(val)
@@ -4441,10 +5367,12 @@ local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
 local CafeService = require("services/cafe_service")
 local CustomerService = require("services/customer_service")
+local PerfService = require("services/perf_service")
 local SellService = require("services/sell_service")
 local UpgradeService = require("services/upgrade_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
+local WebhookService = require("services/webhook_service")
 local UI = require("ui")
 
 -- ================= TEARDOWN =================
@@ -4454,6 +5382,7 @@ end
 
 local function unload()
     State.destroy()
+    PerfService.destroy()
     CafeService.destroy()
     CustomerService.destroy()
     UpgradeService.destroy()
@@ -4474,6 +5403,7 @@ _G.GenesisUnload = unload
 -- ================= BOOTSTRAP =================
 State.init()
 State.setPaused(Config.get("pause_all") == true)
+PerfService.init()
 CafeService.init()
 CustomerService.init()
 UI.init(unload)
@@ -4503,6 +5433,7 @@ end
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
+            profileCall("perf_fast", PerfService.stepFast)
             profileCall("cafe_fast", CafeService.stepFast)
             profileCall("customer_fast", CustomerService.stepFast)
             profileCall("upgrade", UpgradeService.step)
@@ -4510,6 +5441,9 @@ task.spawn(function()
             profileCall("town_fast", TownService.stepFast)
             profileCall("store_webhook", StoreService.stepWebhook)
             profileCall("byte_webhook", ByteService.stepWebhook)
+            profileCall("summary_webhook", function()
+                WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
+            end)
         end
         task.wait(0.50)
     end
@@ -6252,12 +7186,14 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local WebhookService = require("services/webhook_service")
+local PerfService = require("services/perf_service")
 
 local ByteService = {}
 local notifier = nil
 local slotBackoff = {}
 local travelBackoffUntil = 0
 local remoteRequiresProximity = false
+local lastByteHere = false
 
 ByteService.PRIORITY_MODES = {
     "Tip% First, Then Others",
@@ -6853,6 +7789,7 @@ local function onClaimConfirmed(itemId)
     if notifier then
         pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
     end
+    pcall(PerfService.playChime, "byte")
 end
 
 function ByteService.claimNow()
@@ -7215,12 +8152,31 @@ function ByteService.hasPendingWork()
     return false
 end
 
+function ByteService.getMiniStatusText()
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return "--:--"
+    end
+    local now = Workspace:GetServerTimeNow()
+    local present, delta = isBytePresent(snap, now)
+    if present then
+        return delta > 0 and ("HERE " .. formatDuration(delta)) or "HERE"
+    end
+    return delta > 0 and formatDuration(delta) or "Away"
+end
+
 function ByteService.stepWebhook()
-    if State.paused or Config.get("wh_byte") ~= true then
+    if State.paused then
         return
     end
     local snap = State.snap
-    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+    local isHere = type(snap) == "table" and type(snap.byte) == "table" and snap.byte.here == true
+    if isHere and not lastByteHere then
+        pcall(PerfService.playChime, "byte")
+    end
+    lastByteHere = isHere
+
+    if not isHere or Config.get("wh_byte") ~= true then
         return
     end
 
@@ -7290,6 +8246,7 @@ function ByteService.destroy()
     slotBackoff = {}
     travelBackoffUntil = 0
     remoteRequiresProximity = false
+    lastByteHere = false
 end
 
 return ByteService
@@ -7617,6 +8574,49 @@ local CustomerService = {}
 local LocalPlayer = Players.LocalPlayer
 local carriedFood = nil
 local carriedAt = 0
+local cachedWorldScale = nil
+
+local function getWorldScale()
+    if cachedWorldScale ~= nil then
+        return cachedWorldScale
+    end
+    local scale = 1
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local cfgInst = shared and shared:FindFirstChild("Config")
+    if cfgInst then
+        local ok, cfgMod = pcall(require, cfgInst)
+        if ok and type(cfgMod) == "table" and tonumber(cfgMod.S) then
+            scale = tonumber(cfgMod.S)
+        end
+    end
+    cachedWorldScale = scale
+    return scale
+end
+
+local function syncCustomerRootFromAt(person)
+    if not person or not person:IsA("Model") then
+        return
+    end
+    local atStr = person:GetAttribute("At")
+    if type(atStr) ~= "string" or #atStr == 0 then
+        return
+    end
+    local xs, ys, zs = string.match(atStr, "([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)")
+    local x, y, z = tonumber(xs), tonumber(ys), tonumber(zs)
+    if not (x and y and z) then
+        return
+    end
+    local root = person:FindFirstChild("Root") or person.PrimaryPart
+    if not root or not root:IsA("BasePart") then
+        return
+    end
+    local targetPos = Vector3.new(x, y + 0.9 * getWorldScale(), z)
+    if (root.Position - targetPos).Magnitude > 4 then
+        pcall(function()
+            root.CFrame = CFrame.new(targetPos)
+        end)
+    end
+end
 
 local FOOD_TO_APPLIANCE = {
     snack = "snack_rack",
@@ -7916,6 +8916,11 @@ local function stepFoodOrders(snap)
         return
     end
 
+    local deliverPerson = freshDeliver:FindFirstAncestorOfClass("Model")
+    if deliverPerson then
+        syncCustomerRootFromAt(deliverPerson)
+    end
+
     State.setDoing("Delivering " .. tostring(foodId) .. " to " .. tostring(selectedOrder.name))
     Movement.triggerPrompt(freshDeliver, cafeMode)
 
@@ -8031,6 +9036,1044 @@ function CustomerService.destroy()
 end
 
 return CustomerService
+end
+
+-- ================= MODULE: services/perf_service =================
+__modules["services/perf_service"] = function(require)
+-- ================= SERVICES =================
+local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+-- ================= MODULES =================
+local Config = require("config")
+local Movement = require("movement")
+local State = require("state")
+
+-- ================= CONSTANTS =================
+local FX_TAGS = {
+    "Spin",
+    "Rgb",
+    "RgbFrame",
+    "ScreenAnim",
+    "PatienceBubble",
+    "HomeFx",
+    "CeilingLight",
+    "NearLight",
+    "HomeLamp",
+}
+
+local ALL_OTHER_LOT_TAGS = {
+    "Person",
+    "Spin",
+    "Rgb",
+    "RgbFrame",
+    "ScreenAnim",
+    "PatienceBubble",
+    "HomeFx",
+    "CeilingLight",
+    "NearLight",
+    "HomeLamp",
+}
+
+local VIP_TELEPORT_KEYS = {
+    computer = true,
+    furniture = true,
+    decor = true,
+    kitchen = true,
+    minimart = true,
+    home = true,
+    cafe = true,
+}
+
+local QUICK_TRAVEL_LABELS = {
+    computer = "Computer Store",
+    furniture = "Furniture Store",
+    decor = "Decor Store",
+    kitchen = "Kitchen Store",
+    minimart = "Minimart",
+    home = "Home Store",
+    byte = "Professor Byte",
+    cafe = "My Cafe",
+    floor3 = "Floor 3 Home",
+}
+
+-- ================= MODULE =================
+local PerfService = {}
+local LocalPlayer = Players.LocalPlayer
+
+local function newWeakKeyTable()
+    return setmetatable({}, { __mode = "k" })
+end
+
+local initialized = false
+local universalCtrl = nil
+local notifier = nil
+local toggleSyncFn = nil
+
+local npcConns = {}
+local npcChildConns = newWeakKeyTable()
+local nukedModels = newWeakKeyTable()
+local nukedNpcCount = 0
+local removedNpcTags = {
+    Person = newWeakKeyTable(),
+    PatienceBubble = newWeakKeyTable(),
+}
+local hiddenNpcRoots = newWeakKeyTable()
+
+local trafficConns = {}
+local removedTrafficTags = newWeakKeyTable()
+local hiddenTrafficParts = newWeakKeyTable()
+local hiddenTrafficDecals = newWeakKeyTable()
+local disabledTrafficFx = newWeakKeyTable()
+
+local otherLotConns = {}
+local removedOtherLotTags = {}
+local hiddenOtherLotParts = newWeakKeyTable()
+local disabledOtherLotFx = newWeakKeyTable()
+
+local fxConns = {}
+local removedFxTags = {}
+local disabledFxLights = newWeakKeyTable()
+
+local extremeAfkActive = false
+local prevFpsCap = "60"
+local prevRender3d = false
+
+local lastNpcSweepAt = 0
+local lastSavedAt = 0
+local lastPopupCheckAt = 0
+local lastChimeAt = 0
+local quickTravelToken = 0
+
+local function disconnectList(list)
+    for _, conn in ipairs(list) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    table.clear(list)
+end
+
+local function isInLotsPeople(inst)
+    local lots = Workspace:FindFirstChild("Lots")
+    if not lots or not inst or not inst:IsDescendantOf(lots) then
+        return false, nil, nil
+    end
+    local cur = inst
+    local personModel = nil
+    local peopleFolder = nil
+    local lotFolder = nil
+    while cur and cur ~= lots do
+        local parent = cur.Parent
+        if parent and parent.Name == "People" and parent.Parent and parent.Parent.Parent == lots then
+            personModel = cur
+            peopleFolder = parent
+            lotFolder = parent.Parent
+            break
+        end
+        cur = parent
+    end
+    if personModel and peopleFolder and lotFolder then
+        return true, lotFolder, personModel
+    end
+    return false, nil, nil
+end
+
+local function isProtectedNpc(inst)
+    if not inst then
+        return true
+    end
+    local myChar = LocalPlayer and LocalPlayer.Character
+    if myChar and (inst == myChar or inst:IsDescendantOf(myChar)) then
+        return true
+    end
+    local byteTop = Workspace:FindFirstChild("ProfessorByte")
+    if byteTop and (inst == byteTop or inst:IsDescendantOf(byteTop)) then
+        return true
+    end
+    local map = Workspace:FindFirstChild("Map")
+    local town = map and map:FindFirstChild("Town")
+    local byteTown = town and town:FindFirstChild("ProfessorByte")
+    if byteTown and (inst == byteTown or inst:IsDescendantOf(byteTown)) then
+        return true
+    end
+    local clientLife = Workspace:FindFirstChild("ClientLife")
+    if clientLife and (inst == clientLife or inst:IsDescendantOf(clientLife)) then
+        return true
+    end
+    local inPeople = isInLotsPeople(inst)
+    local traffic = Workspace:FindFirstChild("ClientTraffic")
+    local inTraffic = traffic ~= nil and inst:IsDescendantOf(traffic)
+    if not inPeople and not inTraffic then
+        return true
+    end
+    return false
+end
+
+local function hasProximityPromptDescendant(inst)
+    if not inst then
+        return false
+    end
+    if inst:IsA("ProximityPrompt") then
+        return true
+    end
+    return inst:FindFirstChildWhichIsA("ProximityPrompt", true) ~= nil
+end
+
+local function isVisualStripClass(inst)
+    return inst:IsA("Accessory")
+        or inst:IsA("Clothing")
+        or inst:IsA("Shirt")
+        or inst:IsA("Pants")
+        or inst:IsA("ShirtGraphic")
+        or inst:IsA("BillboardGui")
+        or inst:IsA("SurfaceGui")
+        or inst:IsA("ParticleEmitter")
+        or inst:IsA("Trail")
+        or inst:IsA("Beam")
+        or inst:IsA("Light")
+        or inst:IsA("Highlight")
+        or inst:IsA("Decal")
+        or inst:IsA("Texture")
+end
+
+-- ================= SMART NPC NUKER =================
+local function stripMyLotNpcChild(child, rootPart)
+    if not child or not child.Parent or child == rootPart then
+        return
+    end
+    if child:IsA("ProximityPrompt") then
+        return
+    end
+    if child:IsA("BasePart") then
+        if hasProximityPromptDescendant(child) then
+            pcall(function()
+                if hiddenNpcRoots[child] == nil then
+                    hiddenNpcRoots[child] = {
+                        canCollide = child.CanCollide,
+                        castShadow = child.CastShadow,
+                    }
+                end
+                child.LocalTransparencyModifier = 1
+                child.CanCollide = false
+                child.CastShadow = false
+            end)
+            for _, sub in ipairs(child:GetChildren()) do
+                if isVisualStripClass(sub) then
+                    pcall(function()
+                        sub:Destroy()
+                    end)
+                end
+            end
+        else
+            pcall(function()
+                child:Destroy()
+            end)
+        end
+    elseif isVisualStripClass(child) then
+        pcall(function()
+            child:Destroy()
+        end)
+    end
+end
+
+local function nukeCafeNpc(model, lotFolder)
+    if not model or not model.Parent or isProtectedNpc(model) then
+        return
+    end
+    if not model:IsA("Model") then
+        return
+    end
+
+    if CollectionService:HasTag(model, "Person") then
+        removedNpcTags.Person[model] = true
+        pcall(function()
+            CollectionService:RemoveTag(model, "Person")
+        end)
+    end
+    if CollectionService:HasTag(model, "PatienceBubble") then
+        removedNpcTags.PatienceBubble[model] = true
+        pcall(function()
+            CollectionService:RemoveTag(model, "PatienceBubble")
+        end)
+    end
+    for _, desc in ipairs(model:GetDescendants()) do
+        if CollectionService:HasTag(desc, "PatienceBubble") then
+            removedNpcTags.PatienceBubble[desc] = true
+            pcall(function()
+                CollectionService:RemoveTag(desc, "PatienceBubble")
+            end)
+        end
+    end
+
+    if not nukedModels[model] then
+        nukedModels[model] = true
+        nukedNpcCount = nukedNpcCount + 1
+    end
+
+    local myLot = Movement.getMyLotFolder()
+    local isMyLot = (myLot ~= nil and lotFolder == myLot)
+
+    if isMyLot then
+        local rootPart = model:FindFirstChild("Root") or model.PrimaryPart
+        if rootPart and rootPart:IsA("BasePart") then
+            pcall(function()
+                if hiddenNpcRoots[rootPart] == nil then
+                    hiddenNpcRoots[rootPart] = {
+                        canCollide = rootPart.CanCollide,
+                        castShadow = rootPart.CastShadow,
+                    }
+                end
+                rootPart.LocalTransparencyModifier = 1
+                rootPart.CanCollide = false
+                rootPart.CastShadow = false
+            end)
+            for _, sub in ipairs(rootPart:GetChildren()) do
+                if isVisualStripClass(sub) then
+                    pcall(function()
+                        sub:Destroy()
+                    end)
+                end
+            end
+        end
+
+        for _, child in ipairs(model:GetChildren()) do
+            stripMyLotNpcChild(child, rootPart)
+        end
+
+        if npcChildConns[model] == nil then
+            npcChildConns[model] = model.ChildAdded:Connect(function(newChild)
+                if Config.get("p_hide_npcs") ~= true then
+                    return
+                end
+                task.defer(function()
+                    if not model.Parent or Config.get("p_hide_npcs") ~= true then
+                        return
+                    end
+                    local rp = model:FindFirstChild("Root") or model.PrimaryPart
+                    stripMyLotNpcChild(newChild, rp)
+                end)
+            end)
+        end
+    else
+        for _, desc in ipairs(model:GetDescendants()) do
+            if desc:IsA("BasePart") or isVisualStripClass(desc) then
+                pcall(function()
+                    desc:Destroy()
+                end)
+            end
+        end
+    end
+end
+
+local function sweepCafeNpcs()
+    local lots = Workspace:FindFirstChild("Lots")
+    if not lots then
+        return
+    end
+    for _, lot in ipairs(lots:GetChildren()) do
+        local people = lot:FindFirstChild("People")
+        if people then
+            for _, child in ipairs(people:GetChildren()) do
+                nukeCafeNpc(child, lot)
+            end
+        end
+    end
+end
+
+local function hookLotPeople(lot)
+    if not lot then
+        return
+    end
+    local function attachPeople(peopleFolder)
+        if not peopleFolder then
+            return
+        end
+        table.insert(npcConns, peopleFolder.ChildAdded:Connect(function(child)
+            if Config.get("p_hide_npcs") == true then
+                task.defer(nukeCafeNpc, child, lot)
+            end
+        end))
+        for _, child in ipairs(peopleFolder:GetChildren()) do
+            nukeCafeNpc(child, lot)
+        end
+    end
+
+    local people = lot:FindFirstChild("People")
+    if people then
+        attachPeople(people)
+    else
+        table.insert(npcConns, lot.ChildAdded:Connect(function(child)
+            if child.Name == "People" and Config.get("p_hide_npcs") == true then
+                attachPeople(child)
+            end
+        end))
+    end
+end
+
+local function applyHideNpcs(enabled)
+    disconnectList(npcConns)
+    for model, conn in pairs(npcChildConns) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+        npcChildConns[model] = nil
+    end
+
+    if enabled then
+        table.insert(npcConns, CollectionService:GetInstanceAddedSignal("Person"):Connect(function(inst)
+            if Config.get("p_hide_npcs") ~= true then
+                return
+            end
+            local inPeople, lotFolder, personModel = isInLotsPeople(inst)
+            if inPeople and personModel then
+                task.defer(nukeCafeNpc, personModel, lotFolder)
+            end
+        end))
+
+        local lots = Workspace:FindFirstChild("Lots")
+        if lots then
+            for _, lot in ipairs(lots:GetChildren()) do
+                hookLotPeople(lot)
+            end
+            table.insert(npcConns, lots.ChildAdded:Connect(function(newLot)
+                if Config.get("p_hide_npcs") == true then
+                    hookLotPeople(newLot)
+                end
+            end))
+        end
+        sweepCafeNpcs()
+    else
+        for tagName, map in pairs(removedNpcTags) do
+            for inst in pairs(map) do
+                if inst and inst.Parent then
+                    pcall(function()
+                        CollectionService:AddTag(inst, tagName)
+                    end)
+                end
+                map[inst] = nil
+            end
+        end
+        for part, orig in pairs(hiddenNpcRoots) do
+            if part and part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 0
+                    if type(orig) == "table" then
+                        part.CanCollide = orig.canCollide
+                        part.CastShadow = orig.castShadow
+                    end
+                end)
+            end
+            hiddenNpcRoots[part] = nil
+        end
+    end
+end
+
+-- ================= STREET TRAFFIC NUKER =================
+local function hideTrafficDescendant(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    if CollectionService:HasTag(inst, "Person") then
+        removedTrafficTags[inst] = true
+        pcall(function()
+            CollectionService:RemoveTag(inst, "Person")
+        end)
+    end
+    if inst:IsA("BasePart") then
+        pcall(function()
+            if hiddenTrafficParts[inst] == nil then
+                hiddenTrafficParts[inst] = {
+                    canCollide = inst.CanCollide,
+                    castShadow = inst.CastShadow,
+                }
+            end
+            inst.LocalTransparencyModifier = 1
+            inst.CastShadow = false
+            inst.CanCollide = false
+        end)
+    elseif inst:IsA("Decal") or inst:IsA("Texture") then
+        pcall(function()
+            if hiddenTrafficDecals[inst] == nil then
+                hiddenTrafficDecals[inst] = inst.Transparency
+            end
+            inst.Transparency = 1
+        end)
+    elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") or inst:IsA("Light") or inst:IsA("ParticleEmitter") then
+        pcall(function()
+            if disabledTrafficFx[inst] == nil then
+                disabledTrafficFx[inst] = inst.Enabled
+            end
+            inst.Enabled = false
+        end)
+    end
+end
+
+local function hideTrafficSubtree(root)
+    if not root then
+        return
+    end
+    hideTrafficDescendant(root)
+    for _, desc in ipairs(root:GetDescendants()) do
+        hideTrafficDescendant(desc)
+    end
+end
+
+local function attachTrafficFolder(traffic)
+    if not traffic then
+        return
+    end
+    hideTrafficSubtree(traffic)
+    table.insert(trafficConns, traffic.ChildAdded:Connect(function(child)
+        if Config.get("p_hide_traffic") == true then
+            task.defer(hideTrafficSubtree, child)
+        end
+    end))
+    table.insert(trafficConns, traffic.DescendantAdded:Connect(function(desc)
+        if Config.get("p_hide_traffic") == true then
+            hideTrafficDescendant(desc)
+        end
+    end))
+end
+
+local function applyHideTraffic(enabled)
+    disconnectList(trafficConns)
+    if enabled then
+        local traffic = Workspace:FindFirstChild("ClientTraffic")
+        if traffic then
+            attachTrafficFolder(traffic)
+        end
+        table.insert(trafficConns, Workspace.ChildAdded:Connect(function(child)
+            if child.Name == "ClientTraffic" and Config.get("p_hide_traffic") == true then
+                attachTrafficFolder(child)
+            end
+        end))
+        table.insert(trafficConns, CollectionService:GetInstanceAddedSignal("Person"):Connect(function(inst)
+            if Config.get("p_hide_traffic") ~= true then
+                return
+            end
+            local tr = Workspace:FindFirstChild("ClientTraffic")
+            if tr and inst:IsDescendantOf(tr) then
+                hideTrafficDescendant(inst)
+            end
+        end))
+    else
+        for inst in pairs(removedTrafficTags) do
+            if inst and inst.Parent then
+                pcall(function()
+                    CollectionService:AddTag(inst, "Person")
+                end)
+            end
+            removedTrafficTags[inst] = nil
+        end
+        for part, orig in pairs(hiddenTrafficParts) do
+            if part and part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 0
+                    if type(orig) == "table" then
+                        part.CanCollide = orig.canCollide
+                        part.CastShadow = orig.castShadow
+                    end
+                end)
+            end
+            hiddenTrafficParts[part] = nil
+        end
+        for decal, origTransp in pairs(hiddenTrafficDecals) do
+            if decal and decal.Parent then
+                pcall(function()
+                    decal.Transparency = origTransp
+                end)
+            end
+            hiddenTrafficDecals[decal] = nil
+        end
+        for fx, origEnabled in pairs(disabledTrafficFx) do
+            if fx and fx.Parent then
+                pcall(function()
+                    fx.Enabled = origEnabled
+                end)
+            end
+            disabledTrafficFx[fx] = nil
+        end
+    end
+end
+
+-- ================= HIDE OTHER CAFES =================
+local function hideOtherLotDescendant(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    for _, tagName in ipairs(ALL_OTHER_LOT_TAGS) do
+        if CollectionService:HasTag(inst, tagName) then
+            removedOtherLotTags[tagName] = removedOtherLotTags[tagName] or newWeakKeyTable()
+            removedOtherLotTags[tagName][inst] = true
+            pcall(function()
+                CollectionService:RemoveTag(inst, tagName)
+            end)
+        end
+    end
+    if inst:IsA("BasePart") then
+        pcall(function()
+            if hiddenOtherLotParts[inst] == nil then
+                hiddenOtherLotParts[inst] = inst.CastShadow
+            end
+            inst.LocalTransparencyModifier = 1
+            inst.CastShadow = false
+        end)
+    elseif inst:IsA("SurfaceGui")
+        or inst:IsA("BillboardGui")
+        or inst:IsA("Light")
+        or inst:IsA("ParticleEmitter")
+        or inst:IsA("Fire")
+        or inst:IsA("Smoke")
+    then
+        pcall(function()
+            if disabledOtherLotFx[inst] == nil then
+                disabledOtherLotFx[inst] = inst.Enabled
+            end
+            inst.Enabled = false
+        end)
+    end
+end
+
+local function processOtherLot(lot)
+    local myLot = Movement.getMyLotFolder()
+    if not lot or (myLot ~= nil and lot == myLot) then
+        return
+    end
+    table.insert(otherLotConns, lot.DescendantAdded:Connect(function(desc)
+        if Config.get("p_hide_other_lots") == true then
+            hideOtherLotDescendant(desc)
+        end
+    end))
+    task.spawn(function()
+        local descendants = lot:GetDescendants()
+        for i = 1, #descendants do
+            if Config.get("p_hide_other_lots") ~= true then
+                return
+            end
+            hideOtherLotDescendant(descendants[i])
+            if (i % 400) == 0 then
+                task.wait()
+            end
+        end
+    end)
+end
+
+local function applyHideOtherLots(enabled)
+    disconnectList(otherLotConns)
+    if enabled then
+        local lots = Workspace:FindFirstChild("Lots")
+        if lots then
+            for _, lot in ipairs(lots:GetChildren()) do
+                processOtherLot(lot)
+            end
+            table.insert(otherLotConns, lots.ChildAdded:Connect(function(newLot)
+                if Config.get("p_hide_other_lots") == true then
+                    processOtherLot(newLot)
+                end
+            end))
+        end
+    else
+        for tagName, map in pairs(removedOtherLotTags) do
+            for inst in pairs(map) do
+                if inst and inst.Parent then
+                    pcall(function()
+                        CollectionService:AddTag(inst, tagName)
+                    end)
+                end
+                map[inst] = nil
+            end
+        end
+        for part, origShadow in pairs(hiddenOtherLotParts) do
+            if part and part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 0
+                    part.CastShadow = origShadow
+                end)
+            end
+            hiddenOtherLotParts[part] = nil
+        end
+        for fx, origEnabled in pairs(disabledOtherLotFx) do
+            if fx and fx.Parent then
+                pcall(function()
+                    fx.Enabled = origEnabled
+                end)
+            end
+            disabledOtherLotFx[fx] = nil
+        end
+    end
+end
+
+-- ================= GAME FX LOOP KILLER =================
+local function disableLightsInInstance(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    local function handleOne(obj)
+        if obj:IsA("Light") or obj:IsA("Fire") or obj:IsA("Smoke") then
+            pcall(function()
+                if disabledFxLights[obj] == nil then
+                    disabledFxLights[obj] = obj.Enabled
+                end
+                obj.Enabled = false
+            end)
+        end
+    end
+    handleOne(inst)
+    for _, desc in ipairs(inst:GetDescendants()) do
+        handleOne(desc)
+    end
+end
+
+local function untagFxInstance(tagName, inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    removedFxTags[tagName] = removedFxTags[tagName] or newWeakKeyTable()
+    removedFxTags[tagName][inst] = true
+    pcall(function()
+        CollectionService:RemoveTag(inst, tagName)
+    end)
+    if tagName == "CeilingLight" or tagName == "NearLight" or tagName == "HomeLamp" or tagName == "HomeFx" then
+        disableLightsInInstance(inst)
+    end
+end
+
+local function applyKillFxLoops(enabled)
+    disconnectList(fxConns)
+    if enabled then
+        for _, tagName in ipairs(FX_TAGS) do
+            for _, inst in ipairs(CollectionService:GetTagged(tagName)) do
+                untagFxInstance(tagName, inst)
+            end
+            table.insert(fxConns, CollectionService:GetInstanceAddedSignal(tagName):Connect(function(inst)
+                if Config.get("p_kill_fx_loops") == true then
+                    untagFxInstance(tagName, inst)
+                end
+            end))
+        end
+    else
+        for tagName, map in pairs(removedFxTags) do
+            for inst in pairs(map) do
+                if inst and inst.Parent then
+                    pcall(function()
+                        CollectionService:AddTag(inst, tagName)
+                    end)
+                end
+                map[inst] = nil
+            end
+        end
+        for fx, origEnabled in pairs(disabledFxLights) do
+            if fx and fx.Parent then
+                pcall(function()
+                    fx.Enabled = origEnabled
+                end)
+            end
+            disabledFxLights[fx] = nil
+        end
+    end
+end
+
+-- ================= QOL HELPERS =================
+local function syncFlag(key, value)
+    Config.set(key, value == true)
+    if type(toggleSyncFn) == "function" then
+        pcall(toggleSyncFn, key, value == true)
+    end
+end
+
+function PerfService.setUniversalController(ctrl)
+    universalCtrl = type(ctrl) == "table" and ctrl or nil
+end
+
+function PerfService.setNotifier(fn)
+    notifier = type(fn) == "function" and fn or nil
+end
+
+function PerfService.setToggleSync(fn)
+    toggleSyncFn = type(fn) == "function" and fn or nil
+end
+
+function PerfService.setHideNpcs(enabled)
+    Config.set("p_hide_npcs", enabled == true)
+    applyHideNpcs(enabled == true)
+end
+
+function PerfService.setHideTraffic(enabled)
+    Config.set("p_hide_traffic", enabled == true)
+    applyHideTraffic(enabled == true)
+end
+
+function PerfService.setHideOtherLots(enabled)
+    Config.set("p_hide_other_lots", enabled == true)
+    applyHideOtherLots(enabled == true)
+end
+
+function PerfService.setKillFxLoops(enabled)
+    Config.set("p_kill_fx_loops", enabled == true)
+    applyKillFxLoops(enabled == true)
+end
+
+function PerfService.setExtremeAfk(enabled)
+    local want = enabled == true
+    Config.set("p_extreme_afk", want)
+    if want then
+        if not extremeAfkActive then
+            extremeAfkActive = true
+            if universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
+                local ok, meta = pcall(universalCtrl.getPerfMeta)
+                if ok and type(meta) == "table" then
+                    prevFpsCap = tostring(meta.fpsCap or "60")
+                    prevRender3d = meta.render3dOff == true
+                end
+            end
+        end
+        syncFlag("p_hide_npcs", true)
+        applyHideNpcs(true)
+        syncFlag("p_hide_traffic", true)
+        applyHideTraffic(true)
+        syncFlag("p_hide_other_lots", true)
+        applyHideOtherLots(true)
+        syncFlag("p_kill_fx_loops", true)
+        applyKillFxLoops(true)
+        if universalCtrl then
+            if type(universalCtrl.setHidePlayers) == "function" then
+                pcall(universalCtrl.setHidePlayers, true)
+            end
+            if type(universalCtrl.setLowGfx) == "function" then
+                pcall(universalCtrl.setLowGfx, true)
+            end
+            if type(universalCtrl.setNoWeather) == "function" then
+                pcall(universalCtrl.setNoWeather, true)
+            end
+            if type(universalCtrl.setFpsCap) == "function" then
+                pcall(universalCtrl.setFpsCap, "15")
+            end
+            if type(universalCtrl.setRender3dOff) == "function" then
+                pcall(universalCtrl.setRender3dOff, true)
+            end
+        end
+    else
+        extremeAfkActive = false
+        if universalCtrl then
+            if type(universalCtrl.setRender3dOff) == "function" then
+                pcall(universalCtrl.setRender3dOff, prevRender3d == true and false or false)
+            end
+            if type(universalCtrl.setFpsCap) == "function" then
+                pcall(universalCtrl.setFpsCap, (prevFpsCap and prevFpsCap ~= "15") and prevFpsCap or "60")
+            end
+        end
+    end
+end
+
+function PerfService.saveNow(force)
+    local ok = State.send("saveNow", {}, force and 1.0 or 10.0)
+    if ok then
+        lastSavedAt = os.clock()
+    end
+    return ok
+end
+
+function PerfService.playChime(kind)
+    if Config.get("f_alert_chime") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if (now - lastChimeAt) < 4.0 then
+        return false
+    end
+    lastChimeAt = now
+    pcall(function()
+        local snd = Instance.new("Sound")
+        snd.SoundId = kind == "byte" and "rbxassetid://4590657391" or "rbxassetid://9118828562"
+        snd.Volume = 0.45
+        snd.PlaybackSpeed = kind == "byte" and 1.15 or 1.0
+        SoundService:PlayLocalSound(snd)
+        task.delay(2.5, function()
+            pcall(function()
+                snd:Destroy()
+            end)
+        end)
+    end)
+    return true
+end
+
+local function stepCleanPopups()
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return
+    end
+    if snap.priceNews ~= nil and snap.priceNewsSeen ~= true then
+        State.send("priceNewsSeen", {}, 15.0)
+    end
+    if type(snap.unseenIndex) == "table" and next(snap.unseenIndex) ~= nil then
+        State.send("indexSeen", {}, 15.0)
+    elseif snap.indexNew == true or snap.hasNewIndex == true then
+        State.send("indexSeen", {}, 15.0)
+    end
+    if snap.adminGift ~= nil and snap.adminGiftSeen ~= true then
+        State.send("adminGiftSeen", {}, 15.0)
+    end
+end
+
+-- ================= QUICK-TRAVEL HUB =================
+function PerfService.quickTravel(destKey, useVip)
+    local key = tostring(destKey or "")
+    local label = QUICK_TRAVEL_LABELS[key] or key
+    local isVipAttr = LocalPlayer ~= nil and LocalPlayer:GetAttribute("Vip") == true
+
+    if (useVip == true or isVipAttr) and VIP_TELEPORT_KEYS[key] then
+        local sent = State.send("teleport", { to = key }, 1.0)
+        if notifier then
+            pcall(
+                notifier,
+                "Quick-Travel",
+                sent and ("VIP Instant TP -> " .. label) or ("VIP TP cooldown for " .. label),
+                3,
+                sent and "zap" or "clock"
+            )
+        end
+        return sent
+    end
+
+    quickTravelToken = quickTravelToken + 1
+    local myToken = quickTravelToken
+    if type(Movement.cancel) == "function" then
+        pcall(Movement.cancel)
+    end
+
+    if notifier then
+        pcall(notifier, "Quick-Travel", "Traveling to " .. label .. "...", 3, "navigation")
+    end
+
+    task.spawn(function()
+        if myToken ~= quickTravelToken or not State.running then
+            return
+        end
+        local ok = false
+        local reason = nil
+
+        if key == "cafe" then
+            ok, reason = Movement.returnToCafe(Config.get("m_town"))
+        elseif key == "floor3" then
+            local prevDest = Config.get("m_return_dest")
+            Config.set("m_return_dest", "Floor 3 (Home)")
+            ok, reason = Movement.goToReturnSpot(Config.get("m_town"), true)
+            Config.set("m_return_dest", prevDest)
+        elseif key == "byte" then
+            local container = Workspace:FindFirstChild("ProfessorByte")
+            if not container then
+                local map = Workspace:FindFirstChild("Map")
+                local town = map and map:FindFirstChild("Town")
+                container = town and town:FindFirstChild("ProfessorByte")
+            end
+            local target = container and (
+                container:FindFirstChild("Professor Byte")
+                or container:FindFirstChild("byte_lab")
+                or container:FindFirstChildWhichIsA("Model")
+                or container:FindFirstChildWhichIsA("BasePart", true)
+            )
+            local pos = Movement.getInstancePosition(target or container)
+            if pos then
+                ok, reason = Movement.goTo(pos, Config.get("m_town"), 6, 45)
+            else
+                reason = "Professor Byte not present"
+            end
+        else
+            local door = Movement.findSpot("store", key) or Movement.findStoreDoor(key)
+            local pos = Movement.getInstancePosition(door)
+            if pos then
+                ok, reason = Movement.goTo(pos, Config.get("m_stores"), 8, 35)
+            else
+                reason = "Destination spot not found"
+            end
+        end
+
+        if myToken ~= quickTravelToken or not State.running then
+            return
+        end
+        if notifier then
+            pcall(
+                notifier,
+                "Quick-Travel",
+                ok and ("Arrived at " .. label) or ("Travel to " .. label .. " ended: " .. tostring(reason or "stopped")),
+                3,
+                ok and "check" or "alert-triangle"
+            )
+        end
+    end)
+    return true
+end
+
+-- ================= LIFECYCLE =================
+function PerfService.applyAll()
+    applyHideNpcs(Config.get("p_hide_npcs") == true)
+    applyHideTraffic(Config.get("p_hide_traffic") == true)
+    applyHideOtherLots(Config.get("p_hide_other_lots") == true)
+    applyKillFxLoops(Config.get("p_kill_fx_loops") == true)
+end
+
+function PerfService.init()
+    if initialized then
+        return
+    end
+    initialized = true
+    lastNpcSweepAt = 0
+    lastSavedAt = os.clock()
+    lastPopupCheckAt = 0
+    PerfService.applyAll()
+end
+
+function PerfService.stepFast()
+    local now = os.clock()
+    if Config.get("p_hide_npcs") == true and (now - lastNpcSweepAt) >= 2.5 then
+        lastNpcSweepAt = now
+        sweepCafeNpcs()
+    end
+
+    if Config.get("f_autosave") == true then
+        local intervalSec = math.clamp(tonumber(Config.get("f_autosave_min")) or 5, 1, 30) * 60
+        if (now - lastSavedAt) >= intervalSec then
+            PerfService.saveNow(false)
+        end
+    end
+
+    if Config.get("f_clean_popups") == true and (now - lastPopupCheckAt) >= 15.0 then
+        lastPopupCheckAt = now
+        stepCleanPopups()
+    end
+end
+
+function PerfService.getStats()
+    return {
+        nukedNpcCount = nukedNpcCount,
+        hideNpcs = Config.get("p_hide_npcs") == true,
+        hideTraffic = Config.get("p_hide_traffic") == true,
+        hideOtherLots = Config.get("p_hide_other_lots") == true,
+        killFxLoops = Config.get("p_kill_fx_loops") == true,
+        extremeAfk = Config.get("p_extreme_afk") == true,
+        lastSavedAgo = lastSavedAt > 0 and math.floor(os.clock() - lastSavedAt) or -1,
+    }
+end
+
+function PerfService.destroy()
+    initialized = false
+    quickTravelToken = quickTravelToken + 1
+    applyHideNpcs(false)
+    applyHideTraffic(false)
+    applyHideOtherLots(false)
+    applyKillFxLoops(false)
+    extremeAfkActive = false
+    universalCtrl = nil
+    notifier = nil
+    toggleSyncFn = nil
+    nukedModels = newWeakKeyTable()
+    nukedNpcCount = 0
+end
+
+return PerfService
 end
 
 -- ================= MODULE: services/sell_service =================
@@ -8349,6 +10392,7 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local WebhookService = require("services/webhook_service")
+local PerfService = require("services/perf_service")
 
 -- ================= STORE SERVICE =================
 local StoreService = {}
@@ -9574,8 +11618,12 @@ function StoreService.buyAllNow()
     return StoreService.buyMatchingNow()
 end
 
+local lastChimedRestockKey = nil
+
 local function scanWebhookStock()
-    if Config.get("wh_stock") ~= true then
+    local wantWebhook = Config.get("wh_stock") == true
+    local wantChime = Config.get("f_alert_chime") == true
+    if not wantWebhook and not wantChime then
         return
     end
     local snap = State.snap
@@ -9586,6 +11634,7 @@ local function scanWebhookStock()
     local nextSec = tonumber(snap.shops.next) or 0
     local restockKey = tostring(math.floor((Workspace:GetServerTimeNow() + nextSec) / 30))
     local shelves = snap.shops.shelves
+    local spottedRare = false
 
     for _, storeId in ipairs(STORE_ORDER) do
         local shelf = shelves[storeId]
@@ -9595,13 +11644,21 @@ local function scanWebhookStock()
                 if type(qty) == "number" and qty > 0 then
                     local itemDef = resolveItemDef(itemId)
                     if type(itemDef) == "table" and getItemRarityRank(itemDef) >= minRank then
-                        local basePrice = tonumber(itemDef.price) or 0
-                        local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
-                        WebhookService.notifyStock(storeId, itemDef, qty, finalPrice, restockKey)
+                        spottedRare = true
+                        if wantWebhook then
+                            local basePrice = tonumber(itemDef.price) or 0
+                            local finalPrice = math.round(basePrice * (1 - discount) / 500) * 500
+                            WebhookService.notifyStock(storeId, itemDef, qty, finalPrice, restockKey)
+                        end
                     end
                 end
             end
         end
+    end
+
+    if spottedRare and wantChime and lastChimedRestockKey ~= restockKey then
+        lastChimedRestockKey = restockKey
+        pcall(PerfService.playChime, "rare")
     end
 end
 
@@ -9635,6 +11692,7 @@ function StoreService.destroy()
     cachedCatalogLastName = nil
     tourRunning = false
     remoteBuyBlocked = false
+    lastChimedRestockKey = nil
     notifier = nil
     WebhookService.destroy()
 end
@@ -10785,6 +12843,7 @@ local State = require("state")
 local WebhookService = {}
 local sentStockKeys = {}
 local sentByteKeys = {}
+local lastSummarySentAt = 0
 
 local COLOR_GOLD = 15048717
 local COLOR_PURPLE = 11032055
@@ -10968,6 +13027,42 @@ function WebhookService.notifyByte(title, fields, dedupKey, color)
     })
 end
 
+function WebhookService.notifySessionSummary(fields)
+    return postEmbed({
+        title = "Hourly Session Profit Report",
+        color = COLOR_GOLD,
+        fields = type(fields) == "table" and fields or {},
+        footer = { text = "Genesis Hub - Warnetopia" },
+    })
+end
+
+function WebhookService.sendSessionSummaryNow(fps)
+    local fields = State.getSessionSummaryFields(fps)
+    local ok, err = WebhookService.notifySessionSummary(fields)
+    if ok then
+        lastSummarySentAt = os.clock()
+    end
+    return ok, err
+end
+
+function WebhookService.stepSummary(fps)
+    if Config.get("wh_summary") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if lastSummarySentAt == 0 then
+        lastSummarySentAt = now
+        return false
+    end
+    local intervalSec = math.clamp(tonumber(Config.get("wh_summary_min")) or 60, 10, 360) * 60
+    if (now - lastSummarySentAt) < intervalSec then
+        return false
+    end
+    lastSummarySentAt = now
+    local fields = State.getSessionSummaryFields(fps)
+    return WebhookService.notifySessionSummary(fields)
+end
+
 function WebhookService.sendTest()
     return postEmbed({
         title = "Genesis Webhook Test",
@@ -10984,6 +13079,7 @@ end
 function WebhookService.destroy()
     sentStockKeys = {}
     sentByteKeys = {}
+    lastSummarySentAt = 0
 end
 
 return WebhookService
@@ -11407,13 +13503,30 @@ end
 
 local function formatUptime(sec)
     local total = math.max(0, math.floor(tonumber(sec) or 0))
-    local h = total // 3600
-    local m = (total % 3600) // 60
+    local h = math.floor(total / 3600)
+    local m = math.floor((total % 3600) / 60)
     local s = total % 60
     return string.format("%02d:%02d:%02d", h, m, s)
 end
 
-local function computeTodayNet(snap)
+local function formatCompactMoney(amount)
+    local n = tonumber(amount) or 0
+    local neg = n < 0
+    local absN = math.abs(n)
+    local out
+    if absN >= 1e9 then
+        out = string.format("%.2fB", absN / 1e9)
+    elseif absN >= 1e6 then
+        out = string.format("%.1fM", absN / 1e6)
+    elseif absN >= 1e3 then
+        out = string.format("%.1fK", absN / 1e3)
+    else
+        out = tostring(math.floor(absN + 0.5))
+    end
+    return (neg and "-$" or "$") .. out
+end
+
+local function computeTodayTotals(snap)
     local todayIncome = 0
     local todayExpense = 0
     if type(snap) == "table" and type(snap.today) == "table" then
@@ -11432,7 +13545,12 @@ local function computeTodayNet(snap)
             end
         end
     end
-    return todayIncome - todayExpense
+    return todayIncome, todayExpense, todayIncome - todayExpense
+end
+
+local function computeTodayNet(snap)
+    local _, _, net = computeTodayTotals(snap)
+    return net
 end
 
 function State.getTelemetryRichText(privacyMode)
@@ -11589,6 +13707,111 @@ function State.getStatusSummary()
     )
 end
 
+function State.getFinanceRichText(privacyMode)
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return '<font color="#9CA3AF">Finance data waiting for snapshot...</font>'
+    end
+
+    local curMoney = tonumber(snap.money) or 0
+    local inc, exp, net = computeTodayTotals(snap)
+    local b = type(snap.bills) == "table" and snap.bills or {}
+    local rent = tonumber(b.rent) or 0
+    local power = tonumber(b.power) or 0
+    local internet = tonumber(b.internet) or 0
+    local salaries = tonumber(b.salaries) or 0
+    local totalBill = rent + power + internet + salaries
+
+    local safetyBadge
+    if totalBill <= 0 or curMoney >= totalBill * 3 then
+        safetyBadge = '<font color="#4ADE80"><b>[SAFE]</b></font>'
+    elseif curMoney >= totalBill then
+        safetyBadge = '<font color="#F5B82E"><b>[CAUTION]</b></font>'
+    else
+        safetyBadge = '<font color="#F87171"><b>[LOW CASH]</b></font>'
+    end
+
+    local hide = privacyMode == true
+    local incStr = hide and "HIDDEN" or State.formatMoney(inc)
+    local expStr = hide and "HIDDEN" or State.formatMoney(exp)
+    local netSign = net > 0 and "+" or ""
+    local netColor = net >= 0 and "#4ADE80" or "#F87171"
+    local netStr = hide and "HIDDEN" or (netSign .. State.formatMoney(net))
+    local billStr = hide and "HIDDEN" or State.formatMoney(totalBill)
+    local billParts = hide and "HIDDEN" or string.format(
+        "Rent %s | Pwr %s | Net %s | Staff %s",
+        formatCompactMoney(rent),
+        formatCompactMoney(power),
+        formatCompactMoney(internet),
+        formatCompactMoney(salaries)
+    )
+    local repNum = math.round((tonumber(snap.rep) or 0) * 10) / 10
+
+    return string.format(
+        '<font color="#F5B82E"><b>Finance &amp; Cafe Health</b></font> %s\nToday: <font color="#4ADE80">+%s</font> / <font color="#F87171">-%s</font> | Net: <font color="%s">%s</font>\nTomorrow Bill: <b>%s</b>\n<font color="#9CA3AF">%s</font>\nRep: <b>%.1f</b> | Bought: %d | Snipes: %d | Quests: %d | MK: %d',
+        safetyBadge,
+        incStr,
+        expStr,
+        netColor,
+        netStr,
+        billStr,
+        billParts,
+        repNum,
+        State.itemsBought or 0,
+        State.rareSnipes or 0,
+        State.questsDone or 0,
+        State.mahakaryaClaimed or 0
+    )
+end
+
+function State.getSessionSummaryFields(fps)
+    local snap = State.snap
+    local curMoney = State.getMoney()
+    local startMoney = State.initialMoney ~= nil and State.initialMoney or curMoney
+    local sessionNet = curMoney - startMoney
+    local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
+    local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+    local tomorrowBill = State.getTomorrowBill(snap)
+    local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+    local levelNum = State.getLevel()
+
+    return {
+        { name = "Cash", value = State.formatMoney(curMoney), inline = true },
+        { name = "Session Net", value = (sessionNet > 0 and "+" or "") .. State.formatMoney(sessionNet), inline = true },
+        { name = "Rate", value = State.formatMoney(cashPerHr) .. "/hr", inline = true },
+        { name = "Day / Level", value = string.format("Day %d | Lv.%d", dayNum, levelNum), inline = true },
+        { name = "Tomorrow Bill", value = State.formatMoney(tomorrowBill), inline = true },
+        { name = "Uptime / FPS", value = string.format("%s | %.1f FPS", formatUptime(elapsedSec), tonumber(fps) or 0), inline = true },
+        {
+            name = "Session Totals",
+            value = string.format(
+                "Bought: %d | Rare Snipes: %d | Quests: %d | MK Claimed: %d",
+                State.itemsBought or 0,
+                State.rareSnipes or 0,
+                State.questsDone or 0,
+                State.mahakaryaClaimed or 0
+            ),
+            inline = false,
+        },
+    }
+end
+
+function State.getMiniHudText(privacyMode, fps, byteText, restockSec)
+    local curMoney = State.getMoney()
+    local startMoney = State.initialMoney ~= nil and State.initialMoney or curMoney
+    local sessionNet = curMoney - startMoney
+    local elapsedSec = math.max(1, os.clock() - (State.sessionStartClock or os.clock()))
+    local cashPerHr = elapsedSec >= 10 and (sessionNet / (elapsedSec / 3600)) or 0
+    local fpsNum = math.floor((tonumber(fps) or 0) + 0.5)
+    local cashStr = privacyMode == true and "HIDDEN" or formatCompactMoney(curMoney)
+    local rateSign = cashPerHr >= 0 and "+" or ""
+    local rateStr = privacyMode == true and "HIDDEN" or (rateSign .. formatCompactMoney(cashPerHr) .. "/hr")
+    local sec = math.max(0, math.floor(tonumber(restockSec) or 0))
+    local shopStr = string.format("%02d:%02d", math.floor(sec / 60), sec % 60)
+    local byteStr = (type(byteText) == "string" and #byteText > 0) and byteText or "--:--"
+    return string.format("FPS %d | %s (%s) | Byte: %s | Shop: %s", fpsNum, cashStr, rateStr, byteStr, shopStr)
+end
+
 function State.destroy()
     State.running = false
     State.assignHandler = nil
@@ -11609,6 +13832,7 @@ end
 -- ================= MODULE: ui =================
 __modules["ui"] = function(require)
 -- ================= SERVICES =================
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 
 -- ================= MODULES =================
@@ -11617,6 +13841,7 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
+local PerfService = require("services/perf_service")
 local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
@@ -11633,6 +13858,31 @@ local UI = {
     running = false,
 }
 
+local QUICK_TRAVEL_OPTIONS = {
+    "Computer Store",
+    "Furniture Store",
+    "Decor Store",
+    "Kitchen Store",
+    "Minimart",
+    "Home Store",
+    "Professor Byte",
+    "My Cafe",
+    "Floor 3 Home",
+}
+
+local QUICK_TRAVEL_MAP = {
+    ["Computer Store"] = "computer",
+    ["Furniture Store"] = "furniture",
+    ["Decor Store"] = "decor",
+    ["Kitchen Store"] = "kitchen",
+    ["Minimart"] = "minimart",
+    ["Home Store"] = "home",
+    ["Professor Byte"] = "byte",
+    ["My Cafe"] = "cafe",
+    ["Floor 3 Home"] = "floor3",
+}
+
+-- ================= HELPERS =================
 local function enableRichText(label)
     if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
         pcall(function()
@@ -11640,6 +13890,15 @@ local function enableRichText(label)
         end)
     end
     return label
+end
+
+local function copyText(str)
+    local fn = setclipboard or toclipboard or (syn and syn.write_clipboard)
+    if type(fn) == "function" then
+        local ok = pcall(fn, tostring(str))
+        return ok
+    end
+    return false
 end
 
 local function cleanMultiMap(val)
@@ -11706,79 +13965,101 @@ local function formatTownRichText()
     )
 end
 
-function UI.init(onUnload)
-    local hub = UIHub.create({
-        title = "GENESIS",
-        footer = "Warnetopia - Genesis Hub",
-        folder = "GenesisHub",
-        subFolder = "Warnetopia",
-        onUnload = onUnload,
-    })
-    UI.hub = hub
-
-    local function notifyFn(title, text, duration, icon)
-        hub:notify(title, text, duration, icon)
+local function isLabelVisible(labelObj)
+    local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
+    if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
+        return false
     end
-    StoreService.setNotifier(notifyFn)
-    ByteService.setNotifier(notifyFn)
-    SellService.setNotifier(notifyFn)
-
-    if hub.isFallback then
-        hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
-        return
+    local cur = tl
+    while cur and not cur:IsA("ScreenGui") do
+        if cur:IsA("GuiObject") and not cur.Visible then
+            return false
+        end
+        cur = cur.Parent
     end
+    return true
+end
 
-    UI.running = true
-
-    -- ================= UNIVERSAL TAB (TAB #1) =================
-    local okUniv, univResult = pcall(function()
-        return UniversalTab.attach(hub, {
-            dumper = UniversalDumper,
-            buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
-            onTiming = Watcher.recordTiming,
-            getAfkText = function()
-                local snap = State.snap
-                local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
-                local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
-                local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
-                return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
-            end,
-            isExternalWalk = function()
-                return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
-            end,
-        })
-    end)
-    if okUniv then
-        UI.universalCtrl = univResult
-    else
-        warn("[GENESIS] UniversalTab.attach failed:", univResult)
-    end
-
-    Watcher.setPerfMetaProvider(function()
-        local mf = hub.mainFrame
-        local gui = hub.Library and hub.Library.ScreenGui
-        local obsidianGuiCount = nil
-        if gui and typeof(gui) == "Instance" then
-            local okCount, count = pcall(function()
-                return #gui:GetDescendants()
-            end)
-            if okCount and type(count) == "number" then
-                obsidianGuiCount = count
+local function computeShelfSig(snap, view)
+    local shops = type(snap) == "table" and snap.shops or nil
+    local shelvesTbl = type(shops) == "table" and shops.shelves or nil
+    local shelfCount = 0
+    if type(shelvesTbl) == "table" then
+        for _, storeShelf in pairs(shelvesTbl) do
+            if type(storeShelf) == "table" then
+                for _, qty in pairs(storeShelf) do
+                    if type(qty) == "number" and qty > 0 then
+                        shelfCount = shelfCount + 1
+                    end
+                end
             end
         end
-        return {
-            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
-            mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
-            libraryToggled = hub.Library and hub.Library.Toggled or nil,
-            obsidianGuiCount = obsidianGuiCount,
-            universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
-                and UI.universalCtrl.getPerfMeta()
-                or nil,
-        }
-    end)
+    end
+    return tostring(view)
+        .. "|" .. tostring(shops and math.floor(tonumber(shops.next) or 0))
+        .. "|" .. tostring(shelfCount)
+end
 
-    -- ================= WARNET TAB =================
-    local warnetTab = hub:addTab("Warnet", "monitor")
+local function getSellFilterSig()
+    local tiers = Config.get("sell_tiers") or {}
+    local cats = Config.get("sell_cats") or {}
+    return string.format(
+        "%s%s%s%s|%s%s%s%s|%s|%s|%s",
+        tiers.T1 and "1" or "0",
+        tiers.T2 and "1" or "0",
+        tiers.T3 and "1" or "0",
+        tiers.T4 and "1" or "0",
+        cats.furniture and "1" or "0",
+        cats.decor and "1" or "0",
+        cats.kitchen and "1" or "0",
+        cats.home and "1" or "0",
+        tostring(Config.get("sell_protect_rare") == true),
+        tostring(Config.get("sell_protect_mk") == true),
+        tostring(tonumber(Config.get("sell_keep_qty")) or 0)
+    )
+end
+
+local function buildDiagSummaryString()
+    local perf = Watcher.getPerfSnapshot()
+    local pStats = PerfService.getStats()
+    local logs = Watcher.getLogs()
+    local byteEntries = {}
+    for _, e in ipairs(logs) do
+        if type(e) == "table" and type(e.name) == "string" and string.sub(e.name, 1, 5) == "byte_" then
+            table.insert(byteEntries, string.format("[%s] %s (%s)", tostring(e.time), e.name, tostring(e.detail)))
+        end
+    end
+    local summary = {
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v33",
+        fps = perf.fps,
+        avgFrameMs = perf.avgFrameMs,
+        instanceCount = perf.instanceCount,
+        robloxMemMb = perf.robloxMemMb,
+        luaHeapKb = perf.luaHeapKb,
+        perfFlags = pStats,
+        recentByte = byteEntries,
+    }
+    local okEnc, encoded = pcall(function()
+        return HttpService:JSONEncode(summary)
+    end)
+    if okEnc and type(encoded) == "string" then
+        return encoded
+    end
+    return string.format(
+        "FPS: %.1f | Instances: %s | RAM: %s MB | Nuked NPCs: %d",
+        perf.fps or 0,
+        tostring(perf.instanceCount or "n/a"),
+        tostring(perf.robloxMemMb or "n/a"),
+        pStats.nukedNpcCount or 0
+    )
+end
+
+-- ================= SECTION BUILDERS =================
+local function buildWarnetTab(ctx)
+    local hub = ctx.hub
+    local warnetTab = hub:addTab("Warnet", "monitor", "Cafe Operations, Live Finance & Extreme FPS Booster")
+    ctx.warnetTab = warnetTab
+
     local custBox = hub:addLeftGroupbox(warnetTab, "Reception", "zap")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
@@ -11794,37 +14075,132 @@ function UI.init(onUnload)
     addToggle(hygieneBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
     addToggle(hygieneBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
 
-    local telemetryBox = hub:addRightGroupbox(warnetTab, "Live Status", "activity", false, true)
-    addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
-        State.setPaused(val)
-    end)
-    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
-        telemetryBox:AddDivider()
-    end
-    local telemetryLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
-        Text = State.getTelemetryRichText(hub.privacyMode),
-        DoesWrap = true,
-    }))
-    if telemetryBox then
-        telemetryBox:AddButton({
-            Text = "Reset Session Stats",
-            Func = function()
-                State.resetSessionStats()
-                if telemetryLabel and type(telemetryLabel.SetText) == "function" then
-                    pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
-                end
-                hub:notify("Live Status", "Reset session stats", 2, "refresh-cw")
-            end,
-        })
-    end
-
-    local extrasBox = hub:addRightGroupbox(warnetTab, "Rewards", "gift")
+    local extrasBox = hub:addLeftGroupbox(warnetTab, "Rewards", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
     addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
     addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
 
-    -- ================= TRAVEL TAB =================
-    local travelTab = hub:addTab("Travel", "navigation")
+    local telemetryBox = hub:addRightGroupbox(warnetTab, "Live Status", "activity", false, true)
+    local pauseToggle = addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
+        State.setPaused(val)
+    end)
+    if pauseToggle and type(pauseToggle.AddKeyPicker) == "function" then
+        pcall(function()
+            pauseToggle:AddKeyPicker("PauseAllKeybind", {
+                Default = "P",
+                SyncToggleState = true,
+                Mode = "Toggle",
+                Text = "Pause All",
+            })
+        end)
+    end
+    addToggle(telemetryBox, "ui_mini_hud", "Floating Mini HUD", "Show compact floating FPS, Cash/hr, Byte, and Shop timer pill", function(val)
+        if ctx.miniHudPill and type(ctx.miniHudPill.setVisible) == "function" then
+            ctx.miniHudPill:setVisible(val)
+        end
+    end)
+    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
+        telemetryBox:AddDivider()
+    end
+    ctx.telemetryLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
+        Text = State.getTelemetryRichText(hub.privacyMode),
+        DoesWrap = true,
+    }))
+    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
+        telemetryBox:AddDivider()
+    end
+    ctx.financeLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
+        Text = State.getFinanceRichText(hub.privacyMode),
+        DoesWrap = true,
+    }))
+    if telemetryBox then
+        hub:addPairedButtons(telemetryBox, {
+            Text = "Save Game",
+            Func = function()
+                local ok = PerfService.saveNow(true)
+                hub:notify("Auto-Save", ok and "Saved Warnetopia game state" or "Save cooldown active", 3, ok and "check" or "clock")
+            end,
+        }, {
+            Text = "Reset Stats",
+            Risky = true,
+            Func = function()
+                hub:showConfirmDialog(
+                    "GenesisResetStats",
+                    "Reset Session Stats",
+                    "Reset session profit, cash/hr, snipes, and quest counters?",
+                    function()
+                        State.resetSessionStats()
+                        if ctx.telemetryLabel and type(ctx.telemetryLabel.SetText) == "function" then
+                            pcall(ctx.telemetryLabel.SetText, ctx.telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                        end
+                        if ctx.financeLabel and type(ctx.financeLabel.SetText) == "function" then
+                            pcall(ctx.financeLabel.SetText, ctx.financeLabel, State.getFinanceRichText(hub.privacyMode))
+                        end
+                        hub:notify("Live Status", "Reset session stats", 2, "refresh-cw")
+                    end,
+                    "refresh-cw"
+                )
+            end,
+        })
+    end
+
+    local perfBox = hub:addRightGroupbox(warnetTab, "FPS & NPC Nuker", "cpu")
+    local extremeToggle = addToggle(
+        perfBox,
+        "p_extreme_afk",
+        "1-Click Extreme AFK / Potato Mode",
+        "Enable all NPC/FX nukers, Hide Players, Low GFX, No Weather, 15 FPS, and 3D Render Off",
+        function(val)
+            PerfService.setExtremeAfk(val)
+        end
+    )
+    if extremeToggle and type(extremeToggle.AddKeyPicker) == "function" then
+        pcall(function()
+            extremeToggle:AddKeyPicker("ExtremeAfkKeybind", {
+                Default = "F8",
+                SyncToggleState = true,
+                Mode = "Toggle",
+                Text = "Extreme AFK Mode",
+            })
+        end)
+    end
+
+    local qolTarget = perfBox
+    if extremeToggle and type(extremeToggle.AddSettings) == "function" then
+        local okSet, settingsHolder = pcall(function()
+            return extremeToggle:AddSettings("QoL & Auto-Save")
+        end)
+        if okSet and settingsHolder then
+            qolTarget = settingsHolder
+        end
+    end
+
+    addToggle(perfBox, "p_hide_npcs", "Smart NPC Nuker (Hide Cafe NPCs)", "Continuously strip cafe NPC visuals & PeopleAnimator while keeping f_food & Root intact", function(val)
+        PerfService.setHideNpcs(val)
+    end)
+    addToggle(perfBox, "p_hide_traffic", "Hide Street Traffic & Walkers", "Hide ClientTraffic scooters & walkers without breaking UI.Traffic references", function(val)
+        PerfService.setHideTraffic(val)
+    end)
+    addToggle(perfBox, "p_hide_other_lots", "Hide Other Players' Cafes (Lots)", "Hide neighbor lots and untag their visual loops (restorable)", function(val)
+        PerfService.setHideOtherLots(val)
+    end)
+    addToggle(perfBox, "p_kill_fx_loops", "Kill Game FX Loops", "Untag Spin, Rgb, ScreenAnim, PatienceBubble, HomeFx, and disable lamp lights", function(val)
+        PerfService.setKillFxLoops(val)
+    end)
+
+    if qolTarget == perfBox and perfBox and type(perfBox.AddDivider) == "function" then
+        perfBox:AddDivider("Auto-Save & QoL")
+    end
+    addToggle(qolTarget, "f_autosave", "Auto-Save Game", "Periodically trigger Warnetopia saveNow in background")
+    addSlider(qolTarget, "f_autosave_min", "Auto-Save Interval", 1, 30, " min")
+    addToggle(qolTarget, "f_clean_popups", "Auto-Dismiss Popups", "Acknowledge price news, index, and admin gift notifications during AFK")
+    addToggle(qolTarget, "f_alert_chime", "Alert Chime (Rare / Byte)", "Play local sound chime on Rare stock spots, Prof. Byte arrival, and MK claims")
+end
+
+local function buildTravelTab(ctx)
+    local hub = ctx.hub
+    local travelTab = hub:addTab("Travel", "navigation", "Pathfinding, Quick-Travel Hub & Idle Home Spot")
+
     local routeBox = hub:addLeftGroupbox(travelTab, "Route Modes", "navigation")
     hub:addDropdown(routeBox, "m_cafe", {
         Text = "Cafe Tasks Mode",
@@ -11840,7 +14216,7 @@ function UI.init(onUnload)
     hub:addDropdown(routeBox, "m_stores", {
         Text = "Store Tour Mode",
         Values = Movement.MODES,
-        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
+        Default = Config.get("m_stores") or "Walk (Pathfind)",
         Multi = false,
         Callback = function(val)
             if type(val) == "string" then
@@ -11851,7 +14227,7 @@ function UI.init(onUnload)
     hub:addDropdown(routeBox, "m_town", {
         Text = "Town & Quests Mode",
         Values = Movement.MODES,
-        Default = Config.get("m_town") or "Safe Slide (Noclip)",
+        Default = Config.get("m_town") or "Walk (Pathfind)",
         Multi = false,
         Callback = function(val)
             if type(val) == "string" then
@@ -11860,6 +14236,35 @@ function UI.init(onUnload)
         end,
     })
     addSlider(routeBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
+
+    local qtBox = hub:addLeftGroupbox(travelTab, "Quick-Travel Hub", "compass")
+    local selectedQt = QUICK_TRAVEL_OPTIONS[1]
+    hub:addDropdown(qtBox, "qt_dest", {
+        Text = "Destination",
+        Values = QUICK_TRAVEL_OPTIONS,
+        Default = selectedQt,
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                selectedQt = val
+            end
+        end,
+    })
+    if qtBox then
+        hub:addPairedButtons(qtBox, {
+            Text = "Go Now",
+            Func = function()
+                local key = QUICK_TRAVEL_MAP[selectedQt] or "computer"
+                PerfService.quickTravel(key, false)
+            end,
+        }, {
+            Text = "VIP Instant TP",
+            Func = function()
+                local key = QUICK_TRAVEL_MAP[selectedQt] or "computer"
+                PerfService.quickTravel(key, true)
+            end,
+        })
+    end
 
     local homeSpotBox = hub:addRightGroupbox(travelTab, "Home & Idle Spot", "home")
     addToggle(homeSpotBox, "m_return_cafe", "Return to Cafe", "Return to your selected spot once outdoor tasks finish")
@@ -11889,7 +14294,7 @@ function UI.init(onUnload)
     })
 
     if homeSpotBox then
-        homeSpotBox:AddButton({
+        hub:addPairedButtons(homeSpotBox, {
             Text = "Set Current Spot",
             Func = function()
                 local lp = Players.LocalPlayer
@@ -11913,8 +14318,7 @@ function UI.init(onUnload)
                 end
                 hub:notify("Home Spot", "Saved Custom Spot on Floor " .. tostring(floorNum), 3, "check")
             end,
-        })
-        homeSpotBox:AddButton({
+        }, {
             Text = "Clear Spot",
             Func = function()
                 Config.set("m_return_custom", nil)
@@ -11940,9 +14344,12 @@ function UI.init(onUnload)
             end,
         })
     end
+end
 
-    -- ================= UPGRADE TAB =================
-    local upgradeTab = hub:addTab("Upgrade", "trending-up")
+local function buildUpgradeTab(ctx)
+    local hub = ctx.hub
+    local upgradeTab = hub:addTab("Upgrade", "trending-up", "Expansion, Cash Guard, Kitchen & Safe Bulk Sell")
+
     local expandBox = hub:addLeftGroupbox(upgradeTab, "Expansion", "trending-up")
     addToggle(expandBox, "u_staff", "Auto Hire Staff", "Hire available staff slots within budget")
     addToggle(expandBox, "u_net", "Auto Internet Upgrade", "Upgrade internet plan within budget")
@@ -11962,7 +14369,7 @@ function UI.init(onUnload)
             end,
         })
     end
-    local billLabel = budgetBox and budgetBox:AddLabel({
+    ctx.billLabel = budgetBox and budgetBox:AddLabel({
         Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
         DoesWrap = true,
     })
@@ -12014,7 +14421,7 @@ function UI.init(onUnload)
     if sellBox and type(sellBox.AddDivider) == "function" then
         sellBox:AddDivider()
     end
-    local sellPreviewLabel = sellBox and sellBox:AddLabel({
+    ctx.sellPreviewLabel = sellBox and sellBox:AddLabel({
         Text = SellService.getPreviewText(),
         DoesWrap = true,
     })
@@ -12030,9 +14437,12 @@ function UI.init(onUnload)
             end,
         })
     end
+end
 
-    -- ================= SHOPS TAB =================
-    local storesTab = hub:addTab("Shops", "shopping-bag")
+local function buildShopsTab(ctx)
+    local hub = ctx.hub
+    local storesTab = hub:addTab("Shops", "shopping-bag", "Auto-Buy Tour, Live Shelf & Discord Webhooks")
+
     local storeAutoBox = hub:addLeftGroupbox(storesTab, "Auto-Buy", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
     addToggle(storeAutoBox, "s_remote_buy", "Try Remote Buy (No Walk)", "Attempt instant remote storeBuy before walking; auto-falls back if server enforces distance")
@@ -12053,10 +14463,10 @@ function UI.init(onUnload)
     end
 
     local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders")
-    local STORE_DEFS = StoreService.getStoreDefs()
+    local storeDefs = StoreService.getStoreDefs()
     local storeLabels = {}
     local viewStoreValues = { "All Stores" }
-    for _, def in ipairs(STORE_DEFS) do
+    for _, def in ipairs(storeDefs) do
         table.insert(storeLabels, def.label)
         table.insert(viewStoreValues, def.id)
     end
@@ -12072,10 +14482,10 @@ function UI.init(onUnload)
         end,
     })
     local editStoreOpt = (hub.Options and hub.Options.s_edit_store) or editStoreDropdown
-    local storeListRefs = {}
-    local lastCatalogSig = StoreService.getCatalogSignature()
+    ctx.storeListRefs = {}
+    ctx.lastCatalogSig = StoreService.getCatalogSignature()
 
-    for _, def in ipairs(STORE_DEFS) do
+    for _, def in ipairs(storeDefs) do
         local dep = hub:addDependencyBox(rulesBox)
         if dep then
             local modeKey = "s_mode_" .. def.id
@@ -12151,33 +14561,50 @@ function UI.init(onUnload)
                     Config.set(wlKey, cleanMultiMap(val))
                 end,
             })
-            table.insert(storeListRefs, {
+            table.insert(ctx.storeListRefs, {
                 storeId = def.id,
                 blKey = blKey,
                 wlKey = wlKey,
                 blDropdown = blDropdown,
                 wlDropdown = wlDropdown,
             })
-            dep:AddButton({
+            hub:addPairedButtons(dep, {
                 Text = "Clear Blacklist",
+                Risky = true,
                 Func = function()
-                    local empty = StoreService.clearStoreList(def.id, "s_blacklist_")
-                    local opt = (hub.Options and hub.Options[blKey]) or blDropdown
-                    if opt and type(opt.SetValue) == "function" then
-                        pcall(opt.SetValue, opt, empty)
-                    end
-                    hub:notify("Store Rules", "Cleared Blacklist for " .. def.id, 2, "trash-2")
+                    hub:showConfirmDialog(
+                        "GenesisClearBL_" .. def.id,
+                        "Clear Blacklist",
+                        "Remove all blacklisted items for " .. def.id .. "?",
+                        function()
+                            local empty = StoreService.clearStoreList(def.id, "s_blacklist_")
+                            local opt = (hub.Options and hub.Options[blKey]) or blDropdown
+                            if opt and type(opt.SetValue) == "function" then
+                                pcall(opt.SetValue, opt, empty)
+                            end
+                            hub:notify("Store Rules", "Cleared Blacklist for " .. def.id, 2, "trash-2")
+                        end,
+                        "trash-2"
+                    )
                 end,
-            })
-            dep:AddButton({
+            }, {
                 Text = "Clear Whitelist",
+                Risky = true,
                 Func = function()
-                    local empty = StoreService.clearStoreList(def.id, "s_whitelist_")
-                    local opt = (hub.Options and hub.Options[wlKey]) or wlDropdown
-                    if opt and type(opt.SetValue) == "function" then
-                        pcall(opt.SetValue, opt, empty)
-                    end
-                    hub:notify("Store Rules", "Cleared Whitelist for " .. def.id, 2, "trash-2")
+                    hub:showConfirmDialog(
+                        "GenesisClearWL_" .. def.id,
+                        "Clear Whitelist",
+                        "Remove all whitelisted items for " .. def.id .. "?",
+                        function()
+                            local empty = StoreService.clearStoreList(def.id, "s_whitelist_")
+                            local opt = (hub.Options and hub.Options[wlKey]) or wlDropdown
+                            if opt and type(opt.SetValue) == "function" then
+                                pcall(opt.SetValue, opt, empty)
+                            end
+                            hub:notify("Store Rules", "Cleared Whitelist for " .. def.id, 2, "trash-2")
+                        end,
+                        "trash-2"
+                    )
                 end,
             })
 
@@ -12189,38 +14616,13 @@ function UI.init(onUnload)
 
     local storeRightTabbox = hub:addRightTabbox(storesTab, "Shelf & Alerts")
     local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Shelf")
-    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Alerts")
+    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Webhook")
 
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
-    local storeStatusLabel = nil
-    local lastLabelTexts = {}
-
-    local function isLabelVisible(labelObj)
-        local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
-        if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
-            return false
-        end
-        local cur = tl
-        while cur and not cur:IsA("ScreenGui") do
-            if cur:IsA("GuiObject") and not cur.Visible then
-                return false
-            end
-            cur = cur.Parent
-        end
-        return true
-    end
-
-    local function setLabelIfChanged(key, labelObj, nextText)
-        if not labelObj or type(labelObj.SetText) ~= "function" then
-            return
-        end
-        if lastLabelTexts[key] == nextText then
-            return
-        end
-        lastLabelTexts[key] = nextText
-        pcall(labelObj.SetText, labelObj, nextText)
-    end
+    ctx.lastLiveShelfSig = lastLiveShelfSig
+    ctx.lastShelfSig = nil
+    ctx.lastShelfRefreshAt = 0
 
     local function syncStoreListOptions(affected, listPrefix)
         local storeCount = 0
@@ -12235,57 +14637,15 @@ function UI.init(onUnload)
         return storeCount
     end
 
-    local function refreshCatalogChoicesIfNeeded()
-        local sig = StoreService.getCatalogSignature()
-        if sig == lastCatalogSig then
-            return
-        end
-        lastCatalogSig = sig
-        for _, ref in ipairs(storeListRefs) do
-            local updatedChoices = StoreService.getStoreChoices(ref.storeId)
-            local blOpt = (hub.Options and hub.Options[ref.blKey]) or ref.blDropdown
-            if blOpt and type(blOpt.SetValues) == "function" then
-                pcall(blOpt.SetValues, blOpt, updatedChoices)
-            end
-            local wlOpt = (hub.Options and hub.Options[ref.wlKey]) or ref.wlDropdown
-            if wlOpt and type(wlOpt.SetValues) == "function" then
-                pcall(wlOpt.SetValues, wlOpt, updatedChoices)
-            end
-        end
-    end
-
-    local lastShelfSig = nil
-    local lastShelfRefreshAt = 0
-
-    local function computeShelfSig(snap, view)
-        local shops = type(snap) == "table" and snap.shops or nil
-        local shelvesTbl = type(shops) == "table" and shops.shelves or nil
-        local shelfCount = 0
-        if type(shelvesTbl) == "table" then
-            for _, storeShelf in pairs(shelvesTbl) do
-                if type(storeShelf) == "table" then
-                    for _, qty in pairs(storeShelf) do
-                        if type(qty) == "number" and qty > 0 then
-                            shelfCount = shelfCount + 1
-                        end
-                    end
-                end
-            end
-        end
-        return tostring(view)
-            .. "|" .. tostring(shops and math.floor(tonumber(shops.next) or 0))
-            .. "|" .. tostring(shelfCount)
-    end
-
-    local function refreshLiveShelf()
+    ctx.refreshLiveShelf = function()
         local view = Config.get("s_dash_view") or "All Stores"
-        lastShelfSig = computeShelfSig(State.snap, view)
-        lastShelfRefreshAt = os.clock()
+        ctx.lastShelfSig = computeShelfSig(State.snap, view)
+        ctx.lastShelfRefreshAt = os.clock()
         local items = StoreService.getLiveShelfItems(view)
-        setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
+        ctx.setLabelIfChanged("storeStatus", ctx.storeStatusLabel, StoreService.getLiveDashboardText(view, items))
         local choices, sig = StoreService.getLiveShelfChoices(view, items)
-        if sig ~= lastLiveShelfSig then
-            lastLiveShelfSig = sig
+        if sig ~= ctx.lastLiveShelfSig then
+            ctx.lastLiveShelfSig = sig
             local opt = hub.Options and hub.Options.s_live_picker
             if opt and type(opt.SetValues) == "function" then
                 pcall(opt.SetValues, opt, choices)
@@ -12302,7 +14662,7 @@ function UI.init(onUnload)
             Callback = function(val)
                 if type(val) == "string" then
                     Config.set("s_dash_view", val)
-                    refreshLiveShelf()
+                    ctx.refreshLiveShelf()
                 end
             end,
         })
@@ -12326,10 +14686,10 @@ function UI.init(onUnload)
                     3,
                     "shopping-bag"
                 )
-                refreshLiveShelf()
+                ctx.refreshLiveShelf()
             end,
         })
-        liveDashTab:AddButton({
+        hub:addPairedButtons(liveDashTab, {
             Text = "Blacklist",
             Func = function()
                 local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_blacklist_")
@@ -12340,10 +14700,9 @@ function UI.init(onUnload)
                     3,
                     "ban"
                 )
-                refreshLiveShelf()
+                ctx.refreshLiveShelf()
             end,
-        })
-        liveDashTab:AddButton({
+        }, {
             Text = "Whitelist",
             Func = function()
                 local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_whitelist_")
@@ -12354,13 +14713,13 @@ function UI.init(onUnload)
                     3,
                     "check"
                 )
-                refreshLiveShelf()
+                ctx.refreshLiveShelf()
             end,
         })
         if type(liveDashTab.AddDivider) == "function" then
             liveDashTab:AddDivider()
         end
-        storeStatusLabel = enableRichText(liveDashTab:AddLabel({
+        ctx.storeStatusLabel = enableRichText(liveDashTab:AddLabel({
             Text = StoreService.getLiveDashboardText(Config.get("s_dash_view")),
             DoesWrap = true,
         }))
@@ -12390,8 +14749,13 @@ function UI.init(onUnload)
                 end
             end,
         })
-        webhookTab:AddButton({
-            Text = "Send Test Alert",
+        if type(webhookTab.AddDivider) == "function" then
+            webhookTab:AddDivider("Session Report")
+        end
+        addToggle(webhookTab, "wh_summary", "Hourly Profit Report", "Send periodic Discord session profit and FPS summary")
+        addSlider(webhookTab, "wh_summary_min", "Report Interval", 15, 180, " min")
+        hub:addPairedButtons(webhookTab, {
+            Text = "Test Webhook",
             Func = function()
                 local ok, err = WebhookService.sendTest()
                 hub:notify(
@@ -12401,11 +14765,25 @@ function UI.init(onUnload)
                     ok and "check" or "alert-triangle"
                 )
             end,
+        }, {
+            Text = "Send Report Now",
+            Func = function()
+                local ok, err = WebhookService.sendSessionSummaryNow(Watcher.getPerfSnapshot().fps)
+                hub:notify(
+                    "Session Report",
+                    ok and "Sent session profit report to Discord" or tostring(err or "Report failed"),
+                    3,
+                    ok and "check" or "alert-triangle"
+                )
+            end,
         })
     end
+end
 
-    -- ================= TOWN TAB =================
-    local townTab = hub:addTab("Town", "map")
+local function buildTownTab(ctx)
+    local hub = ctx.hub
+    local townTab = hub:addTab("Town", "map", "Quests, Collectibles & Professor Byte Lab")
+
     local collectBox = hub:addLeftGroupbox(townTab, "Quests & Drops", "compass")
     addToggle(collectBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
     addToggle(collectBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
@@ -12445,15 +14823,14 @@ function UI.init(onUnload)
         if type(byteBox.AddDivider) == "function" then
             byteBox:AddDivider()
         end
-        byteBox:AddButton({
+        hub:addPairedButtons(byteBox, {
             Text = "Claim Ready Order",
             Func = function()
                 if not ByteService.claimNow() then
                     hub:notify("Professor Byte", "No completed craft order ready to claim", 3, "info")
                 end
             end,
-        })
-        byteBox:AddButton({
+        }, {
             Text = "Craft Available Offer",
             Func = function()
                 if not ByteService.craftAvailable() then
@@ -12464,32 +14841,61 @@ function UI.init(onUnload)
     end
 
     local townStatusBox = hub:addRightGroupbox(townTab, "Town Radar", "radio")
-    local townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
+    ctx.townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
         Text = formatTownRichText(),
         DoesWrap = true,
     }))
+end
 
-    -- ================= SETTINGS TAB =================
+local function buildSettingsTab(ctx, onUnload)
+    local hub = ctx.hub
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "Warnetopia",
+        description = "Themes, Configs, Keybinds & Live Diagnostics",
         onUnload = onUnload,
+        onBeforeTeleport = function()
+            PerfService.saveNow(true)
+        end,
     })
 
-    local diagFeedLabel = nil
+    if settingsTab and settingsTab._menuGroup then
+        pcall(function()
+            settingsTab._menuGroup:AddToggle("ui_keybind_menu", {
+                Text = "Show Keybind Menu",
+                Default = false,
+                Tooltip = "Display clickable floating keybind list",
+                Callback = function(val)
+                    hub:setKeybindMenuVisible(val == true)
+                end,
+            })
+        end)
+    end
+
     local benchmarkRunning = false
     if settingsTab then
         local diagBox = (settingsTab._rightTabbox and settingsTab._rightTabbox:AddTab("Debug"))
             or hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
-            diagBox:AddButton({
-                Text = "Dump Live Diagnostics",
+            hub:addPairedButtons(diagBox, {
+                Text = "Dump Diagnostics",
                 Func = function()
                     local ok, info = Watcher.dumpDiagnostics(State.snap)
                     hub:notify(
                         "Diagnostics",
                         ok and ("Saved " .. tostring(info)) or ("Dump failed: " .. tostring(info)),
                         4,
+                        ok and "check" or "alert-triangle"
+                    )
+                end,
+            }, {
+                Text = "Copy Diag Summary",
+                Func = function()
+                    local ok = copyText(buildDiagSummaryString())
+                    hub:notify(
+                        "Diagnostics",
+                        ok and "Copied diagnostic summary to clipboard" or "Clipboard unavailable",
+                        3,
                         ok and "check" or "alert-triangle"
                     )
                 end,
@@ -12583,55 +14989,115 @@ function UI.init(onUnload)
             if type(diagBox.AddDivider) == "function" then
                 diagBox:AddDivider("Action / Toast Feed")
             end
-            diagFeedLabel = diagBox:AddLabel({
+            ctx.diagFeedLabel = diagBox:AddLabel({
                 Text = Watcher.getFeedText(10),
                 DoesWrap = true,
             })
         end
     end
+end
 
-    hub:selectTab(warnetTab)
+-- ================= LIVE REFRESH LOOPS =================
+local function startLiveRefreshLoops(ctx)
+    local hub = ctx.hub
 
-    -- ================= LIVE UI REFRESH LOOP =================
+    local function refreshCatalogChoicesIfNeeded()
+        local sig = StoreService.getCatalogSignature()
+        if sig == ctx.lastCatalogSig then
+            return
+        end
+        ctx.lastCatalogSig = sig
+        for _, ref in ipairs(ctx.storeListRefs or {}) do
+            local updatedChoices = StoreService.getStoreChoices(ref.storeId)
+            local blOpt = (hub.Options and hub.Options[ref.blKey]) or ref.blDropdown
+            if blOpt and type(blOpt.SetValues) == "function" then
+                pcall(blOpt.SetValues, blOpt, updatedChoices)
+            end
+            local wlOpt = (hub.Options and hub.Options[ref.wlKey]) or ref.wlDropdown
+            if wlOpt and type(wlOpt.SetValues) == "function" then
+                pcall(wlOpt.SetValues, wlOpt, updatedChoices)
+            end
+        end
+    end
+
     local function formatDiagFeedText()
         local snapPerf = Watcher.getPerfSnapshot()
+        local pStats = PerfService.getStats()
         local memStr = snapPerf.robloxMemMb and string.format("%.0f MB", snapPerf.robloxMemMb) or "n/a"
-        local header = string.format("FPS: %.1f | Lua: %d KB | Mem: %s", snapPerf.fps or 0, snapPerf.luaHeapKb or 0, memStr)
+        local instStr = snapPerf.instanceCount and tostring(snapPerf.instanceCount) or "n/a"
+        local header = string.format(
+            "FPS: %.1f | Inst: %s | Mem: %s | Nuked NPCs: %d",
+            snapPerf.fps or 0,
+            instStr,
+            memStr,
+            pStats.nukedNpcCount or 0
+        )
         return header .. "\n" .. Watcher.getFeedText(10)
     end
 
-    local function getSellFilterSig()
-        local tiers = Config.get("sell_tiers") or {}
-        local cats = Config.get("sell_cats") or {}
-        return string.format(
-            "%s%s%s%s|%s%s%s%s|%s|%s|%s",
-            tiers.T1 and "1" or "0",
-            tiers.T2 and "1" or "0",
-            tiers.T3 and "1" or "0",
-            tiers.T4 and "1" or "0",
-            cats.furniture and "1" or "0",
-            cats.decor and "1" or "0",
-            cats.kitchen and "1" or "0",
-            cats.home and "1" or "0",
-            tostring(Config.get("sell_protect_rare") == true),
-            tostring(Config.get("sell_protect_mk") == true),
-            tostring(tonumber(Config.get("sell_keep_qty")) or 0)
-        )
-    end
+    task.spawn(function()
+        local lastPillText = nil
+        while UI.running and State.running do
+            if ctx.miniHudPill then
+                local wantVisible = Config.get("ui_mini_hud") == true and not hub.panicHidden
+                ctx.miniHudPill:setVisible(wantVisible)
+                if wantVisible then
+                    local curSnap = State.snap
+                    local restockSec = (type(curSnap) == "table" and type(curSnap.shops) == "table")
+                        and (tonumber(curSnap.shops.next) or 0)
+                        or 0
+                    local fps = Watcher.getPerfSnapshot().fps
+                    local nextText = State.getMiniHudText(hub.privacyMode, fps, ByteService.getMiniStatusText(), restockSec)
+                    if nextText ~= lastPillText then
+                        lastPillText = nextText
+                        ctx.miniHudPill:setText(nextText)
+                    end
+                end
+            end
+            task.wait(1.0)
+        end
+    end)
 
     task.spawn(function()
         local lastSellSig = nil
         local lastTownSig = nil
         local lastBillSig = nil
+        local lastBannerKey = nil
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
                 local t0 = os.clock()
                 local curSnap = State.snap
-                if telemetryLabel and isLabelVisible(telemetryLabel) then
-                    setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+
+                if ctx.warnetTab then
+                    local bannerKey = "none"
+                    local bTitle, bText = "", ""
+                    if State.paused then
+                        bannerKey = "paused"
+                        bTitle = "PAUSED"
+                        bText = "All automation loops are currently paused."
+                    elseif type(curSnap) == "table" and type(curSnap.byte) == "table" and curSnap.byte.here == true then
+                        bannerKey = "byte"
+                        bTitle = "PROFESSOR BYTE IS HERE!"
+                        bText = "Auto-claim / craft active."
+                    elseif type(curSnap) == "table" and State.getTomorrowBill(curSnap) > (tonumber(curSnap.money) or 0) then
+                        bannerKey = "lowcash"
+                        bTitle = "LOW CASH WARNING"
+                        bText = "Current cash is below tomorrow's bill."
+                    end
+                    if bannerKey ~= lastBannerKey then
+                        lastBannerKey = bannerKey
+                        hub:setTabBanner(ctx.warnetTab, bannerKey ~= "none", bTitle, bText)
+                    end
                 end
-                if billLabel and isLabelVisible(billLabel) then
+
+                if ctx.telemetryLabel and isLabelVisible(ctx.telemetryLabel) then
+                    ctx.setLabelIfChanged("telemetry", ctx.telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                end
+                if ctx.financeLabel and isLabelVisible(ctx.financeLabel) then
+                    ctx.setLabelIfChanged("finance", ctx.financeLabel, State.getFinanceRichText(hub.privacyMode))
+                end
+                if ctx.billLabel and isLabelVisible(ctx.billLabel) then
                     local keep = tonumber(Config.get("u_keep")) or 0
                     local bill = State.getTomorrowBill(curSnap)
                     local curBillSig = tostring(type(curSnap) == "table" and curSnap.day or 0)
@@ -12639,9 +15105,9 @@ function UI.init(onUnload)
                         .. "|" .. tostring(bill)
                     if curBillSig ~= lastBillSig then
                         lastBillSig = curBillSig
-                        setLabelIfChanged(
+                        ctx.setLabelIfChanged(
                             "bill",
-                            billLabel,
+                            ctx.billLabel,
                             string.format(
                                 "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
                                 State.formatMoney(bill),
@@ -12651,23 +15117,23 @@ function UI.init(onUnload)
                     end
                 end
                 refreshCatalogChoicesIfNeeded()
-                if storeStatusLabel and isLabelVisible(storeStatusLabel) then
+                if ctx.storeStatusLabel and isLabelVisible(ctx.storeStatusLabel) then
                     local curShelfView = Config.get("s_dash_view") or "All Stores"
                     local curShelfSig = computeShelfSig(curSnap, curShelfView)
-                    if curShelfSig ~= lastShelfSig or (os.clock() - lastShelfRefreshAt) >= 5.0 then
-                        refreshLiveShelf()
+                    if curShelfSig ~= ctx.lastShelfSig or (os.clock() - ctx.lastShelfRefreshAt) >= 5.0 then
+                        ctx.refreshLiveShelf()
                     end
                 end
-                if sellPreviewLabel and isLabelVisible(sellPreviewLabel) then
+                if ctx.sellPreviewLabel and isLabelVisible(ctx.sellPreviewLabel) then
                     local invCount = (type(curSnap) == "table" and type(curSnap.inv) == "table") and #curSnap.inv or 0
                     local moneyVal = (type(curSnap) == "table" and tonumber(curSnap.money)) or 0
                     local curSellSig = getSellFilterSig() .. "|" .. tostring(invCount) .. "|" .. tostring(moneyVal)
                     if curSellSig ~= lastSellSig then
                         lastSellSig = curSellSig
-                        setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                        ctx.setLabelIfChanged("sellPreview", ctx.sellPreviewLabel, SellService.getPreviewText())
                     end
                 end
-                if townStatusLabel and isLabelVisible(townStatusLabel) then
+                if ctx.townStatusLabel and isLabelVisible(ctx.townStatusLabel) then
                     local life = type(curSnap) == "table" and curSnap.life or nil
                     local byte = type(curSnap) == "table" and curSnap.byte or nil
                     local activeStr = (type(life) == "table" and type(life.active) == "table")
@@ -12694,11 +15160,11 @@ function UI.init(onUnload)
                         .. "|" .. tostring(invTotal)
                     if curTownSig ~= lastTownSig then
                         lastTownSig = curTownSig
-                        setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                        ctx.setLabelIfChanged("townStatus", ctx.townStatusLabel, formatTownRichText())
                     end
                 end
-                if diagFeedLabel and isLabelVisible(diagFeedLabel) then
-                    setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
+                if ctx.diagFeedLabel and isLabelVisible(ctx.diagFeedLabel) then
+                    ctx.setLabelIfChanged("diagFeed", ctx.diagFeedLabel, formatDiagFeedText())
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
@@ -12707,11 +15173,141 @@ function UI.init(onUnload)
     end)
 end
 
+-- ================= LIFECYCLE =================
+function UI.init(onUnload)
+    local hub = UIHub.create({
+        title = "GENESIS",
+        footer = "Warnetopia v33 - Genesis Hub",
+        folder = "GenesisHub",
+        subFolder = "Warnetopia",
+        onUnload = onUnload,
+        onBeforeTeleport = function()
+            PerfService.saveNow(true)
+        end,
+    })
+    UI.hub = hub
+
+    local function notifyFn(title, text, duration, icon)
+        hub:notify(title, text, duration, icon)
+    end
+    StoreService.setNotifier(notifyFn)
+    ByteService.setNotifier(notifyFn)
+    SellService.setNotifier(notifyFn)
+    PerfService.setNotifier(notifyFn)
+
+    if hub.isFallback then
+        hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
+        return
+    end
+
+    UI.running = true
+
+    local splash = UIHub.createLoading(hub, {
+        Title = "GENESIS HUB v33",
+        Icon = "zap",
+        TotalSteps = 4,
+    })
+    splash:setStep(1, "Loading Universal Core...")
+
+    local okUniv, univResult = pcall(function()
+        return UniversalTab.attach(hub, {
+            dumper = UniversalDumper,
+            buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
+            onTiming = Watcher.recordTiming,
+            getAfkText = function()
+                local snap = State.snap
+                local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
+                local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+                local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+                return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+            end,
+            isExternalWalk = function()
+                return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
+            end,
+        })
+    end)
+    if okUniv then
+        UI.universalCtrl = univResult
+        PerfService.setUniversalController(univResult)
+    else
+        warn("[GENESIS] UniversalTab.attach failed:", univResult)
+    end
+
+    PerfService.setToggleSync(function(key, val)
+        local tog = hub.Toggles and hub.Toggles[key]
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, val == true)
+        end
+    end)
+
+    Watcher.setPerfMetaProvider(function()
+        local mf = hub.mainFrame
+        local gui = hub.Library and hub.Library.ScreenGui
+        local obsidianGuiCount = nil
+        if gui and typeof(gui) == "Instance" then
+            local okCount, count = pcall(function()
+                return #gui:GetDescendants()
+            end)
+            if okCount and type(count) == "number" then
+                obsidianGuiCount = count
+            end
+        end
+        return {
+            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
+            libraryToggled = hub.Library and hub.Library.Toggled or nil,
+            obsidianGuiCount = obsidianGuiCount,
+            perf = PerfService.getStats(),
+            universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
+                and UI.universalCtrl.getPerfMeta()
+                or nil,
+        }
+    end)
+
+    local lastLabelTexts = {}
+    local ctx = {
+        hub = hub,
+        miniHudPill = hub:addDraggablePill("FPS -- | Syncing...", "activity"),
+        setLabelIfChanged = function(key, labelObj, nextText)
+            if not labelObj or type(labelObj.SetText) ~= "function" then
+                return
+            end
+            if lastLabelTexts[key] == nextText then
+                return
+            end
+            lastLabelTexts[key] = nextText
+            pcall(labelObj.SetText, labelObj, nextText)
+        end,
+    }
+    if ctx.miniHudPill then
+        ctx.miniHudPill:setVisible(Config.get("ui_mini_hud") == true)
+    end
+
+    splash:setStep(2, "Building Cafe & Travel...")
+    buildWarnetTab(ctx)
+    buildTravelTab(ctx)
+    buildUpgradeTab(ctx)
+
+    splash:setStep(3, "Building Stores & Town...")
+    buildShopsTab(ctx)
+    buildTownTab(ctx)
+
+    splash:setStep(4, "Finalizing HUD...")
+    buildSettingsTab(ctx, onUnload)
+    splash:finish()
+
+    hub:selectTab(ctx.warnetTab)
+    startLiveRefreshLoops(ctx)
+end
+
 function UI.destroy()
     UI.running = false
     StoreService.setNotifier(nil)
     ByteService.setNotifier(nil)
     SellService.setNotifier(nil)
+    PerfService.setNotifier(nil)
+    PerfService.setUniversalController(nil)
+    PerfService.setToggleSync(nil)
     if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
         pcall(function()
             UI.universalCtrl:destroy()

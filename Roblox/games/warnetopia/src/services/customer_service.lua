@@ -12,6 +12,49 @@ local CustomerService = {}
 local LocalPlayer = Players.LocalPlayer
 local carriedFood = nil
 local carriedAt = 0
+local cachedWorldScale = nil
+
+local function getWorldScale()
+    if cachedWorldScale ~= nil then
+        return cachedWorldScale
+    end
+    local scale = 1
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local cfgInst = shared and shared:FindFirstChild("Config")
+    if cfgInst then
+        local ok, cfgMod = pcall(require, cfgInst)
+        if ok and type(cfgMod) == "table" and tonumber(cfgMod.S) then
+            scale = tonumber(cfgMod.S)
+        end
+    end
+    cachedWorldScale = scale
+    return scale
+end
+
+local function syncCustomerRootFromAt(person)
+    if not person or not person:IsA("Model") then
+        return
+    end
+    local atStr = person:GetAttribute("At")
+    if type(atStr) ~= "string" or #atStr == 0 then
+        return
+    end
+    local xs, ys, zs = string.match(atStr, "([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)")
+    local x, y, z = tonumber(xs), tonumber(ys), tonumber(zs)
+    if not (x and y and z) then
+        return
+    end
+    local root = person:FindFirstChild("Root") or person.PrimaryPart
+    if not root or not root:IsA("BasePart") then
+        return
+    end
+    local targetPos = Vector3.new(x, y + 0.9 * getWorldScale(), z)
+    if (root.Position - targetPos).Magnitude > 4 then
+        pcall(function()
+            root.CFrame = CFrame.new(targetPos)
+        end)
+    end
+end
 
 local FOOD_TO_APPLIANCE = {
     snack = "snack_rack",
@@ -309,6 +352,11 @@ local function stepFoodOrders(snap)
     local freshDeliver = findDeliverPromptForCustomer(lotFolder, selectedOrder.name)
     if not freshDeliver then
         return
+    end
+
+    local deliverPerson = freshDeliver:FindFirstAncestorOfClass("Model")
+    if deliverPerson then
+        syncCustomerRootFromAt(deliverPerson)
     end
 
     State.setDoing("Delivering " .. tostring(foodId) .. " to " .. tostring(selectedOrder.name))

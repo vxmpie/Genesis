@@ -1,4 +1,5 @@
 -- ================= SERVICES =================
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 
 -- ================= MODULES =================
@@ -7,6 +8,7 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
+local PerfService = require("services/perf_service")
 local SellService = require("services/sell_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
@@ -23,6 +25,31 @@ local UI = {
     running = false,
 }
 
+local QUICK_TRAVEL_OPTIONS = {
+    "Computer Store",
+    "Furniture Store",
+    "Decor Store",
+    "Kitchen Store",
+    "Minimart",
+    "Home Store",
+    "Professor Byte",
+    "My Cafe",
+    "Floor 3 Home",
+}
+
+local QUICK_TRAVEL_MAP = {
+    ["Computer Store"] = "computer",
+    ["Furniture Store"] = "furniture",
+    ["Decor Store"] = "decor",
+    ["Kitchen Store"] = "kitchen",
+    ["Minimart"] = "minimart",
+    ["Home Store"] = "home",
+    ["Professor Byte"] = "byte",
+    ["My Cafe"] = "cafe",
+    ["Floor 3 Home"] = "floor3",
+}
+
+-- ================= HELPERS =================
 local function enableRichText(label)
     if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
         pcall(function()
@@ -30,6 +57,15 @@ local function enableRichText(label)
         end)
     end
     return label
+end
+
+local function copyText(str)
+    local fn = setclipboard or toclipboard or (syn and syn.write_clipboard)
+    if type(fn) == "function" then
+        local ok = pcall(fn, tostring(str))
+        return ok
+    end
+    return false
 end
 
 local function cleanMultiMap(val)
@@ -96,79 +132,101 @@ local function formatTownRichText()
     )
 end
 
-function UI.init(onUnload)
-    local hub = UIHub.create({
-        title = "GENESIS",
-        footer = "Warnetopia - Genesis Hub",
-        folder = "GenesisHub",
-        subFolder = "Warnetopia",
-        onUnload = onUnload,
-    })
-    UI.hub = hub
-
-    local function notifyFn(title, text, duration, icon)
-        hub:notify(title, text, duration, icon)
+local function isLabelVisible(labelObj)
+    local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
+    if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
+        return false
     end
-    StoreService.setNotifier(notifyFn)
-    ByteService.setNotifier(notifyFn)
-    SellService.setNotifier(notifyFn)
-
-    if hub.isFallback then
-        hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
-        return
+    local cur = tl
+    while cur and not cur:IsA("ScreenGui") do
+        if cur:IsA("GuiObject") and not cur.Visible then
+            return false
+        end
+        cur = cur.Parent
     end
+    return true
+end
 
-    UI.running = true
-
-    -- ================= UNIVERSAL TAB (TAB #1) =================
-    local okUniv, univResult = pcall(function()
-        return UniversalTab.attach(hub, {
-            dumper = UniversalDumper,
-            buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
-            onTiming = Watcher.recordTiming,
-            getAfkText = function()
-                local snap = State.snap
-                local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
-                local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
-                local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
-                return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
-            end,
-            isExternalWalk = function()
-                return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
-            end,
-        })
-    end)
-    if okUniv then
-        UI.universalCtrl = univResult
-    else
-        warn("[GENESIS] UniversalTab.attach failed:", univResult)
-    end
-
-    Watcher.setPerfMetaProvider(function()
-        local mf = hub.mainFrame
-        local gui = hub.Library and hub.Library.ScreenGui
-        local obsidianGuiCount = nil
-        if gui and typeof(gui) == "Instance" then
-            local okCount, count = pcall(function()
-                return #gui:GetDescendants()
-            end)
-            if okCount and type(count) == "number" then
-                obsidianGuiCount = count
+local function computeShelfSig(snap, view)
+    local shops = type(snap) == "table" and snap.shops or nil
+    local shelvesTbl = type(shops) == "table" and shops.shelves or nil
+    local shelfCount = 0
+    if type(shelvesTbl) == "table" then
+        for _, storeShelf in pairs(shelvesTbl) do
+            if type(storeShelf) == "table" then
+                for _, qty in pairs(storeShelf) do
+                    if type(qty) == "number" and qty > 0 then
+                        shelfCount = shelfCount + 1
+                    end
+                end
             end
         end
-        return {
-            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
-            mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
-            libraryToggled = hub.Library and hub.Library.Toggled or nil,
-            obsidianGuiCount = obsidianGuiCount,
-            universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
-                and UI.universalCtrl.getPerfMeta()
-                or nil,
-        }
-    end)
+    end
+    return tostring(view)
+        .. "|" .. tostring(shops and math.floor(tonumber(shops.next) or 0))
+        .. "|" .. tostring(shelfCount)
+end
 
-    -- ================= WARNET TAB =================
-    local warnetTab = hub:addTab("Warnet", "monitor")
+local function getSellFilterSig()
+    local tiers = Config.get("sell_tiers") or {}
+    local cats = Config.get("sell_cats") or {}
+    return string.format(
+        "%s%s%s%s|%s%s%s%s|%s|%s|%s",
+        tiers.T1 and "1" or "0",
+        tiers.T2 and "1" or "0",
+        tiers.T3 and "1" or "0",
+        tiers.T4 and "1" or "0",
+        cats.furniture and "1" or "0",
+        cats.decor and "1" or "0",
+        cats.kitchen and "1" or "0",
+        cats.home and "1" or "0",
+        tostring(Config.get("sell_protect_rare") == true),
+        tostring(Config.get("sell_protect_mk") == true),
+        tostring(tonumber(Config.get("sell_keep_qty")) or 0)
+    )
+end
+
+local function buildDiagSummaryString()
+    local perf = Watcher.getPerfSnapshot()
+    local pStats = PerfService.getStats()
+    local logs = Watcher.getLogs()
+    local byteEntries = {}
+    for _, e in ipairs(logs) do
+        if type(e) == "table" and type(e.name) == "string" and string.sub(e.name, 1, 5) == "byte_" then
+            table.insert(byteEntries, string.format("[%s] %s (%s)", tostring(e.time), e.name, tostring(e.detail)))
+        end
+    end
+    local summary = {
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v33",
+        fps = perf.fps,
+        avgFrameMs = perf.avgFrameMs,
+        instanceCount = perf.instanceCount,
+        robloxMemMb = perf.robloxMemMb,
+        luaHeapKb = perf.luaHeapKb,
+        perfFlags = pStats,
+        recentByte = byteEntries,
+    }
+    local okEnc, encoded = pcall(function()
+        return HttpService:JSONEncode(summary)
+    end)
+    if okEnc and type(encoded) == "string" then
+        return encoded
+    end
+    return string.format(
+        "FPS: %.1f | Instances: %s | RAM: %s MB | Nuked NPCs: %d",
+        perf.fps or 0,
+        tostring(perf.instanceCount or "n/a"),
+        tostring(perf.robloxMemMb or "n/a"),
+        pStats.nukedNpcCount or 0
+    )
+end
+
+-- ================= SECTION BUILDERS =================
+local function buildWarnetTab(ctx)
+    local hub = ctx.hub
+    local warnetTab = hub:addTab("Warnet", "monitor", "Cafe Operations, Live Finance & Extreme FPS Booster")
+    ctx.warnetTab = warnetTab
+
     local custBox = hub:addLeftGroupbox(warnetTab, "Reception", "zap")
     addToggle(custBox, "f_open", "Auto Open Cafe", "Keep internet cafe open automatically")
     addToggle(custBox, "f_serve", "Instant Check-In", "Serve queue and auto-assign desks with zero modal flash", function(val)
@@ -184,37 +242,132 @@ function UI.init(onUnload)
     addToggle(hygieneBox, "f_repair", "Auto Repair PCs", "Lot-scoped PC repair using Cafe movement mode")
     addToggle(hygieneBox, "f_food", "Auto Food Orders", "Lot-scoped state machine cooking and serving snap.orders")
 
-    local telemetryBox = hub:addRightGroupbox(warnetTab, "Live Status", "activity", false, true)
-    addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
-        State.setPaused(val)
-    end)
-    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
-        telemetryBox:AddDivider()
-    end
-    local telemetryLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
-        Text = State.getTelemetryRichText(hub.privacyMode),
-        DoesWrap = true,
-    }))
-    if telemetryBox then
-        telemetryBox:AddButton({
-            Text = "Reset Session Stats",
-            Func = function()
-                State.resetSessionStats()
-                if telemetryLabel and type(telemetryLabel.SetText) == "function" then
-                    pcall(telemetryLabel.SetText, telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
-                end
-                hub:notify("Live Status", "Reset session stats", 2, "refresh-cw")
-            end,
-        })
-    end
-
-    local extrasBox = hub:addRightGroupbox(warnetTab, "Rewards", "gift")
+    local extrasBox = hub:addLeftGroupbox(warnetTab, "Rewards", "gift")
     addToggle(extrasBox, "f_offline", "Claim Offline Cash", "Claim offline cash earnings when available")
     addToggle(extrasBox, "f_tut", "Skip Tutorial", "Skip tutorial prompts automatically")
     addToggle(extrasBox, "f_group", "Claim Group Reward", "Attempt group reward claim when eligible")
 
-    -- ================= TRAVEL TAB =================
-    local travelTab = hub:addTab("Travel", "navigation")
+    local telemetryBox = hub:addRightGroupbox(warnetTab, "Live Status", "activity", false, true)
+    local pauseToggle = addToggle(telemetryBox, "pause_all", "Pause All", "Pause all automated Cafe, Grow, Store, and Town loops", function(val)
+        State.setPaused(val)
+    end)
+    if pauseToggle and type(pauseToggle.AddKeyPicker) == "function" then
+        pcall(function()
+            pauseToggle:AddKeyPicker("PauseAllKeybind", {
+                Default = "P",
+                SyncToggleState = true,
+                Mode = "Toggle",
+                Text = "Pause All",
+            })
+        end)
+    end
+    addToggle(telemetryBox, "ui_mini_hud", "Floating Mini HUD", "Show compact floating FPS, Cash/hr, Byte, and Shop timer pill", function(val)
+        if ctx.miniHudPill and type(ctx.miniHudPill.setVisible) == "function" then
+            ctx.miniHudPill:setVisible(val)
+        end
+    end)
+    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
+        telemetryBox:AddDivider()
+    end
+    ctx.telemetryLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
+        Text = State.getTelemetryRichText(hub.privacyMode),
+        DoesWrap = true,
+    }))
+    if telemetryBox and type(telemetryBox.AddDivider) == "function" then
+        telemetryBox:AddDivider()
+    end
+    ctx.financeLabel = telemetryBox and enableRichText(telemetryBox:AddLabel({
+        Text = State.getFinanceRichText(hub.privacyMode),
+        DoesWrap = true,
+    }))
+    if telemetryBox then
+        hub:addPairedButtons(telemetryBox, {
+            Text = "Save Game",
+            Func = function()
+                local ok = PerfService.saveNow(true)
+                hub:notify("Auto-Save", ok and "Saved Warnetopia game state" or "Save cooldown active", 3, ok and "check" or "clock")
+            end,
+        }, {
+            Text = "Reset Stats",
+            Risky = true,
+            Func = function()
+                hub:showConfirmDialog(
+                    "GenesisResetStats",
+                    "Reset Session Stats",
+                    "Reset session profit, cash/hr, snipes, and quest counters?",
+                    function()
+                        State.resetSessionStats()
+                        if ctx.telemetryLabel and type(ctx.telemetryLabel.SetText) == "function" then
+                            pcall(ctx.telemetryLabel.SetText, ctx.telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                        end
+                        if ctx.financeLabel and type(ctx.financeLabel.SetText) == "function" then
+                            pcall(ctx.financeLabel.SetText, ctx.financeLabel, State.getFinanceRichText(hub.privacyMode))
+                        end
+                        hub:notify("Live Status", "Reset session stats", 2, "refresh-cw")
+                    end,
+                    "refresh-cw"
+                )
+            end,
+        })
+    end
+
+    local perfBox = hub:addRightGroupbox(warnetTab, "FPS & NPC Nuker", "cpu")
+    local extremeToggle = addToggle(
+        perfBox,
+        "p_extreme_afk",
+        "1-Click Extreme AFK / Potato Mode",
+        "Enable all NPC/FX nukers, Hide Players, Low GFX, No Weather, 15 FPS, and 3D Render Off",
+        function(val)
+            PerfService.setExtremeAfk(val)
+        end
+    )
+    if extremeToggle and type(extremeToggle.AddKeyPicker) == "function" then
+        pcall(function()
+            extremeToggle:AddKeyPicker("ExtremeAfkKeybind", {
+                Default = "F8",
+                SyncToggleState = true,
+                Mode = "Toggle",
+                Text = "Extreme AFK Mode",
+            })
+        end)
+    end
+
+    local qolTarget = perfBox
+    if extremeToggle and type(extremeToggle.AddSettings) == "function" then
+        local okSet, settingsHolder = pcall(function()
+            return extremeToggle:AddSettings("QoL & Auto-Save")
+        end)
+        if okSet and settingsHolder then
+            qolTarget = settingsHolder
+        end
+    end
+
+    addToggle(perfBox, "p_hide_npcs", "Smart NPC Nuker (Hide Cafe NPCs)", "Continuously strip cafe NPC visuals & PeopleAnimator while keeping f_food & Root intact", function(val)
+        PerfService.setHideNpcs(val)
+    end)
+    addToggle(perfBox, "p_hide_traffic", "Hide Street Traffic & Walkers", "Hide ClientTraffic scooters & walkers without breaking UI.Traffic references", function(val)
+        PerfService.setHideTraffic(val)
+    end)
+    addToggle(perfBox, "p_hide_other_lots", "Hide Other Players' Cafes (Lots)", "Hide neighbor lots and untag their visual loops (restorable)", function(val)
+        PerfService.setHideOtherLots(val)
+    end)
+    addToggle(perfBox, "p_kill_fx_loops", "Kill Game FX Loops", "Untag Spin, Rgb, ScreenAnim, PatienceBubble, HomeFx, and disable lamp lights", function(val)
+        PerfService.setKillFxLoops(val)
+    end)
+
+    if qolTarget == perfBox and perfBox and type(perfBox.AddDivider) == "function" then
+        perfBox:AddDivider("Auto-Save & QoL")
+    end
+    addToggle(qolTarget, "f_autosave", "Auto-Save Game", "Periodically trigger Warnetopia saveNow in background")
+    addSlider(qolTarget, "f_autosave_min", "Auto-Save Interval", 1, 30, " min")
+    addToggle(qolTarget, "f_clean_popups", "Auto-Dismiss Popups", "Acknowledge price news, index, and admin gift notifications during AFK")
+    addToggle(qolTarget, "f_alert_chime", "Alert Chime (Rare / Byte)", "Play local sound chime on Rare stock spots, Prof. Byte arrival, and MK claims")
+end
+
+local function buildTravelTab(ctx)
+    local hub = ctx.hub
+    local travelTab = hub:addTab("Travel", "navigation", "Pathfinding, Quick-Travel Hub & Idle Home Spot")
+
     local routeBox = hub:addLeftGroupbox(travelTab, "Route Modes", "navigation")
     hub:addDropdown(routeBox, "m_cafe", {
         Text = "Cafe Tasks Mode",
@@ -230,7 +383,7 @@ function UI.init(onUnload)
     hub:addDropdown(routeBox, "m_stores", {
         Text = "Store Tour Mode",
         Values = Movement.MODES,
-        Default = Config.get("m_stores") or "Safe Slide (Noclip)",
+        Default = Config.get("m_stores") or "Walk (Pathfind)",
         Multi = false,
         Callback = function(val)
             if type(val) == "string" then
@@ -241,7 +394,7 @@ function UI.init(onUnload)
     hub:addDropdown(routeBox, "m_town", {
         Text = "Town & Quests Mode",
         Values = Movement.MODES,
-        Default = Config.get("m_town") or "Safe Slide (Noclip)",
+        Default = Config.get("m_town") or "Walk (Pathfind)",
         Multi = false,
         Callback = function(val)
             if type(val) == "string" then
@@ -250,6 +403,35 @@ function UI.init(onUnload)
         end,
     })
     addSlider(routeBox, "m_walk_speed", "Pathfind Walk Speed", 16, 60, " ws")
+
+    local qtBox = hub:addLeftGroupbox(travelTab, "Quick-Travel Hub", "compass")
+    local selectedQt = QUICK_TRAVEL_OPTIONS[1]
+    hub:addDropdown(qtBox, "qt_dest", {
+        Text = "Destination",
+        Values = QUICK_TRAVEL_OPTIONS,
+        Default = selectedQt,
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                selectedQt = val
+            end
+        end,
+    })
+    if qtBox then
+        hub:addPairedButtons(qtBox, {
+            Text = "Go Now",
+            Func = function()
+                local key = QUICK_TRAVEL_MAP[selectedQt] or "computer"
+                PerfService.quickTravel(key, false)
+            end,
+        }, {
+            Text = "VIP Instant TP",
+            Func = function()
+                local key = QUICK_TRAVEL_MAP[selectedQt] or "computer"
+                PerfService.quickTravel(key, true)
+            end,
+        })
+    end
 
     local homeSpotBox = hub:addRightGroupbox(travelTab, "Home & Idle Spot", "home")
     addToggle(homeSpotBox, "m_return_cafe", "Return to Cafe", "Return to your selected spot once outdoor tasks finish")
@@ -279,7 +461,7 @@ function UI.init(onUnload)
     })
 
     if homeSpotBox then
-        homeSpotBox:AddButton({
+        hub:addPairedButtons(homeSpotBox, {
             Text = "Set Current Spot",
             Func = function()
                 local lp = Players.LocalPlayer
@@ -303,8 +485,7 @@ function UI.init(onUnload)
                 end
                 hub:notify("Home Spot", "Saved Custom Spot on Floor " .. tostring(floorNum), 3, "check")
             end,
-        })
-        homeSpotBox:AddButton({
+        }, {
             Text = "Clear Spot",
             Func = function()
                 Config.set("m_return_custom", nil)
@@ -330,9 +511,12 @@ function UI.init(onUnload)
             end,
         })
     end
+end
 
-    -- ================= UPGRADE TAB =================
-    local upgradeTab = hub:addTab("Upgrade", "trending-up")
+local function buildUpgradeTab(ctx)
+    local hub = ctx.hub
+    local upgradeTab = hub:addTab("Upgrade", "trending-up", "Expansion, Cash Guard, Kitchen & Safe Bulk Sell")
+
     local expandBox = hub:addLeftGroupbox(upgradeTab, "Expansion", "trending-up")
     addToggle(expandBox, "u_staff", "Auto Hire Staff", "Hire available staff slots within budget")
     addToggle(expandBox, "u_net", "Auto Internet Upgrade", "Upgrade internet plan within budget")
@@ -352,7 +536,7 @@ function UI.init(onUnload)
             end,
         })
     end
-    local billLabel = budgetBox and budgetBox:AddLabel({
+    ctx.billLabel = budgetBox and budgetBox:AddLabel({
         Text = "Tomorrow Bill Reserve: " .. State.formatMoney(State.getTomorrowBill(State.snap)),
         DoesWrap = true,
     })
@@ -404,7 +588,7 @@ function UI.init(onUnload)
     if sellBox and type(sellBox.AddDivider) == "function" then
         sellBox:AddDivider()
     end
-    local sellPreviewLabel = sellBox and sellBox:AddLabel({
+    ctx.sellPreviewLabel = sellBox and sellBox:AddLabel({
         Text = SellService.getPreviewText(),
         DoesWrap = true,
     })
@@ -420,9 +604,12 @@ function UI.init(onUnload)
             end,
         })
     end
+end
 
-    -- ================= SHOPS TAB =================
-    local storesTab = hub:addTab("Shops", "shopping-bag")
+local function buildShopsTab(ctx)
+    local hub = ctx.hub
+    local storesTab = hub:addTab("Shops", "shopping-bag", "Auto-Buy Tour, Live Shelf & Discord Webhooks")
+
     local storeAutoBox = hub:addLeftGroupbox(storesTab, "Auto-Buy", "shopping-bag")
     addToggle(storeAutoBox, "s_enabled", "Master Auto-Buy", "Store Tour Runner buying matching 5-min stock using Stores movement mode")
     addToggle(storeAutoBox, "s_remote_buy", "Try Remote Buy (No Walk)", "Attempt instant remote storeBuy before walking; auto-falls back if server enforces distance")
@@ -443,10 +630,10 @@ function UI.init(onUnload)
     end
 
     local rulesBox = hub:addLeftGroupbox(storesTab, "Store Rules", "sliders")
-    local STORE_DEFS = StoreService.getStoreDefs()
+    local storeDefs = StoreService.getStoreDefs()
     local storeLabels = {}
     local viewStoreValues = { "All Stores" }
-    for _, def in ipairs(STORE_DEFS) do
+    for _, def in ipairs(storeDefs) do
         table.insert(storeLabels, def.label)
         table.insert(viewStoreValues, def.id)
     end
@@ -462,10 +649,10 @@ function UI.init(onUnload)
         end,
     })
     local editStoreOpt = (hub.Options and hub.Options.s_edit_store) or editStoreDropdown
-    local storeListRefs = {}
-    local lastCatalogSig = StoreService.getCatalogSignature()
+    ctx.storeListRefs = {}
+    ctx.lastCatalogSig = StoreService.getCatalogSignature()
 
-    for _, def in ipairs(STORE_DEFS) do
+    for _, def in ipairs(storeDefs) do
         local dep = hub:addDependencyBox(rulesBox)
         if dep then
             local modeKey = "s_mode_" .. def.id
@@ -541,33 +728,50 @@ function UI.init(onUnload)
                     Config.set(wlKey, cleanMultiMap(val))
                 end,
             })
-            table.insert(storeListRefs, {
+            table.insert(ctx.storeListRefs, {
                 storeId = def.id,
                 blKey = blKey,
                 wlKey = wlKey,
                 blDropdown = blDropdown,
                 wlDropdown = wlDropdown,
             })
-            dep:AddButton({
+            hub:addPairedButtons(dep, {
                 Text = "Clear Blacklist",
+                Risky = true,
                 Func = function()
-                    local empty = StoreService.clearStoreList(def.id, "s_blacklist_")
-                    local opt = (hub.Options and hub.Options[blKey]) or blDropdown
-                    if opt and type(opt.SetValue) == "function" then
-                        pcall(opt.SetValue, opt, empty)
-                    end
-                    hub:notify("Store Rules", "Cleared Blacklist for " .. def.id, 2, "trash-2")
+                    hub:showConfirmDialog(
+                        "GenesisClearBL_" .. def.id,
+                        "Clear Blacklist",
+                        "Remove all blacklisted items for " .. def.id .. "?",
+                        function()
+                            local empty = StoreService.clearStoreList(def.id, "s_blacklist_")
+                            local opt = (hub.Options and hub.Options[blKey]) or blDropdown
+                            if opt and type(opt.SetValue) == "function" then
+                                pcall(opt.SetValue, opt, empty)
+                            end
+                            hub:notify("Store Rules", "Cleared Blacklist for " .. def.id, 2, "trash-2")
+                        end,
+                        "trash-2"
+                    )
                 end,
-            })
-            dep:AddButton({
+            }, {
                 Text = "Clear Whitelist",
+                Risky = true,
                 Func = function()
-                    local empty = StoreService.clearStoreList(def.id, "s_whitelist_")
-                    local opt = (hub.Options and hub.Options[wlKey]) or wlDropdown
-                    if opt and type(opt.SetValue) == "function" then
-                        pcall(opt.SetValue, opt, empty)
-                    end
-                    hub:notify("Store Rules", "Cleared Whitelist for " .. def.id, 2, "trash-2")
+                    hub:showConfirmDialog(
+                        "GenesisClearWL_" .. def.id,
+                        "Clear Whitelist",
+                        "Remove all whitelisted items for " .. def.id .. "?",
+                        function()
+                            local empty = StoreService.clearStoreList(def.id, "s_whitelist_")
+                            local opt = (hub.Options and hub.Options[wlKey]) or wlDropdown
+                            if opt and type(opt.SetValue) == "function" then
+                                pcall(opt.SetValue, opt, empty)
+                            end
+                            hub:notify("Store Rules", "Cleared Whitelist for " .. def.id, 2, "trash-2")
+                        end,
+                        "trash-2"
+                    )
                 end,
             })
 
@@ -579,38 +783,13 @@ function UI.init(onUnload)
 
     local storeRightTabbox = hub:addRightTabbox(storesTab, "Shelf & Alerts")
     local liveDashTab = storeRightTabbox and storeRightTabbox:AddTab("Shelf")
-    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Alerts")
+    local webhookTab = storeRightTabbox and storeRightTabbox:AddTab("Webhook")
 
     local selectedLiveEntries = {}
     local initialLiveChoices, lastLiveShelfSig = StoreService.getLiveShelfChoices(Config.get("s_dash_view"))
-    local storeStatusLabel = nil
-    local lastLabelTexts = {}
-
-    local function isLabelVisible(labelObj)
-        local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
-        if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
-            return false
-        end
-        local cur = tl
-        while cur and not cur:IsA("ScreenGui") do
-            if cur:IsA("GuiObject") and not cur.Visible then
-                return false
-            end
-            cur = cur.Parent
-        end
-        return true
-    end
-
-    local function setLabelIfChanged(key, labelObj, nextText)
-        if not labelObj or type(labelObj.SetText) ~= "function" then
-            return
-        end
-        if lastLabelTexts[key] == nextText then
-            return
-        end
-        lastLabelTexts[key] = nextText
-        pcall(labelObj.SetText, labelObj, nextText)
-    end
+    ctx.lastLiveShelfSig = lastLiveShelfSig
+    ctx.lastShelfSig = nil
+    ctx.lastShelfRefreshAt = 0
 
     local function syncStoreListOptions(affected, listPrefix)
         local storeCount = 0
@@ -625,57 +804,15 @@ function UI.init(onUnload)
         return storeCount
     end
 
-    local function refreshCatalogChoicesIfNeeded()
-        local sig = StoreService.getCatalogSignature()
-        if sig == lastCatalogSig then
-            return
-        end
-        lastCatalogSig = sig
-        for _, ref in ipairs(storeListRefs) do
-            local updatedChoices = StoreService.getStoreChoices(ref.storeId)
-            local blOpt = (hub.Options and hub.Options[ref.blKey]) or ref.blDropdown
-            if blOpt and type(blOpt.SetValues) == "function" then
-                pcall(blOpt.SetValues, blOpt, updatedChoices)
-            end
-            local wlOpt = (hub.Options and hub.Options[ref.wlKey]) or ref.wlDropdown
-            if wlOpt and type(wlOpt.SetValues) == "function" then
-                pcall(wlOpt.SetValues, wlOpt, updatedChoices)
-            end
-        end
-    end
-
-    local lastShelfSig = nil
-    local lastShelfRefreshAt = 0
-
-    local function computeShelfSig(snap, view)
-        local shops = type(snap) == "table" and snap.shops or nil
-        local shelvesTbl = type(shops) == "table" and shops.shelves or nil
-        local shelfCount = 0
-        if type(shelvesTbl) == "table" then
-            for _, storeShelf in pairs(shelvesTbl) do
-                if type(storeShelf) == "table" then
-                    for _, qty in pairs(storeShelf) do
-                        if type(qty) == "number" and qty > 0 then
-                            shelfCount = shelfCount + 1
-                        end
-                    end
-                end
-            end
-        end
-        return tostring(view)
-            .. "|" .. tostring(shops and math.floor(tonumber(shops.next) or 0))
-            .. "|" .. tostring(shelfCount)
-    end
-
-    local function refreshLiveShelf()
+    ctx.refreshLiveShelf = function()
         local view = Config.get("s_dash_view") or "All Stores"
-        lastShelfSig = computeShelfSig(State.snap, view)
-        lastShelfRefreshAt = os.clock()
+        ctx.lastShelfSig = computeShelfSig(State.snap, view)
+        ctx.lastShelfRefreshAt = os.clock()
         local items = StoreService.getLiveShelfItems(view)
-        setLabelIfChanged("storeStatus", storeStatusLabel, StoreService.getLiveDashboardText(view, items))
+        ctx.setLabelIfChanged("storeStatus", ctx.storeStatusLabel, StoreService.getLiveDashboardText(view, items))
         local choices, sig = StoreService.getLiveShelfChoices(view, items)
-        if sig ~= lastLiveShelfSig then
-            lastLiveShelfSig = sig
+        if sig ~= ctx.lastLiveShelfSig then
+            ctx.lastLiveShelfSig = sig
             local opt = hub.Options and hub.Options.s_live_picker
             if opt and type(opt.SetValues) == "function" then
                 pcall(opt.SetValues, opt, choices)
@@ -692,7 +829,7 @@ function UI.init(onUnload)
             Callback = function(val)
                 if type(val) == "string" then
                     Config.set("s_dash_view", val)
-                    refreshLiveShelf()
+                    ctx.refreshLiveShelf()
                 end
             end,
         })
@@ -716,10 +853,10 @@ function UI.init(onUnload)
                     3,
                     "shopping-bag"
                 )
-                refreshLiveShelf()
+                ctx.refreshLiveShelf()
             end,
         })
-        liveDashTab:AddButton({
+        hub:addPairedButtons(liveDashTab, {
             Text = "Blacklist",
             Func = function()
                 local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_blacklist_")
@@ -730,10 +867,9 @@ function UI.init(onUnload)
                     3,
                     "ban"
                 )
-                refreshLiveShelf()
+                ctx.refreshLiveShelf()
             end,
-        })
-        liveDashTab:AddButton({
+        }, {
             Text = "Whitelist",
             Func = function()
                 local affected = StoreService.addEntriesToStoreList(selectedLiveEntries, "s_whitelist_")
@@ -744,13 +880,13 @@ function UI.init(onUnload)
                     3,
                     "check"
                 )
-                refreshLiveShelf()
+                ctx.refreshLiveShelf()
             end,
         })
         if type(liveDashTab.AddDivider) == "function" then
             liveDashTab:AddDivider()
         end
-        storeStatusLabel = enableRichText(liveDashTab:AddLabel({
+        ctx.storeStatusLabel = enableRichText(liveDashTab:AddLabel({
             Text = StoreService.getLiveDashboardText(Config.get("s_dash_view")),
             DoesWrap = true,
         }))
@@ -780,8 +916,13 @@ function UI.init(onUnload)
                 end
             end,
         })
-        webhookTab:AddButton({
-            Text = "Send Test Alert",
+        if type(webhookTab.AddDivider) == "function" then
+            webhookTab:AddDivider("Session Report")
+        end
+        addToggle(webhookTab, "wh_summary", "Hourly Profit Report", "Send periodic Discord session profit and FPS summary")
+        addSlider(webhookTab, "wh_summary_min", "Report Interval", 15, 180, " min")
+        hub:addPairedButtons(webhookTab, {
+            Text = "Test Webhook",
             Func = function()
                 local ok, err = WebhookService.sendTest()
                 hub:notify(
@@ -791,11 +932,25 @@ function UI.init(onUnload)
                     ok and "check" or "alert-triangle"
                 )
             end,
+        }, {
+            Text = "Send Report Now",
+            Func = function()
+                local ok, err = WebhookService.sendSessionSummaryNow(Watcher.getPerfSnapshot().fps)
+                hub:notify(
+                    "Session Report",
+                    ok and "Sent session profit report to Discord" or tostring(err or "Report failed"),
+                    3,
+                    ok and "check" or "alert-triangle"
+                )
+            end,
         })
     end
+end
 
-    -- ================= TOWN TAB =================
-    local townTab = hub:addTab("Town", "map")
+local function buildTownTab(ctx)
+    local hub = ctx.hub
+    local townTab = hub:addTab("Town", "map", "Quests, Collectibles & Professor Byte Lab")
+
     local collectBox = hub:addLeftGroupbox(townTab, "Quests & Drops", "compass")
     addToggle(collectBox, "q_accept", "Auto Accept Quests", "Accept available town quests automatically")
     addToggle(collectBox, "q_complete", "Auto Complete Quests", "Buy items, catch cat, deliver, and hand in quests")
@@ -835,15 +990,14 @@ function UI.init(onUnload)
         if type(byteBox.AddDivider) == "function" then
             byteBox:AddDivider()
         end
-        byteBox:AddButton({
+        hub:addPairedButtons(byteBox, {
             Text = "Claim Ready Order",
             Func = function()
                 if not ByteService.claimNow() then
                     hub:notify("Professor Byte", "No completed craft order ready to claim", 3, "info")
                 end
             end,
-        })
-        byteBox:AddButton({
+        }, {
             Text = "Craft Available Offer",
             Func = function()
                 if not ByteService.craftAvailable() then
@@ -854,32 +1008,61 @@ function UI.init(onUnload)
     end
 
     local townStatusBox = hub:addRightGroupbox(townTab, "Town Radar", "radio")
-    local townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
+    ctx.townStatusLabel = townStatusBox and enableRichText(townStatusBox:AddLabel({
         Text = formatTownRichText(),
         DoesWrap = true,
     }))
+end
 
-    -- ================= SETTINGS TAB =================
+local function buildSettingsTab(ctx, onUnload)
+    local hub = ctx.hub
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "Warnetopia",
+        description = "Themes, Configs, Keybinds & Live Diagnostics",
         onUnload = onUnload,
+        onBeforeTeleport = function()
+            PerfService.saveNow(true)
+        end,
     })
 
-    local diagFeedLabel = nil
+    if settingsTab and settingsTab._menuGroup then
+        pcall(function()
+            settingsTab._menuGroup:AddToggle("ui_keybind_menu", {
+                Text = "Show Keybind Menu",
+                Default = false,
+                Tooltip = "Display clickable floating keybind list",
+                Callback = function(val)
+                    hub:setKeybindMenuVisible(val == true)
+                end,
+            })
+        end)
+    end
+
     local benchmarkRunning = false
     if settingsTab then
         local diagBox = (settingsTab._rightTabbox and settingsTab._rightTabbox:AddTab("Debug"))
             or hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
         if diagBox then
-            diagBox:AddButton({
-                Text = "Dump Live Diagnostics",
+            hub:addPairedButtons(diagBox, {
+                Text = "Dump Diagnostics",
                 Func = function()
                     local ok, info = Watcher.dumpDiagnostics(State.snap)
                     hub:notify(
                         "Diagnostics",
                         ok and ("Saved " .. tostring(info)) or ("Dump failed: " .. tostring(info)),
                         4,
+                        ok and "check" or "alert-triangle"
+                    )
+                end,
+            }, {
+                Text = "Copy Diag Summary",
+                Func = function()
+                    local ok = copyText(buildDiagSummaryString())
+                    hub:notify(
+                        "Diagnostics",
+                        ok and "Copied diagnostic summary to clipboard" or "Clipboard unavailable",
+                        3,
                         ok and "check" or "alert-triangle"
                     )
                 end,
@@ -973,55 +1156,115 @@ function UI.init(onUnload)
             if type(diagBox.AddDivider) == "function" then
                 diagBox:AddDivider("Action / Toast Feed")
             end
-            diagFeedLabel = diagBox:AddLabel({
+            ctx.diagFeedLabel = diagBox:AddLabel({
                 Text = Watcher.getFeedText(10),
                 DoesWrap = true,
             })
         end
     end
+end
 
-    hub:selectTab(warnetTab)
+-- ================= LIVE REFRESH LOOPS =================
+local function startLiveRefreshLoops(ctx)
+    local hub = ctx.hub
 
-    -- ================= LIVE UI REFRESH LOOP =================
+    local function refreshCatalogChoicesIfNeeded()
+        local sig = StoreService.getCatalogSignature()
+        if sig == ctx.lastCatalogSig then
+            return
+        end
+        ctx.lastCatalogSig = sig
+        for _, ref in ipairs(ctx.storeListRefs or {}) do
+            local updatedChoices = StoreService.getStoreChoices(ref.storeId)
+            local blOpt = (hub.Options and hub.Options[ref.blKey]) or ref.blDropdown
+            if blOpt and type(blOpt.SetValues) == "function" then
+                pcall(blOpt.SetValues, blOpt, updatedChoices)
+            end
+            local wlOpt = (hub.Options and hub.Options[ref.wlKey]) or ref.wlDropdown
+            if wlOpt and type(wlOpt.SetValues) == "function" then
+                pcall(wlOpt.SetValues, wlOpt, updatedChoices)
+            end
+        end
+    end
+
     local function formatDiagFeedText()
         local snapPerf = Watcher.getPerfSnapshot()
+        local pStats = PerfService.getStats()
         local memStr = snapPerf.robloxMemMb and string.format("%.0f MB", snapPerf.robloxMemMb) or "n/a"
-        local header = string.format("FPS: %.1f | Lua: %d KB | Mem: %s", snapPerf.fps or 0, snapPerf.luaHeapKb or 0, memStr)
+        local instStr = snapPerf.instanceCount and tostring(snapPerf.instanceCount) or "n/a"
+        local header = string.format(
+            "FPS: %.1f | Inst: %s | Mem: %s | Nuked NPCs: %d",
+            snapPerf.fps or 0,
+            instStr,
+            memStr,
+            pStats.nukedNpcCount or 0
+        )
         return header .. "\n" .. Watcher.getFeedText(10)
     end
 
-    local function getSellFilterSig()
-        local tiers = Config.get("sell_tiers") or {}
-        local cats = Config.get("sell_cats") or {}
-        return string.format(
-            "%s%s%s%s|%s%s%s%s|%s|%s|%s",
-            tiers.T1 and "1" or "0",
-            tiers.T2 and "1" or "0",
-            tiers.T3 and "1" or "0",
-            tiers.T4 and "1" or "0",
-            cats.furniture and "1" or "0",
-            cats.decor and "1" or "0",
-            cats.kitchen and "1" or "0",
-            cats.home and "1" or "0",
-            tostring(Config.get("sell_protect_rare") == true),
-            tostring(Config.get("sell_protect_mk") == true),
-            tostring(tonumber(Config.get("sell_keep_qty")) or 0)
-        )
-    end
+    task.spawn(function()
+        local lastPillText = nil
+        while UI.running and State.running do
+            if ctx.miniHudPill then
+                local wantVisible = Config.get("ui_mini_hud") == true and not hub.panicHidden
+                ctx.miniHudPill:setVisible(wantVisible)
+                if wantVisible then
+                    local curSnap = State.snap
+                    local restockSec = (type(curSnap) == "table" and type(curSnap.shops) == "table")
+                        and (tonumber(curSnap.shops.next) or 0)
+                        or 0
+                    local fps = Watcher.getPerfSnapshot().fps
+                    local nextText = State.getMiniHudText(hub.privacyMode, fps, ByteService.getMiniStatusText(), restockSec)
+                    if nextText ~= lastPillText then
+                        lastPillText = nextText
+                        ctx.miniHudPill:setText(nextText)
+                    end
+                end
+            end
+            task.wait(1.0)
+        end
+    end)
 
     task.spawn(function()
         local lastSellSig = nil
         local lastTownSig = nil
         local lastBillSig = nil
+        local lastBannerKey = nil
         while UI.running and State.running do
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
             if visible then
                 local t0 = os.clock()
                 local curSnap = State.snap
-                if telemetryLabel and isLabelVisible(telemetryLabel) then
-                    setLabelIfChanged("telemetry", telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+
+                if ctx.warnetTab then
+                    local bannerKey = "none"
+                    local bTitle, bText = "", ""
+                    if State.paused then
+                        bannerKey = "paused"
+                        bTitle = "PAUSED"
+                        bText = "All automation loops are currently paused."
+                    elseif type(curSnap) == "table" and type(curSnap.byte) == "table" and curSnap.byte.here == true then
+                        bannerKey = "byte"
+                        bTitle = "PROFESSOR BYTE IS HERE!"
+                        bText = "Auto-claim / craft active."
+                    elseif type(curSnap) == "table" and State.getTomorrowBill(curSnap) > (tonumber(curSnap.money) or 0) then
+                        bannerKey = "lowcash"
+                        bTitle = "LOW CASH WARNING"
+                        bText = "Current cash is below tomorrow's bill."
+                    end
+                    if bannerKey ~= lastBannerKey then
+                        lastBannerKey = bannerKey
+                        hub:setTabBanner(ctx.warnetTab, bannerKey ~= "none", bTitle, bText)
+                    end
                 end
-                if billLabel and isLabelVisible(billLabel) then
+
+                if ctx.telemetryLabel and isLabelVisible(ctx.telemetryLabel) then
+                    ctx.setLabelIfChanged("telemetry", ctx.telemetryLabel, State.getTelemetryRichText(hub.privacyMode))
+                end
+                if ctx.financeLabel and isLabelVisible(ctx.financeLabel) then
+                    ctx.setLabelIfChanged("finance", ctx.financeLabel, State.getFinanceRichText(hub.privacyMode))
+                end
+                if ctx.billLabel and isLabelVisible(ctx.billLabel) then
                     local keep = tonumber(Config.get("u_keep")) or 0
                     local bill = State.getTomorrowBill(curSnap)
                     local curBillSig = tostring(type(curSnap) == "table" and curSnap.day or 0)
@@ -1029,9 +1272,9 @@ function UI.init(onUnload)
                         .. "|" .. tostring(bill)
                     if curBillSig ~= lastBillSig then
                         lastBillSig = curBillSig
-                        setLabelIfChanged(
+                        ctx.setLabelIfChanged(
                             "bill",
-                            billLabel,
+                            ctx.billLabel,
                             string.format(
                                 "Tomorrow Bill: %s\nTotal Protected Reserve: %s",
                                 State.formatMoney(bill),
@@ -1041,23 +1284,23 @@ function UI.init(onUnload)
                     end
                 end
                 refreshCatalogChoicesIfNeeded()
-                if storeStatusLabel and isLabelVisible(storeStatusLabel) then
+                if ctx.storeStatusLabel and isLabelVisible(ctx.storeStatusLabel) then
                     local curShelfView = Config.get("s_dash_view") or "All Stores"
                     local curShelfSig = computeShelfSig(curSnap, curShelfView)
-                    if curShelfSig ~= lastShelfSig or (os.clock() - lastShelfRefreshAt) >= 5.0 then
-                        refreshLiveShelf()
+                    if curShelfSig ~= ctx.lastShelfSig or (os.clock() - ctx.lastShelfRefreshAt) >= 5.0 then
+                        ctx.refreshLiveShelf()
                     end
                 end
-                if sellPreviewLabel and isLabelVisible(sellPreviewLabel) then
+                if ctx.sellPreviewLabel and isLabelVisible(ctx.sellPreviewLabel) then
                     local invCount = (type(curSnap) == "table" and type(curSnap.inv) == "table") and #curSnap.inv or 0
                     local moneyVal = (type(curSnap) == "table" and tonumber(curSnap.money)) or 0
                     local curSellSig = getSellFilterSig() .. "|" .. tostring(invCount) .. "|" .. tostring(moneyVal)
                     if curSellSig ~= lastSellSig then
                         lastSellSig = curSellSig
-                        setLabelIfChanged("sellPreview", sellPreviewLabel, SellService.getPreviewText())
+                        ctx.setLabelIfChanged("sellPreview", ctx.sellPreviewLabel, SellService.getPreviewText())
                     end
                 end
-                if townStatusLabel and isLabelVisible(townStatusLabel) then
+                if ctx.townStatusLabel and isLabelVisible(ctx.townStatusLabel) then
                     local life = type(curSnap) == "table" and curSnap.life or nil
                     local byte = type(curSnap) == "table" and curSnap.byte or nil
                     local activeStr = (type(life) == "table" and type(life.active) == "table")
@@ -1084,11 +1327,11 @@ function UI.init(onUnload)
                         .. "|" .. tostring(invTotal)
                     if curTownSig ~= lastTownSig then
                         lastTownSig = curTownSig
-                        setLabelIfChanged("townStatus", townStatusLabel, formatTownRichText())
+                        ctx.setLabelIfChanged("townStatus", ctx.townStatusLabel, formatTownRichText())
                     end
                 end
-                if diagFeedLabel and isLabelVisible(diagFeedLabel) then
-                    setLabelIfChanged("diagFeed", diagFeedLabel, formatDiagFeedText())
+                if ctx.diagFeedLabel and isLabelVisible(ctx.diagFeedLabel) then
+                    ctx.setLabelIfChanged("diagFeed", ctx.diagFeedLabel, formatDiagFeedText())
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
@@ -1097,11 +1340,141 @@ function UI.init(onUnload)
     end)
 end
 
+-- ================= LIFECYCLE =================
+function UI.init(onUnload)
+    local hub = UIHub.create({
+        title = "GENESIS",
+        footer = "Warnetopia v33 - Genesis Hub",
+        folder = "GenesisHub",
+        subFolder = "Warnetopia",
+        onUnload = onUnload,
+        onBeforeTeleport = function()
+            PerfService.saveNow(true)
+        end,
+    })
+    UI.hub = hub
+
+    local function notifyFn(title, text, duration, icon)
+        hub:notify(title, text, duration, icon)
+    end
+    StoreService.setNotifier(notifyFn)
+    ByteService.setNotifier(notifyFn)
+    SellService.setNotifier(notifyFn)
+    PerfService.setNotifier(notifyFn)
+
+    if hub.isFallback then
+        hub:notify("GENESIS", "Obsidian unavailable, running headless with fallback controls", 4)
+        return
+    end
+
+    UI.running = true
+
+    local splash = UIHub.createLoading(hub, {
+        Title = "GENESIS HUB v33",
+        Icon = "zap",
+        TotalSteps = 4,
+    })
+    splash:setStep(1, "Loading Universal Core...")
+
+    local okUniv, univResult = pcall(function()
+        return UniversalTab.attach(hub, {
+            dumper = UniversalDumper,
+            buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
+            onTiming = Watcher.recordTiming,
+            getAfkText = function()
+                local snap = State.snap
+                local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
+                local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+                local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+                return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+            end,
+            isExternalWalk = function()
+                return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
+            end,
+        })
+    end)
+    if okUniv then
+        UI.universalCtrl = univResult
+        PerfService.setUniversalController(univResult)
+    else
+        warn("[GENESIS] UniversalTab.attach failed:", univResult)
+    end
+
+    PerfService.setToggleSync(function(key, val)
+        local tog = hub.Toggles and hub.Toggles[key]
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, val == true)
+        end
+    end)
+
+    Watcher.setPerfMetaProvider(function()
+        local mf = hub.mainFrame
+        local gui = hub.Library and hub.Library.ScreenGui
+        local obsidianGuiCount = nil
+        if gui and typeof(gui) == "Instance" then
+            local okCount, count = pcall(function()
+                return #gui:GetDescendants()
+            end)
+            if okCount and type(count) == "number" then
+                obsidianGuiCount = count
+            end
+        end
+        return {
+            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            mainFrameVisible = (mf and mf:IsA("GuiObject")) and mf.Visible or nil,
+            libraryToggled = hub.Library and hub.Library.Toggled or nil,
+            obsidianGuiCount = obsidianGuiCount,
+            perf = PerfService.getStats(),
+            universal = (UI.universalCtrl and type(UI.universalCtrl.getPerfMeta) == "function")
+                and UI.universalCtrl.getPerfMeta()
+                or nil,
+        }
+    end)
+
+    local lastLabelTexts = {}
+    local ctx = {
+        hub = hub,
+        miniHudPill = hub:addDraggablePill("FPS -- | Syncing...", "activity"),
+        setLabelIfChanged = function(key, labelObj, nextText)
+            if not labelObj or type(labelObj.SetText) ~= "function" then
+                return
+            end
+            if lastLabelTexts[key] == nextText then
+                return
+            end
+            lastLabelTexts[key] = nextText
+            pcall(labelObj.SetText, labelObj, nextText)
+        end,
+    }
+    if ctx.miniHudPill then
+        ctx.miniHudPill:setVisible(Config.get("ui_mini_hud") == true)
+    end
+
+    splash:setStep(2, "Building Cafe & Travel...")
+    buildWarnetTab(ctx)
+    buildTravelTab(ctx)
+    buildUpgradeTab(ctx)
+
+    splash:setStep(3, "Building Stores & Town...")
+    buildShopsTab(ctx)
+    buildTownTab(ctx)
+
+    splash:setStep(4, "Finalizing HUD...")
+    buildSettingsTab(ctx, onUnload)
+    splash:finish()
+
+    hub:selectTab(ctx.warnetTab)
+    startLiveRefreshLoops(ctx)
+end
+
 function UI.destroy()
     UI.running = false
     StoreService.setNotifier(nil)
     ByteService.setNotifier(nil)
     SellService.setNotifier(nil)
+    PerfService.setNotifier(nil)
+    PerfService.setUniversalController(nil)
+    PerfService.setToggleSync(nil)
     if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
         pcall(function()
             UI.universalCtrl:destroy()

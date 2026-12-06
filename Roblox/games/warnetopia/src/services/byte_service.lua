@@ -9,12 +9,14 @@ local Movement = require("movement")
 local State = require("state")
 local Watcher = require("watcher")
 local WebhookService = require("services/webhook_service")
+local PerfService = require("services/perf_service")
 
 local ByteService = {}
 local notifier = nil
 local slotBackoff = {}
 local travelBackoffUntil = 0
 local remoteRequiresProximity = false
+local lastByteHere = false
 
 ByteService.PRIORITY_MODES = {
     "Tip% First, Then Others",
@@ -610,6 +612,7 @@ local function onClaimConfirmed(itemId)
     if notifier then
         pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
     end
+    pcall(PerfService.playChime, "byte")
 end
 
 function ByteService.claimNow()
@@ -972,12 +975,31 @@ function ByteService.hasPendingWork()
     return false
 end
 
+function ByteService.getMiniStatusText()
+    local snap = State.snap
+    if type(snap) ~= "table" then
+        return "--:--"
+    end
+    local now = Workspace:GetServerTimeNow()
+    local present, delta = isBytePresent(snap, now)
+    if present then
+        return delta > 0 and ("HERE " .. formatDuration(delta)) or "HERE"
+    end
+    return delta > 0 and formatDuration(delta) or "Away"
+end
+
 function ByteService.stepWebhook()
-    if State.paused or Config.get("wh_byte") ~= true then
+    if State.paused then
         return
     end
     local snap = State.snap
-    if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+    local isHere = type(snap) == "table" and type(snap.byte) == "table" and snap.byte.here == true
+    if isHere and not lastByteHere then
+        pcall(PerfService.playChime, "byte")
+    end
+    lastByteHere = isHere
+
+    if not isHere or Config.get("wh_byte") ~= true then
         return
     end
 
@@ -1047,6 +1069,7 @@ function ByteService.destroy()
     slotBackoff = {}
     travelBackoffUntil = 0
     remoteRequiresProximity = false
+    lastByteHere = false
 end
 
 return ByteService

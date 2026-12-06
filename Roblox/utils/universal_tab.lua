@@ -7,6 +7,7 @@ local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local RunService = game:GetService("RunService")
 local SoundService = game:GetService("SoundService")
+local Stats = game:GetService("Stats")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
 local VirtualUser = game:GetService("VirtualUser")
@@ -145,6 +146,363 @@ local function newWeakKeyTable()
     return setmetatable({}, { __mode = "k" })
 end
 
+-- ================= V33 PRO PACK ENGINES =================
+local function getServerPingMs()
+    local ok, val = pcall(function()
+        return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
+    end)
+    if ok and type(val) == "number" then
+        return math.floor(val + 0.5)
+    end
+    return 0
+end
+
+local function buildJoinScript(placeId, jobId)
+    return string.format(
+        'game:GetService("TeleportService"):TeleportToPlaceInstance(%d, "%s", game.Players.LocalPlayer)',
+        tonumber(placeId) or 0,
+        tostring(jobId or "")
+    )
+end
+
+local function createHidePlayersEngine(state)
+    local hiddenParts = newWeakKeyTable()
+    local disabledFx = newWeakKeyTable()
+    local charConns = {}
+
+    local function hideDescendant(inst)
+        if not inst or not inst.Parent then
+            return
+        end
+        if inst:IsA("BasePart") then
+            pcall(function()
+                if hiddenParts[inst] == nil then
+                    hiddenParts[inst] = {
+                        canCollide = inst.CanCollide,
+                        castShadow = inst.CastShadow,
+                    }
+                end
+                inst.LocalTransparencyModifier = 1
+                inst.CastShadow = false
+                inst.CanCollide = false
+            end)
+        elseif inst:IsA("BillboardGui")
+            or inst:IsA("SurfaceGui")
+            or inst:IsA("ParticleEmitter")
+            or inst:IsA("Highlight")
+        then
+            pcall(function()
+                if disabledFx[inst] == nil then
+                    disabledFx[inst] = inst.Enabled
+                end
+                inst.Enabled = false
+            end)
+        end
+    end
+
+    local function disconnectPlayer(plr)
+        local list = charConns[plr]
+        if type(list) == "table" then
+            for _, c in ipairs(list) do
+                pcall(function()
+                    c:Disconnect()
+                end)
+            end
+        end
+        charConns[plr] = nil
+    end
+
+    local function bindCharacter(plr, char)
+        if not char or plr == LocalPlayer then
+            return
+        end
+        for _, desc in ipairs(char:GetDescendants()) do
+            hideDescendant(desc)
+        end
+        charConns[plr] = charConns[plr] or {}
+        table.insert(charConns[plr], char.DescendantAdded:Connect(function(desc)
+            if state.hidePlayers then
+                hideDescendant(desc)
+            end
+        end))
+    end
+
+    local function bindPlayer(plr)
+        if not plr or plr == LocalPlayer then
+            return
+        end
+        disconnectPlayer(plr)
+        charConns[plr] = {}
+        if plr.Character then
+            bindCharacter(plr, plr.Character)
+        end
+        table.insert(charConns[plr], plr.CharacterAdded:Connect(function(newChar)
+            if state.hidePlayers then
+                task.defer(bindCharacter, plr, newChar)
+            end
+        end))
+    end
+
+    local function restoreAll()
+        for plr in pairs(charConns) do
+            disconnectPlayer(plr)
+        end
+        for part, orig in pairs(hiddenParts) do
+            if part and part.Parent then
+                pcall(function()
+                    part.LocalTransparencyModifier = 0
+                    if type(orig) == "table" then
+                        part.CanCollide = orig.canCollide
+                        part.CastShadow = orig.castShadow
+                    end
+                end)
+            end
+            hiddenParts[part] = nil
+        end
+        for fx, origEnabled in pairs(disabledFx) do
+            if fx and fx.Parent then
+                pcall(function()
+                    fx.Enabled = origEnabled
+                end)
+            end
+            disabledFx[fx] = nil
+        end
+    end
+
+    return {
+        apply = function(enabled)
+            state.hidePlayers = enabled == true
+            if state.hidePlayers then
+                for _, plr in ipairs(Players:GetPlayers()) do
+                    bindPlayer(plr)
+                end
+            else
+                restoreAll()
+            end
+        end,
+        onPlayerAdded = function(plr)
+            if state.hidePlayers then
+                bindPlayer(plr)
+            end
+        end,
+        onPlayerRemoving = function(plr)
+            disconnectPlayer(plr)
+        end,
+        destroy = function()
+            state.hidePlayers = false
+            restoreAll()
+        end,
+    }
+end
+
+local function createPlayerEspEngine(state)
+    local entries = {}
+    local loopGen = 0
+
+    local function clearOne(plr)
+        local entry = entries[plr]
+        if not entry then
+            return
+        end
+        pcall(function()
+            if entry.highlight then
+                entry.highlight:Destroy()
+            end
+        end)
+        pcall(function()
+            if entry.billboard then
+                entry.billboard:Destroy()
+            end
+        end)
+        entries[plr] = nil
+    end
+
+    local function clearAll()
+        for plr in pairs(entries) do
+            clearOne(plr)
+        end
+    end
+
+    local function updateOne(plr, myPos)
+        if not plr or plr == LocalPlayer then
+            return
+        end
+        local char = plr.Character
+        local head = char and (char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart"))
+        if not char or not head then
+            clearOne(plr)
+            return
+        end
+
+        local entry = entries[plr]
+        if not entry or entry.char ~= char or not entry.highlight or not entry.highlight.Parent or not entry.billboard or not entry.billboard.Parent then
+            clearOne(plr)
+            local hl = Instance.new("Highlight")
+            hl.Name = "GenesisPlayerEsp"
+            hl.Adornee = char
+            hl.FillColor = Color3.fromHex("E5A00D")
+            hl.FillTransparency = 0.78
+            hl.OutlineColor = Color3.new(1, 1, 1)
+            hl.OutlineTransparency = 0.15
+            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            hl.Parent = getUiContainer()
+
+            local bb = Instance.new("BillboardGui")
+            bb.Name = "GenesisPlayerEspTag"
+            bb.Adornee = head
+            bb.Size = UDim2.fromOffset(140, 22)
+            bb.StudsOffset = Vector3.new(0, 2.6, 0)
+            bb.AlwaysOnTop = true
+            bb.Parent = getUiContainer()
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.fromScale(1, 1)
+            lbl.BackgroundTransparency = 1
+            lbl.Font = Enum.Font.GothamBold
+            lbl.TextSize = 12
+            lbl.TextColor3 = Color3.fromHex("F3F3F5")
+            lbl.TextStrokeTransparency = 0.35
+            lbl.Parent = bb
+
+            entry = {
+                char = char,
+                highlight = hl,
+                billboard = bb,
+                label = lbl,
+            }
+            entries[plr] = entry
+        end
+
+        local dist = myPos and math.floor((head.Position - myPos).Magnitude + 0.5) or 0
+        local displayName = state.streamerMode and "Player" or (plr.DisplayName or plr.Name)
+        pcall(function()
+            entry.label.Text = string.format("%s [%dm]", tostring(displayName), dist)
+        end)
+    end
+
+    local function stepAll()
+        local myChar = LocalPlayer and LocalPlayer.Character
+        local myRoot = myChar and myChar:FindFirstChild("HumanoidRootPart")
+        local myPos = myRoot and myRoot.Position or nil
+        local activeSet = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                activeSet[plr] = true
+                updateOne(plr, myPos)
+            end
+        end
+        for plr in pairs(entries) do
+            if not activeSet[plr] then
+                clearOne(plr)
+            end
+        end
+    end
+
+    return {
+        setEnabled = function(enabled)
+            state.playerEsp = enabled == true
+            loopGen = loopGen + 1
+            local myGen = loopGen
+            if not state.playerEsp then
+                clearAll()
+                return
+            end
+            task.spawn(function()
+                while state.running and state.playerEsp and loopGen == myGen do
+                    pcall(stepAll)
+                    task.wait(0.5)
+                end
+                if not state.playerEsp then
+                    clearAll()
+                end
+            end)
+        end,
+        onPlayerRemoving = function(plr)
+            clearOne(plr)
+        end,
+        destroy = function()
+            state.playerEsp = false
+            loopGen = loopGen + 1
+            clearAll()
+        end,
+    }
+end
+
+local function createPromptReachEngine(state)
+    local savedDist = newWeakKeyTable()
+
+    local function applyOne(prompt)
+        if not state.promptReach or not prompt or not prompt:IsA("ProximityPrompt") then
+            return
+        end
+        pcall(function()
+            if savedDist[prompt] == nil then
+                savedDist[prompt] = prompt.MaxActivationDistance
+            end
+            local base = savedDist[prompt] or 10
+            local mult = math.clamp(tonumber(state.promptReachMult) or 2.0, 1.0, 4.0)
+            prompt.MaxActivationDistance = base * mult
+        end)
+    end
+
+    local function sweepWorkspace()
+        task.spawn(function()
+            local descendants = Workspace:GetDescendants()
+            for i = 1, #descendants do
+                if not state.running or not state.promptReach then
+                    return
+                end
+                local inst = descendants[i]
+                if inst and inst:IsA("ProximityPrompt") then
+                    applyOne(inst)
+                end
+                if (i % 500) == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
+
+    local function restoreAll()
+        for prompt, origDist in pairs(savedDist) do
+            if prompt and prompt.Parent then
+                pcall(function()
+                    prompt.MaxActivationDistance = origDist
+                end)
+            end
+            savedDist[prompt] = nil
+        end
+    end
+
+    return {
+        applyToPrompt = applyOne,
+        setEnabled = function(enabled)
+            state.promptReach = enabled == true
+            if state.promptReach then
+                sweepWorkspace()
+            else
+                restoreAll()
+            end
+        end,
+        setMult = function(mult)
+            state.promptReachMult = math.clamp(tonumber(mult) or 2.0, 1.0, 4.0)
+            if state.promptReach then
+                for prompt, origDist in pairs(savedDist) do
+                    if prompt and prompt.Parent then
+                        pcall(function()
+                            prompt.MaxActivationDistance = (origDist or 10) * state.promptReachMult
+                        end)
+                    end
+                end
+            end
+        end,
+        destroy = function()
+            state.promptReach = false
+            restoreAll()
+        end,
+    }
+end
+
 function UniversalTab.attach(hub, opts)
     opts = opts or {}
     if not hub or hub.isFallback then
@@ -181,6 +539,8 @@ function UniversalTab.attach(hub, opts)
         noclip = false,
         infJump = false,
         instantPrompt = false,
+        promptReach = false,
+        promptReachMult = 2.0,
         clickTp = false,
         antiAfk = true,
         antiVoid = false,
@@ -192,6 +552,8 @@ function UniversalTab.attach(hub, opts)
         panicHide = false,
         lowGfx = false,
         noWeather = false,
+        hidePlayers = false,
+        playerEsp = false,
         render3dOff = false,
         fullbright = false,
         fpsCap = "60",
@@ -206,6 +568,15 @@ function UniversalTab.attach(hub, opts)
     }
 
     local connections = {}
+    local pro = {
+        hidePlayers = createHidePlayersEngine(state),
+        esp = createPlayerEspEngine(state),
+        reach = createPromptReachEngine(state),
+        telemetryLabel = nil,
+        lastTelemetryText = nil,
+        lastTelemetryAt = 0,
+        fpsSample = 60,
+    }
     local noclipParts = newWeakKeyTable()
     local savedPromptHold = newWeakKeyTable()
     local noclipWasOn = false
@@ -1205,7 +1576,7 @@ function UniversalTab.attach(hub, opts)
     end
 
     -- ================= UI CONSTRUCTION =================
-    local uTab = hub:addTab("Universal", "globe")
+    local uTab = hub:addTab("Universal", "globe", "Inspector, Movement, Visuals, Server & Safety")
     if not uTab then
         return nil
     end
@@ -1417,6 +1788,31 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        local reachToggle = moveTab:AddToggle("u_prompt_reach", {
+            Text = "Extended Prompt Reach",
+            Default = false,
+            Tooltip = "Scale ProximityPrompt MaxActivationDistance (1x-4x) and restore when disabled",
+            Callback = function(val)
+                pro.reach.setEnabled(val == true)
+            end,
+        })
+        local reachDep = hub:addDependencyBox(moveTab)
+        if reachDep then
+            reachDep:AddSlider("u_prompt_reach_mult", {
+                Text = "Reach Multiplier",
+                Default = 2.0,
+                Min = 1.0,
+                Max = 4.0,
+                Rounding = 1,
+                Suffix = "x",
+                Callback = function(val)
+                    pro.reach.setMult(val)
+                end,
+            })
+            if reachToggle and type(reachDep.SetupDependencies) == "function" then
+                reachDep:SetupDependencies({ { reachToggle, true } })
+            end
+        end
         moveTab:AddToggle("u_click_tp", {
             Text = "Ctrl + Click TP",
             Default = false,
@@ -1563,7 +1959,7 @@ function UniversalTab.attach(hub, opts)
             end
         end
 
-        updatesBox:AddButton({
+        hub:addPairedButtons(updatesBox, {
             Text = "Check GitHub Updates",
             Func = function()
                 if checkingUpdates then
@@ -1605,9 +2001,7 @@ function UniversalTab.attach(hub, opts)
                     checkingUpdates = false
                 end)
             end,
-        })
-
-        updatesBox:AddButton({
+        }, {
             Text = "Hot-Reload Latest",
             Func = function()
                 if reloadingLatest then
@@ -1741,6 +2135,22 @@ function UniversalTab.attach(hub, opts)
             Tooltip = "Reversibly detach Workspace.Weather snow, Terrain.Clouds, and Lighting.Season",
             Callback = function(val)
                 applyNoWeather(val == true)
+            end,
+        })
+        perfTab:AddToggle("u_hide_players", {
+            Text = "Hide Other Players",
+            Default = false,
+            Tooltip = "Continuously hide all other player characters and restore when disabled",
+            Callback = function(val)
+                pro.hidePlayers.apply(val == true)
+            end,
+        })
+        perfTab:AddToggle("u_player_esp", {
+            Text = "Player ESP & Nametags",
+            Default = false,
+            Tooltip = "Lightweight 0.5s-refreshed Highlight and distance nametag for other players",
+            Callback = function(val)
+                pro.esp.setEnabled(val == true)
             end,
         })
         hub:addDropdown(perfTab, "u_fps_cap", {
@@ -1891,8 +2301,25 @@ function UniversalTab.attach(hub, opts)
         })
 
         if type(serverTab.AddDivider) == "function" then
-            serverTab:AddDivider("Server")
+            serverTab:AddDivider("Server Telemetry")
         end
+        pro.telemetryLabel = serverTab:AddLabel({
+            Text = "Ping: --ms | FPS: -- | Players: 0/0",
+            DoesWrap = true,
+        })
+        hub:addPairedButtons(serverTab, {
+            Text = "Copy JobId",
+            Func = function()
+                local ok = copyText(game.JobId)
+                hub:notify("Server", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
+            end,
+        }, {
+            Text = "Copy Join Script",
+            Func = function()
+                local ok = copyText(buildJoinScript(game.PlaceId, game.JobId))
+                hub:notify("Server", ok and "Copied Lua Join Script" or "Clipboard unavailable", 2, "copy")
+            end,
+        })
         serverTab:AddInput("u_job_id", {
             Default = "",
             Text = "Join JobId",
@@ -2008,6 +2435,7 @@ function UniversalTab.attach(hub, opts)
 
     table.insert(connections, Players.PlayerAdded:Connect(function(plr)
         refreshPlayerLists(false)
+        pro.hidePlayers.onPlayerAdded(plr)
         if state.staffDetect then
             task.spawn(function()
                 checkPlayerStaff(plr, true)
@@ -2016,6 +2444,8 @@ function UniversalTab.attach(hub, opts)
     end))
 
     table.insert(connections, Players.PlayerRemoving:Connect(function(plr)
+        pro.hidePlayers.onPlayerRemoving(plr)
+        pro.esp.onPlayerRemoving(plr)
         if state.spectateTarget == plr.Name then
             fixCamera()
             if spectateDropdown and type(spectateDropdown.SetValue) == "function" then
@@ -2046,16 +2476,21 @@ function UniversalTab.attach(hub, opts)
 
     local okPrompt, promptConn = pcall(function()
         return ProximityPromptService.PromptShown:Connect(function(prompt)
-            if not state.running or not state.instantPrompt then
+            if not state.running then
                 return
             end
             if prompt and prompt:IsA("ProximityPrompt") then
-                pcall(function()
-                    if savedPromptHold[prompt] == nil then
-                        savedPromptHold[prompt] = prompt.HoldDuration
-                    end
-                    prompt.HoldDuration = 0
-                end)
+                if state.instantPrompt then
+                    pcall(function()
+                        if savedPromptHold[prompt] == nil then
+                            savedPromptHold[prompt] = prompt.HoldDuration
+                        end
+                        prompt.HoldDuration = 0
+                    end)
+                end
+                if state.promptReach then
+                    pro.reach.applyToPrompt(prompt)
+                end
             end
         end)
     end)
@@ -2265,6 +2700,12 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
+    table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+        if type(dt) == "number" and dt > 0.0001 then
+            pro.fpsSample = (pro.fpsSample * 0.9) + ((1 / dt) * 0.1)
+        end
+    end))
+
     task.spawn(function()
         local lastFullbrightAt = 0
         local lastAntiFlingScanAt = 0
@@ -2275,6 +2716,28 @@ function UniversalTab.attach(hub, opts)
                 if nextInfo ~= lastInfoText then
                     lastInfoText = nextInfo
                     pcall(infoLabel.SetText, infoLabel, nextInfo)
+                end
+            end
+            if visible and pro.telemetryLabel and type(pro.telemetryLabel.SetText) == "function" then
+                local nowTel = os.clock()
+                if (nowTel - pro.lastTelemetryAt) >= 2.0 then
+                    pro.lastTelemetryAt = nowTel
+                    local shortJob = state.streamerMode
+                        and "HIDDEN"
+                        or (#tostring(game.JobId) > 12 and (string.sub(tostring(game.JobId), 1, 12) .. "...") or tostring(game.JobId))
+                    local telText = string.format(
+                        "Ping: %dms | FPS: %d | Players: %d/%d\nPlaceId: %d | JobId: %s",
+                        getServerPingMs(),
+                        math.floor((pro.fpsSample or 0) + 0.5),
+                        #Players:GetPlayers(),
+                        Players.MaxPlayers or 0,
+                        game.PlaceId,
+                        shortJob
+                    )
+                    if telText ~= pro.lastTelemetryText then
+                        pro.lastTelemetryText = telText
+                        pcall(pro.telemetryLabel.SetText, pro.telemetryLabel, telText)
+                    end
                 end
             end
             if state.render3dOff and afkOverlayLabel then
@@ -2337,10 +2800,69 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    function controller.setHidePlayers(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_hide_players
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            pro.hidePlayers.apply(want)
+        end
+    end
+
+    function controller.setLowGfx(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_lowgfx
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            state.lowGfx = want
+            if want then
+                applyLowGfx()
+            else
+                restoreLowGfx()
+            end
+        end
+    end
+
+    function controller.setNoWeather(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_no_weather
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            applyNoWeather(want)
+        end
+    end
+
+    function controller.setRender3dOff(enabled)
+        local want = enabled == true
+        local tog = hub.Toggles and hub.Toggles.u_render3d
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        else
+            applyRender3d(want)
+        end
+    end
+
+    function controller.setFpsCap(capStr)
+        local val = tostring(capStr or "60")
+        local opt = hub.Options and hub.Options.u_fps_cap
+        if opt and type(opt.SetValue) == "function" then
+            pcall(opt.SetValue, opt, val)
+        else
+            state.fpsCap = val
+            applyFpsCap()
+        end
+    end
+
     function controller.getPerfMeta()
         return {
             lowGfx = state.lowGfx == true,
             noWeather = state.noWeather == true,
+            hidePlayers = state.hidePlayers == true,
+            playerEsp = state.playerEsp == true,
+            promptReach = state.promptReach == true,
             fullbright = state.fullbright == true,
             noclip = state.noclip == true,
             speed = state.speed == true,
@@ -2363,6 +2885,10 @@ function UniversalTab.attach(hub, opts)
             end)
         end
         connections = {}
+
+        pro.hidePlayers.destroy()
+        pro.esp.destroy()
+        pro.reach.destroy()
 
         if Dumper and type(Dumper.destroy) == "function" then
             pcall(Dumper.destroy)

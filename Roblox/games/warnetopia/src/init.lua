@@ -10,10 +10,12 @@ local Watcher = require("watcher")
 local ByteService = require("services/byte_service")
 local CafeService = require("services/cafe_service")
 local CustomerService = require("services/customer_service")
+local PerfService = require("services/perf_service")
 local SellService = require("services/sell_service")
 local UpgradeService = require("services/upgrade_service")
 local StoreService = require("services/store_service")
 local TownService = require("services/town_service")
+local WebhookService = require("services/webhook_service")
 local UI = require("ui")
 
 -- ================= TEARDOWN =================
@@ -23,6 +25,7 @@ end
 
 local function unload()
     State.destroy()
+    PerfService.destroy()
     CafeService.destroy()
     CustomerService.destroy()
     UpgradeService.destroy()
@@ -43,6 +46,7 @@ _G.GenesisUnload = unload
 -- ================= BOOTSTRAP =================
 State.init()
 State.setPaused(Config.get("pause_all") == true)
+PerfService.init()
 CafeService.init()
 CustomerService.init()
 UI.init(unload)
@@ -72,6 +76,7 @@ end
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
+            profileCall("perf_fast", PerfService.stepFast)
             profileCall("cafe_fast", CafeService.stepFast)
             profileCall("customer_fast", CustomerService.stepFast)
             profileCall("upgrade", UpgradeService.step)
@@ -79,6 +84,9 @@ task.spawn(function()
             profileCall("town_fast", TownService.stepFast)
             profileCall("store_webhook", StoreService.stepWebhook)
             profileCall("byte_webhook", ByteService.stepWebhook)
+            profileCall("summary_webhook", function()
+                WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
+            end)
         end
         task.wait(0.50)
     end

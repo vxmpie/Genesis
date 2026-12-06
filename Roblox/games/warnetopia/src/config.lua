@@ -103,6 +103,19 @@ Config.Defaults = {
     b_resume = false,
     b_priority = "Tip% First, Then Others",
     b_priority_items = {},
+
+    p_hide_npcs = false,
+    p_hide_traffic = false,
+    p_hide_other_lots = false,
+    p_kill_fx_loops = false,
+    p_extreme_afk = false,
+    f_autosave = true,
+    f_autosave_min = 5,
+    f_clean_popups = true,
+    f_alert_chime = false,
+    ui_mini_hud = true,
+    wh_summary = false,
+    wh_summary_min = 60,
 }
 
 local function cloneValue(val)
