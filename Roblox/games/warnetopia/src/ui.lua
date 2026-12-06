@@ -121,21 +121,28 @@ function UI.init(onUnload)
     UI.running = true
 
     -- ================= UNIVERSAL TAB (TAB #1) =================
-    UI.universalCtrl = UniversalTab.attach(hub, {
-        dumper = UniversalDumper,
-        buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
-        onTiming = Watcher.recordTiming,
-        getAfkText = function()
-            local snap = State.snap
-            local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
-            local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
-            local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
-            return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
-        end,
-        isExternalWalk = function()
-            return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
-        end,
-    })
+    local okUniv, univResult = pcall(function()
+        return UniversalTab.attach(hub, {
+            dumper = UniversalDumper,
+            buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
+            onTiming = Watcher.recordTiming,
+            getAfkText = function()
+                local snap = State.snap
+                local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
+                local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+                local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+                return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+            end,
+            isExternalWalk = function()
+                return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
+            end,
+        })
+    end)
+    if okUniv then
+        UI.universalCtrl = univResult
+    else
+        warn("[GENESIS] UniversalTab.attach failed:", univResult)
+    end
 
     Watcher.setPerfMetaProvider(function()
         local mf = hub.mainFrame

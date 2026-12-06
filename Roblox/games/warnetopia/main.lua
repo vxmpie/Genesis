@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v32",
-    commit = "236c37a",
-    builtAt = "2026-12-06 09:40",
+    commit = "2330a6c",
+    builtAt = "2026-12-06 10:19",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2330a6c", date = "2026-12-06", message = "feat(warnetopia): v32 fix elevated road-snap, add Updates Dashboard, shop rules, and QoL pack" },
         { hash = "236c37a", date = "2026-12-06", message = "fix(warnetopia): prevent facade shift on exactGoal, restore ProfessorByte raycast collisions, and log byteHistory" },
         { hash = "d3f4da9", date = "2026-12-06", message = "fix(warnetopia): anchor Professor Byte stand pos on PromptAt and fix getPlayerPos order" },
         { hash = "af7243f", date = "2026-12-06", message = "fix(warnetopia): target walkable stand spot for Professor Byte and add byte diagnostics" },
@@ -38,7 +39,6 @@ return {
         { hash = "8f4f74c", date = "2026-12-06", message = "fix(warnetopia): v27 fix Professor Byte travel/starvation and add craft priority" },
         { hash = "c42740e", date = "2026-12-05", message = "fix(warnetopia): v26 zero-TP smart pathfinding and blocked-index fix" },
         { hash = "228fdac", date = "2026-12-05", message = "fix(warnetopia): v25 fix false cafe-exit detour and pathfind regressions" },
-        { hash = "700ab8a", date = "2026-12-05", message = "feat(warnetopia): v24 pro pathfinding overhaul and remote store buy probe" },
     },
 }
 end
@@ -3921,19 +3921,24 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    table.insert(connections, ProximityPromptService.PromptShown:Connect(function(prompt)
-        if not state.running or not state.instantPrompt then
-            return
-        end
-        if prompt and prompt:IsA("ProximityPrompt") then
-            pcall(function()
-                if savedPromptHold[prompt] == nil then
-                    savedPromptHold[prompt] = prompt.HoldDuration
-                end
-                prompt.HoldDuration = 0
-            end)
-        end
-    end))
+    local okPrompt, promptConn = pcall(function()
+        return ProximityPromptService.PromptShown:Connect(function(prompt)
+            if not state.running or not state.instantPrompt then
+                return
+            end
+            if prompt and prompt:IsA("ProximityPrompt") then
+                pcall(function()
+                    if savedPromptHold[prompt] == nil then
+                        savedPromptHold[prompt] = prompt.HoldDuration
+                    end
+                    prompt.HoldDuration = 0
+                end)
+            end
+        end)
+    end)
+    if okPrompt and promptConn then
+        table.insert(connections, promptConn)
+    end
 
     table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if gameProcessed or not state.running or not state.clickTp then
@@ -3962,11 +3967,8 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    table.insert(connections, GuiService.ErrorMessageChanged:Connect(function(errMsg)
+    local function triggerAutoRejoin()
         if not state.running or state.autoRejoin ~= true then
-            return
-        end
-        if type(errMsg) ~= "string" or #errMsg == 0 then
             return
         end
         if _G.GenesisRejoining == true or staffKickTriggered == true then
@@ -3983,7 +3985,40 @@ function UniversalTab.attach(hub, opts)
             end
             _G.GenesisRejoining = false
         end)
-    end))
+    end
+
+    pcall(function()
+        if setthreadidentity then
+            setthreadidentity(4)
+        end
+    end)
+    local okErrMsg, errMsgConn = pcall(function()
+        return GuiService.ErrorMessageChanged:Connect(function(errMsg)
+            if type(errMsg) ~= "string" or #errMsg == 0 then
+                return
+            end
+            triggerAutoRejoin()
+        end)
+    end)
+    if okErrMsg and errMsgConn then
+        table.insert(connections, errMsgConn)
+    end
+
+    local okPromptGui, promptGuiConn = pcall(function()
+        local promptGui = CoreGui:FindFirstChild("RobloxPromptGui")
+        local promptOverlay = promptGui and promptGui:FindFirstChild("promptOverlay")
+        if not promptOverlay then
+            return nil
+        end
+        return promptOverlay.ChildAdded:Connect(function(child)
+            if child and child.Name == "ErrorPrompt" then
+                triggerAutoRejoin()
+            end
+        end)
+    end)
+    if okPromptGui and promptGuiConn then
+        table.insert(connections, promptGuiConn)
+    end
 
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
 
@@ -11696,21 +11731,28 @@ function UI.init(onUnload)
     UI.running = true
 
     -- ================= UNIVERSAL TAB (TAB #1) =================
-    UI.universalCtrl = UniversalTab.attach(hub, {
-        dumper = UniversalDumper,
-        buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
-        onTiming = Watcher.recordTiming,
-        getAfkText = function()
-            local snap = State.snap
-            local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
-            local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
-            local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
-            return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
-        end,
-        isExternalWalk = function()
-            return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
-        end,
-    })
+    local okUniv, univResult = pcall(function()
+        return UniversalTab.attach(hub, {
+            dumper = UniversalDumper,
+            buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
+            onTiming = Watcher.recordTiming,
+            getAfkText = function()
+                local snap = State.snap
+                local cashStr = hub.privacyMode and "HIDDEN" or State.formatMoney(State.getMoney())
+                local dayNum = (type(snap) == "table" and tonumber(snap.day)) or 1
+                local queueCount = (type(snap) == "table" and type(snap.queue) == "table") and #snap.queue or 0
+                return string.format("GENESIS AFK MODE\nCash: %s | Day: %d | Queue: %d", cashStr, dayNum, queueCount)
+            end,
+            isExternalWalk = function()
+                return Movement.isWalkingPath(), Movement.getActiveWalkSpeed()
+            end,
+        })
+    end)
+    if okUniv then
+        UI.universalCtrl = univResult
+    else
+        warn("[GENESIS] UniversalTab.attach failed:", univResult)
+    end
 
     Watcher.setPerfMetaProvider(function()
         local mf = hub.mainFrame

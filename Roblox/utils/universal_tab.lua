@@ -2044,19 +2044,24 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    table.insert(connections, ProximityPromptService.PromptShown:Connect(function(prompt)
-        if not state.running or not state.instantPrompt then
-            return
-        end
-        if prompt and prompt:IsA("ProximityPrompt") then
-            pcall(function()
-                if savedPromptHold[prompt] == nil then
-                    savedPromptHold[prompt] = prompt.HoldDuration
-                end
-                prompt.HoldDuration = 0
-            end)
-        end
-    end))
+    local okPrompt, promptConn = pcall(function()
+        return ProximityPromptService.PromptShown:Connect(function(prompt)
+            if not state.running or not state.instantPrompt then
+                return
+            end
+            if prompt and prompt:IsA("ProximityPrompt") then
+                pcall(function()
+                    if savedPromptHold[prompt] == nil then
+                        savedPromptHold[prompt] = prompt.HoldDuration
+                    end
+                    prompt.HoldDuration = 0
+                end)
+            end
+        end)
+    end)
+    if okPrompt and promptConn then
+        table.insert(connections, promptConn)
+    end
 
     table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if gameProcessed or not state.running or not state.clickTp then
@@ -2085,11 +2090,8 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    table.insert(connections, GuiService.ErrorMessageChanged:Connect(function(errMsg)
+    local function triggerAutoRejoin()
         if not state.running or state.autoRejoin ~= true then
-            return
-        end
-        if type(errMsg) ~= "string" or #errMsg == 0 then
             return
         end
         if _G.GenesisRejoining == true or staffKickTriggered == true then
@@ -2106,7 +2108,40 @@ function UniversalTab.attach(hub, opts)
             end
             _G.GenesisRejoining = false
         end)
-    end))
+    end
+
+    pcall(function()
+        if setthreadidentity then
+            setthreadidentity(4)
+        end
+    end)
+    local okErrMsg, errMsgConn = pcall(function()
+        return GuiService.ErrorMessageChanged:Connect(function(errMsg)
+            if type(errMsg) ~= "string" or #errMsg == 0 then
+                return
+            end
+            triggerAutoRejoin()
+        end)
+    end)
+    if okErrMsg and errMsgConn then
+        table.insert(connections, errMsgConn)
+    end
+
+    local okPromptGui, promptGuiConn = pcall(function()
+        local promptGui = CoreGui:FindFirstChild("RobloxPromptGui")
+        local promptOverlay = promptGui and promptGui:FindFirstChild("promptOverlay")
+        if not promptOverlay then
+            return nil
+        end
+        return promptOverlay.ChildAdded:Connect(function(child)
+            if child and child.Name == "ErrorPrompt" then
+                triggerAutoRejoin()
+            end
+        end)
+    end)
+    if okPromptGui and promptGuiConn then
+        table.insert(connections, promptGuiConn)
+    end
 
     local onTiming = type(opts.onTiming) == "function" and opts.onTiming or nil
 
