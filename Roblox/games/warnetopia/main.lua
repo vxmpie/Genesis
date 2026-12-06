@@ -6170,59 +6170,11 @@ local function validateStandCandidate(x, z, npcY, container, groundParams, charP
     return Vector3.new(x, gy, z)
 end
 
-local function findProfessorByteStandPos()
-    local container = findProfessorByteContainer()
-    local npc = findProfessorByteNpc()
-    local npcPos = (npc and getInstancePos(npc)) or findProfessorBytePos()
-    if not npcPos then
-        return nil
-    end
-
-    local lookXZ = getNpcLookXZ(npc)
-    local groundParams = RaycastParams.new()
-    groundParams.FilterType = Enum.RaycastFilterType.Exclude
-    groundParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, true)
-
-    local charParams = RaycastParams.new()
-    charParams.FilterType = Enum.RaycastFilterType.Exclude
-    charParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, false)
-
-    for _, d in ipairs({ 6, 8, 10, 12 }) do
-        local cx = npcPos.X + lookXZ.X * d
-        local cz = npcPos.Z + lookXZ.Z * d
-        local valid = validateStandCandidate(cx, cz, npcPos.Y, container, groundParams, charParams)
-        if valid then
-            return valid
-        end
-    end
-
-    local playerPos = getPlayerPos()
-    local radial = {}
-    for i = 0, 7 do
-        local angle = i * (math.pi / 4)
-        local dx = math.cos(angle)
-        local dz = math.sin(angle)
-        for _, d in ipairs({ 7, 10, 13 }) do
-            local cx = npcPos.X + dx * d
-            local cz = npcPos.Z + dz * d
-            local distSq = playerPos
-                and ((cx - playerPos.X) ^ 2 + (cz - playerPos.Z) ^ 2)
-                or (d * d)
-            table.insert(radial, { x = cx, z = cz, distSq = distSq })
-        end
-    end
-    table.sort(radial, function(a, b)
-        return a.distSq < b.distSq
-    end)
-
-    for _, cand in ipairs(radial) do
-        local valid = validateStandCandidate(cand.x, cand.z, npcPos.Y, container, groundParams, charParams)
-        if valid then
-            return valid
-        end
-    end
-
-    return Vector3.new(npcPos.X + lookXZ.X * 8, npcPos.Y, npcPos.Z + lookXZ.Z * 8)
+local function getPlayerPos()
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    return root and root.Position or nil
 end
 
 local function findProfessorBytePrompt()
@@ -6238,11 +6190,133 @@ local function findProfessorBytePrompt()
     return nil
 end
 
-local function getPlayerPos()
-    local lp = Players.LocalPlayer
-    local char = lp and lp.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    return root and root.Position or nil
+local function findProfessorBytePromptPos()
+    local prompt = findProfessorBytePrompt()
+    if not prompt then
+        return nil, nil
+    end
+    local parent = prompt.Parent
+    local pos = nil
+    if parent and parent:IsA("Attachment") then
+        pos = parent.WorldPosition
+    elseif parent then
+        pos = getInstancePos(parent)
+    end
+    if not pos then
+        return nil, nil
+    end
+    local maxDist = tonumber(prompt.MaxActivationDistance)
+    return pos, maxDist
+end
+
+local function findProfessorByteStandPos()
+    local container = findProfessorByteContainer()
+    local npc = findProfessorByteNpc()
+    local npcPos = (npc and getInstancePos(npc)) or findProfessorBytePos()
+    local promptPos, promptMaxDist = findProfessorBytePromptPos()
+    local anchorPos = promptPos or npcPos
+    if not anchorPos then
+        return nil
+    end
+
+    local frontDir = nil
+    if promptPos and npcPos then
+        local deltaXZ = Vector3.new(promptPos.X - npcPos.X, 0, promptPos.Z - npcPos.Z)
+        if deltaXZ.Magnitude > 0.25 then
+            frontDir = deltaXZ.Unit
+        end
+    end
+    if not frontDir then
+        frontDir = getNpcLookXZ(npc)
+    end
+
+    local maxStandDist = promptPos and math.min(8.5, (promptMaxDist or 10.15) - 1.0) or 11.0
+    local function withinPromptRange(pos)
+        if not promptPos then
+            return true
+        end
+        local dx = pos.X - promptPos.X
+        local dz = pos.Z - promptPos.Z
+        return math.sqrt(dx * dx + dz * dz) <= maxStandDist
+    end
+
+    local groundParams = RaycastParams.new()
+    groundParams.FilterType = Enum.RaycastFilterType.Exclude
+    groundParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, true)
+
+    local charParams = RaycastParams.new()
+    charParams.FilterType = Enum.RaycastFilterType.Exclude
+    charParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, false)
+
+    if promptPos then
+        local perpDir = Vector3.new(-frontDir.Z, 0, frontDir.X)
+        local frontOffsets = {
+            { d = 0, lat = 0 },
+            { d = 1.5, lat = 0 },
+            { d = 3.0, lat = 0 },
+            { d = 4.5, lat = 0 },
+            { d = 6.0, lat = 0 },
+            { d = 2.0, lat = 2.0 },
+            { d = 2.0, lat = -2.0 },
+            { d = 4.0, lat = 2.0 },
+            { d = 4.0, lat = -2.0 },
+        }
+        for _, off in ipairs(frontOffsets) do
+            local cx = promptPos.X + frontDir.X * off.d + perpDir.X * off.lat
+            local cz = promptPos.Z + frontDir.Z * off.d + perpDir.Z * off.lat
+            local valid = validateStandCandidate(cx, cz, anchorPos.Y, container, groundParams, charParams)
+            if valid and withinPromptRange(valid) then
+                return valid
+            end
+        end
+    else
+        for _, d in ipairs({ 5, 7, 9 }) do
+            for _, sign in ipairs({ 1, -1 }) do
+                local cx = anchorPos.X + frontDir.X * d * sign
+                local cz = anchorPos.Z + frontDir.Z * d * sign
+                local valid = validateStandCandidate(cx, cz, anchorPos.Y, container, groundParams, charParams)
+                if valid then
+                    return valid
+                end
+            end
+        end
+    end
+
+    local playerPos = getPlayerPos()
+    local radial = {}
+    for i = 0, 7 do
+        local angle = i * (math.pi / 4)
+        local dx = math.cos(angle)
+        local dz = math.sin(angle)
+        for _, d in ipairs({ 2.5, 4.5, 6.5, 8.0 }) do
+            local cx = anchorPos.X + dx * d
+            local cz = anchorPos.Z + dz * d
+            local playerDistSq = playerPos
+                and ((cx - playerPos.X) ^ 2 + (cz - playerPos.Z) ^ 2)
+                or 0
+            table.insert(radial, {
+                x = cx,
+                z = cz,
+                anchorDistSq = d * d,
+                playerDistSq = playerDistSq,
+            })
+        end
+    end
+    table.sort(radial, function(a, b)
+        if math.abs(a.anchorDistSq - b.anchorDistSq) > 0.01 then
+            return a.anchorDistSq < b.anchorDistSq
+        end
+        return a.playerDistSq < b.playerDistSq
+    end)
+
+    for _, cand in ipairs(radial) do
+        local valid = validateStandCandidate(cand.x, cand.z, anchorPos.Y, container, groundParams, charParams)
+        if valid and withinPromptRange(valid) then
+            return valid
+        end
+    end
+
+    return Vector3.new(anchorPos.X + frontDir.X * 2.5, anchorPos.Y, anchorPos.Z + frontDir.Z * 2.5)
 end
 
 local function isOrderReady(order, now)
@@ -6263,7 +6337,8 @@ local function isOrderReady(order, now)
 end
 
 local function isNearProfessorByte(maxDist)
-    local pos = findProfessorBytePos()
+    local promptPos = findProfessorBytePromptPos()
+    local pos = promptPos or findProfessorBytePos()
     local playerPos = getPlayerPos()
     return pos ~= nil and playerPos ~= nil and (playerPos - pos).Magnitude <= maxDist
 end
@@ -6278,26 +6353,36 @@ local function getPlayerDistToByte(bytePos)
 end
 
 local function travelToProfessorByte()
+    local promptPos, promptMaxDist = findProfessorBytePromptPos()
     local bytePos = findProfessorBytePos()
-    if not bytePos then
+    local interactAnchor = promptPos or bytePos
+    if not interactAnchor then
         travelBackoffUntil = os.clock() + 60
         Watcher.recordAction("byte_travel", { ok = false, reason = "no_pos" })
         return false, false
     end
+    local maxInteractDist = promptPos and math.max(7.5, math.min(10.0, (promptMaxDist or 10.15) - 0.5)) or 13.0
     local playerPos = getPlayerPos()
-    if playerPos and (playerPos - bytePos).Magnitude <= 14 then
+    if playerPos and (playerPos - interactAnchor).Magnitude <= math.min(8.0, maxInteractDist) then
         return true, false
     end
-    local standPos = findProfessorByteStandPos() or bytePos
-    local reached = Movement.goTo(standPos, Config.get("m_town"), 4.5, 45)
+    local standPos = findProfessorByteStandPos() or interactAnchor
+    local reached = Movement.goTo(standPos, Config.get("m_town"), 2.5, 45)
     local afterPos = getPlayerPos()
+    local afterAnchorDist = afterPos and (afterPos - interactAnchor).Magnitude or -1
+    local inRange = afterPos ~= nil and afterAnchorDist <= maxInteractDist
+    local roundedAnchorDist = afterAnchorDist >= 0 and (math.round(afterAnchorDist * 10) / 10) or -1
     local afterDist = getPlayerDistToByte(bytePos)
-    local inRange = (reached == true) or (afterPos ~= nil and (afterPos - bytePos).Magnitude <= 22)
+    local standX = math.round(standPos.X * 10) / 10
+    local standZ = math.round(standPos.Z * 10) / 10
     if inRange then
         Watcher.recordAction("byte_travel", {
             ok = true,
             reached = reached == true,
             dist = afterDist,
+            anchorDist = roundedAnchorDist,
+            standX = standX,
+            standZ = standZ,
         })
         return true, true
     end
@@ -6305,6 +6390,9 @@ local function travelToProfessorByte()
         ok = false,
         reason = "out_of_range",
         dist = afterDist,
+        anchorDist = roundedAnchorDist,
+        standX = standX,
+        standZ = standZ,
     })
     travelBackoffUntil = os.clock() + 60
     return false, true
