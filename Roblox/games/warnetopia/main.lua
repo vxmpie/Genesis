@@ -4671,6 +4671,10 @@ local function buildRaycastExcludes(includeLotPeople)
     if life then
         table.insert(excludes, life)
     end
+    local byte = Workspace:FindFirstChild("ProfessorByte")
+    if byte then
+        table.insert(excludes, byte)
+    end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
             table.insert(excludes, plr.Character)
@@ -5874,6 +5878,7 @@ local Workspace = game:GetService("Workspace")
 local Config = require("config")
 local Movement = require("movement")
 local State = require("state")
+local Watcher = require("watcher")
 
 local ByteService = {}
 local notifier = nil
@@ -6069,6 +6074,14 @@ local function findProfessorByteContainer()
     return container
 end
 
+local function findProfessorByteNpc()
+    local container = findProfessorByteContainer()
+    if not container then
+        return nil
+    end
+    return container:FindFirstChild("Professor Byte")
+end
+
 local function findProfessorBytePos()
     local container = findProfessorByteContainer()
     if not container then
@@ -6079,6 +6092,137 @@ local function findProfessorBytePos()
         or container:FindFirstChildWhichIsA("Model")
         or container:FindFirstChildWhichIsA("BasePart", true)
     return getInstancePos(target) or getInstancePos(container)
+end
+
+local function getNpcLookXZ(npc)
+    local rawLook = nil
+    if npc then
+        if npc:IsA("Model") and npc.PrimaryPart then
+            rawLook = npc.PrimaryPart.CFrame.LookVector
+        elseif npc:IsA("BasePart") then
+            rawLook = npc.CFrame.LookVector
+        elseif npc:IsA("Model") then
+            local ok, pivot = pcall(function()
+                return npc:GetPivot()
+            end)
+            if ok and typeof(pivot) == "CFrame" then
+                rawLook = pivot.LookVector
+            end
+        end
+    end
+    local lookXZ = rawLook and Vector3.new(rawLook.X, 0, rawLook.Z) or Vector3.new(0, 0, 1)
+    if lookXZ.Magnitude < 0.05 then
+        return Vector3.new(0, 0, 1)
+    end
+    return lookXZ.Unit
+end
+
+local function buildByteRaycastExcludes(container, includeByte)
+    local excludes = {}
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    if char then
+        table.insert(excludes, char)
+    end
+    local traffic = Workspace:FindFirstChild("ClientTraffic")
+    if traffic then
+        table.insert(excludes, traffic)
+    end
+    local life = Workspace:FindFirstChild("ClientLife")
+    if life then
+        table.insert(excludes, life)
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp and plr.Character then
+            table.insert(excludes, plr.Character)
+        end
+    end
+    if includeByte and container then
+        table.insert(excludes, container)
+    end
+    return excludes
+end
+
+local function validateStandCandidate(x, z, npcY, container, groundParams, charParams)
+    local groundHit = Workspace:Raycast(Vector3.new(x, npcY + 6, z), Vector3.new(0, -14, 0), groundParams)
+    if not (groundHit and groundHit.Position) then
+        return nil
+    end
+    local gy = groundHit.Position.Y
+    if math.abs(gy - npcY) > 4.5 then
+        return nil
+    end
+
+    local boothHit = Workspace:Raycast(Vector3.new(x, gy + 12, z), Vector3.new(0, -11.5, 0), charParams)
+    if boothHit and boothHit.Instance and container and boothHit.Instance:IsDescendantOf(container) then
+        return nil
+    end
+
+    local torsoOrigin = Vector3.new(x, gy + 2.0, z)
+    if Workspace:Raycast(torsoOrigin, Vector3.new(1.8, 0, 0), charParams)
+        or Workspace:Raycast(torsoOrigin, Vector3.new(-1.8, 0, 0), charParams)
+        or Workspace:Raycast(torsoOrigin, Vector3.new(0, 0, 1.8), charParams)
+        or Workspace:Raycast(torsoOrigin, Vector3.new(0, 0, -1.8), charParams)
+    then
+        return nil
+    end
+
+    return Vector3.new(x, gy, z)
+end
+
+local function findProfessorByteStandPos()
+    local container = findProfessorByteContainer()
+    local npc = findProfessorByteNpc()
+    local npcPos = (npc and getInstancePos(npc)) or findProfessorBytePos()
+    if not npcPos then
+        return nil
+    end
+
+    local lookXZ = getNpcLookXZ(npc)
+    local groundParams = RaycastParams.new()
+    groundParams.FilterType = Enum.RaycastFilterType.Exclude
+    groundParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, true)
+
+    local charParams = RaycastParams.new()
+    charParams.FilterType = Enum.RaycastFilterType.Exclude
+    charParams.FilterDescendantsInstances = buildByteRaycastExcludes(container, false)
+
+    for _, d in ipairs({ 6, 8, 10, 12 }) do
+        local cx = npcPos.X + lookXZ.X * d
+        local cz = npcPos.Z + lookXZ.Z * d
+        local valid = validateStandCandidate(cx, cz, npcPos.Y, container, groundParams, charParams)
+        if valid then
+            return valid
+        end
+    end
+
+    local playerPos = getPlayerPos()
+    local radial = {}
+    for i = 0, 7 do
+        local angle = i * (math.pi / 4)
+        local dx = math.cos(angle)
+        local dz = math.sin(angle)
+        for _, d in ipairs({ 7, 10, 13 }) do
+            local cx = npcPos.X + dx * d
+            local cz = npcPos.Z + dz * d
+            local distSq = playerPos
+                and ((cx - playerPos.X) ^ 2 + (cz - playerPos.Z) ^ 2)
+                or (d * d)
+            table.insert(radial, { x = cx, z = cz, distSq = distSq })
+        end
+    end
+    table.sort(radial, function(a, b)
+        return a.distSq < b.distSq
+    end)
+
+    for _, cand in ipairs(radial) do
+        local valid = validateStandCandidate(cand.x, cand.z, npcPos.Y, container, groundParams, charParams)
+        if valid then
+            return valid
+        end
+    end
+
+    return Vector3.new(npcPos.X + lookXZ.X * 8, npcPos.Y, npcPos.Z + lookXZ.Z * 8)
 end
 
 local function findProfessorBytePrompt()
@@ -6124,24 +6268,44 @@ local function isNearProfessorByte(maxDist)
     return pos ~= nil and playerPos ~= nil and (playerPos - pos).Magnitude <= maxDist
 end
 
+local function getPlayerDistToByte(bytePos)
+    local p = getPlayerPos()
+    local b = bytePos or findProfessorBytePos()
+    if not (p and b) then
+        return -1
+    end
+    return math.round((p - b).Magnitude * 10) / 10
+end
+
 local function travelToProfessorByte()
-    local pos = findProfessorBytePos()
-    if not pos then
+    local bytePos = findProfessorBytePos()
+    if not bytePos then
         travelBackoffUntil = os.clock() + 60
+        Watcher.recordAction("byte_travel", { ok = false, reason = "no_pos" })
         return false, false
     end
     local playerPos = getPlayerPos()
-    if playerPos and (playerPos - pos).Magnitude <= 14 then
+    if playerPos and (playerPos - bytePos).Magnitude <= 14 then
         return true, false
     end
-    local reached = Movement.goTo(pos, Config.get("m_town"), 10, 45)
-    if reached == true then
-        return true, true
-    end
+    local standPos = findProfessorByteStandPos() or bytePos
+    local reached = Movement.goTo(standPos, Config.get("m_town"), 4.5, 45)
     local afterPos = getPlayerPos()
-    if afterPos and (afterPos - pos).Magnitude <= 16 then
+    local afterDist = getPlayerDistToByte(bytePos)
+    local inRange = (reached == true) or (afterPos ~= nil and (afterPos - bytePos).Magnitude <= 22)
+    if inRange then
+        Watcher.recordAction("byte_travel", {
+            ok = true,
+            reached = reached == true,
+            dist = afterDist,
+        })
         return true, true
     end
+    Watcher.recordAction("byte_travel", {
+        ok = false,
+        reason = "out_of_range",
+        dist = afterDist,
+    })
     travelBackoffUntil = os.clock() + 60
     return false, true
 end
@@ -6231,6 +6395,11 @@ function ByteService.claimNow()
             remoteConfirmed = waitForOrderState(false, 1.2)
         end
         if remoteConfirmed then
+            Watcher.recordAction("byte_claim", {
+                ok = true,
+                remote = true,
+                item = order.item,
+            })
             onClaimConfirmed(order.item)
             return true
         end
@@ -6266,6 +6435,13 @@ function ByteService.claimNow()
             end
         end
     end
+
+    Watcher.recordAction("byte_claim", {
+        ok = confirmed,
+        remote = false,
+        dist = getPlayerDistToByte(),
+        item = curOrder.item or order.item,
+    })
 
     if confirmed then
         onClaimConfirmed(curOrder.item or order.item)
@@ -6371,6 +6547,12 @@ function ByteService.craftAvailable()
             remoteConfirmed = waitForOrderState(true, 1.2)
         end
         if remoteConfirmed then
+            Watcher.recordAction("byte_craft", {
+                ok = true,
+                remote = true,
+                slot = pick.slot,
+                item = pick.itemId,
+            })
             onCraftConfirmed(pick)
             return true
         end
@@ -6403,6 +6585,14 @@ function ByteService.craftAvailable()
             end
         end
     end
+
+    Watcher.recordAction("byte_craft", {
+        ok = confirmed,
+        remote = false,
+        dist = getPlayerDistToByte(),
+        slot = pick.slot,
+        item = pick.itemId,
+    })
 
     if confirmed then
         onCraftConfirmed(pick)
@@ -6554,7 +6744,7 @@ function ByteService.step()
     end
 
     if Config.get("b_claim") and ByteService.claimNow() then
-        return
+        task.wait(0.2)
     end
     if Config.get("b_resume") and ByteService.resumeSummon() then
         return
@@ -12107,6 +12297,69 @@ local function collectLotPrompts(Movement)
     return list
 end
 
+local function collectByteSummary(Movement, playerPos)
+    local container = Workspace:FindFirstChild("ProfessorByte")
+    if not container then
+        local map = Workspace:FindFirstChild("Map")
+        local town = map and map:FindFirstChild("Town")
+        container = town and town:FindFirstChild("ProfessorByte")
+    end
+    if not container then
+        return { present = false }
+    end
+
+    local npc = container:FindFirstChild("Professor Byte")
+    local lab = container:FindFirstChild("byte_lab")
+    local npcPos = Movement.getInstancePosition(npc or lab or container)
+    local labPos = lab and Movement.getInstancePosition(lab) or nil
+
+    local lookVec = nil
+    if npc then
+        if npc:IsA("Model") and npc.PrimaryPart then
+            lookVec = npc.PrimaryPart.CFrame.LookVector
+        elseif npc:IsA("BasePart") then
+            lookVec = npc.CFrame.LookVector
+        elseif npc:IsA("Model") then
+            local ok, pivot = pcall(function()
+                return npc:GetPivot()
+            end)
+            if ok and typeof(pivot) == "CFrame" then
+                lookVec = pivot.LookVector
+            end
+        end
+    end
+
+    local promptInst = nil
+    for _, desc in ipairs(container:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") then
+            promptInst = desc
+            if desc.Enabled then
+                break
+            end
+        end
+    end
+
+    local promptInfo = nil
+    if promptInst then
+        promptInfo = {
+            pos = roundPos(Movement.getPromptPosition(promptInst)),
+            maxDistance = promptInst.MaxActivationDistance,
+            enabled = promptInst.Enabled,
+            parent = promptInst.Parent and promptInst.Parent:GetFullName() or nil,
+        }
+    end
+
+    return {
+        present = true,
+        containerPath = container:GetFullName(),
+        npcPos = roundPos(npcPos),
+        npcLook = roundPos(lookVec),
+        labPos = roundPos(labPos),
+        distToPlayer = (npcPos and playerPos) and (math.round((npcPos - playerPos).Magnitude * 100) / 100) or nil,
+        prompt = promptInfo,
+    }
+end
+
 local function ensureDiagDir()
     if type(makefolder) ~= "function" then
         return
@@ -12155,6 +12408,7 @@ function Watcher.dumpDiagnostics(snap)
         shelvesSummary = collectShelvesSummary(snap),
         lifeSummary = lifeSummary,
         clientLife = collectClientLifeSummary(Movement),
+        byteWorld = collectByteSummary(Movement, pos),
         prompts = collectLotPrompts(Movement),
         perf = Watcher.getPerfSnapshot(),
         snap = snapSlice,

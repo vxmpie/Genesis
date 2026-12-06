@@ -459,6 +459,10 @@ local function buildRaycastExcludes(includeLotPeople)
     if life then
         table.insert(excludes, life)
     end
+    local byte = Workspace:FindFirstChild("ProfessorByte")
+    if byte then
+        table.insert(excludes, byte)
+    end
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and plr.Character then
             table.insert(excludes, plr.Character)

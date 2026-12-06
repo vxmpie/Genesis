@@ -349,6 +349,69 @@ local function collectLotPrompts(Movement)
     return list
 end
 
+local function collectByteSummary(Movement, playerPos)
+    local container = Workspace:FindFirstChild("ProfessorByte")
+    if not container then
+        local map = Workspace:FindFirstChild("Map")
+        local town = map and map:FindFirstChild("Town")
+        container = town and town:FindFirstChild("ProfessorByte")
+    end
+    if not container then
+        return { present = false }
+    end
+
+    local npc = container:FindFirstChild("Professor Byte")
+    local lab = container:FindFirstChild("byte_lab")
+    local npcPos = Movement.getInstancePosition(npc or lab or container)
+    local labPos = lab and Movement.getInstancePosition(lab) or nil
+
+    local lookVec = nil
+    if npc then
+        if npc:IsA("Model") and npc.PrimaryPart then
+            lookVec = npc.PrimaryPart.CFrame.LookVector
+        elseif npc:IsA("BasePart") then
+            lookVec = npc.CFrame.LookVector
+        elseif npc:IsA("Model") then
+            local ok, pivot = pcall(function()
+                return npc:GetPivot()
+            end)
+            if ok and typeof(pivot) == "CFrame" then
+                lookVec = pivot.LookVector
+            end
+        end
+    end
+
+    local promptInst = nil
+    for _, desc in ipairs(container:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") then
+            promptInst = desc
+            if desc.Enabled then
+                break
+            end
+        end
+    end
+
+    local promptInfo = nil
+    if promptInst then
+        promptInfo = {
+            pos = roundPos(Movement.getPromptPosition(promptInst)),
+            maxDistance = promptInst.MaxActivationDistance,
+            enabled = promptInst.Enabled,
+            parent = promptInst.Parent and promptInst.Parent:GetFullName() or nil,
+        }
+    end
+
+    return {
+        present = true,
+        containerPath = container:GetFullName(),
+        npcPos = roundPos(npcPos),
+        npcLook = roundPos(lookVec),
+        labPos = roundPos(labPos),
+        distToPlayer = (npcPos and playerPos) and (math.round((npcPos - playerPos).Magnitude * 100) / 100) or nil,
+        prompt = promptInfo,
+    }
+end
+
 local function ensureDiagDir()
     if type(makefolder) ~= "function" then
         return
@@ -397,6 +460,7 @@ function Watcher.dumpDiagnostics(snap)
         shelvesSummary = collectShelvesSummary(snap),
         lifeSummary = lifeSummary,
         clientLife = collectClientLifeSummary(Movement),
+        byteWorld = collectByteSummary(Movement, pos),
         prompts = collectLotPrompts(Movement),
         perf = Watcher.getPerfSnapshot(),
         snap = snapSlice,
