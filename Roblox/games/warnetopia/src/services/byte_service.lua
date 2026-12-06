@@ -12,6 +12,7 @@ local ByteService = {}
 local notifier = nil
 local slotBackoff = {}
 local travelBackoffUntil = 0
+local remoteRequiresProximity = false
 
 ByteService.PRIORITY_MODES = {
     "Tip% First, Then Others",
@@ -153,8 +154,9 @@ local function isBytePresent(snap, now)
         return true, 0
     end
 
-    if byte and type(byte.next) == "number" and byte.next > now then
-        return false, byte.next - now
+    local byteNext = ReplicatedStorage:GetAttribute("ByteNext")
+    if type(byteNext) == "number" and byteNext > now then
+        return false, byteNext - now
     end
     if type(GameConfig) == "table" and type(GameConfig.byteWindow) == "function" then
         local ok, startTs = pcall(GameConfig.byteWindow, now)
@@ -232,22 +234,49 @@ local function getPlayerPos()
     return root and root.Position or nil
 end
 
+local function isOrderReady(order, now)
+    if type(order) ~= "table" then
+        return false
+    end
+    if order.ready == true then
+        return true
+    end
+    local t1 = tonumber(order.t1)
+    if not t1 then
+        return false
+    end
+    if order.ready == false then
+        return now >= (t1 + 3)
+    end
+    return now >= (t1 + 2)
+end
+
+local function isNearProfessorByte(maxDist)
+    local pos = findProfessorBytePos()
+    local playerPos = getPlayerPos()
+    return pos ~= nil and playerPos ~= nil and (playerPos - pos).Magnitude <= maxDist
+end
+
 local function travelToProfessorByte()
     local pos = findProfessorBytePos()
     if not pos then
-        travelBackoffUntil = os.clock() + 20
+        travelBackoffUntil = os.clock() + 60
         return false, false
     end
     local playerPos = getPlayerPos()
-    if playerPos and (playerPos - pos).Magnitude <= 10 then
+    if playerPos and (playerPos - pos).Magnitude <= 14 then
         return true, false
     end
-    local reached = Movement.goTo(pos, Config.get("m_town"), 7, 30)
-    if reached ~= true then
-        travelBackoffUntil = os.clock() + 20
-        return false, true
+    local reached = Movement.goTo(pos, Config.get("m_town"), 10, 45)
+    if reached == true then
+        return true, true
     end
-    return true, true
+    local afterPos = getPlayerPos()
+    if afterPos and (afterPos - pos).Magnitude <= 16 then
+        return true, true
+    end
+    travelBackoffUntil = os.clock() + 60
+    return false, true
 end
 
 local function waitForOrderState(expectOrder, timeoutSec)
@@ -309,18 +338,38 @@ function ByteService.setNotifier(fn)
     notifier = type(fn) == "function" and fn or nil
 end
 
+local function onClaimConfirmed(itemId)
+    travelBackoffUntil = 0
+    local itemName = getItemName(itemId)
+    State.setDoing("Claimed Mahakarya: " .. itemName)
+    if notifier then
+        pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
+    end
+end
+
 function ByteService.claimNow()
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
         return false
     end
     local order = snap.byte.order
-    if type(order) ~= "table" or order.t1 == nil then
+    local now = Workspace:GetServerTimeNow()
+    if not isOrderReady(order, now) then
         return false
     end
-    local now = Workspace:GetServerTimeNow()
-    if now < (tonumber(order.t1) or 0) then
-        return false
+
+    if not remoteRequiresProximity then
+        local remoteConfirmed = false
+        if State.send("byteClaim", {}, 1.5) then
+            remoteConfirmed = waitForOrderState(false, 1.2)
+        end
+        if remoteConfirmed then
+            onClaimConfirmed(order.item)
+            return true
+        end
+        if not isNearProfessorByte(16) then
+            remoteRequiresProximity = true
+        end
     end
 
     local inRange = travelToProfessorByte()
@@ -329,7 +378,10 @@ function ByteService.claimNow()
     end
 
     local curSnap = State.snap
-    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or type(curSnap.byte.order) ~= "table" then
+    local curOrder = (type(curSnap) == "table" and type(curSnap.byte) == "table" and curSnap.byte.here == true)
+        and curSnap.byte.order
+        or nil
+    if not isOrderReady(curOrder, Workspace:GetServerTimeNow()) then
         return false
     end
 
@@ -349,14 +401,9 @@ function ByteService.claimNow()
     end
 
     if confirmed then
-        travelBackoffUntil = 0
-        local itemName = getItemName(order.item)
-        State.setDoing("Claimed Mahakarya: " .. itemName)
-        if notifier then
-            pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
-        end
+        onClaimConfirmed(curOrder.item or order.item)
     else
-        travelBackoffUntil = os.clock() + 15
+        travelBackoffUntil = os.clock() + 45
     end
 
     return confirmed
@@ -417,6 +464,16 @@ local function getReadyCandidates(snap, byte, reserve)
     return candidates
 end
 
+local function onCraftConfirmed(pick)
+    slotBackoff[pick.slot] = nil
+    travelBackoffUntil = 0
+    local itemName = tostring(pick.mk.name or pick.itemId)
+    State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(pick.fee)))
+    if notifier then
+        pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
+    end
+end
+
 function ByteService.craftAvailable()
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
@@ -439,6 +496,20 @@ function ByteService.craftAvailable()
     local pick = candidates[1]
     if not pick then
         return false
+    end
+
+    if not remoteRequiresProximity then
+        local remoteConfirmed = false
+        if State.send("byteCraft", { slot = pick.slot, id = pick.itemId }, 1.5) then
+            remoteConfirmed = waitForOrderState(true, 1.2)
+        end
+        if remoteConfirmed then
+            onCraftConfirmed(pick)
+            return true
+        end
+        if not isNearProfessorByte(16) then
+            remoteRequiresProximity = true
+        end
     end
 
     local inRange = travelToProfessorByte()
@@ -467,16 +538,10 @@ function ByteService.craftAvailable()
     end
 
     if confirmed then
-        slotBackoff[pick.slot] = nil
-        travelBackoffUntil = 0
-        local itemName = tostring(pick.mk.name or pick.itemId)
-        State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(pick.fee)))
-        if notifier then
-            pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
-        end
+        onCraftConfirmed(pick)
     else
-        slotBackoff[pick.slot] = os.clock() + 15
-        travelBackoffUntil = os.clock() + 10
+        slotBackoff[pick.slot] = os.clock() + 45
+        travelBackoffUntil = os.clock() + 45
     end
 
     return confirmed
@@ -537,10 +602,10 @@ function ByteService.getSummaryText()
 
     if type(byte.order) == "table" then
         local orderName = getItemName(byte.order.item)
-        local rem = (tonumber(byte.order.t1) or 0) - now
-        if rem <= 0 then
+        if isOrderReady(byte.order, now) then
             table.insert(lines, "Order: READY -> " .. orderName)
         else
+            local rem = math.max(0, (tonumber(byte.order.t1) or 0) - now)
             table.insert(lines, string.format("Order: %s (%s)", orderName, formatDuration(rem)))
         end
     else
@@ -586,16 +651,14 @@ function ByteService.hasPendingWork()
     if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
         return false
     end
-    if not findProfessorBytePos() then
+    if remoteRequiresProximity and not findProfessorBytePos() then
         return false
     end
     local byte = snap.byte
     local now = Workspace:GetServerTimeNow()
 
-    if Config.get("b_claim") and type(byte.order) == "table" and byte.order.t1 ~= nil then
-        if now >= (tonumber(byte.order.t1) or 0) then
-            return true
-        end
+    if Config.get("b_claim") and isOrderReady(byte.order, now) then
+        return true
     end
 
     if Config.get("b_craft") and byte.order == nil then
@@ -638,6 +701,7 @@ function ByteService.destroy()
     notifier = nil
     slotBackoff = {}
     travelBackoffUntil = 0
+    remoteRequiresProximity = false
 end
 
 return ByteService
