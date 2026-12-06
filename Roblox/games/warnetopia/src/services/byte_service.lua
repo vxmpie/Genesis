@@ -11,6 +11,20 @@ local State = require("state")
 local ByteService = {}
 local notifier = nil
 local slotBackoff = {}
+local travelBackoffUntil = 0
+
+ByteService.PRIORITY_MODES = {
+    "Tip% First, Then Others",
+    "Tip% Only",
+    "Hardest First",
+    "Slot Order",
+}
+
+local DIFF_RANK = {
+    sulit = 3,
+    sedang = 2,
+    mudah = 1,
+}
 
 local Shared = ReplicatedStorage:FindFirstChild("Shared")
 local DataFolder = Shared and Shared:FindFirstChild("Data")
@@ -55,6 +69,67 @@ local function getItemName(itemId)
         return tostring(MK_BY_ID[itemId].name or itemId)
     end
     return tostring(itemId)
+end
+
+local function getTipBonus(itemId)
+    local item = (type(Catalog) == "table" and type(Catalog.BY_ID) == "table" and Catalog.BY_ID[itemId]) or MK_BY_ID[itemId]
+    if item and type(GameConfig) == "table" and type(GameConfig.rareTip) == "function" then
+        local ok, tip = pcall(GameConfig.rareTip, item)
+        if ok and type(tip) == "number" then
+            return tip
+        end
+    end
+    local mk = MK_BY_ID[itemId]
+    if type(mk) == "table" and mk.like ~= nil then
+        return 0.2
+    end
+    return 0
+end
+
+local function isPinnedItem(itemId, priorityMap)
+    if type(priorityMap) ~= "table" then
+        return false
+    end
+    if priorityMap[itemId] == true then
+        return true
+    end
+    local suffix = "[" .. tostring(itemId) .. "]"
+    for key, enabled in pairs(priorityMap) do
+        if enabled == true and type(key) == "string" and key:sub(-#suffix) == suffix then
+            return true
+        end
+    end
+    return false
+end
+
+function ByteService.getCraftableItemOptions()
+    local items = {}
+    if type(CatalogMahakarya) == "table" then
+        for _, entry in ipairs(CatalogMahakarya) do
+            if type(entry) == "table" and entry.id then
+                table.insert(items, {
+                    id = entry.id,
+                    name = tostring(entry.name or entry.id),
+                    tip = getTipBonus(entry.id),
+                })
+            end
+        end
+    end
+    table.sort(items, function(a, b)
+        if a.tip ~= b.tip then
+            return a.tip > b.tip
+        end
+        return a.name:lower() < b.name:lower()
+    end)
+    local options = {}
+    for _, item in ipairs(items) do
+        if item.tip > 0 then
+            table.insert(options, string.format("%s (+%d%% Tip) [%s]", item.name, math.floor(item.tip * 100 + 0.5), item.id))
+        else
+            table.insert(options, string.format("%s [%s]", item.name, item.id))
+        end
+    end
+    return options
 end
 
 -- ================= PRESENCE & TRAVEL =================
@@ -115,14 +190,39 @@ local function getInstancePos(inst)
     return nil
 end
 
-local function findProfessorBytePos()
-    local npc = Workspace:FindFirstChild("ProfessorByte")
-    if not npc then
+local function findProfessorByteContainer()
+    local container = Workspace:FindFirstChild("ProfessorByte")
+    if not container then
         local map = Workspace:FindFirstChild("Map")
         local town = map and map:FindFirstChild("Town")
-        npc = town and town:FindFirstChild("ProfessorByte")
+        container = town and town:FindFirstChild("ProfessorByte")
     end
-    return getInstancePos(npc)
+    return container
+end
+
+local function findProfessorBytePos()
+    local container = findProfessorByteContainer()
+    if not container then
+        return nil
+    end
+    local target = container:FindFirstChild("Professor Byte")
+        or container:FindFirstChild("byte_lab")
+        or container:FindFirstChildWhichIsA("Model")
+        or container:FindFirstChildWhichIsA("BasePart", true)
+    return getInstancePos(target) or getInstancePos(container)
+end
+
+local function findProfessorBytePrompt()
+    local container = findProfessorByteContainer()
+    if not container then
+        return nil
+    end
+    for _, desc in ipairs(container:GetDescendants()) do
+        if desc:IsA("ProximityPrompt") and desc.Enabled then
+            return desc
+        end
+    end
+    return nil
 end
 
 local function getPlayerPos()
@@ -135,14 +235,19 @@ end
 local function travelToProfessorByte()
     local pos = findProfessorBytePos()
     if not pos then
+        travelBackoffUntil = os.clock() + 20
         return false, false
     end
     local playerPos = getPlayerPos()
-    if playerPos and (playerPos - pos).Magnitude <= 12 then
+    if playerPos and (playerPos - pos).Magnitude <= 10 then
         return true, false
     end
-    local reached = Movement.goTo(pos, Config.get("m_town"), 8, 25)
-    return reached == true, true
+    local reached = Movement.goTo(pos, Config.get("m_town"), 7, 30)
+    if reached ~= true then
+        travelBackoffUntil = os.clock() + 20
+        return false, true
+    end
+    return true, true
 end
 
 local function waitForOrderState(expectOrder, timeoutSec)
@@ -231,16 +336,85 @@ function ByteService.claimNow()
     local confirmed = false
     if State.send("byteClaim", {}, 1.5) then
         confirmed = waitForOrderState(false, 2.0)
-        if confirmed then
-            local itemName = getItemName(order.item)
-            State.setDoing("Claimed Mahakarya: " .. itemName)
-            if notifier then
-                pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
+    end
+    if not confirmed then
+        local prompt = findProfessorBytePrompt()
+        if prompt and type(Movement.firePromptDirect) == "function" then
+            Movement.firePromptDirect(prompt)
+            task.wait(0.2)
+            if State.send("byteClaim", {}, 1.5) then
+                confirmed = waitForOrderState(false, 2.0)
             end
         end
     end
 
+    if confirmed then
+        travelBackoffUntil = 0
+        local itemName = getItemName(order.item)
+        State.setDoing("Claimed Mahakarya: " .. itemName)
+        if notifier then
+            pcall(notifier, "Professor Byte", "Claimed " .. itemName, 4, "sparkles")
+        end
+    else
+        travelBackoffUntil = os.clock() + 15
+    end
+
     return confirmed
+end
+
+local function getReadyCandidates(snap, byte, reserve)
+    local mode = Config.get("b_priority") or "Tip% First, Then Others"
+    local priorityMap = Config.get("b_priority_items")
+    local nowClock = os.clock()
+    local candidates = {}
+
+    for slot, itemId in ipairs(byte.offers or {}) do
+        local backoffUntil = slotBackoff[slot]
+        if not (backoffUntil and nowClock < backoffUntil) then
+            local ok, _, fee, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
+            if ok and mk then
+                local tip = getTipBonus(itemId)
+                local pinned = isPinnedItem(itemId, priorityMap)
+                if mode ~= "Tip% Only" or tip > 0 or pinned then
+                    table.insert(candidates, {
+                        slot = slot,
+                        itemId = itemId,
+                        fee = fee,
+                        mk = mk,
+                        tip = tip,
+                        pinned = pinned,
+                        diffRank = DIFF_RANK[mk.diff] or 0,
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        if a.pinned ~= b.pinned then
+            return a.pinned
+        end
+        if mode == "Hardest First" then
+            if a.diffRank ~= b.diffRank then
+                return a.diffRank > b.diffRank
+            end
+            if a.tip ~= b.tip then
+                return a.tip > b.tip
+            end
+        elseif mode == "Slot Order" then
+            return a.slot < b.slot
+        else
+            if a.tip ~= b.tip then
+                return a.tip > b.tip
+            end
+            if a.diffRank ~= b.diffRank then
+                return a.diffRank > b.diffRank
+            end
+        end
+        return a.slot < b.slot
+    end)
+
+    return candidates
 end
 
 function ByteService.craftAvailable()
@@ -260,43 +434,52 @@ function ByteService.craftAvailable()
         return false
     end
 
-    local nowClock = os.clock()
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-    for slot, itemId in ipairs(byte.offers or {}) do
-        local backoffUntil = slotBackoff[slot]
-        if not (backoffUntil and nowClock < backoffUntil) then
-            local ok, _, fee, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
-            if ok and mk then
-                local inRange, traveled = travelToProfessorByte()
-                if not inRange then
-                    return false
-                end
+    local candidates = getReadyCandidates(snap, byte, reserve)
+    local pick = candidates[1]
+    if not pick then
+        return false
+    end
 
-                local curSnap = State.snap
-                if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or curSnap.byte.order ~= nil then
-                    return false
-                end
+    local inRange = travelToProfessorByte()
+    if not inRange then
+        return false
+    end
 
-                local confirmed = false
-                if State.send("byteCraft", { slot = slot, id = itemId }, 1.5) then
-                    confirmed = waitForOrderState(true, 2.0)
-                    if confirmed then
-                        slotBackoff[slot] = nil
-                        local itemName = tostring(mk.name or itemId)
-                        State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(fee)))
-                        if notifier then
-                            pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
-                        end
-                    else
-                        slotBackoff[slot] = os.clock() + 10
-                    end
-                end
+    local curSnap = State.snap
+    if type(curSnap) ~= "table" or type(curSnap.byte) ~= "table" or curSnap.byte.here ~= true or curSnap.byte.order ~= nil then
+        return false
+    end
 
-                return confirmed
+    local confirmed = false
+    if State.send("byteCraft", { slot = pick.slot, id = pick.itemId }, 1.5) then
+        confirmed = waitForOrderState(true, 2.0)
+    end
+    if not confirmed then
+        local prompt = findProfessorBytePrompt()
+        if prompt and type(Movement.firePromptDirect) == "function" then
+            Movement.firePromptDirect(prompt)
+            task.wait(0.2)
+            if State.send("byteCraft", { slot = pick.slot, id = pick.itemId }, 1.5) then
+                confirmed = waitForOrderState(true, 2.0)
             end
         end
     end
-    return false
+
+    if confirmed then
+        slotBackoff[pick.slot] = nil
+        travelBackoffUntil = 0
+        local itemName = tostring(pick.mk.name or pick.itemId)
+        State.setDoing(string.format("Crafting %s (%s)", itemName, State.formatMoney(pick.fee)))
+        if notifier then
+            pcall(notifier, "Professor Byte", "Started craft: " .. itemName, 4, "wrench")
+        end
+    else
+        slotBackoff[pick.slot] = os.clock() + 15
+        travelBackoffUntil = os.clock() + 10
+    end
+
+    return confirmed
 end
 
 function ByteService.resumeSummon()
@@ -364,6 +547,11 @@ function ByteService.getSummaryText()
         table.insert(lines, "Order: Idle")
     end
 
+    if present and (tonumber(byte.next) or 0) > 0 then
+        table.insert(lines, "Offers Reset In: " .. formatDuration(byte.next))
+    end
+
+    local priorityMap = Config.get("b_priority_items")
     local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
     local offers = byte.offers or {}
     if #offers == 0 then
@@ -372,7 +560,15 @@ function ByteService.getSummaryText()
         for slot, itemId in ipairs(offers) do
             local _, statusStr, _, mk = evaluateOffer(snap, byte, slot, itemId, reserve)
             local name = (mk and mk.name) or getItemName(itemId)
-            table.insert(lines, string.format("[%d] %s: %s", slot, tostring(name), statusStr))
+            local tags = {}
+            if getTipBonus(itemId) > 0 then
+                table.insert(tags, "+20% Tip")
+            end
+            if isPinnedItem(itemId, priorityMap) then
+                table.insert(tags, "PIN")
+            end
+            local tagStr = #tags > 0 and (" [" .. table.concat(tags, "] [") .. "]") or ""
+            table.insert(lines, string.format("[%d] %s%s: %s", slot, tostring(name), tagStr, statusStr))
         end
     end
 
@@ -383,8 +579,14 @@ function ByteService.hasPendingWork()
     if State.paused then
         return false
     end
+    if os.clock() < travelBackoffUntil then
+        return false
+    end
     local snap = State.snap
     if type(snap) ~= "table" or type(snap.byte) ~= "table" or snap.byte.here ~= true then
+        return false
+    end
+    if not findProfessorBytePos() then
         return false
     end
     local byte = snap.byte
@@ -400,16 +602,10 @@ function ByteService.hasPendingWork()
         local mahakarya = type(GameConfig) == "table" and GameConfig.MAHAKARYA or nil
         local minLevel = (type(mahakarya) == "table" and tonumber(mahakarya.minLevel)) or 8
         if State.getLevel() >= minLevel then
-            local nowClock = os.clock()
             local reserve = (tonumber(Config.get("u_keep")) or 0) + State.getTomorrowBill(snap)
-            for slot, itemId in ipairs(byte.offers or {}) do
-                local backoffUntil = slotBackoff[slot]
-                if not (backoffUntil and nowClock < backoffUntil) then
-                    local ok = evaluateOffer(snap, byte, slot, itemId, reserve)
-                    if ok then
-                        return true
-                    end
-                end
+            local candidates = getReadyCandidates(snap, byte, reserve)
+            if #candidates > 0 then
+                return true
             end
         end
     end
@@ -441,6 +637,7 @@ end
 function ByteService.destroy()
     notifier = nil
     slotBackoff = {}
+    travelBackoffUntil = 0
 end
 
 return ByteService

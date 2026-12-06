@@ -100,6 +100,8 @@ Config.Defaults = {
     b_claim = true,
     b_craft = false,
     b_resume = false,
+    b_priority = "Tip% First, Then Others",
+    b_priority_items = {},
 }
 
 local function cloneValue(val)

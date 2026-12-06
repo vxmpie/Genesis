@@ -774,6 +774,27 @@ function UI.init(onUnload)
     addToggle(byteBox, "b_claim", "Auto Claim Mahakarya", "Claim finished Professor Byte craft orders")
     addToggle(byteBox, "b_craft", "Auto Craft Mahakarya", "Craft available Mahakarya offers within budget reserve")
     addToggle(byteBox, "b_resume", "Auto Resume Summon", "Resume banked Professor Byte summon time when away")
+    hub:addDropdown(byteBox, "b_priority", {
+        Text = "Craft Priority",
+        Values = ByteService.PRIORITY_MODES,
+        Default = Config.get("b_priority") or "Tip% First, Then Others",
+        Multi = false,
+        Callback = function(val)
+            if type(val) == "string" then
+                Config.set("b_priority", val)
+            end
+        end,
+    })
+    hub:addDropdown(byteBox, "b_priority_items", {
+        Text = "Priority Items (First)",
+        Values = ByteService.getCraftableItemOptions(),
+        Default = Config.get("b_priority_items") or {},
+        Multi = true,
+        Searchable = true,
+        Callback = function(val)
+            Config.set("b_priority_items", cleanMultiMap(val))
+        end,
+    })
     if byteBox then
         if type(byteBox.AddDivider) == "function" then
             byteBox:AddDivider()
