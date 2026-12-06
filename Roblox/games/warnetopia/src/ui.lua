@@ -425,7 +425,7 @@ local function buildTravelTab(ctx)
                 PerfService.quickTravel(key, false)
             end,
         }, {
-            Text = "VIP Instant TP",
+            Text = "VIP TP",
             Func = function()
                 local key = QUICK_TRAVEL_MAP[selectedQt] or "computer"
                 PerfService.quickTravel(key, true)
@@ -462,7 +462,7 @@ local function buildTravelTab(ctx)
 
     if homeSpotBox then
         hub:addPairedButtons(homeSpotBox, {
-            Text = "Set Current Spot",
+            Text = "Set Spot",
             Func = function()
                 local lp = Players.LocalPlayer
                 local char = lp and lp.Character

@@ -2314,7 +2314,7 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Server", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
             end,
         }, {
-            Text = "Copy Join Script",
+            Text = "Join Script",
             Func = function()
                 local ok = copyText(buildJoinScript(game.PlaceId, game.JobId))
                 hub:notify("Server", ok and "Copied Lua Join Script" or "Clipboard unavailable", 2, "copy")

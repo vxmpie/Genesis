@@ -726,9 +726,11 @@ function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     if not container or type(container.AddButton) ~= "function" then
         return nil, nil
     end
+    local t1 = type(primarySpec) == "table" and tostring(primarySpec.Text or "") or ""
+    local t2 = type(secondarySpec) == "table" and tostring(secondarySpec.Text or "") or ""
     local primaryBtn = safeCall(container.AddButton, container, primarySpec)
     local secondaryBtn = nil
-    if primaryBtn and type(primaryBtn.AddButton) == "function" then
+    if #t1 <= 11 and #t2 <= 11 and primaryBtn and type(primaryBtn.AddButton) == "function" then
         secondaryBtn = safeCall(primaryBtn.AddButton, primaryBtn, secondarySpec)
     end
     if not secondaryBtn then

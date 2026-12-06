@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "17a364a",
-    builtAt = "2026-12-06 16:44",
+    commit = "24e5597",
+    builtAt = "2026-12-06 16:48",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "24e5597", date = "2026-12-06", message = "fix(warnetopia): remove v33 version label from GUI footer and splash" },
         { hash = "17a364a", date = "2026-12-06", message = "feat(warnetopia): v33 ultimate smart NPC nuker, FPS booster, modern UX/UI overhaul, and QoL pack" },
         { hash = "8079a6d", date = "2026-12-06", message = "fix(roblox): guard GuiService.ErrorMessageChanged and UniversalTab.attach with pcall" },
         { hash = "2330a6c", date = "2026-12-06", message = "feat(warnetopia): v32 fix elevated road-snap, add Updates Dashboard, shop rules, and QoL pack" },
@@ -38,7 +39,6 @@ return {
         { hash = "d3f4da9", date = "2026-12-06", message = "fix(warnetopia): anchor Professor Byte stand pos on PromptAt and fix getPlayerPos order" },
         { hash = "af7243f", date = "2026-12-06", message = "fix(warnetopia): target walkable stand spot for Professor Byte and add byte diagnostics" },
         { hash = "c75a4b4", date = "2026-12-06", message = "fix(warnetopia): add remote-first prof byte and stop craft bounce loop" },
-        { hash = "8f4f74c", date = "2026-12-06", message = "fix(warnetopia): v27 fix Professor Byte travel/starvation and add craft priority" },
     },
 }
 end
@@ -773,9 +773,11 @@ function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     if not container or type(container.AddButton) ~= "function" then
         return nil, nil
     end
+    local t1 = type(primarySpec) == "table" and tostring(primarySpec.Text or "") or ""
+    local t2 = type(secondarySpec) == "table" and tostring(secondarySpec.Text or "") or ""
     local primaryBtn = safeCall(container.AddButton, container, primarySpec)
     local secondaryBtn = nil
-    if primaryBtn and type(primaryBtn.AddButton) == "function" then
+    if #t1 <= 11 and #t2 <= 11 and primaryBtn and type(primaryBtn.AddButton) == "function" then
         secondaryBtn = safeCall(primaryBtn.AddButton, primaryBtn, secondarySpec)
     end
     if not secondaryBtn then
@@ -4578,7 +4580,7 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Server", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
             end,
         }, {
-            Text = "Copy Join Script",
+            Text = "Join Script",
             Func = function()
                 local ok = copyText(buildJoinScript(game.PlaceId, game.JobId))
                 hub:notify("Server", ok and "Copied Lua Join Script" or "Clipboard unavailable", 2, "copy")
@@ -14258,7 +14260,7 @@ local function buildTravelTab(ctx)
                 PerfService.quickTravel(key, false)
             end,
         }, {
-            Text = "VIP Instant TP",
+            Text = "VIP TP",
             Func = function()
                 local key = QUICK_TRAVEL_MAP[selectedQt] or "computer"
                 PerfService.quickTravel(key, true)
@@ -14295,7 +14297,7 @@ local function buildTravelTab(ctx)
 
     if homeSpotBox then
         hub:addPairedButtons(homeSpotBox, {
-            Text = "Set Current Spot",
+            Text = "Set Spot",
             Func = function()
                 local lp = Players.LocalPlayer
                 local char = lp and lp.Character
