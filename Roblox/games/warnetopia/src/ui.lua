@@ -1344,7 +1344,7 @@ end
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "GENESIS",
-        footer = "Warnetopia v33 - Genesis Hub",
+        footer = "Warnetopia - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
@@ -1370,7 +1370,7 @@ function UI.init(onUnload)
     UI.running = true
 
     local splash = UIHub.createLoading(hub, {
-        Title = "GENESIS HUB v33",
+        Title = "GENESIS HUB",
         Icon = "zap",
         TotalSteps = 4,
     })

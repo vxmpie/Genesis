@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "8079a6d",
-    builtAt = "2026-12-06 16:30",
+    commit = "17a364a",
+    builtAt = "2026-12-06 16:44",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "17a364a", date = "2026-12-06", message = "feat(warnetopia): v33 ultimate smart NPC nuker, FPS booster, modern UX/UI overhaul, and QoL pack" },
         { hash = "8079a6d", date = "2026-12-06", message = "fix(roblox): guard GuiService.ErrorMessageChanged and UniversalTab.attach with pcall" },
         { hash = "2330a6c", date = "2026-12-06", message = "feat(warnetopia): v32 fix elevated road-snap, add Updates Dashboard, shop rules, and QoL pack" },
         { hash = "236c37a", date = "2026-12-06", message = "fix(warnetopia): prevent facade shift on exactGoal, restore ProfessorByte raycast collisions, and log byteHistory" },
@@ -38,7 +39,6 @@ return {
         { hash = "af7243f", date = "2026-12-06", message = "fix(warnetopia): target walkable stand spot for Professor Byte and add byte diagnostics" },
         { hash = "c75a4b4", date = "2026-12-06", message = "fix(warnetopia): add remote-first prof byte and stop craft bounce loop" },
         { hash = "8f4f74c", date = "2026-12-06", message = "fix(warnetopia): v27 fix Professor Byte travel/starvation and add craft priority" },
-        { hash = "c42740e", date = "2026-12-05", message = "fix(warnetopia): v26 zero-TP smart pathfinding and blocked-index fix" },
     },
 }
 end
@@ -15177,7 +15177,7 @@ end
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "GENESIS",
-        footer = "Warnetopia v33 - Genesis Hub",
+        footer = "Warnetopia - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "Warnetopia",
         onUnload = onUnload,
@@ -15203,7 +15203,7 @@ function UI.init(onUnload)
     UI.running = true
 
     local splash = UIHub.createLoading(hub, {
-        Title = "GENESIS HUB v33",
+        Title = "GENESIS HUB",
         Icon = "zap",
         TotalSteps = 4,
     })
