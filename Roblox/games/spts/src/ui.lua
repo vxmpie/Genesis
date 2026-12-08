@@ -609,9 +609,10 @@ local function buildCombatTab(ctx)
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
 
+    local repInitText = RepService.getTelemetryText()
     local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
     ctx.repLabel = repBox:AddLabel({
-        Text = RepService.getTelemetryText(),
+        Text = repInitText,
         DoesWrap = true,
     })
     addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")

@@ -32,7 +32,17 @@ local function safeRequire(key, finderFn)
     if not ok or not inst then
         return nil
     end
+    local prevId = nil
+    if type(getthreadidentity) == "function" then
+        local okId, id = pcall(getthreadidentity)
+        if okId and type(id) == "number" then
+            prevId = id
+        end
+    end
     local okReq, mod = pcall(require, inst)
+    if prevId and type(setthreadidentity) == "function" then
+        pcall(setthreadidentity, prevId)
+    end
     if okReq and type(mod) == "table" then
         cachedModules[key] = mod
         return mod

@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "b730854",
-    builtAt = "2026-12-08 22:09",
+    commit = "eaea247",
+    builtAt = "2026-12-08 22:16",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "eaea247", date = "2026-12-08", message = "feat(spts): v4 contract fixes, Auto Rep Hunter, Universal Dumper v2 & stress tests" },
         { hash = "b730854", date = "2026-12-08", message = "feat(spts): v3 24/7 hardening, bugfixes, UI polish and Universal Tab pro upgrades" },
         { hash = "14f9586", date = "2026-12-08", message = "fix(spts): overhaul v2 fixing 23 bugs, restoring SaveManager, and adding 11-tab pro UX" },
         { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
@@ -38,7 +39,6 @@ return {
         { hash = "8d97edf", date = "2026-12-06", message = "fix(ui): auto-stack long paired buttons to prevent label overlap" },
         { hash = "24e5597", date = "2026-12-06", message = "fix(warnetopia): remove v33 version label from GUI footer and splash" },
         { hash = "17a364a", date = "2026-12-06", message = "feat(warnetopia): v33 ultimate smart NPC nuker, FPS booster, modern UX/UI overhaul, and QoL pack" },
-        { hash = "8079a6d", date = "2026-12-06", message = "fix(roblox): guard GuiService.ErrorMessageChanged and UniversalTab.attach with pcall" },
     },
 }
 end
@@ -6866,7 +6866,17 @@ local function safeRequire(key, finderFn)
     if not ok or not inst then
         return nil
     end
+    local prevId = nil
+    if type(getthreadidentity) == "function" then
+        local okId, id = pcall(getthreadidentity)
+        if okId and type(id) == "number" then
+            prevId = id
+        end
+    end
     local okReq, mod = pcall(require, inst)
+    if prevId and type(setthreadidentity) == "function" then
+        pcall(setthreadidentity, prevId)
+    end
     if okReq and type(mod) == "table" then
         cachedModules[key] = mod
         return mod
@@ -13083,9 +13093,10 @@ local function buildCombatTab(ctx)
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
 
+    local repInitText = RepService.getTelemetryText()
     local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
     ctx.repLabel = repBox:AddLabel({
-        Text = RepService.getTelemetryText(),
+        Text = repInitText,
         DoesWrap = true,
     })
     addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
