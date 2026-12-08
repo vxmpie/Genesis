@@ -97,13 +97,40 @@ local UI_SCALES = {
 -- ================= MODULE =================
 local UIHub = {}
 
-local function elevateIdentity()
-    pcall(function()
-        if setthreadidentity then
-            setthreadidentity(4)
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local ok, id = pcall(getter)
+        if ok and type(id) == "number" then
+            return id
         end
-    end)
+    end
+    return nil
 end
+
+local function setThreadIdentity(level)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return false
+    end
+    local ok = pcall(setter, level)
+    return ok == true
+end
+
+local function elevateIdentity()
+    local cur = getThreadIdentity()
+    if cur and cur >= 8 then
+        return cur
+    end
+    for _, target in ipairs({ 8, 7, 4 }) do
+        if setThreadIdentity(target) then
+            return target
+        end
+    end
+    return cur
+end
+
+UIHub.ensureIdentity = elevateIdentity
 
 local function safeCall(fn, ...)
     elevateIdentity()
@@ -114,25 +141,60 @@ local function safeCall(fn, ...)
     return table.unpack(results, 2, results.n)
 end
 
-local function safeLoadUrl(url)
-    local ok, body = pcall(function()
-        return game:HttpGet(url)
-    end)
-    if not ok or type(body) ~= "string" or #body == 0 then
-        return nil
-    end
-    local fn, loadErr = loadstring(body)
-    if not fn then
-        return nil, loadErr
-    end
-    return safeCall(fn)
-end
-
 local function ensureDir(path)
     if type(makefolder) ~= "function" then
         return
     end
     pcall(makefolder, path)
+end
+
+local function safeLoadUrl(url, cacheKey)
+    local cachePath = (type(cacheKey) == "string" and #cacheKey > 0) and ("GenesisHub/cache/" .. cacheKey .. ".lua") or nil
+    local lastErr = nil
+
+    for attempt = 1, 3 do
+        local reqUrl = url
+        if attempt > 1 then
+            local sep = string.find(url, "?", 1, true) and "&" or "?"
+            reqUrl = url .. sep .. "t=" .. tostring(os.time()) .. "_" .. tostring(attempt)
+        end
+        local ok, body = pcall(function()
+            return game:HttpGet(reqUrl)
+        end)
+        if ok and type(body) == "string" and #body > 64 then
+            local fn, loadErr = loadstring(body)
+            if type(fn) == "function" then
+                if cachePath and type(writefile) == "function" then
+                    ensureDir("GenesisHub")
+                    ensureDir("GenesisHub/cache")
+                    pcall(writefile, cachePath, body)
+                end
+                return safeCall(fn)
+            end
+            lastErr = loadErr
+        else
+            lastErr = body
+        end
+        if attempt < 3 then
+            task.wait(attempt == 1 and 0.4 or 0.9)
+        end
+    end
+
+    if cachePath and type(isfile) == "function" and type(readfile) == "function" then
+        local okExists, exists = pcall(isfile, cachePath)
+        if okExists and exists == true then
+            local okRead, cachedBody = pcall(readfile, cachePath)
+            if okRead and type(cachedBody) == "string" and #cachedBody > 64 then
+                local fn, loadErr = loadstring(cachedBody)
+                if type(fn) == "function" then
+                    return safeCall(fn)
+                end
+                lastErr = loadErr
+            end
+        end
+    end
+
+    return nil, lastErr
 end
 
 local function resolveGenesisLogo()
@@ -688,7 +750,8 @@ function UIHub.createLoading(hubOrLibrary, opts)
     end
 
     local finished = false
-    return {
+    local wrapper
+    wrapper = {
         raw = loader,
         setStep = function(_, stepNum, message)
             if finished then
@@ -709,6 +772,9 @@ function UIHub.createLoading(hubOrLibrary, opts)
                 return
             end
             finished = true
+            if type(hubOrLibrary) == "table" and hubOrLibrary._activeSplash == wrapper then
+                hubOrLibrary._activeSplash = nil
+            end
             pcall(function()
                 if type(loader.Finish) == "function" then
                     loader:Finish()
@@ -720,6 +786,10 @@ function UIHub.createLoading(hubOrLibrary, opts)
             end)
         end,
     }
+    if type(hubOrLibrary) == "table" and hubOrLibrary.Library then
+        hubOrLibrary._activeSplash = wrapper
+    end
+    return wrapper
 end
 
 function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
@@ -1134,6 +1204,9 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         setPanicHidden = function()
         end,
+        ensureIdentity = function()
+            return elevateIdentity()
+        end,
         createLoading = function()
             return {
                 setStep = function()
@@ -1179,15 +1252,15 @@ end
 
 function UIHub.create(opts)
     opts = opts or {}
-    local Library = safeLoadUrl(LIBRARY_URL)
+    local Library = safeLoadUrl(LIBRARY_URL, "obsidian_library")
     if type(Library) ~= "table" then
         return makeFallbackHub(buildFallbackGui(opts.title, opts.onUnload), nil)
     end
 
     applyGenesisGoldScheme(Library)
 
-    local ThemeManager = safeLoadUrl(THEME_MANAGER_URL)
-    local SaveManager = safeLoadUrl(SAVE_MANAGER_URL)
+    local ThemeManager = safeLoadUrl(THEME_MANAGER_URL, "obsidian_theme")
+    local SaveManager = safeLoadUrl(SAVE_MANAGER_URL, "obsidian_save")
 
     local logoAsset = opts.icon or resolveGenesisLogo()
     local floatingAsset = opts.floatingIcon or logoAsset
@@ -1269,6 +1342,10 @@ function UIHub.create(opts)
         privacyMode = false,
         panicHidden = false,
     }
+
+    function hub:ensureIdentity()
+        return elevateIdentity()
+    end
 
     function hub:createLoading(loadOpts)
         return UIHub.createLoading(self, loadOpts)
@@ -1532,6 +1609,12 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
+        if self._activeSplash and type(self._activeSplash.finish) == "function" then
+            pcall(function()
+                self._activeSplash:finish()
+            end)
+            self._activeSplash = nil
+        end
         if type(self._floats) == "table" then
             for _, fl in ipairs(self._floats) do
                 pcall(function()

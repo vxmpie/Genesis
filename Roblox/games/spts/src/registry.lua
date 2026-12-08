@@ -24,6 +24,32 @@ local cache = {
 }
 
 -- --- Safe Native Module Loader ---
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local okId, id = pcall(getter)
+        if okId and type(id) == "number" then
+            return id
+        end
+    end
+    return nil
+end
+
+local function restoreThreadIdentity(prevId)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return
+    end
+    local target = math.max(prevId or 8, 8)
+    if pcall(setter, target) then
+        return
+    end
+    if prevId and prevId ~= target and pcall(setter, prevId) then
+        return
+    end
+    pcall(setter, 4)
+end
+
 local function safeRequire(key, finderFn)
     if cachedModules[key] ~= nil then
         return cachedModules[key] or nil
@@ -32,17 +58,9 @@ local function safeRequire(key, finderFn)
     if not ok or not inst then
         return nil
     end
-    local prevId = nil
-    if type(getthreadidentity) == "function" then
-        local okId, id = pcall(getthreadidentity)
-        if okId and type(id) == "number" then
-            prevId = id
-        end
-    end
+    local prevId = getThreadIdentity()
     local okReq, mod = pcall(require, inst)
-    if prevId and type(setthreadidentity) == "function" then
-        pcall(setthreadidentity, prevId)
-    end
+    restoreThreadIdentity(prevId)
     if okReq and type(mod) == "table" then
         cachedModules[key] = mod
         return mod
@@ -103,6 +121,10 @@ end
 function Registry.ensurePopulated()
     local cds = Registry.getCDS()
     local rc = Registry.getRemoteController()
+    Registry.getSpecialSkillConfig()
+    Registry.getItemConfig()
+    Registry.getItemShopConfig()
+    Registry.getSpecialQuestConfig()
     if not cds or not cds.FS_Training then
         State.fireRemote({ "RequestTrainingData" })
     end

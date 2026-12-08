@@ -342,6 +342,49 @@ def test_spts_contracts() -> None:
         and "cb_hunt_index_enabled" in ui_src,
     )
 
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    univ_tab_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+    loader_src = (ROBLOX_DIR / "loader.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "Contract v4.2: ui_hub & universal_tab preserve >= 8 identity without bare setthreadidentity(4)",
+        "setthreadidentity(4)" not in ui_hub_src
+        and "setthreadidentity(4)" not in univ_tab_src
+        and "function hub:ensureIdentity()" in ui_hub_src
+        and '"obsidian_library"' in ui_hub_src
+        and "self._activeSplash" in ui_hub_src,
+    )
+    check(
+        "Contract v4.2: Registry.ensurePopulated pre-caches SpecialSkill/Item/ItemShop/SpecialQuest configs",
+        "Registry.getSpecialSkillConfig()" in reg_src
+        and "Registry.getItemConfig()" in reg_src
+        and "Registry.getItemShopConfig()" in reg_src
+        and "Registry.getSpecialQuestConfig()" in reg_src
+        and "math.max(prevId or 8, 8)" in reg_src,
+    )
+    check(
+        "Contract v4.2: RepService.isFriendCached is non-blocking via task.spawn + friendPending",
+        "friendPending[uid] = true" in rep_src
+        and "task.spawn(function()" in rep_src
+        and "friendPending = {}" in rep_src,
+    )
+    check(
+        "Contract v4.2: UI buildCombatTab isolates sections & wraps RepService.getTelemetryText in pcall",
+        "local function safeSection(name, fn)" in ui_src
+        and "pcall(RepService.getTelemetryText)" in ui_src
+        and "hub:ensureIdentity()" in ui_src
+        and "splash:finish()" in ui_src,
+    )
+    check(
+        "Contract v4.2: loader.lua uses _G.GenesisLoaderToken, compiles before unload, & has CDN/cache fallback",
+        "_G.GenesisLoaderToken" in loader_src
+        and "cdn.jsdelivr.net/gh/vxmpie/Genesis@main/Roblox/games/" in loader_src
+        and "GenesisHub/cache/" in loader_src
+        and "SendNotification" in loader_src
+        and loader_src.index("fetchAndCompile(") < loader_src.index("_G.GenesisUnload"),
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")

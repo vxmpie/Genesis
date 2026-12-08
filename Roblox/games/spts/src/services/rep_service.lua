@@ -43,6 +43,7 @@ local punchHand = "Left"
 local lastSkillAt = {}
 local blacklistUntil = {}
 local friendCache = {}
+local friendPending = {}
 
 -- --- Helpers ---
 local function isFriendCached(plr)
@@ -53,12 +54,17 @@ local function isFriendCached(plr)
     if friendCache[uid] ~= nil then
         return friendCache[uid]
     end
-    local ok, res = pcall(function()
-        return LocalPlayer:IsFriendsWith(uid)
-    end)
-    local val = (ok and res == true) or false
-    friendCache[uid] = val
-    return val
+    if not friendPending[uid] then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            friendCache[uid] = (ok and res == true) or false
+            friendPending[uid] = nil
+        end)
+    end
+    return false
 end
 
 local function getSkillCooldown(skillName)
@@ -486,6 +492,7 @@ function RepService.destroy()
     emptySinceAt = 0
     blacklistUntil = {}
     friendCache = {}
+    friendPending = {}
 end
 
 return RepService

@@ -3028,8 +3028,24 @@ function UniversalTab.attach(hub, opts)
     end
 
     pcall(function()
-        if setthreadidentity then
-            setthreadidentity(4)
+        local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+        local curId = nil
+        if type(getter) == "function" then
+            local okId, id = pcall(getter)
+            if okId and type(id) == "number" then
+                curId = id
+            end
+        end
+        if curId and curId >= 8 then
+            return
+        end
+        local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+        if type(setter) == "function" then
+            for _, target in ipairs({ 8, 7, 4 }) do
+                if pcall(setter, target) then
+                    break
+                end
+            end
         end
     end)
     local okErrMsg, errMsgConn = pcall(function()

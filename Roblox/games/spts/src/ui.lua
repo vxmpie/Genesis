@@ -611,106 +611,128 @@ local function buildCombatTab(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Combat & Mobs", "swords")
 
-    local cbBox = hub:addLeftGroupbox(tab, "Mob / Gang Farm", "crosshair")
-    addToggle(cbBox, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
-    cbBox:AddDropdown("cb_zone_mode", {
-        Values = { "Auto Best Safe", "Manual" },
-        Default = Config.get("cb_zone_mode"),
-        Text = "Monster Zone Mode",
-        Callback = function(val)
-            Config.set("cb_zone_mode", tostring(val))
-        end,
-    })
-    local zoneOpts = {}
-    for _, z in ipairs(Registry.getMonsterZones()) do
-        table.insert(zoneOpts, z.label)
-    end
-    if #zoneOpts == 0 then
-        table.insert(zoneOpts, "Zone 1")
-    end
-    cbBox:AddDropdown("cb_manual_zone_dd", {
-        Values = zoneOpts,
-        Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
-        Text = "Manual Monster Zone",
-        Callback = function(val)
-            local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
-            Config.set("cb_manual_zone", id)
-        end,
-    })
-    addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-    addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-
-    local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
-    posBox:AddDropdown("cb_position_mode", {
-        Values = { "Hover Above", "Underground Hide", "Melee Dip" },
-        Default = Config.get("cb_position_mode"),
-        Text = "Positioning Mode",
-        Callback = function(val)
-            Config.set("cb_position_mode", tostring(val))
-        end,
-    })
-    addSlider(posBox, "cb_hover_height", "Hover Height", 12, 48, 0, " studs")
-    addSlider(posBox, "cb_underground_depth", "Underground Depth", 8, 32, 0, " studs")
-    posBox:AddDropdown("cb_skill_mode", {
-        Values = { "Auto Smart", "Manual" },
-        Default = Config.get("cb_skill_mode"),
-        Text = "Skill Rotation Mode",
-        Callback = function(val)
-            Config.set("cb_skill_mode", tostring(val))
-        end,
-    })
-    posBox:AddDropdown("cb_manual_skills", {
-        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
-        Default = multiMapToArray(Config.get("cb_manual_skills")),
-        Multi = true,
-        Text = "Manual Skills",
-        Callback = function(val)
-            Config.set("cb_manual_skills", cleanMultiMap(val))
-        end,
-    })
-    addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
-    local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
-    ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
-        Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
-        DoesWrap = true,
-    }))
-
-    local okIdxBox, idxErr = pcall(buildHuntIndexBox, ctx, tab)
-    if not okIdxBox then
-        Watcher.recordAction("UI_ERR", "HuntIndexBox: " .. tostring(idxErr))
+    local function safeSection(name, fn)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        local okSec, secErr = pcall(fn)
+        if not okSec then
+            Watcher.recordAction("UI_ERR", "Combat/" .. tostring(name) .. ": " .. tostring(secErr))
+        end
     end
 
-    local repInitText = RepService.getTelemetryText()
-    local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
-    ctx.repLabel = repBox:AddLabel({
-        Text = repInitText,
-        DoesWrap = true,
-    })
-    addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
-    repBox:AddDropdown("rep_side", {
-        Values = { "Villain Farm", "Hero Farm" },
-        Default = Config.get("rep_side"),
-        Text = "Reputation Side",
-        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
-        Callback = function(val)
-            Config.set("rep_side", tostring(val))
-        end,
-    })
-    addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
-    addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
-    addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
-    addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
-    repBox:AddDropdown("rep_position_mode", {
-        Values = { "Stick Behind", "Hover Above" },
-        Default = Config.get("rep_position_mode"),
-        Text = "PvP Positioning Mode",
-        Callback = function(val)
-            Config.set("rep_position_mode", tostring(val))
-        end,
-    })
-    addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
-    addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
-    addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
+    safeSection("Mob / Gang Farm", function()
+        local cbBox = hub:addLeftGroupbox(tab, "Mob / Gang Farm", "crosshair")
+        addToggle(cbBox, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
+        cbBox:AddDropdown("cb_zone_mode", {
+            Values = { "Auto Best Safe", "Manual" },
+            Default = Config.get("cb_zone_mode"),
+            Text = "Monster Zone Mode",
+            Callback = function(val)
+                Config.set("cb_zone_mode", tostring(val))
+            end,
+        })
+        local zoneOpts = {}
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            table.insert(zoneOpts, z.label)
+        end
+        if #zoneOpts == 0 then
+            table.insert(zoneOpts, "Zone 1")
+        end
+        cbBox:AddDropdown("cb_manual_zone_dd", {
+            Values = zoneOpts,
+            Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
+            Text = "Manual Monster Zone",
+            Callback = function(val)
+                local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
+                Config.set("cb_manual_zone", id)
+            end,
+        })
+        addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
+        addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
+    end)
+
+    safeSection("Positioning & Skill Rotation", function()
+        local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
+        posBox:AddDropdown("cb_position_mode", {
+            Values = { "Hover Above", "Underground Hide", "Melee Dip" },
+            Default = Config.get("cb_position_mode"),
+            Text = "Positioning Mode",
+            Callback = function(val)
+                Config.set("cb_position_mode", tostring(val))
+            end,
+        })
+        addSlider(posBox, "cb_hover_height", "Hover Height", 12, 48, 0, " studs")
+        addSlider(posBox, "cb_underground_depth", "Underground Depth", 8, 32, 0, " studs")
+        posBox:AddDropdown("cb_skill_mode", {
+            Values = { "Auto Smart", "Manual" },
+            Default = Config.get("cb_skill_mode"),
+            Text = "Skill Rotation Mode",
+            Callback = function(val)
+                Config.set("cb_skill_mode", tostring(val))
+            end,
+        })
+        posBox:AddDropdown("cb_manual_skills", {
+            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+            Default = multiMapToArray(Config.get("cb_manual_skills")),
+            Multi = true,
+            Text = "Manual Skills",
+            Callback = function(val)
+                Config.set("cb_manual_skills", cleanMultiMap(val))
+            end,
+        })
+        addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+        local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
+            Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
+            DoesWrap = true,
+        }))
+    end)
+
+    safeSection("Auto Complete Hunt Index", function()
+        buildHuntIndexBox(ctx, tab)
+    end)
+
+    safeSection("Auto Reputation / PvP Hunter", function()
+        local okRep, repVal = pcall(RepService.getTelemetryText)
+        local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
+        ctx.repLabel = repBox:AddLabel({
+            Text = repInitText,
+            DoesWrap = true,
+        })
+        addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
+        repBox:AddDropdown("rep_side", {
+            Values = { "Villain Farm", "Hero Farm" },
+            Default = Config.get("rep_side"),
+            Text = "Reputation Side",
+            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
+            Callback = function(val)
+                Config.set("rep_side", tostring(val))
+            end,
+        })
+        addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
+        addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+        addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
+        addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
+        repBox:AddDropdown("rep_position_mode", {
+            Values = { "Stick Behind", "Hover Above" },
+            Default = Config.get("rep_position_mode"),
+            Text = "PvP Positioning Mode",
+            Callback = function(val)
+                Config.set("rep_position_mode", tostring(val))
+            end,
+        })
+        addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
+        addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
+        addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
+    end)
 end
 
 -- --- Tab 6: Survival & PvP ---
@@ -1429,6 +1451,9 @@ function UI.init(onUnload)
     end
 
     local function safeBuildTab(tabName, fn)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
         local okTab, tabErr = pcall(fn, ctx)
         if not okTab then
             Watcher.recordAction("UI_ERR", tostring(tabName) .. ": " .. tostring(tabErr))
@@ -1436,26 +1461,31 @@ function UI.init(onUnload)
         end
     end
 
-    splash:setStep(2, "Building Dashboard, Training & Gear...")
-    safeBuildTab("Dashboard", buildDashboardTab)
-    safeBuildTab("Training", buildTrainingTab)
-    safeBuildTab("Weights & Gear", buildWeightsGearTab)
+    local okTabs, tabsErr = pcall(function()
+        splash:setStep(2, "Building Dashboard, Training & Gear...")
+        safeBuildTab("Dashboard", buildDashboardTab)
+        safeBuildTab("Training", buildTrainingTab)
+        safeBuildTab("Weights & Gear", buildWeightsGearTab)
 
-    splash:setStep(3, "Building Combat, Survival & Quests...")
-    safeBuildTab("Combat & Mobs", buildCombatTab)
-    safeBuildTab("Survival & PvP", buildSurvivalTab)
-    safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
+        splash:setStep(3, "Building Combat, Survival & Quests...")
+        safeBuildTab("Combat & Mobs", buildCombatTab)
+        safeBuildTab("Survival & PvP", buildSurvivalTab)
+        safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
 
-    splash:setStep(4, "Building Upgrades, Radar & Perf...")
-    safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
-    safeBuildTab("Radar & Travel", buildRadarTravelTab)
-    safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
+        splash:setStep(4, "Building Upgrades, Radar & Perf...")
+        safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
+        safeBuildTab("Radar & Travel", buildRadarTravelTab)
+        safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
 
-    splash:setStep(5, "Attaching Settings & SaveManager...")
-    safeBuildTab("Settings", function(c)
-        buildSettingsTab(c, onUnload)
+        splash:setStep(5, "Attaching Settings & SaveManager...")
+        safeBuildTab("Settings", function(c)
+            buildSettingsTab(c, onUnload)
+        end)
     end)
     splash:finish()
+    if not okTabs then
+        Watcher.recordAction("UI_ERR", "UI.init: " .. tostring(tabsErr))
+    end
 
     hub:selectTab(ctx.dashboardTab)
     startLiveRefreshLoop(ctx)

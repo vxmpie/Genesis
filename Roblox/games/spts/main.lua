@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "2385170",
-    builtAt = "2026-12-08 22:53",
+    commit = "000f9c8",
+    builtAt = "2026-12-08 23:18",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "000f9c8", date = "2026-12-08", message = "fix(spts): guard CombatTab & tab builders in UI.init to prevent splash freeze" },
         { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
         { hash = "439daa3", date = "2026-12-08", message = "fix(spts): preserve thread identity across safeRequire and buildCombatTab" },
         { hash = "eaea247", date = "2026-12-08", message = "feat(spts): v4 contract fixes, Auto Rep Hunter, Universal Dumper v2 & stress tests" },
@@ -38,7 +39,6 @@ return {
         { hash = "14f9586", date = "2026-12-08", message = "fix(spts): overhaul v2 fixing 23 bugs, restoring SaveManager, and adding 11-tab pro UX" },
         { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
         { hash = "bee4cd8", date = "2026-12-06", message = "fix(ui): replace Obsidian AddDialog with self-contained confirm modal" },
-        { hash = "8d97edf", date = "2026-12-06", message = "fix(ui): auto-stack long paired buttons to prevent label overlap" },
     },
 }
 end
@@ -144,13 +144,40 @@ local UI_SCALES = {
 -- ================= MODULE =================
 local UIHub = {}
 
-local function elevateIdentity()
-    pcall(function()
-        if setthreadidentity then
-            setthreadidentity(4)
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local ok, id = pcall(getter)
+        if ok and type(id) == "number" then
+            return id
         end
-    end)
+    end
+    return nil
 end
+
+local function setThreadIdentity(level)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return false
+    end
+    local ok = pcall(setter, level)
+    return ok == true
+end
+
+local function elevateIdentity()
+    local cur = getThreadIdentity()
+    if cur and cur >= 8 then
+        return cur
+    end
+    for _, target in ipairs({ 8, 7, 4 }) do
+        if setThreadIdentity(target) then
+            return target
+        end
+    end
+    return cur
+end
+
+UIHub.ensureIdentity = elevateIdentity
 
 local function safeCall(fn, ...)
     elevateIdentity()
@@ -161,25 +188,60 @@ local function safeCall(fn, ...)
     return table.unpack(results, 2, results.n)
 end
 
-local function safeLoadUrl(url)
-    local ok, body = pcall(function()
-        return game:HttpGet(url)
-    end)
-    if not ok or type(body) ~= "string" or #body == 0 then
-        return nil
-    end
-    local fn, loadErr = loadstring(body)
-    if not fn then
-        return nil, loadErr
-    end
-    return safeCall(fn)
-end
-
 local function ensureDir(path)
     if type(makefolder) ~= "function" then
         return
     end
     pcall(makefolder, path)
+end
+
+local function safeLoadUrl(url, cacheKey)
+    local cachePath = (type(cacheKey) == "string" and #cacheKey > 0) and ("GenesisHub/cache/" .. cacheKey .. ".lua") or nil
+    local lastErr = nil
+
+    for attempt = 1, 3 do
+        local reqUrl = url
+        if attempt > 1 then
+            local sep = string.find(url, "?", 1, true) and "&" or "?"
+            reqUrl = url .. sep .. "t=" .. tostring(os.time()) .. "_" .. tostring(attempt)
+        end
+        local ok, body = pcall(function()
+            return game:HttpGet(reqUrl)
+        end)
+        if ok and type(body) == "string" and #body > 64 then
+            local fn, loadErr = loadstring(body)
+            if type(fn) == "function" then
+                if cachePath and type(writefile) == "function" then
+                    ensureDir("GenesisHub")
+                    ensureDir("GenesisHub/cache")
+                    pcall(writefile, cachePath, body)
+                end
+                return safeCall(fn)
+            end
+            lastErr = loadErr
+        else
+            lastErr = body
+        end
+        if attempt < 3 then
+            task.wait(attempt == 1 and 0.4 or 0.9)
+        end
+    end
+
+    if cachePath and type(isfile) == "function" and type(readfile) == "function" then
+        local okExists, exists = pcall(isfile, cachePath)
+        if okExists and exists == true then
+            local okRead, cachedBody = pcall(readfile, cachePath)
+            if okRead and type(cachedBody) == "string" and #cachedBody > 64 then
+                local fn, loadErr = loadstring(cachedBody)
+                if type(fn) == "function" then
+                    return safeCall(fn)
+                end
+                lastErr = loadErr
+            end
+        end
+    end
+
+    return nil, lastErr
 end
 
 local function resolveGenesisLogo()
@@ -735,7 +797,8 @@ function UIHub.createLoading(hubOrLibrary, opts)
     end
 
     local finished = false
-    return {
+    local wrapper
+    wrapper = {
         raw = loader,
         setStep = function(_, stepNum, message)
             if finished then
@@ -756,6 +819,9 @@ function UIHub.createLoading(hubOrLibrary, opts)
                 return
             end
             finished = true
+            if type(hubOrLibrary) == "table" and hubOrLibrary._activeSplash == wrapper then
+                hubOrLibrary._activeSplash = nil
+            end
             pcall(function()
                 if type(loader.Finish) == "function" then
                     loader:Finish()
@@ -767,6 +833,10 @@ function UIHub.createLoading(hubOrLibrary, opts)
             end)
         end,
     }
+    if type(hubOrLibrary) == "table" and hubOrLibrary.Library then
+        hubOrLibrary._activeSplash = wrapper
+    end
+    return wrapper
 end
 
 function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
@@ -1181,6 +1251,9 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         setPanicHidden = function()
         end,
+        ensureIdentity = function()
+            return elevateIdentity()
+        end,
         createLoading = function()
             return {
                 setStep = function()
@@ -1226,15 +1299,15 @@ end
 
 function UIHub.create(opts)
     opts = opts or {}
-    local Library = safeLoadUrl(LIBRARY_URL)
+    local Library = safeLoadUrl(LIBRARY_URL, "obsidian_library")
     if type(Library) ~= "table" then
         return makeFallbackHub(buildFallbackGui(opts.title, opts.onUnload), nil)
     end
 
     applyGenesisGoldScheme(Library)
 
-    local ThemeManager = safeLoadUrl(THEME_MANAGER_URL)
-    local SaveManager = safeLoadUrl(SAVE_MANAGER_URL)
+    local ThemeManager = safeLoadUrl(THEME_MANAGER_URL, "obsidian_theme")
+    local SaveManager = safeLoadUrl(SAVE_MANAGER_URL, "obsidian_save")
 
     local logoAsset = opts.icon or resolveGenesisLogo()
     local floatingAsset = opts.floatingIcon or logoAsset
@@ -1316,6 +1389,10 @@ function UIHub.create(opts)
         privacyMode = false,
         panicHidden = false,
     }
+
+    function hub:ensureIdentity()
+        return elevateIdentity()
+    end
 
     function hub:createLoading(loadOpts)
         return UIHub.createLoading(self, loadOpts)
@@ -1579,6 +1656,12 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
+        if self._activeSplash and type(self._activeSplash.finish) == "function" then
+            pcall(function()
+                self._activeSplash:finish()
+            end)
+            self._activeSplash = nil
+        end
         if type(self._floats) == "table" then
             for _, fl in ipairs(self._floats) do
                 pcall(function()
@@ -5851,8 +5934,24 @@ function UniversalTab.attach(hub, opts)
     end
 
     pcall(function()
-        if setthreadidentity then
-            setthreadidentity(4)
+        local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+        local curId = nil
+        if type(getter) == "function" then
+            local okId, id = pcall(getter)
+            if okId and type(id) == "number" then
+                curId = id
+            end
+        end
+        if curId and curId >= 8 then
+            return
+        end
+        local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+        if type(setter) == "function" then
+            for _, target in ipairs({ 8, 7, 4 }) do
+                if pcall(setter, target) then
+                    break
+                end
+            end
         end
     end)
     local okErrMsg, errMsgConn = pcall(function()
@@ -6861,6 +6960,32 @@ local cache = {
 }
 
 -- --- Safe Native Module Loader ---
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local okId, id = pcall(getter)
+        if okId and type(id) == "number" then
+            return id
+        end
+    end
+    return nil
+end
+
+local function restoreThreadIdentity(prevId)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return
+    end
+    local target = math.max(prevId or 8, 8)
+    if pcall(setter, target) then
+        return
+    end
+    if prevId and prevId ~= target and pcall(setter, prevId) then
+        return
+    end
+    pcall(setter, 4)
+end
+
 local function safeRequire(key, finderFn)
     if cachedModules[key] ~= nil then
         return cachedModules[key] or nil
@@ -6869,17 +6994,9 @@ local function safeRequire(key, finderFn)
     if not ok or not inst then
         return nil
     end
-    local prevId = nil
-    if type(getthreadidentity) == "function" then
-        local okId, id = pcall(getthreadidentity)
-        if okId and type(id) == "number" then
-            prevId = id
-        end
-    end
+    local prevId = getThreadIdentity()
     local okReq, mod = pcall(require, inst)
-    if prevId and type(setthreadidentity) == "function" then
-        pcall(setthreadidentity, prevId)
-    end
+    restoreThreadIdentity(prevId)
     if okReq and type(mod) == "table" then
         cachedModules[key] = mod
         return mod
@@ -6940,6 +7057,10 @@ end
 function Registry.ensurePopulated()
     local cds = Registry.getCDS()
     local rc = Registry.getRemoteController()
+    Registry.getSpecialSkillConfig()
+    Registry.getItemConfig()
+    Registry.getItemShopConfig()
+    Registry.getSpecialQuestConfig()
     if not cds or not cds.FS_Training then
         State.fireRemote({ "RequestTrainingData" })
     end
@@ -10105,6 +10226,7 @@ local punchHand = "Left"
 local lastSkillAt = {}
 local blacklistUntil = {}
 local friendCache = {}
+local friendPending = {}
 
 -- --- Helpers ---
 local function isFriendCached(plr)
@@ -10115,12 +10237,17 @@ local function isFriendCached(plr)
     if friendCache[uid] ~= nil then
         return friendCache[uid]
     end
-    local ok, res = pcall(function()
-        return LocalPlayer:IsFriendsWith(uid)
-    end)
-    local val = (ok and res == true) or false
-    friendCache[uid] = val
-    return val
+    if not friendPending[uid] then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            friendCache[uid] = (ok and res == true) or false
+            friendPending[uid] = nil
+        end)
+    end
+    return false
 end
 
 local function getSkillCooldown(skillName)
@@ -10548,6 +10675,7 @@ function RepService.destroy()
     emptySinceAt = 0
     blacklistUntil = {}
     friendCache = {}
+    friendPending = {}
 end
 
 return RepService
@@ -13464,106 +13592,128 @@ local function buildCombatTab(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Combat & Mobs", "swords")
 
-    local cbBox = hub:addLeftGroupbox(tab, "Mob / Gang Farm", "crosshair")
-    addToggle(cbBox, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
-    cbBox:AddDropdown("cb_zone_mode", {
-        Values = { "Auto Best Safe", "Manual" },
-        Default = Config.get("cb_zone_mode"),
-        Text = "Monster Zone Mode",
-        Callback = function(val)
-            Config.set("cb_zone_mode", tostring(val))
-        end,
-    })
-    local zoneOpts = {}
-    for _, z in ipairs(Registry.getMonsterZones()) do
-        table.insert(zoneOpts, z.label)
-    end
-    if #zoneOpts == 0 then
-        table.insert(zoneOpts, "Zone 1")
-    end
-    cbBox:AddDropdown("cb_manual_zone_dd", {
-        Values = zoneOpts,
-        Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
-        Text = "Manual Monster Zone",
-        Callback = function(val)
-            local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
-            Config.set("cb_manual_zone", id)
-        end,
-    })
-    addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-    addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-
-    local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
-    posBox:AddDropdown("cb_position_mode", {
-        Values = { "Hover Above", "Underground Hide", "Melee Dip" },
-        Default = Config.get("cb_position_mode"),
-        Text = "Positioning Mode",
-        Callback = function(val)
-            Config.set("cb_position_mode", tostring(val))
-        end,
-    })
-    addSlider(posBox, "cb_hover_height", "Hover Height", 12, 48, 0, " studs")
-    addSlider(posBox, "cb_underground_depth", "Underground Depth", 8, 32, 0, " studs")
-    posBox:AddDropdown("cb_skill_mode", {
-        Values = { "Auto Smart", "Manual" },
-        Default = Config.get("cb_skill_mode"),
-        Text = "Skill Rotation Mode",
-        Callback = function(val)
-            Config.set("cb_skill_mode", tostring(val))
-        end,
-    })
-    posBox:AddDropdown("cb_manual_skills", {
-        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
-        Default = multiMapToArray(Config.get("cb_manual_skills")),
-        Multi = true,
-        Text = "Manual Skills",
-        Callback = function(val)
-            Config.set("cb_manual_skills", cleanMultiMap(val))
-        end,
-    })
-    addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
-    local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
-    ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
-        Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
-        DoesWrap = true,
-    }))
-
-    local okIdxBox, idxErr = pcall(buildHuntIndexBox, ctx, tab)
-    if not okIdxBox then
-        Watcher.recordAction("UI_ERR", "HuntIndexBox: " .. tostring(idxErr))
+    local function safeSection(name, fn)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        local okSec, secErr = pcall(fn)
+        if not okSec then
+            Watcher.recordAction("UI_ERR", "Combat/" .. tostring(name) .. ": " .. tostring(secErr))
+        end
     end
 
-    local repInitText = RepService.getTelemetryText()
-    local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
-    ctx.repLabel = repBox:AddLabel({
-        Text = repInitText,
-        DoesWrap = true,
-    })
-    addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
-    repBox:AddDropdown("rep_side", {
-        Values = { "Villain Farm", "Hero Farm" },
-        Default = Config.get("rep_side"),
-        Text = "Reputation Side",
-        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
-        Callback = function(val)
-            Config.set("rep_side", tostring(val))
-        end,
-    })
-    addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
-    addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
-    addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
-    addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
-    repBox:AddDropdown("rep_position_mode", {
-        Values = { "Stick Behind", "Hover Above" },
-        Default = Config.get("rep_position_mode"),
-        Text = "PvP Positioning Mode",
-        Callback = function(val)
-            Config.set("rep_position_mode", tostring(val))
-        end,
-    })
-    addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
-    addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
-    addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
+    safeSection("Mob / Gang Farm", function()
+        local cbBox = hub:addLeftGroupbox(tab, "Mob / Gang Farm", "crosshair")
+        addToggle(cbBox, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
+        cbBox:AddDropdown("cb_zone_mode", {
+            Values = { "Auto Best Safe", "Manual" },
+            Default = Config.get("cb_zone_mode"),
+            Text = "Monster Zone Mode",
+            Callback = function(val)
+                Config.set("cb_zone_mode", tostring(val))
+            end,
+        })
+        local zoneOpts = {}
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            table.insert(zoneOpts, z.label)
+        end
+        if #zoneOpts == 0 then
+            table.insert(zoneOpts, "Zone 1")
+        end
+        cbBox:AddDropdown("cb_manual_zone_dd", {
+            Values = zoneOpts,
+            Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
+            Text = "Manual Monster Zone",
+            Callback = function(val)
+                local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
+                Config.set("cb_manual_zone", id)
+            end,
+        })
+        addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
+        addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
+    end)
+
+    safeSection("Positioning & Skill Rotation", function()
+        local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
+        posBox:AddDropdown("cb_position_mode", {
+            Values = { "Hover Above", "Underground Hide", "Melee Dip" },
+            Default = Config.get("cb_position_mode"),
+            Text = "Positioning Mode",
+            Callback = function(val)
+                Config.set("cb_position_mode", tostring(val))
+            end,
+        })
+        addSlider(posBox, "cb_hover_height", "Hover Height", 12, 48, 0, " studs")
+        addSlider(posBox, "cb_underground_depth", "Underground Depth", 8, 32, 0, " studs")
+        posBox:AddDropdown("cb_skill_mode", {
+            Values = { "Auto Smart", "Manual" },
+            Default = Config.get("cb_skill_mode"),
+            Text = "Skill Rotation Mode",
+            Callback = function(val)
+                Config.set("cb_skill_mode", tostring(val))
+            end,
+        })
+        posBox:AddDropdown("cb_manual_skills", {
+            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+            Default = multiMapToArray(Config.get("cb_manual_skills")),
+            Multi = true,
+            Text = "Manual Skills",
+            Callback = function(val)
+                Config.set("cb_manual_skills", cleanMultiMap(val))
+            end,
+        })
+        addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+        local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
+            Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
+            DoesWrap = true,
+        }))
+    end)
+
+    safeSection("Auto Complete Hunt Index", function()
+        buildHuntIndexBox(ctx, tab)
+    end)
+
+    safeSection("Auto Reputation / PvP Hunter", function()
+        local okRep, repVal = pcall(RepService.getTelemetryText)
+        local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
+        ctx.repLabel = repBox:AddLabel({
+            Text = repInitText,
+            DoesWrap = true,
+        })
+        addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
+        repBox:AddDropdown("rep_side", {
+            Values = { "Villain Farm", "Hero Farm" },
+            Default = Config.get("rep_side"),
+            Text = "Reputation Side",
+            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
+            Callback = function(val)
+                Config.set("rep_side", tostring(val))
+            end,
+        })
+        addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
+        addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+        addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
+        addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
+        repBox:AddDropdown("rep_position_mode", {
+            Values = { "Stick Behind", "Hover Above" },
+            Default = Config.get("rep_position_mode"),
+            Text = "PvP Positioning Mode",
+            Callback = function(val)
+                Config.set("rep_position_mode", tostring(val))
+            end,
+        })
+        addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
+        addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
+        addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
+    end)
 end
 
 -- --- Tab 6: Survival & PvP ---
@@ -14282,6 +14432,9 @@ function UI.init(onUnload)
     end
 
     local function safeBuildTab(tabName, fn)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
         local okTab, tabErr = pcall(fn, ctx)
         if not okTab then
             Watcher.recordAction("UI_ERR", tostring(tabName) .. ": " .. tostring(tabErr))
@@ -14289,26 +14442,31 @@ function UI.init(onUnload)
         end
     end
 
-    splash:setStep(2, "Building Dashboard, Training & Gear...")
-    safeBuildTab("Dashboard", buildDashboardTab)
-    safeBuildTab("Training", buildTrainingTab)
-    safeBuildTab("Weights & Gear", buildWeightsGearTab)
+    local okTabs, tabsErr = pcall(function()
+        splash:setStep(2, "Building Dashboard, Training & Gear...")
+        safeBuildTab("Dashboard", buildDashboardTab)
+        safeBuildTab("Training", buildTrainingTab)
+        safeBuildTab("Weights & Gear", buildWeightsGearTab)
 
-    splash:setStep(3, "Building Combat, Survival & Quests...")
-    safeBuildTab("Combat & Mobs", buildCombatTab)
-    safeBuildTab("Survival & PvP", buildSurvivalTab)
-    safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
+        splash:setStep(3, "Building Combat, Survival & Quests...")
+        safeBuildTab("Combat & Mobs", buildCombatTab)
+        safeBuildTab("Survival & PvP", buildSurvivalTab)
+        safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
 
-    splash:setStep(4, "Building Upgrades, Radar & Perf...")
-    safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
-    safeBuildTab("Radar & Travel", buildRadarTravelTab)
-    safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
+        splash:setStep(4, "Building Upgrades, Radar & Perf...")
+        safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
+        safeBuildTab("Radar & Travel", buildRadarTravelTab)
+        safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
 
-    splash:setStep(5, "Attaching Settings & SaveManager...")
-    safeBuildTab("Settings", function(c)
-        buildSettingsTab(c, onUnload)
+        splash:setStep(5, "Attaching Settings & SaveManager...")
+        safeBuildTab("Settings", function(c)
+            buildSettingsTab(c, onUnload)
+        end)
     end)
     splash:finish()
+    if not okTabs then
+        Watcher.recordAction("UI_ERR", "UI.init: " .. tostring(tabsErr))
+    end
 
     hub:selectTab(ctx.dashboardTab)
     startLiveRefreshLoop(ctx)
