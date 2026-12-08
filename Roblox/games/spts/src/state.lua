@@ -1,0 +1,434 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
+
+local SUFFIXES = {
+    "", "K", "M", "B", "T",
+    "Qa", "Qi", "Sx", "Sp", "Oc", "No",
+    "Dc", "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod",
+    "Vg", "Uvg", "Dvg", "Tvg", "Qavg", "Qivg", "Sxvg", "Spvg", "Ocvg", "Novg",
+    "Tg", "Utg", "Dtg", "Ttg", "Qatg", "Qitg", "Sxtg", "Sptg", "Octg", "Notg",
+}
+
+local SUFFIX_POW = {}
+for idx, suf in ipairs(SUFFIXES) do
+    if suf ~= "" then
+        SUFFIX_POW[string.lower(suf)] = (idx - 1) * 3
+    end
+end
+SUFFIX_POW["q"] = 15
+SUFFIX_POW["qa"] = 15
+SUFFIX_POW["qi"] = 18
+
+-- --- Module ---
+local State = {
+    running = false,
+    paused = false,
+    doing = "Idle",
+    activeMode = "Idle",
+    currentZone = "None",
+    combatTarget = "None",
+    isDead = false,
+    isEvading = false,
+    lastFarmAnchor = nil,
+    lastSwapAt = 0,
+    remoteCount = 0,
+    mobKills = 0,
+    deaths = 0,
+    griefDeaths = 0,
+    startedAt = os.clock(),
+    baseline = nil,
+}
+
+local connections = {}
+local deathTimestamps = {}
+local cachedRemote = nil
+local lastGuiFallbackAt = 0
+local cachedGuiStats = {}
+
+-- --- Number Formatting & Parsing ---
+function State.formatNumber(n)
+    local num = tonumber(n)
+    if not num then
+        return "0"
+    end
+    if num ~= num then
+        return "0"
+    end
+    local absNum = math.abs(num)
+    if absNum < 1000 then
+        if absNum == math.floor(absNum) then
+            return tostring(math.floor(num))
+        end
+        return string.format("%.1f", num)
+    end
+    local tier = math.floor(math.log10(absNum) / 3)
+    if tier >= #SUFFIXES then
+        return string.format("%.2e", num)
+    end
+    local scaled = num / (10 ^ (tier * 3))
+    local suf = SUFFIXES[tier + 1] or ""
+    if math.abs(scaled) >= 100 then
+        return string.format("%.1f%s", scaled, suf)
+    end
+    return string.format("%.2f%s", scaled, suf)
+end
+
+function State.parseShorthand(str)
+    if type(str) == "number" then
+        return str
+    end
+    if type(str) ~= "string" then
+        return 0
+    end
+    local cleaned = string.gsub(str, "[%s,]", "")
+    if #cleaned == 0 then
+        return 0
+    end
+    local direct = tonumber(cleaned)
+    if direct then
+        return direct
+    end
+    local numPart, sufPart = string.match(cleaned, "^([%+%-]?%d*%.?%d+)([A-Za-z]+)$")
+    if numPart and sufPart then
+        local base = tonumber(numPart)
+        local pow = SUFFIX_POW[string.lower(sufPart)]
+        if base and pow then
+            return base * (10 ^ pow)
+        end
+    end
+    return 0
+end
+
+-- --- Player & Character Helpers ---
+function State.getCharacter()
+    return LocalPlayer and LocalPlayer.Character or nil
+end
+
+function State.getHRP()
+    local char = State.getCharacter()
+    return char and char:FindFirstChild("HumanoidRootPart") or nil
+end
+
+function State.getHumanoid()
+    local char = State.getCharacter()
+    return char and char:FindFirstChildOfClass("Humanoid") or nil
+end
+
+function State.getHpPercent()
+    local hum = State.getHumanoid()
+    if not hum or hum.MaxHealth <= 0 then
+        return 100
+    end
+    return (hum.Health / hum.MaxHealth) * 100
+end
+
+-- --- Live ClientPlrData Resolution ---
+local function readGuiFallback()
+    local now = os.clock()
+    if (now - lastGuiFallbackAt) < 1.0 then
+        return cachedGuiStats
+    end
+    lastGuiFallbackAt = now
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local mf = sg and sg:FindFirstChild("MenuFrame")
+    local info = mf and mf:FindFirstChild("InfoFrame")
+    if not info then
+        return cachedGuiStats
+    end
+    local keyMap = {
+        FS = { "FSTxt", "FistStrengthTxt", "FS" },
+        BT = { "BTTxt", "BodyToughnessTxt", "BT" },
+        PP = { "PPTxt", "PsychicPowerTxt", "PP" },
+        MS = { "MSTxt", "MovementSpeedTxt", "MS" },
+        JF = { "JFTxt", "JumpForceTxt", "JF" },
+        Tokens = { "TokenTxt", "TokensTxt", "Tokens" },
+    }
+    for statKey, names in pairs(keyMap) do
+        for _, childName in ipairs(names) do
+            local obj = info:FindFirstChild(childName, true)
+            if obj and obj:IsA("TextLabel") then
+                local text = obj.Text or ""
+                local tail = string.match(text, "([%d%.]+[A-Za-z]*)$") or text
+                local parsed = State.parseShorthand(tail)
+                if parsed and parsed > 0 then
+                    cachedGuiStats[statKey] = parsed
+                    break
+                end
+            end
+        end
+    end
+    return cachedGuiStats
+end
+
+function State.getClientData()
+    local ok, data = pcall(function()
+        if type(getrenv) == "function" then
+            local renv = getrenv()
+            if type(renv) == "table" and type(renv._G) == "table" and type(renv._G.ClientPlrData) == "table" then
+                return renv._G.ClientPlrData
+            end
+        end
+        if type(_G) == "table" and type(_G.ClientPlrData) == "table" then
+            return _G.ClientPlrData
+        end
+        return nil
+    end)
+    if ok and type(data) == "table" then
+        return data
+    end
+    return nil
+end
+
+function State.getStat(key)
+    local data = State.getClientData()
+    if data then
+        if key == "FS" then
+            return tonumber(data.FistStrength) or 0
+        elseif key == "BT" then
+            return tonumber(data.BodyToughness) or 0
+        elseif key == "PP" then
+            return tonumber(data.PsychicPower) or 0
+        elseif key == "MS" then
+            return tonumber(data.MovementSpeed) or 0
+        elseif key == "JF" then
+            return tonumber(data.JumpForce) or 0
+        elseif key == "TP" then
+            local tp = tonumber(data.TotalPower)
+            if tp and tp > 0 then
+                return tp
+            end
+            return (tonumber(data.FistStrength) or 0)
+                + (tonumber(data.BodyToughness) or 0)
+                + (tonumber(data.PsychicPower) or 0)
+                + (tonumber(data.MovementSpeed) or 0)
+                + (tonumber(data.JumpForce) or 0)
+        elseif key == "Tokens" then
+            return tonumber(data.Tokens) or 0
+        elseif key == "Shards" then
+            local items = data.Items
+            if type(items) == "table" then
+                local sh = items.Shard or items.Shards
+                if type(sh) == "number" then
+                    return sh
+                elseif type(sh) == "table" then
+                    return tonumber(sh.Amount or sh.Count or sh.Value) or 0
+                end
+            end
+            return tonumber(data.Shards) or 0
+        elseif key == "MainQuestNo" then
+            local qd = data.QuestData
+            local mq = type(qd) == "table" and qd.MainQuest or nil
+            return (type(mq) == "table" and tonumber(mq.No)) or 0
+        elseif key == "Rank" then
+            return tostring(data.Rank or "Innocent")
+        elseif key == "AliveTime" then
+            return tonumber(data.AliveTime) or 0
+        end
+    end
+
+    local fb = readGuiFallback()
+    if key == "TP" then
+        return (fb.FS or 0) + (fb.BT or 0) + (fb.PP or 0) + (fb.MS or 0) + (fb.JF or 0)
+    elseif key == "Rank" then
+        return "Unknown"
+    end
+    return tonumber(fb[key]) or 0
+end
+
+function State.getAllStats()
+    return {
+        FS = State.getStat("FS"),
+        BT = State.getStat("BT"),
+        PP = State.getStat("PP"),
+        MS = State.getStat("MS"),
+        JF = State.getStat("JF"),
+        TP = State.getStat("TP"),
+        Tokens = State.getStat("Tokens"),
+        Shards = State.getStat("Shards"),
+        MainQuestNo = State.getStat("MainQuestNo"),
+        Rank = State.getStat("Rank"),
+        AliveTime = State.getStat("AliveTime"),
+    }
+end
+
+-- --- Remote Wrapper ---
+function State.getRemote()
+    if cachedRemote and cachedRemote.Parent then
+        return cachedRemote
+    end
+    cachedRemote = ReplicatedStorage:FindFirstChild("RemoteEvent")
+    return cachedRemote
+end
+
+function State.fireRemote(payload)
+    local remote = State.getRemote()
+    if not remote then
+        return false, "RemoteEvent not found"
+    end
+    local ok, err = pcall(function()
+        remote:FireServer(payload)
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+    end
+    return ok, err
+end
+
+function State.requestDataRefresh()
+    State.fireRemote({ "RequestTrainingData" })
+    State.fireRemote({ "RequestQuestInfo" })
+    State.fireRemote({ "InvRequest", "Full" })
+    State.fireRemote({ "ShopRequest", "Full" })
+end
+
+-- --- Status & Telemetry ---
+function State.setPaused(val)
+    State.paused = val == true
+    if State.paused then
+        State.doing = "Paused"
+    end
+end
+
+function State.setDoing(text, mode)
+    State.doing = tostring(text or "Idle")
+    if mode then
+        State.activeMode = tostring(mode)
+    end
+end
+
+function State.setCurrentZone(label)
+    State.currentZone = tostring(label or "None")
+end
+
+function State.setCombatTarget(label)
+    State.combatTarget = tostring(label or "None")
+end
+
+function State.setFarmAnchor(cframe, mode, toolName, zoneLabel)
+    State.lastFarmAnchor = {
+        cframe = cframe,
+        mode = mode,
+        toolName = toolName,
+        zoneLabel = zoneLabel,
+        updatedAt = os.clock(),
+    }
+end
+
+function State.recordKill()
+    State.mobKills = State.mobKills + 1
+end
+
+function State.recordDeath(isDeathTrain)
+    State.deaths = State.deaths + 1
+    if not isDeathTrain then
+        State.griefDeaths = State.griefDeaths + 1
+        table.insert(deathTimestamps, os.clock())
+        if #deathTimestamps > 25 then
+            table.remove(deathTimestamps, 1)
+        end
+    end
+end
+
+function State.getRecentGriefDeaths(windowSec)
+    local cutoff = os.clock() - (tonumber(windowSec) or 120)
+    local count = 0
+    for i = #deathTimestamps, 1, -1 do
+        if deathTimestamps[i] >= cutoff then
+            count = count + 1
+        else
+            break
+        end
+    end
+    return count
+end
+
+function State.captureBaseline()
+    State.startedAt = os.clock()
+    State.baseline = State.getAllStats()
+end
+
+function State.getSessionRates()
+    local nowStats = State.getAllStats()
+    if not State.baseline then
+        State.baseline = nowStats
+        State.startedAt = os.clock()
+    end
+    local elapsedSec = math.max(1, os.clock() - State.startedAt)
+    local hours = elapsedSec / 3600
+    local function rate(k)
+        local diff = (tonumber(nowStats[k]) or 0) - (tonumber(State.baseline[k]) or 0)
+        if diff < 0 then
+            return 0
+        end
+        return diff / hours
+    end
+    return {
+        elapsedSec = elapsedSec,
+        FS = rate("FS"),
+        BT = rate("BT"),
+        PP = rate("PP"),
+        MS = rate("MS"),
+        JF = rate("JF"),
+        Tokens = rate("Tokens"),
+        Shards = rate("Shards"),
+        Kills = State.mobKills / hours,
+    }
+end
+
+-- --- Character Death Tracking ---
+local function bindCharacter(char)
+    if not char then
+        return
+    end
+    State.isDead = false
+    task.spawn(function()
+        local hum = char:WaitForChild("Humanoid", 8)
+        if not hum or not State.running then
+            return
+        end
+        local diedConn = hum.Died:Connect(function()
+            State.isDead = true
+        end)
+        table.insert(connections, diedConn)
+    end)
+end
+
+-- --- Lifecycle ---
+function State.init()
+    State.running = true
+    State.paused = false
+    State.isDead = false
+    State.isEvading = false
+    State.mobKills = 0
+    State.deaths = 0
+    State.griefDeaths = 0
+    deathTimestamps = {}
+    State.captureBaseline()
+
+    if LocalPlayer then
+        if LocalPlayer.Character then
+            bindCharacter(LocalPlayer.Character)
+        end
+        local conn = LocalPlayer.CharacterAdded:Connect(function(char)
+            bindCharacter(char)
+        end)
+        table.insert(connections, conn)
+    end
+end
+
+function State.destroy()
+    State.running = false
+    for _, conn in ipairs(connections) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    connections = {}
+end
+
+return State

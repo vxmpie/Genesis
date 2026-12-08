@@ -1,0 +1,220 @@
+-- --- Services ---
+local HttpService = game:GetService("HttpService")
+
+-- --- Constants ---
+local HUB_DIR = "GenesisHub"
+local SETTINGS_DIR = "GenesisHub/settings"
+local SETTINGS_PATH = "GenesisHub/settings/spts.json"
+local SAVE_DEBOUNCE = 2.0
+
+local DEFAULTS = {
+    -- --- Training ---
+    tr_enabled = false,
+    tr_mode = "Single Stat",
+    tr_stat = "FS",
+    tr_zone_mode = "Auto Best",
+    tr_manual_zone = "",
+    tr_bt_mode = "Safe AFK",
+    tr_bt_safety_mult = 2.5,
+    tr_auto_weight = true,
+    tr_manual_weight = 0,
+    tr_auto_chain = true,
+    tr_manual_chain = 0,
+    tr_auto_dumbbell = true,
+    tr_manual_dumbbell = 0,
+    tr_dual_bt_fs = false,
+    tr_concurrent_ms_jf = false,
+    tr_ms_jf_method = "Remote",
+    tr_target_fs = "1B",
+    tr_target_bt = "1B",
+    tr_target_pp = "1B",
+    tr_target_ms = "1M",
+    tr_target_jf = "1M",
+
+    -- --- Respawn & Anti-PvP ---
+    surv_auto_respawn = true,
+    surv_return_spot = true,
+    surv_auto_invis = true,
+    surv_low_hp_evade = true,
+    surv_low_hp_pct = 35,
+    surv_evade_dest = "High Sky",
+    surv_hop_on_grief = false,
+    surv_grief_deaths = 3,
+    surv_grief_window = 120,
+
+    -- --- Combat & Mob Farm ---
+    cb_enabled = false,
+    cb_zone_mode = "Auto Best Safe",
+    cb_manual_zone = 1,
+    cb_quest_override = true,
+    cb_skill_mode = "Auto Smart",
+    cb_manual_skills = {
+        SwordRain = true,
+        SlamHammer = true,
+        SoulAttack = true,
+        SpherePunch = true,
+        BulletPunch = true,
+        Punch = true,
+    },
+    cb_hover_height = 26,
+    cb_use_punch_fallback = true,
+    cb_pause_train_when_mob = true,
+
+    -- --- Quests & Upgrades ---
+    q_auto_main = true,
+    q_auto_daily = true,
+    q_auto_weekly = true,
+    q_auto_collection = true,
+    q_auto_index = true,
+    up_auto_multi = false,
+    up_multi_stats = {
+        FS = true,
+        BT = true,
+        PP = true,
+        MS = false,
+        JF = false,
+    },
+    up_token_reserve = 0,
+
+    -- --- Gear, Packs & Shop ---
+    gear_auto_best = false,
+    pack_auto_roll = false,
+    pack_id = 1,
+    pack_roll_count = 1,
+    pack_shard_reserve = 1000,
+
+    -- --- Performance & Webhook ---
+    perf_vfx_nuke = false,
+    perf_hide_drop_vfx = false,
+    perf_extreme_afk = false,
+    perf_3d_disabled = false,
+    perf_auto_save = true,
+    wh_enabled = false,
+    wh_url = "",
+    wh_interval_min = 60,
+    wh_rare_drop = true,
+    pause_all = false,
+    ui_mini_hud = true,
+}
+
+-- --- State ---
+local Config = {}
+local values = {}
+local dirty = false
+local lastChangeAt = 0
+
+-- --- Helpers ---
+local function deepCopy(val)
+    if type(val) ~= "table" then
+        return val
+    end
+    local out = {}
+    for k, v in pairs(val) do
+        out[k] = deepCopy(v)
+    end
+    return out
+end
+
+local function ensureDirs()
+    if type(makefolder) == "function" then
+        pcall(makefolder, HUB_DIR)
+        pcall(makefolder, SETTINGS_DIR)
+    end
+end
+
+local function resetToDefaults()
+    values = deepCopy(DEFAULTS)
+end
+
+-- --- Public API ---
+function Config.load()
+    resetToDefaults()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return values
+    end
+    local okExists, exists = pcall(isfile, SETTINGS_PATH)
+    if not okExists or not exists then
+        return values
+    end
+    local okRead, raw = pcall(readfile, SETTINGS_PATH)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return values
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(decoded) ~= "table" then
+        return values
+    end
+    for k, defVal in pairs(DEFAULTS) do
+        local loadedVal = decoded[k]
+        if loadedVal ~= nil and type(loadedVal) == type(defVal) then
+            values[k] = deepCopy(loadedVal)
+        end
+    end
+    dirty = false
+    return values
+end
+
+function Config.save()
+    if type(writefile) ~= "function" then
+        return false
+    end
+    ensureDirs()
+    local okEnc, encoded = pcall(function()
+        return HttpService:JSONEncode(values)
+    end)
+    if not okEnc or type(encoded) ~= "string" then
+        return false
+    end
+    local okWrite = pcall(writefile, SETTINGS_PATH, encoded)
+    if okWrite then
+        dirty = false
+    end
+    return okWrite
+end
+
+function Config.get(key)
+    if values[key] ~= nil then
+        return values[key]
+    end
+    return DEFAULTS[key]
+end
+
+function Config.set(key, val)
+    if DEFAULTS[key] == nil then
+        values[key] = val
+    else
+        values[key] = val
+    end
+    dirty = true
+    lastChangeAt = os.clock()
+end
+
+function Config.getAll()
+    return deepCopy(values)
+end
+
+function Config.reset()
+    resetToDefaults()
+    dirty = true
+    lastChangeAt = os.clock()
+    Config.save()
+end
+
+function Config.flushIfDirty(force)
+    if not dirty then
+        return false
+    end
+    if not force and values.perf_auto_save ~= true then
+        return false
+    end
+    if force or (os.clock() - lastChangeAt) >= SAVE_DEBOUNCE then
+        return Config.save()
+    end
+    return false
+end
+
+Config.load()
+
+return Config
