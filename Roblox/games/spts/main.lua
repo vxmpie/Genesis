@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "6ce6215",
-    builtAt = "2026-12-09 00:19",
+    commit = "4a6cd24",
+    builtAt = "2026-12-09 00:23",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "4a6cd24", date = "2026-12-09", message = "fix(spts): use getrenv()._G.Flying and Freefall state to trigger real in-game Fly" },
         { hash = "6ce6215", date = "2026-12-09", message = "fix(spts): trigger real in-game Fly via JumpRequest before meditating in BT+Fly mode" },
         { hash = "330e346", date = "2026-12-09", message = "fix(spts): lift and hover mid-air inside BT zone before meditating in Fly x10 mode" },
         { hash = "f43d27f", date = "2026-12-08", message = "feat(spts): add BT low-HP step-down retreat and fix Radar tab UI_ERR" },
@@ -38,7 +39,6 @@ return {
         { hash = "36581c6", date = "2026-12-08", message = "fix(spts): preserve thread identity in Combat tab and harden loader/UI fallback" },
         { hash = "000f9c8", date = "2026-12-08", message = "fix(spts): guard CombatTab & tab builders in UI.init to prevent splash freeze" },
         { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
-        { hash = "439daa3", date = "2026-12-08", message = "fix(spts): preserve thread identity across safeRequire and buildCombatTab" },
     },
 }
 end
@@ -10878,8 +10878,12 @@ local function isGameFlying()
 end
 
 local function fireJumpRequest()
-    if type(firesignal) == "function" then
-        local ok = pcall(firesignal, UserInputService.JumpRequest)
+    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+    local tg = pg and pg:FindFirstChild("TouchGui")
+    local tcf = tg and tg:FindFirstChild("TouchControlFrame")
+    local jumpBtn = tcf and tcf:FindFirstChild("JumpButton")
+    if jumpBtn and type(firesignal) == "function" then
+        local ok = pcall(firesignal, jumpBtn.MouseButton1Down)
         if ok then
             return true
         end
@@ -10888,12 +10892,14 @@ local function fireJumpRequest()
         return game:GetService("VirtualInputManager")
     end)
     if okVim and vim then
-        pcall(function()
+        local ok = pcall(function()
             vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
             task.wait(0.05)
             vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
         end)
-        return true
+        if ok then
+            return true
+        end
     end
     return false
 end

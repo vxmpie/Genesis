@@ -64,8 +64,12 @@ local function isGameFlying()
 end
 
 local function fireJumpRequest()
-    if type(firesignal) == "function" then
-        local ok = pcall(firesignal, UserInputService.JumpRequest)
+    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+    local tg = pg and pg:FindFirstChild("TouchGui")
+    local tcf = tg and tg:FindFirstChild("TouchControlFrame")
+    local jumpBtn = tcf and tcf:FindFirstChild("JumpButton")
+    if jumpBtn and type(firesignal) == "function" then
+        local ok = pcall(firesignal, jumpBtn.MouseButton1Down)
         if ok then
             return true
         end
@@ -74,12 +78,14 @@ local function fireJumpRequest()
         return game:GetService("VirtualInputManager")
     end)
     if okVim and vim then
-        pcall(function()
+        local ok = pcall(function()
             vim:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
             task.wait(0.05)
             vim:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
         end)
-        return true
+        if ok then
+            return true
+        end
     end
     return false
 end
