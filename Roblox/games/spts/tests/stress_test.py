@@ -385,6 +385,44 @@ def test_spts_contracts() -> None:
         and loader_src.index("fetchAndCompile(") < loader_src.index("_G.GenesisUnload"),
     )
 
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.3: RadarService evaluates MaxHealth against FS+PP (SoulAttack) & real Reputation",
+        'require("registry")' in radar_src
+        and 'GetAttribute("Reputation")' in radar_src
+        and "SoulAttack" in radar_src
+        and "YOU CAN MELT (PP)" in radar_src
+        and "YOU CAN 1-SHOT (FS)" in radar_src
+        and "Ignores spoofable Rank Badge" in radar_src,
+    )
+    check(
+        "Contract v4.3: CombatService locks activeHuntZoneId, enforces isZoneSafe on all modes, & syncs toggles",
+        "activeHuntZoneId" in combat_src
+        and "function CombatService.setToggleSync(fn)" in combat_src
+        and "setConfigAndSync(" in combat_src
+        and "index_unsafe_stopped" in combat_src
+        and "CombatService.setToggleSync(" in ui_src,
+    )
+    check(
+        "Contract v4.3: CombatService supports cb_bring_mobs clustering, SpherePunch AoE priority, & cb_hold_dumbbell",
+        "bringZoneMobs(" in combat_src
+        and "SimulationRadius" in combat_src
+        and "CanCollide = false" in combat_src
+        and "TrainService.equipBestDumbbellForCombat()" in combat_src
+        and "bringActive" in combat_src
+        and "cb_bring_mobs" in ui_src
+        and "cb_hold_dumbbell" in ui_src,
+    )
+    check(
+        "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & async isFriendCached",
+        'Config.get("tr_dual_bt_pp_fly")' in train_src
+        and "Update_Flying_Status" in train_src
+        and "Dual-Train BT+PP" in train_src
+        and "function TrainService.equipBestDumbbellForCombat()" in train_src
+        and "friendPending[uid] = true" in train_src
+        and "tr_dual_bt_pp_fly" in ui_src,
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")

@@ -1,3 +1,6 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
@@ -10,7 +13,11 @@ local Watcher = require("watcher")
 -- --- Module ---
 local CombatService = {}
 
+local LocalPlayer = Players.LocalPlayer
 local activeMob = nil
+local activeHuntZoneId = nil
+local toggleSyncFn = nil
+local lastSimRadiusAt = 0
 local soulAttacking = false
 local soulTargetModel = nil
 local lastSoulRefreshAt = 0
@@ -55,6 +62,17 @@ end
 
 local function markSkillUsed(skillName)
     lastSkillAt[skillName] = os.clock()
+end
+
+function CombatService.setToggleSync(fn)
+    toggleSyncFn = fn
+end
+
+local function setConfigAndSync(key, val)
+    Config.set(key, val)
+    if type(toggleSyncFn) == "function" then
+        pcall(toggleSyncFn, key, val)
+    end
 end
 
 local function endSoulAttack()
@@ -195,14 +213,25 @@ local function resolveHuntIndexTarget(zones)
     local targetCfg = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
     local targetEntry = nil
     if targetCfg == "Auto Lowest" then
-        for _, s in ipairs(sets) do
-            if not s.complete then
-                targetEntry = s
-                break
+        if activeHuntZoneId == nil then
+            for _, s in ipairs(sets) do
+                if not s.complete then
+                    activeHuntZoneId = s.id
+                    break
+                end
+            end
+        end
+        if activeHuntZoneId ~= nil then
+            for _, s in ipairs(sets) do
+                if s.id == activeHuntZoneId then
+                    targetEntry = s
+                    break
+                end
             end
         end
     else
         local parsedId = tonumber(string.match(targetCfg, "Zone (%d+)")) or tonumber(targetCfg) or 1
+        activeHuntZoneId = parsedId
         for _, s in ipairs(sets) do
             if s.id == parsedId then
                 targetEntry = s
@@ -216,14 +245,16 @@ local function resolveHuntIndexTarget(zones)
     if not targetEntry then
         if targetCfg == "Auto Lowest" then
             if afterMode == "Switch to Training" then
-                Config.set("cb_hunt_index_enabled", false)
-                Config.set("cb_enabled", false)
-                Config.set("tr_enabled", true)
+                setConfigAndSync("cb_hunt_index_enabled", false)
+                setConfigAndSync("cb_enabled", false)
+                setConfigAndSync("tr_enabled", true)
+                activeHuntZoneId = nil
                 updateHuntIndexSnapshot(nil, completedSets, totalSets, "All Complete -> Training")
                 Watcher.recordAction("INDEX", "All Hunt Index sets complete -> Switched to Auto-Train")
                 return nil, "index_switched_train"
             end
-            Config.set("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            activeHuntZoneId = nil
             updateHuntIndexSnapshot(nil, completedSets, totalSets, "All Complete")
             Watcher.recordAction("INDEX", "All Hunt Index sets complete")
             return nil, "index_all_done"
@@ -259,7 +290,8 @@ local function resolveHuntIndexTarget(zones)
                 end
             end
             if not nextEntry then
-                Config.set("cb_hunt_index_enabled", false)
+                setConfigAndSync("cb_hunt_index_enabled", false)
+                activeHuntZoneId = nil
                 updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "All Complete")
                 Watcher.recordAction("INDEX", "All Hunt Index sets complete")
                 return nil, "index_all_done"
@@ -267,6 +299,7 @@ local function resolveHuntIndexTarget(zones)
             if targetCfg ~= "Auto Lowest" then
                 Config.set("cb_hunt_index_target", "Zone " .. tostring(nextEntry.id))
             end
+            activeHuntZoneId = nextEntry.id
             local nextZone = findZoneById(zones, nextEntry.id)
             if nextZone and not CombatService.isZoneSafe(nextZone) then
                 updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Training for next index")
@@ -275,25 +308,44 @@ local function resolveHuntIndexTarget(zones)
             updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Farming")
             return nextZone, "index_farm"
         elseif afterMode == "Switch to Training" then
-            Config.set("cb_hunt_index_enabled", false)
-            Config.set("cb_enabled", false)
-            Config.set("tr_enabled", true)
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_enabled", false)
+            setConfigAndSync("tr_enabled", true)
+            activeHuntZoneId = nil
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Complete -> Switched to Training")
             Watcher.recordAction("INDEX", "Set complete -> Switched to Auto-Train")
             return nil, "index_switched_train"
         end
 
-        Config.set("cb_hunt_index_enabled", false)
-        Config.set("cb_enabled", false)
+        setConfigAndSync("cb_hunt_index_enabled", false)
+        setConfigAndSync("cb_enabled", false)
+        activeHuntZoneId = nil
         updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Complete (Stopped)")
         Watcher.recordAction("INDEX", "Set complete -> Stopped")
         return nil, "index_stopped"
     end
 
     local zone = findZoneById(zones, targetEntry.id)
-    if zone and not CombatService.isZoneSafe(zone) and afterMode == "Continue Next Index" then
-        updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
-        return zone, "index_train_wait"
+    if zone and not CombatService.isZoneSafe(zone) then
+        if afterMode == "Continue Next Index" then
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
+            return zone, "index_train_wait"
+        elseif afterMode == "Switch to Training" then
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_enabled", false)
+            setConfigAndSync("tr_enabled", true)
+            activeHuntZoneId = nil
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Unsafe Zone -> Switched to Training")
+            Watcher.recordAction("INDEX", "Target zone unsafe -> Switched to Auto-Train")
+            return nil, "index_switched_train"
+        else
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_enabled", false)
+            activeHuntZoneId = nil
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Target zone unsafe (Stopped)")
+            Watcher.recordAction("INDEX", "Target zone unsafe -> Stopped")
+            return nil, "index_unsafe_stopped"
+        end
     end
     updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Farming")
     return zone, "index_farm"
@@ -318,6 +370,8 @@ function CombatService.selectTargetZone()
 
     if Config.get("cb_hunt_index_enabled") == true then
         return resolveHuntIndexTarget(zones)
+    else
+        activeHuntZoneId = nil
     end
 
     if Config.get("cb_zone_mode") == "Manual" then
@@ -395,19 +449,52 @@ local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, ski
     return false
 end
 
-local function attackMob(mob, zone)
+local function bringZoneMobs(zone, mobs)
+    if Config.get("cb_bring_mobs") ~= true or type(mobs) ~= "table" or #mobs == 0 then
+        return nil
+    end
+    if type(sethiddenproperty) == "function" and LocalPlayer and (os.clock() - lastSimRadiusAt) >= 2.0 then
+        lastSimRadiusAt = os.clock()
+        pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", math.huge)
+    end
+    local clusterPos = Vector3.new(zone.position.X, zone.position.Y, zone.position.Z)
+    for _, m in ipairs(mobs) do
+        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
+            pcall(function()
+                m.hrp.CanCollide = false
+                m.hrp.AssemblyLinearVelocity = Vector3.zero
+                m.hrp.AssemblyAngularVelocity = Vector3.zero
+                m.hrp.CFrame = CFrame.new(clusterPos)
+            end)
+        end
+    end
+    return clusterPos
+end
+
+local function attackMob(mob, zone, clusterPos)
     local unlocked = Registry.getUnlockedSkills()
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local targetPart = mob.hrp
-    local targetPos = targetPart.Position
+    local targetPos = clusterPos or targetPart.Position
     local isManual = Config.get("cb_skill_mode") == "Manual"
     local isUnderground = tostring(Config.get("cb_position_mode") or "Hover Above") == "Underground Hide"
+    local bringActive = Config.get("cb_bring_mobs") == true
     local hasAoEOrBeam = unlocked.SoulAttack or unlocked.SwordRain or unlocked.SlamHammer
         or unlocked.DragonBreath or unlocked.QuickSlash or unlocked.PoisonBubble
         or (type(unlocked.SpecialSkills) == "table" and #unlocked.SpecialSkills > 0)
     local skipBlocked = (not isManual) and isUnderground and hasAoEOrBeam
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
+
+    if bringActive and (not isUnderground)
+        and isSkillAllowed("SpherePunch", unlocked)
+        and isSkillReady("SpherePunch")
+        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
+    then
+        State.fireRemote({ "Skill_SpherePunch", targetPos })
+        markSkillUsed("SpherePunch")
+        return
+    end
 
     if isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
         and (isManual or (zone.pp > 0 and pp >= zone.pp * 100))
@@ -599,12 +686,15 @@ function CombatService.step()
             State.setDoing("Hunt Index: Switched to Auto-Train", "Train")
         elseif reason == "index_stopped" then
             State.setDoing("Hunt Index: Complete (Stopped)", "Idle")
+        elseif reason == "index_unsafe_stopped" then
+            State.setDoing("Target zone unsafe (Stopped)", "Idle")
         else
             State.setDoing("Combat: No monster zones discovered", "Combat")
         end
         return false
     end
 
+    local mobs = nil
     if activeMob then
         if (not activeMob.model) or (not activeMob.model.Parent) or (not activeMob.humanoid) or activeMob.humanoid.Health <= 0 then
             State.recordKill()
@@ -615,7 +705,7 @@ function CombatService.step()
     end
 
     if not activeMob then
-        local mobs = Registry.getLiveMonsters(zone.id)
+        mobs = Registry.getLiveMonsters(zone.id)
         local hrp = State.getHRP()
         local bestMob = nil
         local bestDist = math.huge
@@ -645,7 +735,16 @@ function CombatService.step()
 
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
-    local _, anchorCf = positionNearTarget(activeMob.hrp.Position)
+    if Config.get("cb_hold_dumbbell") == true then
+        TrainService.equipBestDumbbellForCombat()
+    end
+
+    local clusterPos = nil
+    if Config.get("cb_bring_mobs") == true then
+        clusterPos = bringZoneMobs(zone, mobs or Registry.getLiveMonsters(zone.id))
+    end
+    local aimPos = clusterPos or activeMob.hrp.Position
+    local _, anchorCf = positionNearTarget(aimPos)
     State.setCurrentZone(zone.label)
     State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(activeMob.health), State.formatNumber(activeMob.maxHealth)))
     State.setDoing("Farming " .. activeMob.displayName .. " (" .. zone.label .. ")", "Combat")
@@ -653,13 +752,15 @@ function CombatService.step()
         State.setFarmAnchor(anchorCf, "Combat", nil, zone.label)
     end
 
-    attackMob(activeMob, zone)
+    attackMob(activeMob, zone, clusterPos)
     return true
 end
 
 function CombatService.destroy()
     endSoulAttack()
     activeMob = nil
+    activeHuntZoneId = nil
+    toggleSyncFn = nil
 end
 
 return CombatService

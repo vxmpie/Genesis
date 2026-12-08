@@ -4,6 +4,7 @@ local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Movement = require("movement")
+local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 
@@ -69,6 +70,8 @@ function RadarService.inspectPlayer(plr)
     local ls = plr:FindFirstChild("leaderstats")
     local statusVal = ls and ls:FindFirstChild("Status")
     local statusText = statusVal and tostring(statusVal.Value) or "Unknown"
+    local rawRep = plr:GetAttribute("Reputation")
+    local repNum = tonumber(rawRep)
 
     local hp = hum and hum.Health or 0
     local maxHp = hum and hum.MaxHealth or 0
@@ -80,23 +83,38 @@ function RadarService.inspectPlayer(plr)
     if char then
         for _, child in ipairs(char:GetChildren()) do
             local n = child.Name
-            if n == "SPTS_Weight" or n == "SPTS_Dumbell_Weight" or string.sub(n, 1, 12) == "SPTS_InvAcc_" then
+            if n == "SPTS_Weight"
+                or n == "SPTS_Dumbell_Weight"
+                or string.sub(n, 1, 12) == "SPTS_InvAcc_"
+                or (string.sub(n, 1, 5) == "SPTS_" and string.sub(n, -5) == "_AURA")
+            then
                 table.insert(equipped, n)
             end
         end
     end
 
     local localFS = State.getStat("FS")
+    local localPP = State.getStat("PP")
+    local unlocked = Registry.getUnlockedSkills()
+    local hasSoul = unlocked and unlocked.SoulAttack == true
+    local effectiveOffense = hasSoul and math.max(localFS, localPP * 0.5) or localFS
+
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
     if inSafeZone then
         verdict = "SAFE ZONE"
         verdictColor = "#60A5FA"
     elseif maxHp > 0 then
-        if localFS >= maxHp * 2 then
-            verdict = "YOU CAN 1-SHOT"
+        local fsOneShot = localFS >= maxHp * 2
+        local ppMelt = hasSoul and localPP >= maxHp * 2
+        if fsOneShot or ppMelt then
+            if ppMelt and ((not fsOneShot) or localPP > localFS) then
+                verdict = "YOU CAN MELT (PP)"
+            else
+                verdict = "YOU CAN 1-SHOT (FS)"
+            end
             verdictColor = "#4ADE80"
-        elseif localFS >= maxHp * 0.5 then
+        elseif localFS >= maxHp * 0.5 or (hasSoul and localPP >= maxHp * 0.5) then
             verdict = "EVEN FIGHT"
             verdictColor = "#F5B82E"
         else
@@ -109,8 +127,10 @@ function RadarService.inspectPlayer(plr)
         name = plr.Name,
         displayName = plr.DisplayName,
         status = statusText,
+        realRep = repNum,
         hp = hp,
         maxHp = maxHp,
+        effectiveOffense = effectiveOffense,
         dist = dist,
         inSafeZone = inSafeZone,
         isInvisible = isInvisible,
@@ -123,16 +143,18 @@ end
 function RadarService.formatInspectText(plr)
     local info = RadarService.inspectPlayer(plr)
     if not info then
-        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect replicated combat telemetry.'
+        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect un-spoofable server telemetry.'
     end
     local distStr = (info.dist >= 0) and (tostring(info.dist) .. " studs") or "No Character"
     local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None visible"
+    local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     return string.format(
-        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Dist: %s\nHP: %s / %s\nSafeZone: %s | Invisible: %s\nEquipped: %s\nVerdict: <font color="%s"><b>%s</b></font>',
+        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Real Rep: %s | Dist: %s\nHP: %s / %s (MaxHP = BT Proxy)\nSafeZone: %s | Invisible: %s\nVisible Gear/Auras: %s\nNote: Ignores spoofable Rank Badge; enemy FS/PP is server-private.\nVerdict: <font color="%s"><b>%s</b></font>',
         info.verdictColor,
         info.name,
         info.displayName,
         info.status,
+        repStr,
         distStr,
         State.formatNumber(info.hp),
         State.formatNumber(info.maxHp),

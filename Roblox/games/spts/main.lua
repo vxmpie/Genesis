@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "000f9c8",
-    builtAt = "2026-12-08 23:18",
+    commit = "36581c6",
+    builtAt = "2026-12-08 23:40",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "36581c6", date = "2026-12-08", message = "fix(spts): preserve thread identity in Combat tab and harden loader/UI fallback" },
         { hash = "000f9c8", date = "2026-12-08", message = "fix(spts): guard CombatTab & tab builders in UI.init to prevent splash freeze" },
         { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
         { hash = "439daa3", date = "2026-12-08", message = "fix(spts): preserve thread identity across safeRequire and buildCombatTab" },
@@ -38,7 +39,6 @@ return {
         { hash = "b730854", date = "2026-12-08", message = "feat(spts): v3 24/7 hardening, bugfixes, UI polish and Universal Tab pro upgrades" },
         { hash = "14f9586", date = "2026-12-08", message = "fix(spts): overhaul v2 fixing 23 bugs, restoring SaveManager, and adding 11-tab pro UX" },
         { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
-        { hash = "bee4cd8", date = "2026-12-06", message = "fix(ui): replace Obsidian AddDialog with self-contained confirm modal" },
     },
 }
 end
@@ -6384,6 +6384,7 @@ local DEFAULTS = {
     tr_auto_dumbbell = true,
     tr_manual_dumbbell = 0,
     tr_dual_bt_fs = false,
+    tr_dual_bt_pp_fly = true,
     tr_concurrent_ms_jf = false,
     tr_ms_jf_method = "Remote",
     tr_target_fs = "1B",
@@ -6439,6 +6440,8 @@ local DEFAULTS = {
     },
     cb_use_punch_fallback = true,
     cb_pause_train_when_mob = true,
+    cb_bring_mobs = false,
+    cb_hold_dumbbell = false,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,
@@ -8131,6 +8134,9 @@ end
 
 -- ================= MODULE: services/combat_service =================
 __modules["services/combat_service"] = function(require)
+-- --- Services ---
+local Players = game:GetService("Players")
+
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
@@ -8143,7 +8149,11 @@ local Watcher = require("watcher")
 -- --- Module ---
 local CombatService = {}
 
+local LocalPlayer = Players.LocalPlayer
 local activeMob = nil
+local activeHuntZoneId = nil
+local toggleSyncFn = nil
+local lastSimRadiusAt = 0
 local soulAttacking = false
 local soulTargetModel = nil
 local lastSoulRefreshAt = 0
@@ -8188,6 +8198,17 @@ end
 
 local function markSkillUsed(skillName)
     lastSkillAt[skillName] = os.clock()
+end
+
+function CombatService.setToggleSync(fn)
+    toggleSyncFn = fn
+end
+
+local function setConfigAndSync(key, val)
+    Config.set(key, val)
+    if type(toggleSyncFn) == "function" then
+        pcall(toggleSyncFn, key, val)
+    end
 end
 
 local function endSoulAttack()
@@ -8328,14 +8349,25 @@ local function resolveHuntIndexTarget(zones)
     local targetCfg = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
     local targetEntry = nil
     if targetCfg == "Auto Lowest" then
-        for _, s in ipairs(sets) do
-            if not s.complete then
-                targetEntry = s
-                break
+        if activeHuntZoneId == nil then
+            for _, s in ipairs(sets) do
+                if not s.complete then
+                    activeHuntZoneId = s.id
+                    break
+                end
+            end
+        end
+        if activeHuntZoneId ~= nil then
+            for _, s in ipairs(sets) do
+                if s.id == activeHuntZoneId then
+                    targetEntry = s
+                    break
+                end
             end
         end
     else
         local parsedId = tonumber(string.match(targetCfg, "Zone (%d+)")) or tonumber(targetCfg) or 1
+        activeHuntZoneId = parsedId
         for _, s in ipairs(sets) do
             if s.id == parsedId then
                 targetEntry = s
@@ -8349,14 +8381,16 @@ local function resolveHuntIndexTarget(zones)
     if not targetEntry then
         if targetCfg == "Auto Lowest" then
             if afterMode == "Switch to Training" then
-                Config.set("cb_hunt_index_enabled", false)
-                Config.set("cb_enabled", false)
-                Config.set("tr_enabled", true)
+                setConfigAndSync("cb_hunt_index_enabled", false)
+                setConfigAndSync("cb_enabled", false)
+                setConfigAndSync("tr_enabled", true)
+                activeHuntZoneId = nil
                 updateHuntIndexSnapshot(nil, completedSets, totalSets, "All Complete -> Training")
                 Watcher.recordAction("INDEX", "All Hunt Index sets complete -> Switched to Auto-Train")
                 return nil, "index_switched_train"
             end
-            Config.set("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            activeHuntZoneId = nil
             updateHuntIndexSnapshot(nil, completedSets, totalSets, "All Complete")
             Watcher.recordAction("INDEX", "All Hunt Index sets complete")
             return nil, "index_all_done"
@@ -8392,7 +8426,8 @@ local function resolveHuntIndexTarget(zones)
                 end
             end
             if not nextEntry then
-                Config.set("cb_hunt_index_enabled", false)
+                setConfigAndSync("cb_hunt_index_enabled", false)
+                activeHuntZoneId = nil
                 updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "All Complete")
                 Watcher.recordAction("INDEX", "All Hunt Index sets complete")
                 return nil, "index_all_done"
@@ -8400,6 +8435,7 @@ local function resolveHuntIndexTarget(zones)
             if targetCfg ~= "Auto Lowest" then
                 Config.set("cb_hunt_index_target", "Zone " .. tostring(nextEntry.id))
             end
+            activeHuntZoneId = nextEntry.id
             local nextZone = findZoneById(zones, nextEntry.id)
             if nextZone and not CombatService.isZoneSafe(nextZone) then
                 updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Training for next index")
@@ -8408,25 +8444,44 @@ local function resolveHuntIndexTarget(zones)
             updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Farming")
             return nextZone, "index_farm"
         elseif afterMode == "Switch to Training" then
-            Config.set("cb_hunt_index_enabled", false)
-            Config.set("cb_enabled", false)
-            Config.set("tr_enabled", true)
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_enabled", false)
+            setConfigAndSync("tr_enabled", true)
+            activeHuntZoneId = nil
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Complete -> Switched to Training")
             Watcher.recordAction("INDEX", "Set complete -> Switched to Auto-Train")
             return nil, "index_switched_train"
         end
 
-        Config.set("cb_hunt_index_enabled", false)
-        Config.set("cb_enabled", false)
+        setConfigAndSync("cb_hunt_index_enabled", false)
+        setConfigAndSync("cb_enabled", false)
+        activeHuntZoneId = nil
         updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Complete (Stopped)")
         Watcher.recordAction("INDEX", "Set complete -> Stopped")
         return nil, "index_stopped"
     end
 
     local zone = findZoneById(zones, targetEntry.id)
-    if zone and not CombatService.isZoneSafe(zone) and afterMode == "Continue Next Index" then
-        updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
-        return zone, "index_train_wait"
+    if zone and not CombatService.isZoneSafe(zone) then
+        if afterMode == "Continue Next Index" then
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
+            return zone, "index_train_wait"
+        elseif afterMode == "Switch to Training" then
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_enabled", false)
+            setConfigAndSync("tr_enabled", true)
+            activeHuntZoneId = nil
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Unsafe Zone -> Switched to Training")
+            Watcher.recordAction("INDEX", "Target zone unsafe -> Switched to Auto-Train")
+            return nil, "index_switched_train"
+        else
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("cb_enabled", false)
+            activeHuntZoneId = nil
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Target zone unsafe (Stopped)")
+            Watcher.recordAction("INDEX", "Target zone unsafe -> Stopped")
+            return nil, "index_unsafe_stopped"
+        end
     end
     updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Farming")
     return zone, "index_farm"
@@ -8451,6 +8506,8 @@ function CombatService.selectTargetZone()
 
     if Config.get("cb_hunt_index_enabled") == true then
         return resolveHuntIndexTarget(zones)
+    else
+        activeHuntZoneId = nil
     end
 
     if Config.get("cb_zone_mode") == "Manual" then
@@ -8528,19 +8585,52 @@ local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, ski
     return false
 end
 
-local function attackMob(mob, zone)
+local function bringZoneMobs(zone, mobs)
+    if Config.get("cb_bring_mobs") ~= true or type(mobs) ~= "table" or #mobs == 0 then
+        return nil
+    end
+    if type(sethiddenproperty) == "function" and LocalPlayer and (os.clock() - lastSimRadiusAt) >= 2.0 then
+        lastSimRadiusAt = os.clock()
+        pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", math.huge)
+    end
+    local clusterPos = Vector3.new(zone.position.X, zone.position.Y, zone.position.Z)
+    for _, m in ipairs(mobs) do
+        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
+            pcall(function()
+                m.hrp.CanCollide = false
+                m.hrp.AssemblyLinearVelocity = Vector3.zero
+                m.hrp.AssemblyAngularVelocity = Vector3.zero
+                m.hrp.CFrame = CFrame.new(clusterPos)
+            end)
+        end
+    end
+    return clusterPos
+end
+
+local function attackMob(mob, zone, clusterPos)
     local unlocked = Registry.getUnlockedSkills()
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local targetPart = mob.hrp
-    local targetPos = targetPart.Position
+    local targetPos = clusterPos or targetPart.Position
     local isManual = Config.get("cb_skill_mode") == "Manual"
     local isUnderground = tostring(Config.get("cb_position_mode") or "Hover Above") == "Underground Hide"
+    local bringActive = Config.get("cb_bring_mobs") == true
     local hasAoEOrBeam = unlocked.SoulAttack or unlocked.SwordRain or unlocked.SlamHammer
         or unlocked.DragonBreath or unlocked.QuickSlash or unlocked.PoisonBubble
         or (type(unlocked.SpecialSkills) == "table" and #unlocked.SpecialSkills > 0)
     local skipBlocked = (not isManual) and isUnderground and hasAoEOrBeam
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
+
+    if bringActive and (not isUnderground)
+        and isSkillAllowed("SpherePunch", unlocked)
+        and isSkillReady("SpherePunch")
+        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
+    then
+        State.fireRemote({ "Skill_SpherePunch", targetPos })
+        markSkillUsed("SpherePunch")
+        return
+    end
 
     if isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
         and (isManual or (zone.pp > 0 and pp >= zone.pp * 100))
@@ -8732,12 +8822,15 @@ function CombatService.step()
             State.setDoing("Hunt Index: Switched to Auto-Train", "Train")
         elseif reason == "index_stopped" then
             State.setDoing("Hunt Index: Complete (Stopped)", "Idle")
+        elseif reason == "index_unsafe_stopped" then
+            State.setDoing("Target zone unsafe (Stopped)", "Idle")
         else
             State.setDoing("Combat: No monster zones discovered", "Combat")
         end
         return false
     end
 
+    local mobs = nil
     if activeMob then
         if (not activeMob.model) or (not activeMob.model.Parent) or (not activeMob.humanoid) or activeMob.humanoid.Health <= 0 then
             State.recordKill()
@@ -8748,7 +8841,7 @@ function CombatService.step()
     end
 
     if not activeMob then
-        local mobs = Registry.getLiveMonsters(zone.id)
+        mobs = Registry.getLiveMonsters(zone.id)
         local hrp = State.getHRP()
         local bestMob = nil
         local bestDist = math.huge
@@ -8778,7 +8871,16 @@ function CombatService.step()
 
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
-    local _, anchorCf = positionNearTarget(activeMob.hrp.Position)
+    if Config.get("cb_hold_dumbbell") == true then
+        TrainService.equipBestDumbbellForCombat()
+    end
+
+    local clusterPos = nil
+    if Config.get("cb_bring_mobs") == true then
+        clusterPos = bringZoneMobs(zone, mobs or Registry.getLiveMonsters(zone.id))
+    end
+    local aimPos = clusterPos or activeMob.hrp.Position
+    local _, anchorCf = positionNearTarget(aimPos)
     State.setCurrentZone(zone.label)
     State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(activeMob.health), State.formatNumber(activeMob.maxHealth)))
     State.setDoing("Farming " .. activeMob.displayName .. " (" .. zone.label .. ")", "Combat")
@@ -8786,13 +8888,15 @@ function CombatService.step()
         State.setFarmAnchor(anchorCf, "Combat", nil, zone.label)
     end
 
-    attackMob(activeMob, zone)
+    attackMob(activeMob, zone, clusterPos)
     return true
 end
 
 function CombatService.destroy()
     endSoulAttack()
     activeMob = nil
+    activeHuntZoneId = nil
+    toggleSyncFn = nil
 end
 
 return CombatService
@@ -9979,6 +10083,7 @@ local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Movement = require("movement")
+local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 
@@ -10044,6 +10149,8 @@ function RadarService.inspectPlayer(plr)
     local ls = plr:FindFirstChild("leaderstats")
     local statusVal = ls and ls:FindFirstChild("Status")
     local statusText = statusVal and tostring(statusVal.Value) or "Unknown"
+    local rawRep = plr:GetAttribute("Reputation")
+    local repNum = tonumber(rawRep)
 
     local hp = hum and hum.Health or 0
     local maxHp = hum and hum.MaxHealth or 0
@@ -10055,23 +10162,38 @@ function RadarService.inspectPlayer(plr)
     if char then
         for _, child in ipairs(char:GetChildren()) do
             local n = child.Name
-            if n == "SPTS_Weight" or n == "SPTS_Dumbell_Weight" or string.sub(n, 1, 12) == "SPTS_InvAcc_" then
+            if n == "SPTS_Weight"
+                or n == "SPTS_Dumbell_Weight"
+                or string.sub(n, 1, 12) == "SPTS_InvAcc_"
+                or (string.sub(n, 1, 5) == "SPTS_" and string.sub(n, -5) == "_AURA")
+            then
                 table.insert(equipped, n)
             end
         end
     end
 
     local localFS = State.getStat("FS")
+    local localPP = State.getStat("PP")
+    local unlocked = Registry.getUnlockedSkills()
+    local hasSoul = unlocked and unlocked.SoulAttack == true
+    local effectiveOffense = hasSoul and math.max(localFS, localPP * 0.5) or localFS
+
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
     if inSafeZone then
         verdict = "SAFE ZONE"
         verdictColor = "#60A5FA"
     elseif maxHp > 0 then
-        if localFS >= maxHp * 2 then
-            verdict = "YOU CAN 1-SHOT"
+        local fsOneShot = localFS >= maxHp * 2
+        local ppMelt = hasSoul and localPP >= maxHp * 2
+        if fsOneShot or ppMelt then
+            if ppMelt and ((not fsOneShot) or localPP > localFS) then
+                verdict = "YOU CAN MELT (PP)"
+            else
+                verdict = "YOU CAN 1-SHOT (FS)"
+            end
             verdictColor = "#4ADE80"
-        elseif localFS >= maxHp * 0.5 then
+        elseif localFS >= maxHp * 0.5 or (hasSoul and localPP >= maxHp * 0.5) then
             verdict = "EVEN FIGHT"
             verdictColor = "#F5B82E"
         else
@@ -10084,8 +10206,10 @@ function RadarService.inspectPlayer(plr)
         name = plr.Name,
         displayName = plr.DisplayName,
         status = statusText,
+        realRep = repNum,
         hp = hp,
         maxHp = maxHp,
+        effectiveOffense = effectiveOffense,
         dist = dist,
         inSafeZone = inSafeZone,
         isInvisible = isInvisible,
@@ -10098,16 +10222,18 @@ end
 function RadarService.formatInspectText(plr)
     local info = RadarService.inspectPlayer(plr)
     if not info then
-        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect replicated combat telemetry.'
+        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect un-spoofable server telemetry.'
     end
     local distStr = (info.dist >= 0) and (tostring(info.dist) .. " studs") or "No Character"
     local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None visible"
+    local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     return string.format(
-        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Dist: %s\nHP: %s / %s\nSafeZone: %s | Invisible: %s\nEquipped: %s\nVerdict: <font color="%s"><b>%s</b></font>',
+        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Real Rep: %s | Dist: %s\nHP: %s / %s (MaxHP = BT Proxy)\nSafeZone: %s | Invisible: %s\nVisible Gear/Auras: %s\nNote: Ignores spoofable Rank Badge; enemy FS/PP is server-private.\nVerdict: <font color="%s"><b>%s</b></font>',
         info.verdictColor,
         info.name,
         info.displayName,
         info.status,
+        repStr,
         distStr,
         State.formatNumber(info.hp),
         State.formatNumber(info.maxHp),
@@ -10732,6 +10858,8 @@ local currentDeathTrainActive = false
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
+local friendPending = {}
+local lastBtFlyAt = 0
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -10764,12 +10892,17 @@ local function isFriendCached(plr)
     if friendCache[uid] ~= nil then
         return friendCache[uid]
     end
-    local ok, res = pcall(function()
-        return LocalPlayer:IsFriendsWith(uid)
-    end)
-    local val = (ok and res == true) or false
-    friendCache[uid] = val
-    return val
+    if not friendPending[uid] then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            friendCache[uid] = (ok and res == true) or false
+            friendPending[uid] = nil
+        end)
+    end
+    return false
 end
 
 local function findTool(toolName)
@@ -11000,6 +11133,17 @@ local function pickBestLegWeight()
     return best
 end
 
+function TrainService.equipBestDumbbellForCombat()
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    local db = pickBestDumbbell()
+    if db then
+        TrainService.applyDumbbellNow(db.id)
+    end
+    return TrainService.equipToolNow("Fist Training2")
+end
+
 local function pickBestDumbbell()
     if Config.get("tr_auto_dumbbell") ~= true then
         local manualIdx = tonumber(Config.get("tr_manual_dumbbell")) or 0
@@ -11020,6 +11164,17 @@ local function pickBestDumbbell()
         end
     end
     return best
+end
+
+function TrainService.equipBestDumbbellForCombat()
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    local db = pickBestDumbbell()
+    if db then
+        TrainService.applyDumbbellNow(db.id)
+    end
+    return TrainService.equipToolNow("Fist Training2")
 end
 
 -- --- Target Stat Resolver ---
@@ -11334,6 +11489,23 @@ local function trainBT()
             State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
             if State.lastFarmAnchor then
                 State.lastFarmAnchor.toolName = "Fist Training2"
+            end
+        elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
+            local skills = Registry.getUnlockedSkills()
+            if skills.Fly == true then
+                local now = os.clock()
+                if (now - lastBtFlyAt) >= 2.0 then
+                    lastBtFlyAt = now
+                    State.fireRemote({ "Update_Flying_Status", true })
+                end
+            end
+            TrainService.equipToolNow("Meditate")
+            State.setDoing(
+                string.format("Dual-Train BT+PP%s (%s)", skills.Fly and " Fly x10" or "", bestArea.label),
+                "Train BT+PP"
+            )
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Meditate"
             end
         else
             State.setDoing(
@@ -11905,6 +12077,8 @@ function TrainService.destroy()
     notifier = nil
     currentDeathTrainActive = false
     friendCache = {}
+    friendPending = {}
+    lastBtFlyAt = 0
 end
 
 return TrainService
@@ -13373,6 +13547,7 @@ local function buildTrainingTab(ctx)
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool")
+    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT")
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     autoBox:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
@@ -13663,6 +13838,8 @@ local function buildCombatTab(ctx)
             end,
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
+        addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()
@@ -14406,6 +14583,12 @@ function UI.init(onUnload)
             pcall(tog.SetValue, tog, val == true)
         end
     end)
+    CombatService.setToggleSync(function(key, val)
+        local tog = hub.Toggles and hub.Toggles[key]
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, val == true)
+        end
+    end)
 
     Watcher.setPerfMetaProvider(function()
         return {
@@ -14478,6 +14661,7 @@ function UI.destroy()
     PerfService.setNotifier(nil)
     PerfService.setUniversalController(nil)
     PerfService.setToggleSync(nil)
+    CombatService.setToggleSync(nil)
     if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
         pcall(function()
             UI.universalCtrl:destroy()

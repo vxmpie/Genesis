@@ -47,6 +47,8 @@ local currentDeathTrainActive = false
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
+local friendPending = {}
+local lastBtFlyAt = 0
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -79,12 +81,17 @@ local function isFriendCached(plr)
     if friendCache[uid] ~= nil then
         return friendCache[uid]
     end
-    local ok, res = pcall(function()
-        return LocalPlayer:IsFriendsWith(uid)
-    end)
-    local val = (ok and res == true) or false
-    friendCache[uid] = val
-    return val
+    if not friendPending[uid] then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            friendCache[uid] = (ok and res == true) or false
+            friendPending[uid] = nil
+        end)
+    end
+    return false
 end
 
 local function findTool(toolName)
@@ -315,6 +322,17 @@ local function pickBestLegWeight()
     return best
 end
 
+function TrainService.equipBestDumbbellForCombat()
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    local db = pickBestDumbbell()
+    if db then
+        TrainService.applyDumbbellNow(db.id)
+    end
+    return TrainService.equipToolNow("Fist Training2")
+end
+
 local function pickBestDumbbell()
     if Config.get("tr_auto_dumbbell") ~= true then
         local manualIdx = tonumber(Config.get("tr_manual_dumbbell")) or 0
@@ -335,6 +353,17 @@ local function pickBestDumbbell()
         end
     end
     return best
+end
+
+function TrainService.equipBestDumbbellForCombat()
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    local db = pickBestDumbbell()
+    if db then
+        TrainService.applyDumbbellNow(db.id)
+    end
+    return TrainService.equipToolNow("Fist Training2")
 end
 
 -- --- Target Stat Resolver ---
@@ -649,6 +678,23 @@ local function trainBT()
             State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
             if State.lastFarmAnchor then
                 State.lastFarmAnchor.toolName = "Fist Training2"
+            end
+        elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
+            local skills = Registry.getUnlockedSkills()
+            if skills.Fly == true then
+                local now = os.clock()
+                if (now - lastBtFlyAt) >= 2.0 then
+                    lastBtFlyAt = now
+                    State.fireRemote({ "Update_Flying_Status", true })
+                end
+            end
+            TrainService.equipToolNow("Meditate")
+            State.setDoing(
+                string.format("Dual-Train BT+PP%s (%s)", skills.Fly and " Fly x10" or "", bestArea.label),
+                "Train BT+PP"
+            )
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Meditate"
             end
         else
             State.setDoing(
@@ -1220,6 +1266,8 @@ function TrainService.destroy()
     notifier = nil
     currentDeathTrainActive = false
     friendCache = {}
+    friendPending = {}
+    lastBtFlyAt = 0
 end
 
 return TrainService

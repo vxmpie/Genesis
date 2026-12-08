@@ -27,6 +27,7 @@ local DEFAULTS = {
     tr_auto_dumbbell = true,
     tr_manual_dumbbell = 0,
     tr_dual_bt_fs = false,
+    tr_dual_bt_pp_fly = true,
     tr_concurrent_ms_jf = false,
     tr_ms_jf_method = "Remote",
     tr_target_fs = "1B",
@@ -82,6 +83,8 @@ local DEFAULTS = {
     },
     cb_use_punch_fallback = true,
     cb_pause_train_when_mob = true,
+    cb_bring_mobs = false,
+    cb_hold_dumbbell = false,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,

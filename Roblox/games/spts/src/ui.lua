@@ -392,6 +392,7 @@ local function buildTrainingTab(ctx)
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool")
+    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT")
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     autoBox:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
@@ -682,6 +683,8 @@ local function buildCombatTab(ctx)
             end,
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
+        addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()
@@ -1425,6 +1428,12 @@ function UI.init(onUnload)
             pcall(tog.SetValue, tog, val == true)
         end
     end)
+    CombatService.setToggleSync(function(key, val)
+        local tog = hub.Toggles and hub.Toggles[key]
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, val == true)
+        end
+    end)
 
     Watcher.setPerfMetaProvider(function()
         return {
@@ -1497,6 +1506,7 @@ function UI.destroy()
     PerfService.setNotifier(nil)
     PerfService.setUniversalController(nil)
     PerfService.setToggleSync(nil)
+    CombatService.setToggleSync(nil)
     if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
         pcall(function()
             UI.universalCtrl:destroy()
