@@ -423,6 +423,40 @@ def test_spts_contracts() -> None:
         and "tr_dual_bt_pp_fly" in ui_src,
     )
 
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.4: Registry.getQuestInfo checks CDS.Quest_INFO before RC.Quest_INFO",
+        "type(cds) == \"table\" and type(cds.Quest_INFO) == \"table\"" in reg_src
+        and "rc and rc.Quest_INFO or nil" in reg_src
+        and "hasQuestInfo" in reg_src,
+    )
+    check(
+        "Contract v4.4: TrainService implements humanized InputPing, Admin/Mod Guard, & 4 FX settings",
+        '{ "InputPing" }' in train_src
+        and "math.random(14, 32)" in train_src
+        and '(now - lastInputPingAt) >= 6.0' in train_src
+        and 'Config.get("surv_human_input_ping")' in train_src
+        and "CST_Admin_FF" in train_src
+        and "GetRankInGroup" in train_src
+        and "staffPending[uid] = true" in train_src
+        and 'Config.get("surv_admin_guard")' in train_src
+        and 'Config.get("surv_admin_action")' in train_src
+        and '{ "HideOtherAuras", true }' in train_src
+        and '{ "HideRankFx", true }' in train_src
+        and '{ "HideActiveSquadFx", true }' in train_src
+        and '{ "HideStrongSquadFx", true }' in train_src,
+    )
+    check(
+        "Contract v4.4: config.lua and ui.lua expose surv_human_input_ping, surv_admin_guard, & surv_admin_action",
+        "surv_human_input_ping = true" in cfg_src
+        and "surv_admin_guard = true" in cfg_src
+        and 'surv_admin_action = "Pause & Alert"' in cfg_src
+        and '"surv_human_input_ping"' in ui_src
+        and '"surv_admin_guard"' in ui_src
+        and '"surv_admin_action"' in ui_src
+        and '"SPTS - Genesis Hub"' in ui_src,
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")

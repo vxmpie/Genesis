@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "4a6cd24",
-    builtAt = "2026-12-09 00:23",
+    commit = "f9de893",
+    builtAt = "2026-12-09 02:03",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f9de893", date = "2026-12-09", message = "fix(spts): fire TouchGui JumpButton.MouseButton1Down and Space key to trigger real in-game Fly" },
         { hash = "4a6cd24", date = "2026-12-09", message = "fix(spts): use getrenv()._G.Flying and Freefall state to trigger real in-game Fly" },
         { hash = "6ce6215", date = "2026-12-09", message = "fix(spts): trigger real in-game Fly via JumpRequest before meditating in BT+Fly mode" },
         { hash = "330e346", date = "2026-12-09", message = "fix(spts): lift and hover mid-air inside BT zone before meditating in Fly x10 mode" },
@@ -38,7 +39,6 @@ return {
         { hash = "824c736", date = "2026-12-08", message = "feat(spts): implement v4.3 radar threat clarity, hunt index fix, mob bring + dumbbell AoE, and BT+fly meditate" },
         { hash = "36581c6", date = "2026-12-08", message = "fix(spts): preserve thread identity in Combat tab and harden loader/UI fallback" },
         { hash = "000f9c8", date = "2026-12-08", message = "fix(spts): guard CombatTab & tab builders in UI.init to prevent splash freeze" },
-        { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
     },
 }
 end
@@ -6416,6 +6416,9 @@ local DEFAULTS = {
     surv_hop_on_grief = false,
     surv_grief_deaths = 3,
     surv_grief_window = 120,
+    surv_human_input_ping = true,
+    surv_admin_guard = true,
+    surv_admin_action = "Pause & Alert",
 
     -- --- Combat & Mob Farm ---
     cb_enabled = false,
@@ -7070,7 +7073,9 @@ function Registry.ensurePopulated()
     if not cds or not cds.FS_Training then
         State.fireRemote({ "RequestTrainingData" })
     end
-    if not rc or not rc.Quest_INFO then
+    local hasQuestInfo = (type(cds) == "table" and type(cds.Quest_INFO) == "table")
+        or (type(rc) == "table" and type(rc.Quest_INFO) == "table")
+    if not hasQuestInfo then
         State.fireRemote({ "RequestQuestInfo" })
     end
 end
@@ -7829,6 +7834,10 @@ function Registry.getUnlockedSkills()
 end
 
 function Registry.getQuestInfo()
+    local cds = Registry.getCDS()
+    if type(cds) == "table" and type(cds.Quest_INFO) == "table" then
+        return cds.Quest_INFO
+    end
     local rc = Registry.getRemoteController()
     return rc and rc.Quest_INFO or nil
 end
@@ -10841,6 +10850,7 @@ local WEIGHT_VERIFY_DELAY = 0.55
 local TrainService = {}
 
 local notifier = nil
+local toggleSyncFn = nil
 local lastInvisAt = 0
 local lastAuraAt = 0
 local auraConcealAttempts = 0
@@ -10866,6 +10876,15 @@ local friendCache = {}
 local friendPending = {}
 local lastFlyAttemptAt = 0
 local btFlyManaged = false
+local nextInputPingAt = 0
+local lastInputPingAt = 0
+local staffCache = {}
+local staffPending = {}
+local adminAlertedUserIds = {}
+
+function TrainService.setToggleSync(fn)
+    toggleSyncFn = fn
+end
 
 local function isGameFlying()
     if type(getrenv) == "function" then
@@ -11927,6 +11946,9 @@ function TrainService.applyOptimalGameSettings()
         { "ToggleFlight", true },
         { "ToggleWaterRun", true },
         { "HideRankFx", true },
+        { "HideOtherAuras", true },
+        { "HideActiveSquadFx", true },
+        { "HideStrongSquadFx", true },
     }
     local sent = 0
     for _, pair in ipairs(settings) do
@@ -12036,8 +12058,90 @@ local function enforceBloxyStealthGuard()
     end
 end
 
+local function isAnyAutomationActive()
+    return Config.get("tr_enabled") == true
+        or Config.get("cb_enabled") == true
+        or Config.get("cb_hunt_index_enabled") == true
+        or Config.get("rep_enabled") == true
+        or Config.get("q_auto_main") == true
+end
+
+local function stepHumanInputPing()
+    if Config.get("surv_human_input_ping") ~= true or State.paused or not isAnyAutomationActive() then
+        return
+    end
+    local now = os.clock()
+    if now >= nextInputPingAt and (now - lastInputPingAt) >= 6.0 then
+        lastInputPingAt = now
+        nextInputPingAt = now + math.random(14, 32) + math.random() * 0.9
+        State.fireRemote({ "InputPing" })
+    end
+end
+
+local function isStaffCached(plr)
+    if not plr or plr == LocalPlayer then
+        return false, nil
+    end
+    local uid = plr.UserId
+    if uid == game.CreatorId then
+        return true, "CreatorId"
+    end
+    local char = plr.Character
+    if char and char:FindFirstChild("CST_Admin_FF") ~= nil then
+        return true, "CST_Admin_FF"
+    end
+    local cached = staffCache[uid]
+    if cached ~= nil then
+        return cached == true, cached == true and "GroupRank" or nil
+    end
+    if game.CreatorType == Enum.CreatorType.Group and not staffPending[uid] then
+        staffPending[uid] = true
+        task.spawn(function()
+            local ok, rank = pcall(function()
+                return plr:GetRankInGroup(game.CreatorId)
+            end)
+            staffCache[uid] = (ok and type(rank) == "number" and rank >= 200) == true
+            staffPending[uid] = nil
+        end)
+    end
+    return false, nil
+end
+
+local function checkAdminGuard()
+    if Config.get("surv_admin_guard") ~= true then
+        return false
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local isStaff, reason = isStaffCached(plr)
+        if isStaff then
+            local uid = plr.UserId
+            if not adminAlertedUserIds[uid] then
+                adminAlertedUserIds[uid] = true
+                Watcher.recordAction("ADMIN", string.format("Detected staff/admin: %s (%s)", plr.Name, tostring(reason or "Staff")))
+                notify("ADMIN GUARD", string.format("Detected %s (%s)", plr.Name, tostring(reason or "Staff")), 6, "shield-alert")
+            end
+            local action = tostring(Config.get("surv_admin_action") or "Pause & Alert")
+            if action == "Server Hop" then
+                TrainService.triggerServerHop("Admin/Mod detected: " .. plr.Name)
+            else
+                Config.set("pause_all", true)
+                State.setPaused(true)
+                if type(toggleSyncFn) == "function" then
+                    pcall(toggleSyncFn, "pause_all", true)
+                end
+                State.setDoing("Admin Guard Paused (" .. plr.Name .. ")", "Paused")
+            end
+            return true
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     verifyPendingLegWeight()
+    if checkAdminGuard() then
+        return true
+    end
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
@@ -12166,6 +12270,8 @@ function TrainService.stepSurvival()
         Watcher.recordAction("SURV", "Stepped outside SafeZone for Rank/Token ticks")
     end
 
+    stepHumanInputPing()
+
     return false
 end
 
@@ -12234,11 +12340,17 @@ function TrainService.destroy()
         warnConn = nil
     end
     notifier = nil
+    toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end
     currentDeathTrainActive = false
     btRetreatActive = false
     friendCache = {}
     friendPending = {}
+    staffCache = {}
+    staffPending = {}
+    adminAlertedUserIds = {}
+    nextInputPingAt = 0
+    lastInputPingAt = 0
     lastFlyAttemptAt = 0
 end
 
@@ -14077,6 +14189,7 @@ local function buildSurvivalTab(ctx)
         end,
     })
     addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
+    addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
@@ -14097,6 +14210,15 @@ local function buildSurvivalTab(ctx)
     })
 
     local proxBox = hub:addRightGroupbox(tab, "Proximity Auto-Dodge & Server Hop", "radar")
+    addToggle(proxBox, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
+    proxBox:AddDropdown("surv_admin_action", {
+        Values = { "Pause & Alert", "Server Hop" },
+        Default = Config.get("surv_admin_action"),
+        Text = "Admin Guard Action",
+        Callback = function(val)
+            Config.set("surv_admin_action", tostring(val))
+        end,
+    })
     addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
@@ -14760,6 +14882,12 @@ function UI.init(onUnload)
             pcall(tog.SetValue, tog, val == true)
         end
     end)
+    TrainService.setToggleSync(function(key, val)
+        local tog = hub.Toggles and hub.Toggles[key]
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, val == true)
+        end
+    end)
 
     Watcher.setPerfMetaProvider(function()
         return {
@@ -14833,6 +14961,7 @@ function UI.destroy()
     PerfService.setUniversalController(nil)
     PerfService.setToggleSync(nil)
     CombatService.setToggleSync(nil)
+    TrainService.setToggleSync(nil)
     if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
         pcall(function()
             UI.universalCtrl:destroy()

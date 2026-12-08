@@ -128,7 +128,9 @@ function Registry.ensurePopulated()
     if not cds or not cds.FS_Training then
         State.fireRemote({ "RequestTrainingData" })
     end
-    if not rc or not rc.Quest_INFO then
+    local hasQuestInfo = (type(cds) == "table" and type(cds.Quest_INFO) == "table")
+        or (type(rc) == "table" and type(rc.Quest_INFO) == "table")
+    if not hasQuestInfo then
         State.fireRemote({ "RequestQuestInfo" })
     end
 end
@@ -887,6 +889,10 @@ function Registry.getUnlockedSkills()
 end
 
 function Registry.getQuestInfo()
+    local cds = Registry.getCDS()
+    if type(cds) == "table" and type(cds.Quest_INFO) == "table" then
+        return cds.Quest_INFO
+    end
     local rc = Registry.getRemoteController()
     return rc and rc.Quest_INFO or nil
 end

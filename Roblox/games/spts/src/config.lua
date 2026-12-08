@@ -59,6 +59,9 @@ local DEFAULTS = {
     surv_hop_on_grief = false,
     surv_grief_deaths = 3,
     surv_grief_window = 120,
+    surv_human_input_ping = true,
+    surv_admin_guard = true,
+    surv_admin_action = "Pause & Alert",
 
     -- --- Combat & Mob Farm ---
     cb_enabled = false,

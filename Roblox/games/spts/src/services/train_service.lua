@@ -27,6 +27,7 @@ local WEIGHT_VERIFY_DELAY = 0.55
 local TrainService = {}
 
 local notifier = nil
+local toggleSyncFn = nil
 local lastInvisAt = 0
 local lastAuraAt = 0
 local auraConcealAttempts = 0
@@ -52,6 +53,15 @@ local friendCache = {}
 local friendPending = {}
 local lastFlyAttemptAt = 0
 local btFlyManaged = false
+local nextInputPingAt = 0
+local lastInputPingAt = 0
+local staffCache = {}
+local staffPending = {}
+local adminAlertedUserIds = {}
+
+function TrainService.setToggleSync(fn)
+    toggleSyncFn = fn
+end
 
 local function isGameFlying()
     if type(getrenv) == "function" then
@@ -1113,6 +1123,9 @@ function TrainService.applyOptimalGameSettings()
         { "ToggleFlight", true },
         { "ToggleWaterRun", true },
         { "HideRankFx", true },
+        { "HideOtherAuras", true },
+        { "HideActiveSquadFx", true },
+        { "HideStrongSquadFx", true },
     }
     local sent = 0
     for _, pair in ipairs(settings) do
@@ -1222,8 +1235,90 @@ local function enforceBloxyStealthGuard()
     end
 end
 
+local function isAnyAutomationActive()
+    return Config.get("tr_enabled") == true
+        or Config.get("cb_enabled") == true
+        or Config.get("cb_hunt_index_enabled") == true
+        or Config.get("rep_enabled") == true
+        or Config.get("q_auto_main") == true
+end
+
+local function stepHumanInputPing()
+    if Config.get("surv_human_input_ping") ~= true or State.paused or not isAnyAutomationActive() then
+        return
+    end
+    local now = os.clock()
+    if now >= nextInputPingAt and (now - lastInputPingAt) >= 6.0 then
+        lastInputPingAt = now
+        nextInputPingAt = now + math.random(14, 32) + math.random() * 0.9
+        State.fireRemote({ "InputPing" })
+    end
+end
+
+local function isStaffCached(plr)
+    if not plr or plr == LocalPlayer then
+        return false, nil
+    end
+    local uid = plr.UserId
+    if uid == game.CreatorId then
+        return true, "CreatorId"
+    end
+    local char = plr.Character
+    if char and char:FindFirstChild("CST_Admin_FF") ~= nil then
+        return true, "CST_Admin_FF"
+    end
+    local cached = staffCache[uid]
+    if cached ~= nil then
+        return cached == true, cached == true and "GroupRank" or nil
+    end
+    if game.CreatorType == Enum.CreatorType.Group and not staffPending[uid] then
+        staffPending[uid] = true
+        task.spawn(function()
+            local ok, rank = pcall(function()
+                return plr:GetRankInGroup(game.CreatorId)
+            end)
+            staffCache[uid] = (ok and type(rank) == "number" and rank >= 200) == true
+            staffPending[uid] = nil
+        end)
+    end
+    return false, nil
+end
+
+local function checkAdminGuard()
+    if Config.get("surv_admin_guard") ~= true then
+        return false
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local isStaff, reason = isStaffCached(plr)
+        if isStaff then
+            local uid = plr.UserId
+            if not adminAlertedUserIds[uid] then
+                adminAlertedUserIds[uid] = true
+                Watcher.recordAction("ADMIN", string.format("Detected staff/admin: %s (%s)", plr.Name, tostring(reason or "Staff")))
+                notify("ADMIN GUARD", string.format("Detected %s (%s)", plr.Name, tostring(reason or "Staff")), 6, "shield-alert")
+            end
+            local action = tostring(Config.get("surv_admin_action") or "Pause & Alert")
+            if action == "Server Hop" then
+                TrainService.triggerServerHop("Admin/Mod detected: " .. plr.Name)
+            else
+                Config.set("pause_all", true)
+                State.setPaused(true)
+                if type(toggleSyncFn) == "function" then
+                    pcall(toggleSyncFn, "pause_all", true)
+                end
+                State.setDoing("Admin Guard Paused (" .. plr.Name .. ")", "Paused")
+            end
+            return true
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     verifyPendingLegWeight()
+    if checkAdminGuard() then
+        return true
+    end
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
@@ -1352,6 +1447,8 @@ function TrainService.stepSurvival()
         Watcher.recordAction("SURV", "Stepped outside SafeZone for Rank/Token ticks")
     end
 
+    stepHumanInputPing()
+
     return false
 end
 
@@ -1420,11 +1517,17 @@ function TrainService.destroy()
         warnConn = nil
     end
     notifier = nil
+    toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end
     currentDeathTrainActive = false
     btRetreatActive = false
     friendCache = {}
     friendPending = {}
+    staffCache = {}
+    staffPending = {}
+    adminAlertedUserIds = {}
+    nextInputPingAt = 0
+    lastInputPingAt = 0
     lastFlyAttemptAt = 0
 end
 

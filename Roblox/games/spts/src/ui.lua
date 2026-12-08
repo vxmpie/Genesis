@@ -761,6 +761,7 @@ local function buildSurvivalTab(ctx)
         end,
     })
     addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
+    addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
@@ -781,6 +782,15 @@ local function buildSurvivalTab(ctx)
     })
 
     local proxBox = hub:addRightGroupbox(tab, "Proximity Auto-Dodge & Server Hop", "radar")
+    addToggle(proxBox, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
+    proxBox:AddDropdown("surv_admin_action", {
+        Values = { "Pause & Alert", "Server Hop" },
+        Default = Config.get("surv_admin_action"),
+        Text = "Admin Guard Action",
+        Callback = function(val)
+            Config.set("surv_admin_action", tostring(val))
+        end,
+    })
     addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
@@ -1444,6 +1454,12 @@ function UI.init(onUnload)
             pcall(tog.SetValue, tog, val == true)
         end
     end)
+    TrainService.setToggleSync(function(key, val)
+        local tog = hub.Toggles and hub.Toggles[key]
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, val == true)
+        end
+    end)
 
     Watcher.setPerfMetaProvider(function()
         return {
@@ -1517,6 +1533,7 @@ function UI.destroy()
     PerfService.setUniversalController(nil)
     PerfService.setToggleSync(nil)
     CombatService.setToggleSync(nil)
+    TrainService.setToggleSync(nil)
     if UI.universalCtrl and type(UI.universalCtrl.destroy) == "function" then
         pcall(function()
             UI.universalCtrl:destroy()
