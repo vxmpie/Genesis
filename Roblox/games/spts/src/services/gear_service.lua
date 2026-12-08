@@ -1,3 +1,6 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+
 -- --- Modules ---
 local Config = require("config")
 local Registry = require("registry")
@@ -7,6 +10,7 @@ local Watcher = require("watcher")
 -- --- Module ---
 local GearService = {}
 
+local LocalPlayer = Players.LocalPlayer
 local lastInvCount = -1
 local lastRollAt = 0
 local lastEquipBestAt = 0
@@ -15,15 +19,31 @@ local rareDropCallback = nil
 -- --- Helpers ---
 local function countInventoryItems()
     local data = State.getClientData()
-    local inv = type(data) == "table" and data.Inventory or nil
-    if type(inv) ~= "table" then
+    local items = type(data) == "table" and data.Items or nil
+    if type(items) ~= "table" then
         return 0
     end
     local count = 0
-    for _ in pairs(inv) do
-        count = count + 1
+    for k, v in pairs(items) do
+        if k ~= "Shard" and k ~= "Shards" and v ~= nil then
+            count = count + 1
+        end
     end
     return count
+end
+
+local function hideClaimPopupIfEnabled()
+    if Config.get("pack_suppress_popup") ~= true then
+        return
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local frame = sg and sg:FindFirstChild("Claim_Item_Frame")
+    if frame and frame:IsA("GuiObject") and frame.Visible then
+        pcall(function()
+            frame.Visible = false
+        end)
+    end
 end
 
 function GearService.setRareDropCallback(fn)
@@ -77,6 +97,7 @@ function GearService.rollPack(packId, count)
     if ok then
         lastRollAt = os.clock()
         Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d", idNum, mult))
+        task.delay(0.25, hideClaimPopupIfEnabled)
     end
     return ok
 end
@@ -95,6 +116,8 @@ end
 -- --- Auto Step ---
 function GearService.stepAuto()
     local now = os.clock()
+    hideClaimPopupIfEnabled()
+
     local curInvCount = countInventoryItems()
     if lastInvCount >= 0 and curInvCount > lastInvCount then
         if type(rareDropCallback) == "function" then

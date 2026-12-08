@@ -105,6 +105,21 @@ function Watcher.getRecentActions()
     return recentActions
 end
 
+function Watcher.getRecentActionsText(limit)
+    local maxLines = tonumber(limit) or 8
+    local total = #recentActions
+    if total == 0 then
+        return "No actions recorded yet."
+    end
+    local lines = {}
+    local startIdx = math.max(1, total - maxLines + 1)
+    for i = total, startIdx, -1 do
+        local entry = recentActions[i]
+        table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
+    end
+    return table.concat(lines, "\n")
+end
+
 function Watcher.setPerfMetaProvider(fn)
     perfMetaProvider = fn
 end
@@ -135,23 +150,41 @@ function Watcher.dumpNow()
     end
     ensureDirs()
     local data = State.getClientData()
+    local nextQuestSummary = "N/A"
+    local qInfo = Registry.getQuestInfo()
+    local nextNo = State.getStat("MainQuestNo") + 1
+    local nextQ = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
+    if type(nextQ) == "table" and type(Registry.parseMainQuestReqs) == "function" then
+        local reqs = Registry.parseMainQuestReqs(nextQ)
+        local parts = {}
+        for _, r in ipairs(reqs) do
+            table.insert(parts, string.format("%s %s/%s", tostring(r.statCode or r.key), State.formatNumber(r.current), State.formatNumber(r.req)))
+        end
+        nextQuestSummary = string.format("#%d: %s", nextNo, #parts > 0 and table.concat(parts, ", ") or "None")
+    end
+
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
         gameId = game.GameId,
         stats = State.getAllStats(),
+        rankName = State.getRankName(),
+        nextQuestSummary = nextQuestSummary,
         rates = State.getSessionRates(),
         activeMode = State.activeMode,
         doing = State.doing,
         currentZone = State.currentZone,
         combatTarget = State.combatTarget,
         equippedWeight = data and data.EquippedWeight or nil,
+        equippedDumbbell = data and (data.EquippedFSWeight or data.FSWeight) or nil,
+        equippedChain = data and (data.EquippedBTWeight or data.BTWeight) or nil,
         mobKills = State.mobKills,
         deaths = State.deaths,
         griefDeaths = State.griefDeaths,
+        proxDodgeCount = State.proxDodgeCount,
         evading = State.isEvading,
         remoteCount = State.remoteCount,
         discoveredCounts = Registry.getDiscoveredCounts(),

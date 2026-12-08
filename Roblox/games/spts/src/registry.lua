@@ -165,6 +165,77 @@ function Registry.computeSafeStandCFrame(part, statKey)
     return CFrame.new(pos.X, pos.Y + 2.5, pos.Z), (not part.CanCollide)
 end
 
+-- --- Known Friendly Names & Verified Leg Weight Thresholds ---
+local FRIENDLY_AREA_NAMES = {
+    FS = {
+        [1] = "The Rock",
+        [2] = "The Crystal",
+        [3] = "Blue Sky Orb",
+        [4] = "Green Sky Orb",
+        [5] = "Red Sky Orb",
+        [6] = "White Star",
+    },
+    BT = {
+        [1] = "Ice Bath",
+        [2] = "Fire Bath",
+        [3] = "Iceberg",
+        [4] = "Tornado",
+        [5] = "Volcano",
+        [6] = "Green Acid Pool",
+        [7] = "Blue Acid Pool",
+        [8] = "Red Acid Pool",
+    },
+    PP = {
+        [1] = "First Lawn",
+        [2] = "Second Lawn",
+        [3] = "Bridge",
+        [4] = "Waterfall",
+        [5] = "White Sky Island",
+        [6] = "Dark Sky Island",
+        [7] = "Blue Crystal Island",
+        [8] = "Pink Crystal Island",
+        [9] = "Red Crystal Island",
+        [10] = "Crescent Moon",
+    },
+}
+
+local LEG_WEIGHT_REQS = {
+    [1] = { ms = 100, jf = 100 },
+    [2] = { ms = 1000, jf = 1000 },
+    [3] = { ms = 5000, jf = 5000 },
+    [4] = { ms = 25000, jf = 25000 },
+    [5] = { ms = 100000, jf = 100000 },
+    [6] = { ms = 500000, jf = 500000 },
+    [7] = { ms = 5000000, jf = 5000000 },
+    [8] = { ms = 50000000, jf = 50000000 },
+    [9] = { ms = 500000000, jf = 500000000 },
+}
+
+local STAT_FIELD_TO_CODE = {
+    FistStrength = "FS",
+    BodyToughness = "BT",
+    PsychicPower = "PP",
+    MovementSpeed = "MS",
+    JumpForce = "JF",
+    FS = "FS",
+    BT = "BT",
+    PP = "PP",
+    MS = "MS",
+    JF = "JF",
+}
+
+local QUEST_META_KEYS = {
+    HeaderTxt = true,
+    Header = true,
+    Title = true,
+    Desc = true,
+    Description = true,
+    Reward = true,
+    MainQuest = true,
+    QuestNo = true,
+    No = true,
+}
+
 -- --- Training Areas Discovery ---
 local function extractReqStat(reqTbl, statKey)
     if type(reqTbl) ~= "table" then
@@ -183,15 +254,40 @@ local function extractReqStat(reqTbl, statKey)
     return statReq, mqReq
 end
 
+local function formatAreaLabel(statKey, baseName, statReq, give)
+    local meta = {}
+    if statReq > 0 then
+        table.insert(meta, State.formatNumber(statReq))
+    end
+    if give > 0 then
+        table.insert(meta, "x" .. State.formatNumber(give))
+    end
+    if #meta > 0 then
+        return string.format("[%s] %s (%s)", statKey, baseName, table.concat(meta, ", "))
+    end
+    return string.format("[%s] %s", statKey, baseName)
+end
+
+local function isNearAnyPosition(pos, positions, radius)
+    for _, existing in ipairs(positions) do
+        if (pos - existing).Magnitude <= radius then
+            return true
+        end
+    end
+    return false
+end
+
 function Registry.getTrainingAreas(statKey)
     if cache.training[statKey] and #cache.training[statKey] > 0 then
         return cache.training[statKey]
     end
     local list = {}
     local seenParts = {}
+    local cdsPositions = {}
     local cds = Registry.getCDS()
     local tblKey = statKey .. "_Training"
     local rawTbl = cds and cds[tblKey] or nil
+    local friendlyMap = FRIENDLY_AREA_NAMES[statKey] or {}
 
     if type(rawTbl) == "table" then
         for idx, entry in pairs(rawTbl) do
@@ -200,6 +296,7 @@ function Registry.getTrainingAreas(statKey)
                 local part = req.BeInPart
                 if typeof(part) == "Instance" and part:IsA("BasePart") then
                     seenParts[part] = true
+                    table.insert(cdsPositions, part.Position)
                 else
                     part = nil
                 end
@@ -207,11 +304,13 @@ function Registry.getTrainingAreas(statKey)
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
                 local dmg = tonumber(entry.Damage or entry.Dmg) or 0
                 local numIdx = tonumber(idx) or 0
-                local label = tostring(entry.Name or entry.AreaName or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
+                local baseName = tostring(entry.Name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
+                local label = formatAreaLabel(statKey, baseName, statReq, give)
                 table.insert(list, {
                     id = numIdx,
                     rawKey = idx,
                     stat = statKey,
+                    name = baseName,
                     label = label,
                     part = part,
                     reqStat = statReq,
@@ -245,13 +344,21 @@ function Registry.getTrainingAreas(statKey)
             end
             if matched then
                 for _, desc in ipairs(child:GetDescendants()) do
-                    if desc:IsA("BasePart") and not seenParts[desc] and string.find(string.lower(desc.Name), "training", 1, true) then
+                    if desc:IsA("BasePart")
+                        and not desc.CanCollide
+                        and not seenParts[desc]
+                        and not isNearAnyPosition(desc.Position, cdsPositions, 15)
+                        and string.find(string.lower(desc.Name), "training", 1, true)
+                    then
                         seenParts[desc] = true
+                        table.insert(cdsPositions, desc.Position)
+                        local baseName = child.Name .. " - " .. desc.Name
                         table.insert(list, {
                             id = #list + 1,
                             rawKey = desc.Name,
                             stat = statKey,
-                            label = child.Name .. " - " .. desc.Name,
+                            name = baseName,
+                            label = formatAreaLabel(statKey, baseName, 0, 0),
                             part = desc,
                             reqStat = 0,
                             reqMainQuest = 0,
@@ -281,11 +388,25 @@ function Registry.getTrainingAreas(statKey)
 end
 
 -- --- Leg Weights, Dumbbells & Body Chains ---
+function Registry.getLegWeightReq(tier)
+    local t = tonumber(tier) or 0
+    if t <= 0 then
+        return 0, 0
+    end
+    local known = LEG_WEIGHT_REQS[t]
+    if known then
+        return known.ms, known.jf
+    end
+    local extra = 500000000 * (10 ^ math.max(1, t - 9))
+    return extra, extra
+end
+
 function Registry.getLegWeights()
     if cache.legWeights and #cache.legWeights > 0 then
         return cache.legWeights
     end
     local list = {}
+    local seenIds = {}
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local wf = sg and sg:FindFirstChild("WeightFrame")
@@ -293,26 +414,34 @@ function Registry.getLegWeights()
         for _, child in ipairs(wf:GetDescendants()) do
             if child:IsA("TextButton") or child:IsA("ImageButton") then
                 local tierNum = tonumber(string.match(child.Name, "%d+"))
-                if tierNum and tierNum >= 1 then
-                    local txt = child:IsA("TextButton") and (child.Text or "") or ""
-                    local reqNum = 0
-                    for _, sub in ipairs(child:GetDescendants()) do
-                        if sub:IsA("TextLabel") and sub.Text and #sub.Text > 0 then
-                            local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
-                            if parsed > reqNum then
-                                reqNum = parsed
-                            end
-                            if #txt == 0 then
-                                txt = sub.Text
+                if tierNum and tierNum >= 2 then
+                    local idx = tierNum - 1
+                    if not seenIds[idx] then
+                        seenIds[idx] = true
+                        local txt = child:IsA("TextButton") and (child.Text or "") or ""
+                        local parsedReq = 0
+                        for _, sub in ipairs(child:GetDescendants()) do
+                            if sub:IsA("TextLabel") and sub.Text and #sub.Text > 0 then
+                                local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
+                                if parsed > parsedReq then
+                                    parsedReq = parsed
+                                end
+                                if #txt == 0 then
+                                    txt = sub.Text
+                                end
                             end
                         end
-                    end
-                    local idx = tierNum - 1
-                    if idx >= 1 then
+                        local reqMS, reqJF = Registry.getLegWeightReq(idx)
+                        if parsedReq > reqMS then
+                            reqMS = parsedReq
+                            reqJF = parsedReq
+                        end
                         table.insert(list, {
                             id = idx,
                             label = (#txt > 0) and txt or ("Weight Tier " .. tostring(idx)),
-                            reqStat = reqNum,
+                            reqMS = reqMS,
+                            reqJF = reqJF,
+                            reqStat = math.max(reqMS, reqJF),
                             button = child,
                         })
                     end
@@ -340,8 +469,8 @@ local function readWeightTable(cdsKey, frameName, prefix)
         for _, child in ipairs(frame:GetDescendants()) do
             if child:IsA("TextButton") then
                 local n = tonumber(string.match(child.Name, "%d+"))
-                if n and child.Text and #child.Text > 0 then
-                    labelMap[n] = child.Text
+                if n and n >= 2 and child.Text and #child.Text > 0 then
+                    labelMap[n - 1] = child.Text
                 end
             end
         end
@@ -412,10 +541,16 @@ function Registry.getMonsterZones()
                 local pp = tonumber(center:GetAttribute("PP")) or (type(info) == "table" and tonumber(info.PP)) or 0
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
                 local zoneName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
+                local statTag = ""
+                if tp > 0 then
+                    statTag = string.format(" (TP:%s / PP:%s)", State.formatNumber(tp), State.formatNumber(pp))
+                elseif bt > 0 or pp > 0 then
+                    statTag = string.format(" (BT:%s / PP:%s)", State.formatNumber(bt), State.formatNumber(pp))
+                end
                 table.insert(list, {
                     id = id,
                     name = tostring(zoneName),
-                    label = string.format("Zone %d: %s", id, tostring(zoneName)),
+                    label = string.format("Zone %d: %s%s", id, tostring(zoneName), statTag),
                     centerPart = center,
                     position = center.Position,
                     bt = bt,
@@ -492,66 +627,104 @@ function Registry.getUnlockedSkills()
         SwordRain = false,
         Invisible = false,
         Fly = false,
+        Teleport = false,
+        AuraToggle = false,
+        KillingIntent = false,
     }
     local mq = State.getStat("MainQuestNo")
     local fs = State.getStat("FS")
+    local bt = State.getStat("BT")
     local pp = State.getStat("PP")
+    local ms = State.getStat("MS")
+    local jf = State.getStat("JF")
     local sCfg = Registry.getSpecialSkillConfig()
-
-    if mq >= 4 and pp >= 100 then
-        unlocked.Invisible = true
-    end
-    if mq >= 10 then
-        unlocked.Fly = true
-    end
-    if fs >= 10000 then
-        unlocked.SpherePunch = true
-    end
-    if fs >= 1000000 then
-        unlocked.BulletPunch = true
-    end
-    if pp >= 1000000 then
-        unlocked.SoulAttack = true
-    end
+    local seenInInfo = {}
 
     local cds = Registry.getCDS()
     local uInfo = cds and cds.Unlocked_INFO or nil
     if type(uInfo) == "table" then
         for name, req in pairs(uInfo) do
             if type(req) == "table" then
-                local okMq = (not req.MainQuest) or (mq >= (tonumber(req.MainQuest) or 0))
+                local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
+                local okMq = (qReq <= 0) or (mq >= qReq)
                 local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
+                local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
                 local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
-                if okMq and okFs and okPp then
-                    local lname = string.lower(tostring(name))
-                    if string.find(lname, "sphere", 1, true) then
-                        unlocked.SpherePunch = true
-                    elseif string.find(lname, "bullet", 1, true) then
-                        unlocked.BulletPunch = true
-                    elseif string.find(lname, "soul", 1, true) then
-                        unlocked.SoulAttack = true
-                    elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
-                        unlocked.SlamHammer = true
-                    elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
-                        unlocked.SwordRain = true
-                    elseif string.find(lname, "invis", 1, true) then
-                        unlocked.Invisible = true
-                    elseif string.find(lname, "fly", 1, true) then
-                        unlocked.Fly = true
-                    end
+                local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
+                local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
+                local isMet = okMq and okFs and okBt and okPp and okMs and okJf
+
+                local lname = string.lower(tostring(name))
+                local targetKey = nil
+                if string.find(lname, "sphere", 1, true) then
+                    targetKey = "SpherePunch"
+                elseif string.find(lname, "bullet", 1, true) then
+                    targetKey = "BulletPunch"
+                elseif string.find(lname, "soul", 1, true) then
+                    targetKey = "SoulAttack"
+                elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
+                    targetKey = "SlamHammer"
+                elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
+                    targetKey = "SwordRain"
+                elseif string.find(lname, "invis", 1, true) then
+                    targetKey = "Invisible"
+                elseif string.find(lname, "fly", 1, true) then
+                    targetKey = "Fly"
+                elseif string.find(lname, "teleport", 1, true) then
+                    targetKey = "Teleport"
+                elseif string.find(lname, "aura", 1, true) or string.find(lname, "conceal", 1, true) then
+                    targetKey = "AuraToggle"
+                elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
+                    targetKey = "KillingIntent"
+                end
+
+                if targetKey then
+                    seenInInfo[targetKey] = true
+                    unlocked[targetKey] = isMet
                 end
             end
         end
     end
 
+    if not seenInInfo.Invisible and mq >= 4 and pp >= 100 then
+        unlocked.Invisible = true
+    end
+    if not seenInInfo.Fly and jf >= 10000 and pp >= 10000 then
+        unlocked.Fly = true
+    end
+    if not seenInInfo.Teleport and ms >= 10000 then
+        unlocked.Teleport = true
+    end
+    if not seenInInfo.SpherePunch and fs >= 1000 then
+        unlocked.SpherePunch = true
+    end
+    if not seenInInfo.BulletPunch and fs >= 100000 then
+        unlocked.BulletPunch = true
+    end
+    if not seenInInfo.SoulAttack and pp >= 100000 then
+        unlocked.SoulAttack = true
+    end
+    if not seenInInfo.AuraToggle and mq >= 13 then
+        unlocked.AuraToggle = true
+    end
+    if not seenInInfo.SlamHammer and mq >= 25 then
+        unlocked.SlamHammer = true
+    end
+    if not seenInInfo.SwordRain and mq >= 26 then
+        unlocked.SwordRain = true
+    end
+    if not seenInInfo.KillingIntent and mq >= 30 then
+        unlocked.KillingIntent = true
+    end
+
     if type(sCfg) == "table" and type(sCfg.IsReleased) == "function" then
         local okSlam, resSlam = pcall(sCfg.IsReleased, "SlamHammer")
-        if okSlam and resSlam and mq >= 30 then
-            unlocked.SlamHammer = true
+        if okSlam and resSlam == false then
+            unlocked.SlamHammer = false
         end
         local okRain, resRain = pcall(sCfg.IsReleased, "SwordRain")
-        if okRain and resRain and mq >= 35 then
-            unlocked.SwordRain = true
+        if okRain and resRain == false then
+            unlocked.SwordRain = false
         end
     end
 
@@ -561,6 +734,90 @@ end
 function Registry.getQuestInfo()
     local rc = Registry.getRemoteController()
     return rc and rc.Quest_INFO or nil
+end
+
+function Registry.getRankInfo()
+    local rc = Registry.getRemoteController()
+    if type(rc) == "table" then
+        if type(rc.DataStorage) == "table" and type(rc.DataStorage.Rank_INFO) == "table" then
+            return rc.DataStorage.Rank_INFO
+        end
+        if type(rc.Rank_INFO) == "table" then
+            return rc.Rank_INFO
+        end
+    end
+    return nil
+end
+
+function Registry.parseMainQuestReqs(q)
+    local out = {}
+    if type(q) ~= "table" or type(q.Req) ~= "table" then
+        return out
+    end
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local extraQuest = (qd and type(qd.ExtraQuest) == "table") and qd.ExtraQuest or nil
+    local mainQuest = (qd and type(qd.MainQuest) == "table") and qd.MainQuest or nil
+
+    local function parseEntry(tbl)
+        if type(tbl) ~= "table" then
+            return
+        end
+        local headerTxt = type(tbl.HeaderTxt) == "string" and tbl.HeaderTxt or ""
+        for k, v in pairs(tbl) do
+            if type(k) == "string" and not QUEST_META_KEYS[k] and type(v) == "number" and v > 0 then
+                local statCode = STAT_FIELD_TO_CODE[k]
+                if statCode then
+                    local cur = (type(data) == "table" and tonumber(data[k])) or State.getStat(statCode) or 0
+                    table.insert(out, {
+                        kind = "stat",
+                        key = k,
+                        statCode = statCode,
+                        headerTxt = headerTxt,
+                        req = v,
+                        current = cur,
+                        met = cur >= v,
+                    })
+                else
+                    local cur = (extraQuest and tonumber(extraQuest[k]))
+                        or (mainQuest and tonumber(mainQuest[k]))
+                        or 0
+                    table.insert(out, {
+                        kind = "extra",
+                        key = k,
+                        statCode = nil,
+                        headerTxt = headerTxt,
+                        req = v,
+                        current = cur,
+                        met = cur >= v,
+                    })
+                end
+            end
+        end
+    end
+
+    local hasSubTables = false
+    for _, v in pairs(q.Req) do
+        if type(v) == "table" then
+            hasSubTables = true
+            break
+        end
+    end
+
+    if hasSubTables then
+        for i = 1, #q.Req do
+            parseEntry(q.Req[i])
+        end
+        for k, v in pairs(q.Req) do
+            if type(k) ~= "number" and type(v) == "table" then
+                parseEntry(v)
+            end
+        end
+    else
+        parseEntry(q.Req)
+    end
+
+    return out
 end
 
 function Registry.getDailyWeeklyInfo()
@@ -585,6 +842,7 @@ function Registry.getPacks()
         for id, name in pairs(names) do
             local numId = tonumber(id)
             if numId then
+                local rawName = (type(name) == "table" and (name.Name or name.Title)) or tostring(name)
                 local price = 0
                 if type(prices) == "table" then
                     price = tonumber(prices[numId] or prices[tostring(numId)]) or 0
@@ -593,9 +851,9 @@ function Registry.getPacks()
                 end
                 table.insert(list, {
                     id = numId,
-                    name = tostring(name),
+                    name = tostring(rawName),
                     price = price,
-                    label = string.format("#%d %s (%s Shards)", numId, tostring(name), State.formatNumber(price)),
+                    label = string.format("#%d %s (%s Shards)", numId, tostring(rawName), State.formatNumber(price)),
                 })
             end
         end
@@ -624,14 +882,20 @@ function Registry.getShopItems()
     if type(raw) == "table" then
         for id, entry in pairs(raw) do
             if type(entry) == "table" then
-                local itemId = tostring(entry.ItemID or entry.Id or id)
-                local price = tonumber(entry.Price or entry.ShardPrice or entry.Cost) or 0
-                local name = tostring(entry.Name or entry.DisplayName or itemId)
+                local info = type(entry.Info) == "table" and entry.Info or entry
+                local itemId = tostring(entry.ItemID or entry.Id or info.ItemID or info.Id or id)
+                local price = tonumber(info.ShardPrice or info.Price or info.Cost or entry.ShardPrice or entry.Price or entry.Cost) or 0
+                local name = tostring(info.Name or info.DisplayName or entry.Name or entry.DisplayName or itemId)
+                local itemType = tostring(info.Type or entry.Type or "")
+                local rarity = tostring(info.Rarity or entry.Rarity or "")
+                local tag = (#rarity > 0) and ("[" .. rarity .. "] ") or ""
                 table.insert(list, {
                     id = itemId,
                     name = name,
                     price = price,
-                    label = string.format("%s (%s Shards)", name, State.formatNumber(price)),
+                    itemType = itemType,
+                    rarity = rarity,
+                    label = string.format("%s%s (%s Shards)", tag, name, State.formatNumber(price)),
                     raw = entry,
                 })
             end
@@ -686,9 +950,9 @@ function Registry.getAfkPads(statKey)
         return {}
     end
     local pads = {}
-    for _, desc in ipairs(container:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            table.insert(pads, desc)
+    for _, child in ipairs(container:GetChildren()) do
+        if child:IsA("BasePart") then
+            table.insert(pads, child)
         end
     end
     if container:IsA("BasePart") then

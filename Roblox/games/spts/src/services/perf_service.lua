@@ -2,18 +2,30 @@
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
 local Watcher = require("watcher")
 
+-- --- Constants ---
+local XP_FRAME_NAMES = {
+    PPXpFrame = true,
+    BT_XpFrame = true,
+    FS_XpFrame = true,
+    MS_XpFrame = true,
+    JF_XpFrame = true,
+}
+
 -- --- Module ---
 local PerfService = {}
 
 local LocalPlayer = Players.LocalPlayer
 local effectsConn = nil
-local guiConn = nil
+local wsDropConn = nil
+local sgConn = nil
+local privacyCharConn = nil
 local universalCtrl = nil
 local toggleSyncFn = nil
 local notifier = nil
@@ -21,6 +33,7 @@ local nukedCount = 0
 local savedLighting = nil
 local potatoApplied = false
 local renderDisabled = false
+local privacyApplied = false
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -83,50 +96,153 @@ function PerfService.applyVfxNuke(enabled)
     end
 end
 
--- --- DropVFX / XP Popup Suppressor ---
-local function suppressDropPopups()
+-- --- Workspace DropVFX & Real XP Popup Suppressor ---
+local function isDropVfxInstance(inst)
+    if not inst then
+        return false
+    end
+    local n = inst.Name
+    return n == "DropVFX" or string.find(n, "DropVFX", 1, true) ~= nil
+end
+
+local function cleanWorkspaceDropVfx()
+    for _, child in ipairs(Workspace:GetChildren()) do
+        if isDropVfxInstance(child) then
+            pcall(function()
+                child:Destroy()
+                nukedCount = nukedCount + 1
+            end)
+        end
+    end
+end
+
+local function suppressScreenGuiPopups(hide)
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    if not pg then
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if not sg then
         return
     end
-    for _, name in ipairs({ "DropVFX", "Lootdrop_VFX", "XPFrame" }) do
-        local obj = pg:FindFirstChild(name, true)
-        if obj and obj:IsA("GuiObject") then
-            obj.Visible = false
-        elseif obj and obj:IsA("ScreenGui") then
-            obj.Enabled = false
+    for _, child in ipairs(sg:GetChildren()) do
+        if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
+            pcall(function()
+                child.Visible = not hide
+            end)
+        elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and hide and Config.get("pack_suppress_popup") == true then
+            pcall(function()
+                child.Visible = false
+            end)
         end
     end
 end
 
 function PerfService.applyHideDropVfx(enabled)
-    if guiConn then
+    if wsDropConn then
         pcall(function()
-            guiConn:Disconnect()
+            wsDropConn:Disconnect()
         end)
-        guiConn = nil
+        wsDropConn = nil
+    end
+    if sgConn then
+        pcall(function()
+            sgConn:Disconnect()
+        end)
+        sgConn = nil
     end
     if not enabled then
+        suppressScreenGuiPopups(false)
         return
     end
-    suppressDropPopups()
+
+    cleanWorkspaceDropVfx()
+    suppressScreenGuiPopups(true)
+
+    wsDropConn = Workspace.ChildAdded:Connect(function(child)
+        if Config.get("perf_hide_drop_vfx") == true and isDropVfxInstance(child) then
+            task.defer(function()
+                pcall(function()
+                    if child and child.Parent then
+                        child:Destroy()
+                        nukedCount = nukedCount + 1
+                    end
+                end)
+            end)
+        end
+    end)
+
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    if pg then
-        guiConn = pg.DescendantAdded:Connect(function(desc)
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg then
+        sgConn = sg.ChildAdded:Connect(function(child)
             if Config.get("perf_hide_drop_vfx") ~= true then
                 return
             end
-            local n = desc.Name
-            if n == "DropVFX" or n == "Lootdrop_VFX" or n == "XPFrame" then
+            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
                 pcall(function()
-                    if desc:IsA("GuiObject") then
-                        desc.Visible = false
-                    elseif desc:IsA("ScreenGui") then
-                        desc.Enabled = false
-                    end
+                    child.Visible = false
+                end)
+            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
+                pcall(function()
+                    child.Visible = false
                 end)
             end
         end)
+    end
+end
+
+-- --- Streamer Privacy Mode ---
+local function setOverheadTagsVisible(char, visible)
+    if not char then
+        return
+    end
+    local head = char:FindFirstChild("Head")
+    if head then
+        for _, child in ipairs(head:GetChildren()) do
+            if child:IsA("BillboardGui") or string.find(string.lower(child.Name), "nametag", 1, true) then
+                pcall(function()
+                    if child:IsA("BillboardGui") then
+                        child.Enabled = visible
+                    end
+                end)
+            end
+        end
+    end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("BillboardGui") then
+            pcall(function()
+                child.Enabled = visible
+            end)
+        end
+    end
+end
+
+function PerfService.applyStreamerPrivacy(enabled)
+    privacyApplied = enabled == true
+    if privacyCharConn then
+        pcall(function()
+            privacyCharConn:Disconnect()
+        end)
+        privacyCharConn = nil
+    end
+
+    if LocalPlayer and LocalPlayer.Character then
+        setOverheadTagsVisible(LocalPlayer.Character, not privacyApplied)
+    end
+
+    pcall(function()
+        StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, not privacyApplied)
+    end)
+
+    if privacyApplied and LocalPlayer then
+        privacyCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
+            task.delay(1.0, function()
+                if privacyApplied then
+                    setOverheadTagsVisible(char, false)
+                end
+            end)
+        end)
+        Watcher.recordAction("PERF", "Streamer Privacy enabled")
+    else
+        Watcher.recordAction("PERF", "Streamer Privacy disabled")
     end
 end
 
@@ -225,11 +341,17 @@ function PerfService.init()
     if Config.get("perf_3d_disabled") == true then
         PerfService.set3dRenderDisabled(true)
     end
+    if Config.get("perf_streamer_privacy") == true then
+        PerfService.applyStreamerPrivacy(true)
+    end
 end
 
 function PerfService.stepFast()
     if Config.get("perf_vfx_nuke") == true and not effectsConn then
         PerfService.applyVfxNuke(true)
+    end
+    if Config.get("perf_hide_drop_vfx") == true then
+        suppressScreenGuiPopups(true)
     end
 end
 
@@ -238,6 +360,7 @@ function PerfService.getStats()
         nukedCount = nukedCount,
         potatoApplied = potatoApplied,
         renderDisabled = renderDisabled,
+        privacyApplied = privacyApplied,
     }
 end
 
@@ -248,12 +371,27 @@ function PerfService.destroy()
         end)
         effectsConn = nil
     end
-    if guiConn then
+    if wsDropConn then
         pcall(function()
-            guiConn:Disconnect()
+            wsDropConn:Disconnect()
         end)
-        guiConn = nil
+        wsDropConn = nil
     end
+    if sgConn then
+        pcall(function()
+            sgConn:Disconnect()
+        end)
+        sgConn = nil
+    end
+    if privacyApplied then
+        PerfService.applyStreamerPrivacy(false)
+    elseif privacyCharConn then
+        pcall(function()
+            privacyCharConn:Disconnect()
+        end)
+        privacyCharConn = nil
+    end
+    suppressScreenGuiPopups(false)
     restoreLighting()
     if renderDisabled then
         pcall(function()

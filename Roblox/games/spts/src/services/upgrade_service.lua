@@ -5,6 +5,7 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local STAT_CODES = { "FS", "BT", "PP", "MS", "JF" }
+local PRIORITY_KEYS = { "up_priority_1", "up_priority_2", "up_priority_3", "up_priority_4", "up_priority_5" }
 
 -- --- Module ---
 local UpgradeService = {}
@@ -18,10 +19,21 @@ function UpgradeService.getUpgradeInfo(statCode)
         return 0, 0
     end
     local priceKey = "Next_" .. statCode .. "Multiplier_Price"
-    local multiKey = "Next_" .. statCode .. "_Multi"
+    local multiKey = "Next_" .. statCode .. "Multiplier_Multi"
     local price = tonumber(data[priceKey]) or 0
     local nextMulti = tonumber(data[multiKey]) or 0
     return price, nextMulti
+end
+
+function UpgradeService.getButtonLabel(statCode)
+    local price, nextMulti = UpgradeService.getUpgradeInfo(statCode)
+    local curMulti = State.getMultiplier(statCode)
+    if price > 0 and nextMulti > 0 then
+        return string.format("Upgrade %s (x%s -> x%s | %s)", statCode, State.formatNumber(curMulti), State.formatNumber(nextMulti), State.formatNumber(price))
+    elseif price > 0 then
+        return string.format("Upgrade %s (%s Tokens)", statCode, State.formatNumber(price))
+    end
+    return string.format("Upgrade %s Multiplier", statCode)
 end
 
 -- --- Manual & Auto Execution ---
@@ -73,15 +85,33 @@ function UpgradeService.stepAuto()
     if (now - lastUpgradeAt) < 1.2 then
         return
     end
+    local tokens = State.getStat("Tokens")
+    local reserve = tonumber(Config.get("up_token_reserve")) or 0
+    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
+
+    if buyMode == "Priority Order" then
+        local seen = {}
+        for _, pKey in ipairs(PRIORITY_KEYS) do
+            local code = tostring(Config.get(pKey) or "None")
+            if code ~= "None" and code ~= "" and not seen[code] then
+                seen[code] = true
+                local price = UpgradeService.getUpgradeInfo(code)
+                if price > 0 and (tokens - price) >= reserve then
+                    lastUpgradeAt = now
+                    UpgradeService.upgradeStat(code)
+                    return
+                end
+            end
+        end
+        return
+    end
+
     local enabledMap = Config.get("up_multi_stats")
     if type(enabledMap) ~= "table" then
         return
     end
-    local tokens = State.getStat("Tokens")
-    local reserve = tonumber(Config.get("up_token_reserve")) or 0
     local bestStat = nil
     local bestPrice = math.huge
-
     for _, code in ipairs(STAT_CODES) do
         if enabledMap[code] == true then
             local price = UpgradeService.getUpgradeInfo(code)
@@ -91,7 +121,6 @@ function UpgradeService.stepAuto()
             end
         end
     end
-
     if bestStat then
         lastUpgradeAt = now
         UpgradeService.upgradeStat(bestStat)

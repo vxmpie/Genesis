@@ -39,6 +39,8 @@ local State = {
     mobKills = 0,
     deaths = 0,
     griefDeaths = 0,
+    proxDodgeCount = 0,
+    visitedJobIds = {},
     startedAt = os.clock(),
     baseline = nil,
 }
@@ -46,6 +48,7 @@ local State = {
 local connections = {}
 local deathTimestamps = {}
 local cachedRemote = nil
+local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
 
@@ -135,6 +138,19 @@ local function readGuiFallback()
     lastGuiFallbackAt = now
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg then
+        local gemBtn = sg:FindFirstChild("CurrentGemImgBtn")
+        if gemBtn then
+            local gemLbl = gemBtn:IsA("TextLabel") and gemBtn or gemBtn:FindFirstChildWhichIsA("TextLabel", true)
+            if gemLbl and gemLbl.Text and #gemLbl.Text > 0 then
+                local tail = string.match(gemLbl.Text, "([%d%.]+[A-Za-z]*)$") or gemLbl.Text
+                local parsed = State.parseShorthand(tail)
+                if parsed and parsed > 0 then
+                    cachedGuiStats.Tokens = parsed
+                end
+            end
+        end
+    end
     local mf = sg and sg:FindFirstChild("MenuFrame")
     local info = mf and mf:FindFirstChild("InfoFrame")
     if not info then
@@ -184,6 +200,130 @@ function State.getClientData()
     return nil
 end
 
+local function resolveRankInfoTable()
+    if type(cachedRankInfo) == "table" then
+        return cachedRankInfo
+    end
+    local ok, tbl = pcall(function()
+        local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
+        local ls = ps and ps:FindFirstChild("LocalScript")
+        local rcMod = (ls and ls:FindFirstChild("ClientRemoteController_Module"))
+            or (ps and ps:FindFirstChild("ClientRemoteController_Module", true))
+        if not rcMod then
+            return nil
+        end
+        local rc = require(rcMod)
+        if type(rc) == "table" then
+            if type(rc.DataStorage) == "table" and type(rc.DataStorage.Rank_INFO) == "table" then
+                return rc.DataStorage.Rank_INFO
+            end
+            if type(rc.Rank_INFO) == "table" then
+                return rc.Rank_INFO
+            end
+        end
+        return nil
+    end)
+    if ok and type(tbl) == "table" then
+        cachedRankInfo = tbl
+        return tbl
+    end
+    return nil
+end
+
+function State.getRankNumber()
+    local data = State.getClientData()
+    if type(data) == "table" then
+        return tonumber(data.Rank) or 0
+    end
+    return 0
+end
+
+function State.getRankName()
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return "Unknown"
+    end
+    local rawRank = data.Rank
+    local rankNum = tonumber(rawRank)
+    local rankInfo = resolveRankInfoTable()
+    if rankNum and type(rankInfo) == "table" then
+        local entry = rankInfo[rankNum] or rankInfo[tostring(rankNum)]
+        if type(entry) == "table" and entry.Nickname and tostring(entry.Nickname) ~= "" then
+            return tostring(entry.Nickname)
+        end
+    end
+    if type(rawRank) == "string" and #rawRank > 0 then
+        return rawRank
+    end
+    if rankNum then
+        return "Rank #" .. tostring(rankNum)
+    end
+    return "Innocent"
+end
+
+function State.getNextRankReqs()
+    local rankNum = State.getRankNumber()
+    local nextNum = rankNum + 1
+    local rankInfo = resolveRankInfoTable()
+    if type(rankInfo) ~= "table" then
+        return nil
+    end
+    local entry = rankInfo[nextNum] or rankInfo[tostring(nextNum)]
+    if type(entry) ~= "table" then
+        return nil
+    end
+    return {
+        nextRankNum = nextNum,
+        nickname = tostring(entry.Nickname or ("Rank #" .. tostring(nextNum))),
+        req = entry.Req or entry,
+        raw = entry,
+    }
+end
+
+function State.getMultiplier(statCode)
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return 1
+    end
+    local key = tostring(statCode) .. "Multiplier"
+    local inv = type(data.Inventory) == "table" and data.Inventory or nil
+    if inv and inv[key] ~= nil then
+        return tonumber(inv[key]) or 1
+    end
+    if data[key] ~= nil then
+        return tonumber(data[key]) or 1
+    end
+    return 1
+end
+
+function State.computeETA(currentVal, targetVal, ratePerHour)
+    local cur = tonumber(currentVal) or 0
+    local tgt = tonumber(targetVal) or 0
+    if tgt <= 0 or cur >= tgt then
+        return "Done"
+    end
+    local rate = tonumber(ratePerHour) or 0
+    if rate <= 0 then
+        return "Calculating..."
+    end
+    local remHours = (tgt - cur) / rate
+    local totalMin = math.floor((remHours * 60) + 0.5)
+    if totalMin < 1 then
+        return "<1m"
+    end
+    if totalMin < 60 then
+        return string.format("~%dm", totalMin)
+    end
+    local hours = math.floor(totalMin / 60)
+    local mins = totalMin % 60
+    if hours < 24 then
+        return string.format("~%dh %dm", hours, mins)
+    end
+    local days = math.floor(hours / 24)
+    local remH = hours % 24
+    return string.format("~%dd %dh", days, remH)
+end
+
 function State.getStat(key)
     local data = State.getClientData()
     if data then
@@ -208,7 +348,7 @@ function State.getStat(key)
                 + (tonumber(data.MovementSpeed) or 0)
                 + (tonumber(data.JumpForce) or 0)
         elseif key == "Tokens" then
-            return tonumber(data.Tokens) or 0
+            return tonumber(data.Token or data.Tokens) or 0
         elseif key == "Shards" then
             local items = data.Items
             if type(items) == "table" then
@@ -225,7 +365,7 @@ function State.getStat(key)
             local mq = type(qd) == "table" and qd.MainQuest or nil
             return (type(mq) == "table" and tonumber(mq.No)) or 0
         elseif key == "Rank" then
-            return tostring(data.Rank or "Innocent")
+            return State.getRankName()
         elseif key == "AliveTime" then
             return tonumber(data.AliveTime) or 0
         end
@@ -323,6 +463,10 @@ function State.recordKill()
     State.mobKills = State.mobKills + 1
 end
 
+function State.recordProxDodge()
+    State.proxDodgeCount = State.proxDodgeCount + 1
+end
+
 function State.recordDeath(isDeathTrain)
     State.deaths = State.deaths + 1
     if not isDeathTrain then
@@ -407,6 +551,10 @@ function State.init()
     State.mobKills = 0
     State.deaths = 0
     State.griefDeaths = 0
+    State.proxDodgeCount = 0
+    if game.JobId and #game.JobId > 0 then
+        State.visitedJobIds[game.JobId] = true
+    end
     deathTimestamps = {}
     State.captureBaseline()
 

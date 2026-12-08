@@ -74,8 +74,16 @@ function Movement.hoverAbove(pos, height)
     end
     local h = tonumber(height) or 26
     local hoverPos = pos + Vector3.new(0, h, 0)
-    local lookCf = CFrame.lookAt(hoverPos, pos)
-    return Movement.tpTo(lookCf, { skyPlatform = true })
+    return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
+end
+
+function Movement.undergroundBelow(pos, depth)
+    if typeof(pos) ~= "Vector3" then
+        return false
+    end
+    local d = math.max(6, tonumber(depth) or 16)
+    local underPos = pos - Vector3.new(0, d, 0)
+    return Movement.tpTo(CFrame.new(underPos), { skyPlatform = true })
 end
 
 function Movement.tpToHighSky()
@@ -89,6 +97,16 @@ function Movement.tpToSafeZone()
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
         return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
+    end
+    return Movement.tpToHighSky()
+end
+
+function Movement.tpToOutsideSafeZone()
+    local sz = Registry.getSafeZonePart()
+    if sz and sz:IsA("BasePart") then
+        local offsetX = (sz.Size.X * 0.5) + 18
+        local targetPos = sz.Position + Vector3.new(offsetX, 6, 0)
+        return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true })
     end
     return Movement.tpToHighSky()
 end

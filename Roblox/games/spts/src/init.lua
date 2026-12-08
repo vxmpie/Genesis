@@ -12,6 +12,7 @@ local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
+local RadarService = require("services/radar_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local WebhookService = require("services/webhook_service")
@@ -30,6 +31,7 @@ local function unload()
     QuestService.destroy()
     UpgradeService.destroy()
     GearService.destroy()
+    RadarService.destroy()
     PerfService.destroy()
     WebhookService.destroy()
     Watcher.destroy()
@@ -48,12 +50,15 @@ Watcher.init()
 Registry.ensurePopulated()
 State.setPaused(Config.get("pause_all") == true)
 PerfService.init()
+TrainService.ensureWarnWatcher()
+
 GearService.setRareDropCallback(function(addedCount)
     WebhookService.notifyRareEvent(
         "SPTS New Equipment Drop",
-        string.format("Inventory increased by +%d item(s).", addedCount)
+        string.format("Inventory gained +%d new item(s).", tonumber(addedCount) or 1)
     )
 end)
+
 UI.init(unload)
 
 if _G.GenesisSessionToken ~= sessionToken then
@@ -69,12 +74,14 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true)
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v2 initialized")
+Watcher.dumpNow()
 
 local function profileCall(bucket, fn)
     local t0 = os.clock()
-    local ok, err = pcall(fn)
+    local ok, res = pcall(fn)
     Watcher.recordTiming(bucket, os.clock() - t0)
-    return ok, err
+    return ok, res
 end
 
 -- --- Fast Loop (0.50s) ---
@@ -82,15 +89,15 @@ task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
             profileCall("perf_fast", PerfService.stepFast)
-            profileCall("quests", QuestService.stepAuto)
-            profileCall("upgrades", UpgradeService.stepAuto)
-            profileCall("gear", GearService.stepAuto)
-            profileCall("webhook", function()
+            profileCall("quest_auto", QuestService.stepAuto)
+            profileCall("upgrade_auto", UpgradeService.stepAuto)
+            profileCall("gear_auto", GearService.stepAuto)
+            profileCall("webhook_summary", function()
                 WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
             end)
         end
-        profileCall("diag_dump", Watcher.stepAutoDump)
-        profileCall("config_save", function()
+        profileCall("watcher_dump", Watcher.stepAutoDump)
+        profileCall("config_flush", function()
             Config.flushIfDirty(false)
         end)
         task.wait(0.50)
@@ -101,16 +108,13 @@ end)
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
-            local survivalBusy = false
-            profileCall("survival", function()
-                survivalBusy = TrainService.stepSurvival() == true
-            end)
-
-            if not survivalBusy then
-                local combatActive = CombatService.hasActiveWork()
-                if combatActive then
-                    profileCall("combat", CombatService.step)
-                    if Config.get("cb_pause_train_when_mob") ~= true and Config.get("tr_enabled") == true then
+            local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
+            if not (okSurv and handledSurv == true) then
+                if CombatService.hasActiveWork() then
+                    local okCb, handledCb = profileCall("combat", CombatService.step)
+                    if Config.get("tr_enabled") == true
+                        and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
+                    then
                         profileCall("train", TrainService.step)
                     end
                 elseif Config.get("tr_enabled") == true then
@@ -118,7 +122,6 @@ task.spawn(function()
                 else
                     State.setDoing("Idle", "Idle")
                 end
-
                 profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
             end
         end

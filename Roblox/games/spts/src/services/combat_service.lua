@@ -17,10 +17,12 @@ local lastSkillAt = {}
 -- --- Helpers ---
 local function getSkillCooldown(skillName)
     local data = State.getClientData()
-    local mult = (type(data) == "table" and data.x2SkillSpeed == true) and 0.5 or 1.0
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    local hasFast = (inv and inv.x2SkillSpeed == true) or (type(data) == "table" and data.x2SkillSpeed == true)
+    local mult = hasFast and 0.5 or 1.0
     local base = {
-        SwordRain = 3.5,
-        SlamHammer = 3.5,
+        SwordRain = 2.05,
+        SlamHammer = 1.05,
         SoulAttack = 1.2,
         SpherePunch = 1.6,
         BulletPunch = 1.1,
@@ -45,38 +47,44 @@ local function endSoulAttack()
     end
 end
 
+local function positionNearTarget(pos)
+    local mode = tostring(Config.get("cb_position_mode") or "Hover Above")
+    if mode == "Underground Hide" then
+        local depth = tonumber(Config.get("cb_underground_depth")) or 16
+        return Movement.undergroundBelow(pos, depth), CFrame.new(pos - Vector3.new(0, depth, 0))
+    elseif mode == "Melee Dip" then
+        local cf = CFrame.new(pos + Vector3.new(0, 3, 4))
+        return Movement.tpTo(cf, { skyPlatform = true }), cf
+    end
+    local height = tonumber(Config.get("cb_hover_height")) or 26
+    return Movement.hoverAbove(pos, height), CFrame.new(pos + Vector3.new(0, height, 0))
+end
+
 -- --- Quest Mob Requirement Detection ---
 function CombatService.getQuestMobZoneId()
     local qInfo = Registry.getQuestInfo()
     local nextNo = State.getStat("MainQuestNo") + 1
     local q = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
-    if type(q) ~= "table" or type(q.Req) ~= "table" then
+    if type(q) ~= "table" then
         return nil
     end
-    local data = State.getClientData()
-    local mq = data and data.QuestData and data.QuestData.MainQuest or nil
+    local reqs = Registry.parseMainQuestReqs(q)
+    if #reqs == 0 then
+        return nil
+    end
     local zones = Registry.getMonsterZones()
-
-    for reqKey, reqVal in pairs(q.Req) do
-        local kLower = string.lower(tostring(reqKey))
-        if type(reqVal) == "number" and reqVal > 0
-            and kLower ~= "fiststrength"
-            and kLower ~= "bodytoughness"
-            and kLower ~= "psychicpower"
-            and kLower ~= "movementspeed"
-            and kLower ~= "jumpforce"
-            and kLower ~= "mainquest"
-        then
-            local cur = (type(mq) == "table" and tonumber(mq[reqKey])) or 0
-            if cur < reqVal then
-                for _, z in ipairs(zones) do
-                    if string.find(string.lower(z.name), kLower, 1, true) then
-                        return z.id
-                    end
+    for _, r in ipairs(reqs) do
+        if r.kind == "extra" and not r.met then
+            local kLower = string.lower(tostring(r.key or ""))
+            local hLower = string.lower(tostring(r.headerTxt or ""))
+            for _, z in ipairs(zones) do
+                local zLower = string.lower(tostring(z.name or ""))
+                if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
+                    return z.id
                 end
-                if #zones > 0 then
-                    return zones[1].id
-                end
+            end
+            if #zones > 0 then
+                return zones[1].id
             end
         end
     end
@@ -101,7 +109,7 @@ end
 function CombatService.selectTargetZone()
     local zones = Registry.getMonsterZones()
     if #zones == 0 then
-        return nil
+        return nil, "no_zones"
     end
 
     if Config.get("cb_quest_override") == true then
@@ -109,7 +117,7 @@ function CombatService.selectTargetZone()
         if qZoneId then
             for _, z in ipairs(zones) do
                 if z.id == qZoneId then
-                    return z
+                    return z, "quest"
                 end
             end
         end
@@ -119,25 +127,29 @@ function CombatService.selectTargetZone()
         local manualId = tonumber(Config.get("cb_manual_zone")) or 1
         for _, z in ipairs(zones) do
             if z.id == manualId then
-                return z
+                return z, "manual"
             end
         end
-        return zones[1]
+        return zones[1], "manual_fallback"
     end
 
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
-    local best = zones[1]
+    local unlocked = Registry.getUnlockedSkills()
+    local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
-        local safePP = (z.pp > 0) and (pp >= z.pp * 10)
+        local safePP = unlocked.SoulAttack and (z.pp > 0) and (pp >= z.pp * 10)
         local safeFS = (z.bt > 0) and (fs >= z.bt)
         if safePP or safeFS then
             best = z
             break
         end
     end
-    return best
+    if not best then
+        return nil, "low_stats"
+    end
+    return best, "auto_safe"
 end
 
 -- --- Skill Execution ---
@@ -219,17 +231,21 @@ function CombatService.step()
         endSoulAttack()
         activeMob = nil
         State.setCombatTarget("None")
-        return
+        return false
     end
 
-    local zone = CombatService.selectTargetZone()
+    local zone, reason = CombatService.selectTargetZone()
     if not zone then
-        State.setDoing("Combat: No monster zones discovered", "Combat")
-        return
+        endSoulAttack()
+        activeMob = nil
+        State.setCombatTarget("None")
+        if reason == "low_stats" then
+            State.setDoing("Combat: Stats too low for Zone 1", "Combat")
+        else
+            State.setDoing("Combat: No monster zones discovered", "Combat")
+        end
+        return false
     end
-
-    TrainService.unequipTrainingLocks()
-    local hoverHeight = tonumber(Config.get("cb_hover_height")) or 26
 
     if activeMob then
         if (not activeMob.model) or (not activeMob.model.Parent) or (not activeMob.humanoid) or activeMob.humanoid.Health <= 0 then
@@ -257,20 +273,29 @@ function CombatService.step()
 
     if not activeMob then
         endSoulAttack()
-        Movement.hoverAbove(zone.position, hoverHeight)
+        if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
+            State.setCombatTarget("Respawning (Training)")
+            TrainService.step()
+            return true
+        end
+        positionNearTarget(zone.position)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Waiting for respawn")
         State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
-        return
+        return true
     end
 
-    Movement.hoverAbove(activeMob.hrp.Position, hoverHeight)
+    TrainService.unequipTrainingLocks()
+    local _, anchorCf = positionNearTarget(activeMob.hrp.Position)
     State.setCurrentZone(zone.label)
     State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(activeMob.health), State.formatNumber(activeMob.maxHealth)))
     State.setDoing("Farming " .. activeMob.displayName .. " (" .. zone.label .. ")", "Combat")
-    State.setFarmAnchor(CFrame.new(zone.position + Vector3.new(0, hoverHeight, 0)), "Combat", nil, zone.label)
+    if anchorCf then
+        State.setFarmAnchor(anchorCf, "Combat", nil, zone.label)
+    end
 
     attackMob(activeMob, zone)
+    return true
 end
 
 function CombatService.destroy()

@@ -14,21 +14,30 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
+local AURA_COOLDOWN = 8.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
+local PROX_DODGE_HOLD_SEC = 5.0
 
 -- --- Module ---
 local TrainService = {}
 
 local notifier = nil
 local lastInvisAt = 0
+local lastAuraAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
 local lastHopAt = 0
+local proxDodgeUntil = 0
 local appliedWeightIdx = -1
 local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
+local sessionMaxWeightTier = nil
+local sessionCapStatLevel = 0
 local currentDeathTrainActive = false
 local wasDead = false
+local auraConcealedThisLife = false
+local warnConn = nil
+local friendCache = {}
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -43,6 +52,29 @@ end
 
 function TrainService.isDeathTraining()
     return currentDeathTrainActive == true
+end
+
+function TrainService.getWeightCapStatus()
+    if sessionMaxWeightTier ~= nil then
+        return string.format("Session Cap: Tier %d (WarnTxt triggered)", sessionMaxWeightTier)
+    end
+    return string.format("Active Tier: %d (No cap)", math.max(0, appliedWeightIdx))
+end
+
+local function isFriendCached(plr)
+    if not plr or not LocalPlayer then
+        return false
+    end
+    local uid = plr.UserId
+    if friendCache[uid] ~= nil then
+        return friendCache[uid]
+    end
+    local ok, res = pcall(function()
+        return LocalPlayer:IsFriendsWith(uid)
+    end)
+    local val = (ok and res == true) or false
+    friendCache[uid] = val
+    return val
 end
 
 local function findTool(toolName)
@@ -104,6 +136,37 @@ function TrainService.unequipTrainingLocks()
     end
 end
 
+-- --- WarnTxt Weight Guard ---
+local function handleWarnText(txt)
+    if type(txt) ~= "string" or #txt == 0 then
+        return
+    end
+    if string.find(string.lower(txt), "too heavy", 1, true) then
+        if appliedWeightIdx > 0 then
+            local steppedDown = math.max(0, appliedWeightIdx - 1)
+            sessionMaxWeightTier = steppedDown
+            sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
+            appliedWeightIdx = -1
+            TrainService.applyLegWeightNow(steppedDown)
+            Watcher.recordAction("WEIGHT", string.format("WarnTxt 'too heavy' -> stepped down to Tier %d", steppedDown))
+        end
+    end
+end
+
+function TrainService.ensureWarnWatcher()
+    if warnConn then
+        return
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local warnLbl = sg and sg:FindFirstChild("WarnTxt")
+    if warnLbl and warnLbl:IsA("TextLabel") then
+        warnConn = warnLbl:GetPropertyChangedSignal("Text"):Connect(function()
+            handleWarnText(warnLbl.Text)
+        end)
+    end
+end
+
 -- --- Weight / Chain / Dumbbell Controls ---
 function TrainService.applyLegWeightNow(idx)
     local target = tonumber(idx) or 0
@@ -156,14 +219,23 @@ local function pickBestLegWeight()
     if Config.get("tr_auto_weight") ~= true then
         return tonumber(Config.get("tr_manual_weight")) or 0
     end
+    TrainService.ensureWarnWatcher()
     local ms = State.getStat("MS")
     local jf = State.getStat("JF")
-    local minStat = math.min(ms, jf)
+    local curMin = math.min(ms, jf)
+
+    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 2) then
+        sessionMaxWeightTier = nil
+        sessionCapStatLevel = 0
+    end
+
     local weights = Registry.getLegWeights()
     local best = 0
     for _, w in ipairs(weights) do
-        if w.reqStat <= 0 or minStat >= w.reqStat then
-            if w.id > best then
+        local reqMS = tonumber(w.reqMS) or tonumber(w.reqStat) or 0
+        local reqJF = tonumber(w.reqJF) or tonumber(w.reqStat) or 0
+        if ms >= reqMS and jf >= reqJF then
+            if (sessionMaxWeightTier == nil or w.id <= sessionMaxWeightTier) and w.id > best then
                 best = w.id
             end
         end
@@ -198,29 +270,33 @@ local function resolveMainQuestStat()
     local qInfo = Registry.getQuestInfo()
     local nextNo = State.getStat("MainQuestNo") + 1
     local q = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
-    if type(q) ~= "table" or type(q.Req) ~= "table" then
-        return nil
+    if type(q) ~= "table" then
+        return tostring(Config.get("tr_fallback_stat") or "PP"), "fallback"
     end
-    local map = {
-        { field = "FistStrength", stat = "FS" },
-        { field = "BodyToughness", stat = "BT" },
-        { field = "PsychicPower", stat = "PP" },
-        { field = "MovementSpeed", stat = "MS" },
-        { field = "JumpForce", stat = "JF" },
-    }
-    for _, item in ipairs(map) do
-        local reqVal = tonumber(q.Req[item.field])
-        if reqVal and reqVal > 0 and State.getStat(item.stat) < reqVal then
-            return item.stat
+    local reqs = Registry.parseMainQuestReqs(q)
+    if #reqs == 0 then
+        return tostring(Config.get("tr_fallback_stat") or "PP"), "fallback"
+    end
+    local hasUnfinishedExtra = false
+    for _, r in ipairs(reqs) do
+        if not r.met then
+            if r.kind == "stat" and r.statCode then
+                return r.statCode, "quest_stat"
+            elseif r.kind == "extra" then
+                hasUnfinishedExtra = true
+            end
         end
     end
-    return nil
+    if hasUnfinishedExtra then
+        return nil, "quest_mob"
+    end
+    return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
 end
 
 function TrainService.resolveTargetStat()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
     if mode == "Single Stat" then
-        return tostring(Config.get("tr_stat") or "FS")
+        return tostring(Config.get("tr_stat") or "FS"), "single"
     elseif mode == "Smart Balanced" then
         local order = { "FS", "BT", "PP", "MS", "JF" }
         local lowestStat = "FS"
@@ -232,9 +308,9 @@ function TrainService.resolveTargetStat()
                 lowestStat = s
             end
         end
-        return lowestStat
+        return lowestStat, "balanced"
     elseif mode == "Main Quest Auto" then
-        return resolveMainQuestStat() or tostring(Config.get("tr_stat") or "FS")
+        return resolveMainQuestStat()
     elseif mode == "Target Queue" then
         local queue = {
             { stat = "FS", key = "tr_target_fs" },
@@ -246,22 +322,76 @@ function TrainService.resolveTargetStat()
         for _, item in ipairs(queue) do
             local target = State.parseShorthand(Config.get(item.key))
             if target > 0 and State.getStat(item.stat) < target then
-                return item.stat
+                return item.stat, "queue"
             end
         end
-        return nil
+        return nil, "queue_done"
     end
-    return "FS"
+    return "FS", "default"
+end
+
+-- --- Next Zone & Rank ETA ---
+function TrainService.getNextZoneETA(statKey)
+    local s = statKey or select(1, TrainService.resolveTargetStat()) or "PP"
+    if s ~= "FS" and s ~= "BT" and s ~= "PP" then
+        return string.format("Next %s Zone: N/A (Remote/Gym)", tostring(s))
+    end
+    local curVal = State.getStat(s)
+    local rates = State.getSessionRates()
+    local areas = Registry.getTrainingAreas(s)
+    local nextArea = nil
+    for _, area in ipairs(areas) do
+        if area.reqStat > curVal then
+            if (not nextArea) or (area.reqStat < nextArea.reqStat) then
+                nextArea = area
+            end
+        end
+    end
+    if not nextArea then
+        return string.format("Next %s Zone: Max Unlocked", s)
+    end
+    local eta = State.computeETA(curVal, nextArea.reqStat, rates[s])
+    return string.format("Next %s: %s (%s) | ETA: %s", s, nextArea.name or nextArea.label, State.formatNumber(nextArea.reqStat), eta)
+end
+
+function TrainService.getNextRankETA()
+    local nextRank = State.getNextRankReqs()
+    if not nextRank then
+        return "Next Rank: Max / Unknown"
+    end
+    local req = nextRank.req
+    if type(req) ~= "table" then
+        return "Next Rank: " .. nextRank.nickname
+    end
+    local tpReq = tonumber(req.TotalPower or req.TP) or 0
+    local aliveReq = tonumber(req.AliveTime) or 0
+    local parts = {}
+    if tpReq > 0 then
+        local rates = State.getSessionRates()
+        local tpRate = rates.FS + rates.BT + rates.PP + rates.MS + rates.JF
+        local eta = State.computeETA(State.getStat("TP"), tpReq, tpRate)
+        table.insert(parts, string.format("TP %s (%s)", State.formatNumber(tpReq), eta))
+    end
+    if aliveReq > 0 then
+        local curAlive = State.getStat("AliveTime")
+        local remMin = math.max(0, math.ceil((aliveReq - curAlive) / 60))
+        table.insert(parts, remMin <= 0 and "AliveTime Done" or ("Alive ~" .. tostring(remMin) .. "m"))
+    end
+    return string.format("Next Rank (%s): %s", nextRank.nickname, #parts > 0 and table.concat(parts, " | ") or "Ready")
 end
 
 -- --- Training Execution Per Stat ---
 local function findManualArea(statKey)
-    local manualName = tostring(Config.get("tr_manual_zone") or "")
+    local perStatKey = "tr_manual_zone_" .. string.lower(statKey)
+    local manualName = tostring(Config.get(perStatKey) or "")
+    if #manualName == 0 then
+        manualName = tostring(Config.get("tr_manual_zone") or "")
+    end
     if #manualName == 0 then
         return nil
     end
     for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
-        if area.label == manualName then
+        if area.label == manualName or area.name == manualName then
             return area
         end
     end
@@ -277,6 +407,8 @@ local function ensureInsideArea(area, statKey)
         return false
     end
     if Movement.isInsideBox(hrp.Position, area.part, -0.5) then
+        State.setCurrentZone(area.label)
+        State.setFarmAnchor(hrp.CFrame, statKey, State.lastFarmAnchor and State.lastFarmAnchor.toolName or nil, area.label)
         return true
     end
     local cf, useSky = Registry.computeSafeStandCFrame(area.part, statKey)
@@ -294,7 +426,7 @@ end
 
 function TrainService.warpToTrainingArea(statKey, label)
     for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
-        if area.label == label and area.part then
+        if (area.label == label or area.name == label) and area.part then
             local cf, useSky = Registry.computeSafeStandCFrame(area.part, statKey)
             if cf then
                 Movement.tpTo(cf, { skyPlatform = useSky })
@@ -359,6 +491,10 @@ local function trainFS()
         TrainService.equipToolNow("Fist Training")
         State.setCurrentZone("Open Air (FS)")
         State.setDoing("Training FS (Fist Training)", "Train FS")
+        local hrp = State.getHRP()
+        if hrp then
+            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
+        end
     end
 end
 
@@ -379,7 +515,7 @@ local function trainBT()
         bestArea = findManualArea("BT")
         bestChainIdx = (Config.get("tr_auto_chain") ~= true) and (tonumber(Config.get("tr_manual_chain")) or 0) or 0
     else
-        for idx, area in ipairs(areas) do
+        for _, area in ipairs(areas) do
             if area.part and mq >= area.reqMainQuest then
                 local safeReq = math.max(area.reqStat, area.damage * safetyMult)
                 local deathReq = (area.damage > 0) and (area.damage / 10) or area.reqStat
@@ -438,6 +574,9 @@ local function trainBT()
             end
             TrainService.equipToolNow("Fist Training2")
             State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Fist Training2"
+            end
         else
             State.setDoing(
                 string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
@@ -448,6 +587,10 @@ local function trainBT()
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
+        local hrp = State.getHRP()
+        if hrp then
+            State.setFarmAnchor(hrp.CFrame, "BT", "Push Up", "Open Air (Push Up)")
+        end
     end
 end
 
@@ -489,6 +632,10 @@ local function trainPP()
         TrainService.equipToolNow("Meditate")
         State.setCurrentZone(skills.Fly and "Mid-Air Fly PP" or "Meditate")
         State.setDoing("Training PP (Meditate)", "Train PP")
+        local hrp = State.getHRP()
+        if hrp then
+            State.setFarmAnchor(hrp.CFrame, "PP", "Meditate", State.currentZone)
+        end
     end
 end
 
@@ -509,6 +656,7 @@ local function trainMSorJF(statKey)
             end
             State.setCurrentZone("Gym " .. statKey .. " Pad")
             State.setDoing("Training " .. statKey .. " (Gym AFK)", "Train " .. statKey)
+            State.setFarmAnchor(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), statKey, nil, "Gym " .. statKey .. " Pad")
             return
         end
     end
@@ -524,16 +672,25 @@ local function trainMSorJF(statKey)
     end
     State.setCurrentZone("Remote " .. statKey .. " (W" .. tostring(bestWeight) .. ")")
     State.setDoing("Training " .. statKey .. " (Remote)", "Train " .. statKey)
+    local hrp = State.getHRP()
+    if hrp then
+        State.setFarmAnchor(hrp.CFrame, statKey, nil, State.currentZone)
+    end
 end
 
--- --- Survival, Respawn Recovery & Anti-Grief ---
-local function triggerServerHop()
+-- --- Survival, Respawn Recovery, Proximity Dodge & Server Hop ---
+function TrainService.triggerServerHop(reason)
     if (os.clock() - lastHopAt) < 15 then
-        return
+        return false
     end
     lastHopAt = os.clock()
-    Watcher.recordAction("HOP", "Anti-Grief server hop triggered")
-    notify("Anti-Grief", "Grief threshold reached. Server hopping...", 4, "shield-alert")
+    local label = tostring(reason or "Server Hop")
+    Watcher.recordAction("HOP", label .. " triggered")
+    notify("Server Hop", label .. ": finding low-pop server...", 4, "shield-alert")
+
+    local preferLowPop = Config.get("surv_low_pop_hop") == true
+    local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
+
     pcall(function()
         local url = string.format(
             "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=50",
@@ -542,15 +699,76 @@ local function triggerServerHop()
         local raw = game:HttpGet(url)
         local decoded = HttpService:JSONDecode(raw)
         if type(decoded) == "table" and type(decoded.data) == "table" then
+            local fallbackId = nil
             for _, srv in ipairs(decoded.data) do
-                if srv.id and srv.id ~= game.JobId and (srv.playing or 0) < (srv.maxPlayers or 20) then
-                    TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, LocalPlayer)
-                    return
+                local sid = srv.id
+                local playing = tonumber(srv.playing) or 0
+                local maxP = tonumber(srv.maxPlayers) or 20
+                if sid and sid ~= game.JobId and not State.visitedJobIds[sid] and playing < maxP then
+                    if not preferLowPop or playing <= maxPlayersCap then
+                        State.visitedJobIds[sid] = true
+                        TeleportService:TeleportToPlaceInstance(game.PlaceId, sid, LocalPlayer)
+                        return
+                    elseif not fallbackId then
+                        fallbackId = sid
+                    end
                 end
+            end
+            if fallbackId then
+                State.visitedJobIds[fallbackId] = true
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, fallbackId, LocalPlayer)
+                return
             end
         end
         TeleportService:Teleport(game.PlaceId, LocalPlayer)
     end)
+    return true
+end
+
+function TrainService.panicSafeZone()
+    Config.set("pause_all", true)
+    State.setPaused(true)
+    Movement.tpToSafeZone()
+    State.setDoing("Panic SafeZone (Paused)", "Panic")
+    Watcher.recordAction("PANIC", "Emergency Panic SafeZone triggered")
+    notify("Panic SafeZone", "Automation paused & warped to SafeZone", 3, "shield")
+end
+
+local function checkProximityThreat()
+    if Config.get("surv_prox_dodge") ~= true then
+        return false
+    end
+    if Movement.isInSafeZone() then
+        return false
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local radius = tonumber(Config.get("surv_prox_radius")) or 120
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and not isFriendCached(plr) then
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp and (hrp.Position - myHrp.Position).Magnitude <= radius then
+                State.recordProxDodge()
+                local action = tostring(Config.get("surv_prox_action") or "High Sky")
+                Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
+                if action == "Server Hop" then
+                    TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
+                elseif action == "SafeZone" then
+                    Movement.tpToSafeZone()
+                    proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                else
+                    Movement.tpToHighSky()
+                    proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                end
+                State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
+                return true
+            end
+        end
+    end
+    return false
 end
 
 function TrainService.stepSurvival()
@@ -560,12 +778,13 @@ function TrainService.stepSurvival()
     if isCurrentlyDead then
         if not wasDead then
             wasDead = true
+            auraConcealedThisLife = false
             State.recordDeath(currentDeathTrainActive)
             Watcher.recordAction("DEATH", currentDeathTrainActive and "BT Death-Train cycle" or "Player died")
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
                 local recent = State.getRecentGriefDeaths(Config.get("surv_grief_window"))
                 if recent >= (tonumber(Config.get("surv_grief_deaths")) or 3) then
-                    triggerServerHop()
+                    TrainService.triggerServerHop("Anti-Grief")
                     return true
                 end
             end
@@ -584,6 +803,7 @@ function TrainService.stepSurvival()
 
     if wasDead then
         wasDead = false
+        auraConcealedThisLife = false
         appliedWeightIdx = -1
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
@@ -594,6 +814,11 @@ function TrainService.stepSurvival()
             end
             Watcher.recordAction("RESPAWN", "Returned to " .. tostring(State.lastFarmAnchor.zoneLabel))
         end
+    end
+
+    if proxDodgeUntil > os.clock() then
+        State.setDoing("Proximity Dodge Hold", "Evade")
+        return true
     end
 
     local hpPct = State.getHpPercent()
@@ -625,8 +850,12 @@ function TrainService.stepSurvival()
         State.isEvading = false
     end
 
+    if checkProximityThreat() then
+        return true
+    end
+
+    local skills = Registry.getUnlockedSkills()
     if Config.get("surv_auto_invis") == true then
-        local skills = Registry.getUnlockedSkills()
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
             local head = char and char:FindFirstChild("Head")
@@ -635,6 +864,20 @@ function TrainService.stepSurvival()
                 State.fireRemote({ "Skill_Invisible" })
             end
         end
+    end
+
+    if Config.get("surv_auto_conceal_aura") == true then
+        if skills.AuraToggle and (not auraConcealedThisLife) and (os.clock() - lastAuraAt) >= AURA_COOLDOWN then
+            lastAuraAt = os.clock()
+            auraConcealedThisLife = true
+            State.fireRemote({ "ConcealRevealAura" })
+            Watcher.recordAction("SURV", "Concealed character aura")
+        end
+    end
+
+    if Config.get("surv_keep_outside_safezone") == true and Movement.isInSafeZone() then
+        Movement.tpToOutsideSafeZone()
+        Watcher.recordAction("SURV", "Stepped outside SafeZone for Rank/Token ticks")
     end
 
     return false
@@ -667,10 +910,14 @@ function TrainService.step()
         currentDeathTrainActive = false
         return
     end
-    local stat = TrainService.resolveTargetStat()
+    local stat, reason = TrainService.resolveTargetStat()
     if not stat then
         currentDeathTrainActive = false
-        State.setDoing("Target Queue Complete", "Idle")
+        if reason == "quest_mob" then
+            State.setDoing("Quest requires Mob Kills", "Combat")
+        else
+            State.setDoing("Target Queue Complete", "Idle")
+        end
         return
     end
 
@@ -686,8 +933,15 @@ function TrainService.step()
 end
 
 function TrainService.destroy()
+    if warnConn then
+        pcall(function()
+            warnConn:Disconnect()
+        end)
+        warnConn = nil
+    end
     notifier = nil
     currentDeathTrainActive = false
+    friendCache = {}
 end
 
 return TrainService

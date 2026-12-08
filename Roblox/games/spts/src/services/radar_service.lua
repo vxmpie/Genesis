@@ -1,0 +1,204 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+
+-- --- Modules ---
+local Movement = require("movement")
+local State = require("state")
+local Watcher = require("watcher")
+
+-- --- Module ---
+local RadarService = {}
+
+local LocalPlayer = Players.LocalPlayer
+local spectatingPlayer = nil
+
+-- --- Player Discovery ---
+function RadarService.getPlayerList()
+    local myHrp = State.getHRP()
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or 99999
+            local distStr = (dist < 99999) and (tostring(dist) .. "m") or "?"
+            local label = string.format("%s (%s)", plr.Name, distStr)
+            table.insert(list, {
+                player = plr,
+                name = plr.Name,
+                displayName = plr.DisplayName,
+                dist = dist,
+                label = label,
+            })
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.dist ~= b.dist then
+            return a.dist < b.dist
+        end
+        return a.name < b.name
+    end)
+    return list
+end
+
+function RadarService.findPlayerByName(name)
+    if not name or #name == 0 then
+        return nil
+    end
+    local clean = string.match(tostring(name), "^([^%s]+)") or tostring(name)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and (plr.Name == clean or plr.DisplayName == clean) then
+            return plr
+        end
+    end
+    return nil
+end
+
+-- --- Threat Inspector (100% Real Replicated Data) ---
+function RadarService.inspectPlayer(plr)
+    if not plr or not plr.Parent then
+        return nil
+    end
+    local char = plr.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    local head = char and char:FindFirstChild("Head")
+    local myHrp = State.getHRP()
+
+    local ls = plr:FindFirstChild("leaderstats")
+    local statusVal = ls and ls:FindFirstChild("Status")
+    local statusText = statusVal and tostring(statusVal.Value) or "Unknown"
+
+    local hp = hum and hum.Health or 0
+    local maxHp = hum and hum.MaxHealth or 0
+    local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
+    local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
+    local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false
+
+    local equipped = {}
+    if char then
+        for _, child in ipairs(char:GetChildren()) do
+            local n = child.Name
+            if n == "SPTS_Weight" or n == "SPTS_Dumbell_Weight" or string.sub(n, 1, 12) == "SPTS_InvAcc_" then
+                table.insert(equipped, n)
+            end
+        end
+    end
+
+    local localFS = State.getStat("FS")
+    local verdict = "UNKNOWN"
+    local verdictColor = "#94A3B8"
+    if inSafeZone then
+        verdict = "SAFE ZONE"
+        verdictColor = "#60A5FA"
+    elseif maxHp > 0 then
+        if localFS >= maxHp * 2 then
+            verdict = "YOU CAN 1-SHOT"
+            verdictColor = "#4ADE80"
+        elseif localFS >= maxHp * 0.5 then
+            verdict = "EVEN FIGHT"
+            verdictColor = "#F5B82E"
+        else
+            verdict = "HIGH REFLECT / DANGER"
+            verdictColor = "#F87171"
+        end
+    end
+
+    return {
+        name = plr.Name,
+        displayName = plr.DisplayName,
+        status = statusText,
+        hp = hp,
+        maxHp = maxHp,
+        dist = dist,
+        inSafeZone = inSafeZone,
+        isInvisible = isInvisible,
+        equipped = equipped,
+        verdict = verdict,
+        verdictColor = verdictColor,
+    }
+end
+
+function RadarService.formatInspectText(plr)
+    local info = RadarService.inspectPlayer(plr)
+    if not info then
+        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect replicated combat telemetry.'
+    end
+    local distStr = (info.dist >= 0) and (tostring(info.dist) .. " studs") or "No Character"
+    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None visible"
+    return string.format(
+        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Dist: %s\nHP: %s / %s\nSafeZone: %s | Invisible: %s\nEquipped: %s\nVerdict: <font color="%s"><b>%s</b></font>',
+        info.verdictColor,
+        info.name,
+        info.displayName,
+        info.status,
+        distStr,
+        State.formatNumber(info.hp),
+        State.formatNumber(info.maxHp),
+        info.inSafeZone and "Yes" or "No",
+        info.isInvisible and "Yes" or "No",
+        gearStr,
+        info.verdictColor,
+        info.verdict
+    )
+end
+
+-- --- Spectate & Teleport ---
+function RadarService.setSpectate(plr)
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        return false
+    end
+    if not plr or not plr.Character then
+        RadarService.stopSpectate()
+        return false
+    end
+    local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+    if not hum then
+        return false
+    end
+    spectatingPlayer = plr
+    pcall(function()
+        cam.CameraSubject = hum
+    end)
+    Watcher.recordAction("RADAR", "Spectating " .. plr.Name)
+    return true
+end
+
+function RadarService.stopSpectate()
+    spectatingPlayer = nil
+    local cam = Workspace.CurrentCamera
+    local myHum = State.getHumanoid()
+    if cam and myHum then
+        pcall(function()
+            cam.CameraSubject = myHum
+            cam.CameraType = Enum.CameraType.Custom
+        end)
+    end
+end
+
+function RadarService.getSpectatingPlayer()
+    return spectatingPlayer
+end
+
+function RadarService.tpToPlayer(plr)
+    if not plr or not plr.Character then
+        return false
+    end
+    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then
+        return false
+    end
+    local ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = false })
+    if ok then
+        Watcher.recordAction("RADAR", "Teleported to " .. plr.Name)
+    end
+    return ok
+end
+
+function RadarService.destroy()
+    RadarService.stopSpectate()
+end
+
+return RadarService

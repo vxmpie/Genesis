@@ -1,3 +1,6 @@
+-- --- Services ---
+local Workspace = game:GetService("Workspace")
+
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
@@ -9,6 +12,8 @@ local Watcher = require("watcher")
 local QuestService = {}
 
 local lastMainAttemptAt = 0
+local mainBackoffUntil = 0
+local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
@@ -23,34 +28,21 @@ local function getNextMainQuest()
 end
 
 local function isMainQuestReady(q)
-    if type(q) ~= "table" or type(q.Req) ~= "table" then
+    local reqs = Registry.parseMainQuestReqs(q)
+    if #reqs == 0 then
         return false
     end
-    local data = State.getClientData()
-    local mq = data and data.QuestData and data.QuestData.MainQuest or nil
-    local statFieldMap = {
-        FistStrength = "FS",
-        BodyToughness = "BT",
-        PsychicPower = "PP",
-        MovementSpeed = "MS",
-        JumpForce = "JF",
-    }
-    for reqKey, reqVal in pairs(q.Req) do
-        if type(reqVal) == "number" and reqVal > 0 then
-            local statCode = statFieldMap[reqKey]
-            if statCode then
-                if State.getStat(statCode) < reqVal then
-                    return false
-                end
-            else
-                local cur = (type(mq) == "table" and tonumber(mq[reqKey])) or 0
-                if cur < reqVal then
-                    return false
-                end
-            end
+    for _, r in ipairs(reqs) do
+        if r.met ~= true then
+            return false
         end
     end
     return true
+end
+
+function QuestService.isMainQuestReady()
+    local _, q = getNextMainQuest()
+    return isMainQuestReady(q)
 end
 
 function QuestService.getMainQuestSummary()
@@ -58,16 +50,50 @@ function QuestService.getMainQuestSummary()
     if not q then
         return string.format("Main Quest #%d (Complete / Loading)", State.getStat("MainQuestNo"))
     end
+    local reqs = Registry.parseMainQuestReqs(q)
     local parts = {}
-    if type(q.Req) == "table" then
-        for k, v in pairs(q.Req) do
-            if type(v) == "number" and v > 0 then
-                table.insert(parts, string.format("%s: %s", tostring(k), State.formatNumber(v)))
-            end
-        end
+    for _, r in ipairs(reqs) do
+        local label = r.statCode or r.key
+        table.insert(parts, string.format("%s: %s/%s", tostring(label), State.formatNumber(r.current), State.formatNumber(r.req)))
     end
     local readyStr = isMainQuestReady(q) and " [READY]" or ""
-    return string.format("Quest #%d%s (%s)", nextNo, readyStr, table.concat(parts, ", "))
+    return string.format("Quest #%d%s (%s)", nextNo, readyStr, #parts > 0 and table.concat(parts, ", ") or "No Reqs")
+end
+
+function QuestService.getDetailedMainQuestText()
+    local curNo = State.getStat("MainQuestNo")
+    local nextNo, q = getNextMainQuest()
+    if not q then
+        return string.format('<font color="#4ADE80"><b>Sath Main Quest #%d</b></font>\nAll Main Quests Completed (or loading data).', curNo)
+    end
+    local reqs = Registry.parseMainQuestReqs(q)
+    local ready = isMainQuestReady(q)
+    local headerColor = ready and "#4ADE80" or "#F5B82E"
+    local statusTag = ready and " [READY TO CLAIM]" or ""
+    local lines = {
+        string.format('<font color="%s"><b>Sath Main Quest #%d%s</b></font>', headerColor, nextNo, statusTag),
+    }
+    if #reqs == 0 then
+        table.insert(lines, "Waiting for quest requirement metadata...")
+    else
+        for _, r in ipairs(reqs) do
+            local pct = (r.req > 0) and math.min(100, math.floor((r.current / r.req) * 100)) or 0
+            local name = (r.headerTxt and #r.headerTxt > 0) and r.headerTxt or tostring(r.statCode or r.key)
+            local tag = r.met and "[DONE]" or "[IN PROGRESS]"
+            table.insert(lines, string.format(
+                "%s: %s / %s (%d%%) %s",
+                name,
+                State.formatNumber(r.current),
+                State.formatNumber(r.req),
+                pct,
+                tag
+            ))
+        end
+    end
+    if mainBackoffUntil > os.clock() then
+        table.insert(lines, string.format("Retry cooldown: %ds", math.ceil(mainBackoffUntil - os.clock())))
+    end
+    return table.concat(lines, "\n")
 end
 
 -- --- Manual & Auto Claimers ---
@@ -76,6 +102,7 @@ function QuestService.claimMainNow(force)
     if (not force) and (not isMainQuestReady(q)) then
         return false
     end
+    local beforeNo = State.getStat("MainQuestNo")
     local hrp = State.getHRP()
     local prevCf = hrp and hrp.CFrame or nil
     local sathNpc = nil
@@ -85,19 +112,77 @@ function QuestService.claimMainNow(force)
             break
         end
     end
-    if sathNpc and prevCf then
+
+    local didTeleport = false
+    if sathNpc and hrp and (hrp.Position - sathNpc.position).Magnitude > 16 then
         Movement.tpTo(CFrame.new(sathNpc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+        didTeleport = true
+        task.wait(0.25)
+    end
+
+    State.fireRemote({ "QuestTalkStart" })
+    task.wait(0.25)
+    State.fireRemote({ "QuestTalkEnd", "Sath" })
+
+    local succeeded = false
+    local deadline = os.clock() + 1.5
+    while os.clock() < deadline do
+        if State.getStat("MainQuestNo") > beforeNo then
+            succeeded = true
+            break
+        end
         task.wait(0.15)
     end
-    State.fireRemote({ "QuestTalkStart" })
-    task.wait(0.1)
-    State.fireRemote({ "QuestTalkEnd", "Sathopian" })
-    if prevCf then
-        task.wait(0.1)
+
+    pcall(function()
+        local cam = Workspace.CurrentCamera
+        if cam and cam.CameraType ~= Enum.CameraType.Custom then
+            cam.CameraType = Enum.CameraType.Custom
+        end
+    end)
+
+    if didTeleport and prevCf then
         Movement.tpTo(prevCf, { skyPlatform = true })
     end
-    Watcher.recordAction("QUEST", "Claimed Sath Main Quest #" .. tostring(nextNo))
-    return true
+
+    if succeeded then
+        mainFailStreak = 0
+        mainBackoffUntil = 0
+        Watcher.recordAction("QUEST", "Claimed Sath Main Quest #" .. tostring(nextNo))
+        return true
+    end
+
+    mainFailStreak = mainFailStreak + 1
+    local backoffSec = math.min(30, mainFailStreak * 10)
+    mainBackoffUntil = os.clock() + backoffSec
+    Watcher.recordAction("QUEST", string.format("Sath Quest #%d turn-in unchanged; backoff %ds", nextNo, backoffSec))
+    return false
+end
+
+local function findPeriodicReq(info, dataKey, qKey)
+    if type(info) ~= "table" then
+        return 0
+    end
+    local qKeyStr = tostring(qKey)
+    for _, statBucket in pairs(info) do
+        if type(statBucket) == "table" then
+            local sub = statBucket[dataKey]
+            if type(sub) == "table" then
+                local meta = sub[qKey] or sub[qKeyStr]
+                if type(meta) == "table" then
+                    local req = tonumber(meta.req or meta.Req or meta.Goal or meta.Max) or 0
+                    if req > 0 then
+                        return req
+                    end
+                end
+            end
+        end
+    end
+    local topMeta = info[qKey] or info[qKeyStr]
+    if type(topMeta) == "table" then
+        return tonumber(topMeta.req or topMeta.Req or topMeta.Goal or topMeta.Max) or 0
+    end
+    return 0
 end
 
 local function claimPeriodic(remoteTag, dataKey)
@@ -112,12 +197,9 @@ local function claimPeriodic(remoteTag, dataKey)
     for qKey, entry in pairs(bag) do
         if type(entry) == "table" and entry.Claim == false then
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
-            local req = tonumber(entry.Req or entry.Max or entry.Goal) or 0
-            if req <= 0 and type(info) == "table" then
-                local meta = info[qKey] or info[tostring(qKey)]
-                if type(meta) == "table" then
-                    req = tonumber(meta.Req or meta.Goal or meta.Max) or 0
-                end
+            local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
+            if req <= 0 then
+                req = findPeriodicReq(info, dataKey, qKey)
             end
             if req > 0 and prog >= req then
                 State.fireRemote({ remoteTag, qKey, "Claim" })
@@ -149,16 +231,23 @@ function QuestService.claimCollectionsNow()
     local owned = type(data.Items) == "table" and data.Items or {}
     local unlocks = type(data.UnlocksLog) == "table" and data.UnlocksLog.ItemIndex or {}
     local claimed = 0
+    local sentGroup = {}
 
     if type(cfgItems) == "table" then
         for itemKey, meta in pairs(cfgItems) do
-            if owned[itemKey] ~= nil and (type(unlocks) ~= "table" or unlocks[itemKey] ~= true) then
-                if type(meta) == "table" and meta.ItemGroup then
-                    State.fireRemote({ "Claim_Collection_Reward", tostring(meta.ItemGroup), tostring(itemKey) })
-                else
-                    State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
+            if owned[itemKey] ~= nil and type(meta) == "table" and meta.NotCollectable ~= true then
+                local isWingGroup = (meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
+                local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
+                local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
+                if not alreadyUnlocked and not sentGroup[groupKey] then
+                    sentGroup[groupKey] = true
+                    if isWingGroup then
+                        State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
+                    else
+                        State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
+                    end
+                    claimed = claimed + 1
                 end
-                claimed = claimed + 1
             end
         end
     end
@@ -208,7 +297,7 @@ end
 -- --- Auto Step ---
 function QuestService.stepAuto()
     local now = os.clock()
-    if Config.get("q_auto_main") == true and (now - lastMainAttemptAt) >= 4.0 then
+    if Config.get("q_auto_main") == true and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
             lastMainAttemptAt = now
@@ -235,6 +324,8 @@ function QuestService.stepAuto()
 end
 
 function QuestService.destroy()
+    mainFailStreak = 0
+    mainBackoffUntil = 0
 end
 
 return QuestService
