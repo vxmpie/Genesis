@@ -549,8 +549,13 @@ end
 local function buildHuntIndexBox(ctx, tab)
     local hub = ctx.hub
     local idxBox = hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "trophy")
+        or hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "award")
+    if not idxBox then
+        return
+    end
+    local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
     ctx.huntIndexLabel = enableRichText(idxBox:AddLabel({
-        Text = CombatService.getHuntIndexTelemetryText(),
+        Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
         DoesWrap = true,
     }))
     addToggle(idxBox, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
@@ -664,12 +669,16 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
     ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
-        Text = CombatService.getStrategySummary(),
+        Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
         DoesWrap = true,
     }))
 
-    buildHuntIndexBox(ctx, tab)
+    local okIdxBox, idxErr = pcall(buildHuntIndexBox, ctx, tab)
+    if not okIdxBox then
+        Watcher.recordAction("UI_ERR", "HuntIndexBox: " .. tostring(idxErr))
+    end
 
     local repInitText = RepService.getTelemetryText()
     local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
@@ -1419,23 +1428,33 @@ function UI.init(onUnload)
         ctx.miniHudPill:setVisible(Config.get("ui_mini_hud") == true)
     end
 
+    local function safeBuildTab(tabName, fn)
+        local okTab, tabErr = pcall(fn, ctx)
+        if not okTab then
+            Watcher.recordAction("UI_ERR", tostring(tabName) .. ": " .. tostring(tabErr))
+            pcall(hub.notify, hub, "UI Error", tostring(tabName) .. ": " .. tostring(tabErr), 6, "alert-triangle")
+        end
+    end
+
     splash:setStep(2, "Building Dashboard, Training & Gear...")
-    buildDashboardTab(ctx)
-    buildTrainingTab(ctx)
-    buildWeightsGearTab(ctx)
+    safeBuildTab("Dashboard", buildDashboardTab)
+    safeBuildTab("Training", buildTrainingTab)
+    safeBuildTab("Weights & Gear", buildWeightsGearTab)
 
     splash:setStep(3, "Building Combat, Survival & Quests...")
-    buildCombatTab(ctx)
-    buildSurvivalTab(ctx)
-    buildQuestsRanksTab(ctx)
+    safeBuildTab("Combat & Mobs", buildCombatTab)
+    safeBuildTab("Survival & PvP", buildSurvivalTab)
+    safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
 
     splash:setStep(4, "Building Upgrades, Radar & Perf...")
-    buildUpgradesShopTab(ctx)
-    buildRadarTravelTab(ctx)
-    buildPerfWebhookTab(ctx)
+    safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
+    safeBuildTab("Radar & Travel", buildRadarTravelTab)
+    safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
 
     splash:setStep(5, "Attaching Settings & SaveManager...")
-    buildSettingsTab(ctx, onUnload)
+    safeBuildTab("Settings", function(c)
+        buildSettingsTab(c, onUnload)
+    end)
     splash:finish()
 
     hub:selectTab(ctx.dashboardTab)

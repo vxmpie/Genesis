@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "439daa3",
-    builtAt = "2026-12-08 22:42",
+    commit = "2385170",
+    builtAt = "2026-12-08 22:53",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
         { hash = "439daa3", date = "2026-12-08", message = "fix(spts): preserve thread identity across safeRequire and buildCombatTab" },
         { hash = "eaea247", date = "2026-12-08", message = "feat(spts): v4 contract fixes, Auto Rep Hunter, Universal Dumper v2 & stress tests" },
         { hash = "b730854", date = "2026-12-08", message = "feat(spts): v3 24/7 hardening, bugfixes, UI polish and Universal Tab pro upgrades" },
@@ -38,7 +39,6 @@ return {
         { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
         { hash = "bee4cd8", date = "2026-12-06", message = "fix(ui): replace Obsidian AddDialog with self-contained confirm modal" },
         { hash = "8d97edf", date = "2026-12-06", message = "fix(ui): auto-stack long paired buttons to prevent label overlap" },
-        { hash = "24e5597", date = "2026-12-06", message = "fix(warnetopia): remove v33 version label from GUI footer and splash" },
     },
 }
 end
@@ -8544,9 +8544,9 @@ function CombatService.getHuntIndexTelemetryText()
 end
 
 function CombatService.getStrategySummary()
-    local unlocked = Registry.getUnlockedSkills()
-    local fs = State.getStat("FS")
-    local pp = State.getStat("PP")
+    local unlocked = Registry.getUnlockedSkills() or {}
+    local fs = tonumber(State.getStat("FS")) or 0
+    local pp = tonumber(State.getStat("PP")) or 0
     local mode = tostring(Config.get("cb_skill_mode") or "Auto Smart")
     local posMode = tostring(Config.get("cb_position_mode") or "Hover Above")
     local priority = "Balanced"
@@ -13402,8 +13402,13 @@ end
 local function buildHuntIndexBox(ctx, tab)
     local hub = ctx.hub
     local idxBox = hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "trophy")
+        or hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "award")
+    if not idxBox then
+        return
+    end
+    local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
     ctx.huntIndexLabel = enableRichText(idxBox:AddLabel({
-        Text = CombatService.getHuntIndexTelemetryText(),
+        Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
         DoesWrap = true,
     }))
     addToggle(idxBox, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
@@ -13517,12 +13522,16 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
     ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
-        Text = CombatService.getStrategySummary(),
+        Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
         DoesWrap = true,
     }))
 
-    buildHuntIndexBox(ctx, tab)
+    local okIdxBox, idxErr = pcall(buildHuntIndexBox, ctx, tab)
+    if not okIdxBox then
+        Watcher.recordAction("UI_ERR", "HuntIndexBox: " .. tostring(idxErr))
+    end
 
     local repInitText = RepService.getTelemetryText()
     local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
@@ -14272,23 +14281,33 @@ function UI.init(onUnload)
         ctx.miniHudPill:setVisible(Config.get("ui_mini_hud") == true)
     end
 
+    local function safeBuildTab(tabName, fn)
+        local okTab, tabErr = pcall(fn, ctx)
+        if not okTab then
+            Watcher.recordAction("UI_ERR", tostring(tabName) .. ": " .. tostring(tabErr))
+            pcall(hub.notify, hub, "UI Error", tostring(tabName) .. ": " .. tostring(tabErr), 6, "alert-triangle")
+        end
+    end
+
     splash:setStep(2, "Building Dashboard, Training & Gear...")
-    buildDashboardTab(ctx)
-    buildTrainingTab(ctx)
-    buildWeightsGearTab(ctx)
+    safeBuildTab("Dashboard", buildDashboardTab)
+    safeBuildTab("Training", buildTrainingTab)
+    safeBuildTab("Weights & Gear", buildWeightsGearTab)
 
     splash:setStep(3, "Building Combat, Survival & Quests...")
-    buildCombatTab(ctx)
-    buildSurvivalTab(ctx)
-    buildQuestsRanksTab(ctx)
+    safeBuildTab("Combat & Mobs", buildCombatTab)
+    safeBuildTab("Survival & PvP", buildSurvivalTab)
+    safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
 
     splash:setStep(4, "Building Upgrades, Radar & Perf...")
-    buildUpgradesShopTab(ctx)
-    buildRadarTravelTab(ctx)
-    buildPerfWebhookTab(ctx)
+    safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
+    safeBuildTab("Radar & Travel", buildRadarTravelTab)
+    safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
 
     splash:setStep(5, "Attaching Settings & SaveManager...")
-    buildSettingsTab(ctx, onUnload)
+    safeBuildTab("Settings", function(c)
+        buildSettingsTab(c, onUnload)
+    end)
     splash:finish()
 
     hub:selectTab(ctx.dashboardTab)

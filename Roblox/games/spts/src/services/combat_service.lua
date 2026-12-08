@@ -532,9 +532,9 @@ function CombatService.getHuntIndexTelemetryText()
 end
 
 function CombatService.getStrategySummary()
-    local unlocked = Registry.getUnlockedSkills()
-    local fs = State.getStat("FS")
-    local pp = State.getStat("PP")
+    local unlocked = Registry.getUnlockedSkills() or {}
+    local fs = tonumber(State.getStat("FS")) or 0
+    local pp = tonumber(State.getStat("PP")) or 0
     local mode = tostring(Config.get("cb_skill_mode") or "Auto Smart")
     local posMode = tostring(Config.get("cb_position_mode") or "Hover Above")
     local priority = "Balanced"
