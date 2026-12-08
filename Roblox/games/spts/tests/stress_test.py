@@ -308,6 +308,40 @@ def test_spts_contracts() -> None:
         'footer = "SPTS - Genesis Hub"' in ui_src and "SPTS v1" not in wh_src,
     )
 
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.1: Registry merges Set_INFO monsterName + NPC_Area_INFO areaName & getHuntIndexStatus",
+        "cds.Set_INFO" in reg_src
+        and "monsterName" in reg_src
+        and "areaName" in reg_src
+        and "function Registry.getHuntIndexStatus()" in reg_src
+        and "SetItemLog" in reg_src,
+    )
+    check(
+        "Contract v4.1: CombatService Hunt Index controller & post-completion routing",
+        "function CombatService.isZoneSafe(zone)" in combat_src
+        and "index_train_wait" in combat_src
+        and "TrainService.step()" in combat_src
+        and "Continue Next Index" in combat_src
+        and "Switch to Training" in combat_src
+        and "QuestService.claimIndexSetsNow()" in combat_src,
+    )
+    check(
+        "Contract v4.1: SoulAttack channeling guard & Underground Hide projectile skip",
+        "soulTargetModel == mob.model" in combat_src
+        and "lastSoulRefreshAt" in combat_src
+        and '"Underground Hide"' in combat_src
+        and "skipBlocked" in combat_src
+        and "favorFS" in combat_src,
+    )
+    check(
+        "Contract v4.1: UI buildHuntIndexBox scoped helper & combatStrategyLabel",
+        "local function buildHuntIndexBox(ctx, tab)" in ui_src
+        and "ctx.huntIndexLabel" in ui_src
+        and "ctx.combatStrategyLabel" in ui_src
+        and "cb_hunt_index_enabled" in ui_src,
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")

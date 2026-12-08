@@ -552,6 +552,7 @@ function Registry.getMonsterZones()
     local spawns = Workspace:FindFirstChild("MonsterSpawns")
     local cds = Registry.getCDS()
     local areaInfo = cds and cds.NPC_Area_INFO or {}
+    local setInfo = cds and cds.Set_INFO or {}
 
     if spawns then
         for _, zoneFolder in ipairs(spawns:GetChildren()) do
@@ -559,10 +560,15 @@ function Registry.getMonsterZones()
             local center = zoneFolder:FindFirstChild("CenterPart")
             if id and center and center:IsA("BasePart") then
                 local info = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
+                local sInfo = type(setInfo) == "table" and (setInfo[id] or setInfo[tostring(id)]) or nil
                 local bt = tonumber(center:GetAttribute("BT")) or (type(info) == "table" and tonumber(info.BT)) or 0
                 local pp = tonumber(center:GetAttribute("PP")) or (type(info) == "table" and tonumber(info.PP)) or 0
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
-                local zoneName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
+                local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
+                local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
+                local displayName = (tostring(monsterName) ~= tostring(areaName))
+                    and (tostring(monsterName) .. " - " .. tostring(areaName))
+                    or tostring(monsterName)
                 local statTag = ""
                 if tp > 0 then
                     statTag = string.format(" (TP:%s / PP:%s)", State.formatNumber(tp), State.formatNumber(pp))
@@ -571,8 +577,10 @@ function Registry.getMonsterZones()
                 end
                 table.insert(list, {
                     id = id,
-                    name = tostring(zoneName),
-                    label = string.format("Zone %d: %s%s", id, tostring(zoneName), statTag),
+                    name = tostring(monsterName),
+                    monsterName = tostring(monsterName),
+                    areaName = tostring(areaName),
+                    label = string.format("Zone %d: %s%s", id, displayName, statTag),
                     centerPart = center,
                     position = center.Position,
                     bt = bt,
@@ -588,6 +596,61 @@ function Registry.getMonsterZones()
         return a.id < b.id
     end)
     cache.monsterZones = list
+    return list
+end
+
+function Registry.getHuntIndexStatus()
+    local cds = Registry.getCDS()
+    local setInfo = cds and cds.Set_INFO or nil
+    if type(setInfo) ~= "table" then
+        return {}
+    end
+    local areaInfo = cds and cds.NPC_Area_INFO or {}
+    local data = State.getClientData()
+    local claimedSets = type(data) == "table" and type(data.UnlocksLog) == "table" and data.UnlocksLog.SetItemLog or {}
+    local ownedItems = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
+
+    local list = {}
+    for rawId, meta in pairs(setInfo) do
+        local id = tonumber(rawId)
+        if id and type(meta) == "table" then
+            local aInfo = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
+            local areaName = (type(aInfo) == "table" and (aInfo.Name or aInfo.NPCName)) or ("Zone " .. tostring(id))
+            local setName = tostring(meta.Name or meta.Title or areaName)
+            local reqItems = meta.Items or meta.SetItems or meta.Req
+            local total = 0
+            local owned = 0
+            local missingPieces = {}
+            if type(reqItems) == "table" then
+                for _, reqKey in pairs(reqItems) do
+                    total = total + 1
+                    if (tonumber(ownedItems[reqKey]) or 0) > 0 then
+                        owned = owned + 1
+                    else
+                        table.insert(missingPieces, tostring(reqKey))
+                    end
+                end
+            end
+            local claimed = type(claimedSets) == "table"
+                and (claimedSets[id] == true or claimedSets[tostring(id)] == true)
+                or false
+            local complete = claimed
+            table.insert(list, {
+                id = id,
+                name = setName,
+                areaName = tostring(areaName),
+                owned = owned,
+                total = total,
+                claimed = claimed,
+                complete = complete,
+                missingPieces = missingPieces,
+            })
+        end
+    end
+
+    table.sort(list, function(a, b)
+        return a.id < b.id
+    end)
     return list
 end
 

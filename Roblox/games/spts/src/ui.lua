@@ -546,6 +546,62 @@ local function buildWeightsGearTab(ctx)
 end
 
 -- --- Tab 5: Combat & Mobs ---
+local function buildHuntIndexBox(ctx, tab)
+    local hub = ctx.hub
+    local idxBox = hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "trophy")
+    ctx.huntIndexLabel = enableRichText(idxBox:AddLabel({
+        Text = CombatService.getHuntIndexTelemetryText(),
+        DoesWrap = true,
+    }))
+    addToggle(idxBox, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
+
+    local targetOpts = { "Auto Lowest" }
+    local zones = Registry.getMonsterZones()
+    if #zones > 0 then
+        for _, z in ipairs(zones) do
+            table.insert(targetOpts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+        end
+    else
+        for i = 1, 10 do
+            table.insert(targetOpts, "Zone " .. tostring(i))
+        end
+    end
+    local savedTarget = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+    local savedZoneId = tonumber(string.match(savedTarget, "Zone (%d+)"))
+    idxBox:AddDropdown("cb_hunt_index_target", {
+        Values = targetOpts,
+        Default = findOptionByPattern(targetOpts, savedZoneId, "Zone (%d+)"),
+        Text = "Target Hunt Index",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "Zone (%d+)"))
+            Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
+        end,
+    })
+    idxBox:AddDropdown("cb_hunt_index_after", {
+        Values = { "Continue Next Index", "Switch to Training", "Stop" },
+        Default = Config.get("cb_hunt_index_after"),
+        Text = "After Set Complete",
+        Callback = function(val)
+            Config.set("cb_hunt_index_after", tostring(val))
+        end,
+    })
+    idxBox:AddButton({
+        Text = "Start Hunt Index Now",
+        Func = function()
+            Config.set("cb_hunt_index_enabled", true)
+            local tog = hub.Toggles and hub.Toggles.cb_hunt_index_enabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, true)
+            end
+            local claimed = QuestService.claimIndexSetsNow()
+            local msg = claimed > 0
+                and ("Claimed " .. tostring(claimed) .. " set(s) and started Hunt Index")
+                or "Auto Hunt Index started"
+            hub:notify("Hunt Index", msg, 3, "trophy")
+        end,
+    })
+end
+
 local function buildCombatTab(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Combat & Mobs", "swords")
@@ -608,6 +664,12 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
+        Text = CombatService.getStrategySummary(),
+        DoesWrap = true,
+    }))
+
+    buildHuntIndexBox(ctx, tab)
 
     local repInitText = RepService.getTelemetryText()
     local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
@@ -1242,6 +1304,21 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.repLabel) then
                     ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())
+                end
+                if isLabelVisible(ctx.huntIndexLabel) then
+                    ctx.setLabelIfChanged("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText())
+                end
+                if isLabelVisible(ctx.combatStrategyLabel) then
+                    ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary())
+                end
+                if ctx.hub and ctx.hub.Toggles then
+                    for _, syncKey in ipairs({ "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
+                        local tog = ctx.hub.Toggles[syncKey]
+                        local cfgVal = Config.get(syncKey) == true
+                        if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
+                            pcall(tog.SetValue, tog, cfgVal)
+                        end
+                    end
                 end
                 if type(ctx.upgradeBtns) == "table" then
                     for code, btn in pairs(ctx.upgradeBtns) do
