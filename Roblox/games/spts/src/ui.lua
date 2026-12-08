@@ -9,6 +9,7 @@ local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local WebhookService = require("services/webhook_service")
@@ -62,6 +63,38 @@ local function cleanMultiMap(val)
         end
     end
     return out
+end
+
+local function multiMapToArray(map)
+    local arr = {}
+    if type(map) ~= "table" then
+        return arr
+    end
+    for k, v in pairs(map) do
+        if type(k) == "string" and v == true then
+            table.insert(arr, k)
+        elseif type(k) == "number" and type(v) == "string" then
+            table.insert(arr, v)
+        end
+    end
+    table.sort(arr)
+    return arr
+end
+
+local function findOptionByPattern(opts, targetId, pattern)
+    if type(opts) ~= "table" or #opts == 0 then
+        return nil
+    end
+    local want = tonumber(targetId)
+    if want ~= nil then
+        for _, opt in ipairs(opts) do
+            local matched = tonumber(string.match(tostring(opt), pattern))
+            if matched == want then
+                return opt
+            end
+        end
+    end
+    return opts[1]
 end
 
 local function copyText(str)
@@ -435,7 +468,7 @@ local function buildWeightsGearTab(ctx)
     end
     wBox:AddDropdown("tr_manual_weight_dd", {
         Values = legOpts,
-        Default = legOpts[1],
+        Default = findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
         Text = "Manual Leg Weight",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
@@ -465,7 +498,7 @@ local function buildWeightsGearTab(ctx)
     end
     wBox:AddDropdown("tr_manual_db_dd", {
         Values = dbOpts,
-        Default = dbOpts[1],
+        Default = findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
         Text = "Manual Dumbbell",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
@@ -483,7 +516,7 @@ local function buildWeightsGearTab(ctx)
     end
     wBox:AddDropdown("tr_manual_chain_dd", {
         Values = chOpts,
-        Default = chOpts[1],
+        Default = findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
         Text = "Manual Body Chain",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
@@ -536,7 +569,7 @@ local function buildCombatTab(ctx)
     end
     cbBox:AddDropdown("cb_manual_zone_dd", {
         Values = zoneOpts,
-        Default = zoneOpts[1],
+        Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
         Text = "Manual Monster Zone",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
@@ -566,8 +599,8 @@ local function buildCombatTab(ctx)
         end,
     })
     posBox:AddDropdown("cb_manual_skills", {
-        Values = { "SwordRain", "SlamHammer", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
-        Default = Config.get("cb_manual_skills"),
+        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+        Default = multiMapToArray(Config.get("cb_manual_skills")),
         Multi = true,
         Text = "Manual Skills",
         Callback = function(val)
@@ -575,6 +608,37 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+
+    local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
+    ctx.repLabel = repBox:AddLabel({
+        Text = RepService.getTelemetryText(),
+        DoesWrap = true,
+    })
+    addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
+    repBox:AddDropdown("rep_side", {
+        Values = { "Villain Farm", "Hero Farm" },
+        Default = Config.get("rep_side"),
+        Text = "Reputation Side",
+        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
+        Callback = function(val)
+            Config.set("rep_side", tostring(val))
+        end,
+    })
+    addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
+    addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+    addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
+    addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
+    repBox:AddDropdown("rep_position_mode", {
+        Values = { "Stick Behind", "Hover Above" },
+        Default = Config.get("rep_position_mode"),
+        Text = "PvP Positioning Mode",
+        Callback = function(val)
+            Config.set("rep_position_mode", tostring(val))
+        end,
+    })
+    addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
+    addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
+    addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
 end
 
 -- --- Tab 6: Survival & PvP ---
@@ -588,7 +652,14 @@ local function buildSurvivalTab(ctx)
     addToggle(survBox, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
     addToggle(survBox, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     addToggle(survBox, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
-    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible Aura1/2/3 when unlocked (MQ #13+)")
+    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
+    survBox:AddButton({
+        Text = "Toggle Conceal Aura Now",
+        Func = function()
+            local ok = TrainService.toggleConcealAuraNow()
+            hub:notify("Aura", ok and "Fired ConcealRevealAura" or "Failed to fire remote", 2, ok and "check" or "alert-triangle")
+        end,
+    })
     addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
@@ -723,7 +794,7 @@ local function buildUpgradesShopTab(ctx)
 
     upBox:AddDropdown("up_multi_stats", {
         Values = { "FS", "BT", "PP", "MS", "JF" },
-        Default = Config.get("up_multi_stats"),
+        Default = multiMapToArray(Config.get("up_multi_stats")),
         Multi = true,
         Text = "Cheapest-Mode Stats",
         Callback = function(val)
@@ -774,7 +845,7 @@ local function buildUpgradesShopTab(ctx)
     end
     packBox:AddDropdown("pack_select_dd", {
         Values = packOpts,
-        Default = packOpts[1],
+        Default = findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
         Text = "Shard Collector Pack",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^#(%d+)")) or 1
@@ -790,9 +861,11 @@ local function buildUpgradesShopTab(ctx)
         end,
     })
     addToggle(packBox, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
-    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal during rolls")
+    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal and CraftFrame during rolls")
+    addToggle(packBox, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
+    addToggle(packBox, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
     packBox:AddInput("pack_shard_reserve", {
-        Default = tostring(Config.get("pack_shard_reserve") or 1000),
+        Default = tostring(Config.get("pack_shard_reserve") or 0),
         Text = "Shard Reserve Floor",
         Numeric = true,
         Finished = true,
@@ -1090,7 +1163,7 @@ local function buildSettingsTab(ctx, onUnload)
                     local s = State.getAllStats()
                     local c = Registry.getDiscoveredCounts()
                     local summary = string.format(
-                        "SPTS v3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                        "SPTS v4 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                         tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                         tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
                     )
@@ -1098,11 +1171,29 @@ local function buildSettingsTab(ctx, onUnload)
                     hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
                 end,
             })
-            diagBox:AddButton({
+            hub:addPairedButtons(diagBox, {
                 Text = "Save spts.json Now",
                 Func = function()
                     local ok = Config.save()
                     hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
+                end,
+            }, {
+                Text = "Run Live Self-Test",
+                Func = function()
+                    local ok, summary = Watcher.runSelfTest({
+                        State = State,
+                        Registry = Registry,
+                        Config = Config,
+                        TrainService = TrainService,
+                        CombatService = CombatService,
+                        RepService = RepService,
+                        QuestService = QuestService,
+                        UpgradeService = UpgradeService,
+                        GearService = GearService,
+                        RadarService = RadarService,
+                        PerfService = PerfService,
+                    })
+                    hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
                 end,
             })
         end
@@ -1147,6 +1238,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.radarLabel) then
                     ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+                end
+                if isLabelVisible(ctx.repLabel) then
+                    ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())
                 end
                 if type(ctx.upgradeBtns) == "table" then
                     for code, btn in pairs(ctx.upgradeBtns) do

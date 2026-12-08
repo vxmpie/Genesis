@@ -13,6 +13,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
+local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
 local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
 local FPS_SLOTS = 60
@@ -165,7 +166,7 @@ function Watcher.dumpNow()
 
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -210,6 +211,134 @@ function Watcher.stepAutoDump()
     if (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         Watcher.dumpNow()
     end
+end
+
+-- --- Live Non-Destructive Self-Test ---
+function Watcher.runSelfTest(services)
+    local svc = type(services) == "table" and services or {}
+    local checks = {}
+    local passed = 0
+    local failed = 0
+
+    local function record(name, ok, detail)
+        if ok then
+            passed = passed + 1
+        else
+            failed = failed + 1
+        end
+        table.insert(checks, {
+            name = tostring(name),
+            ok = ok == true,
+            detail = detail,
+        })
+    end
+
+    local stats = State.getAllStats()
+    record("State.ClientPlrData", State.getClientData() ~= nil, {
+        saveLoaded = State.isSaveLoaded(),
+        rank = stats.Rank,
+        reputation = stats.Reputation,
+        status = stats.Status,
+        shards = stats.Shards,
+        tokens = stats.Tokens,
+    })
+
+    local counts = Registry.getDiscoveredCounts()
+    local skills = Registry.getUnlockedSkills()
+    record("Registry.Discovery", counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0, {
+        counts = counts,
+        unlockedSkills = skills,
+    })
+
+    if svc.Config then
+        local upStats = svc.Config.get("up_multi_stats")
+        local cbSkills = svc.Config.get("cb_manual_skills")
+        local hasUp = type(upStats) == "table" and next(upStats) ~= nil
+        local hasCb = type(cbSkills) == "table" and next(cbSkills) ~= nil
+        record("Config.MultiDropdowns", hasUp and hasCb, {
+            up_multi_stats = upStats,
+            cb_manual_skills = cbSkills,
+            pack_shard_reserve = svc.Config.get("pack_shard_reserve"),
+        })
+    end
+
+    if svc.TrainService and type(svc.TrainService.inspectCharacterAuras) == "function" then
+        local auraInfo = svc.TrainService.inspectCharacterAuras()
+        record("TrainService.Auras", true, auraInfo)
+    end
+
+    if svc.CombatService and type(svc.CombatService.selectTargetZone) == "function" then
+        local z, reason = svc.CombatService.selectTargetZone()
+        record("CombatService.Zone", true, {
+            zone = z and z.label or "None",
+            reason = reason,
+            questMobZoneId = svc.CombatService.getQuestMobZoneId(),
+        })
+    end
+
+    if svc.RepService and type(svc.RepService.getServerSummary) == "function" then
+        local repSum = svc.RepService.getServerSummary()
+        record("RepService.Targets", true, repSum)
+    end
+
+    if svc.QuestService and type(svc.QuestService.getMainQuestSummary) == "function" then
+        record("QuestService.Main", true, {
+            summary = svc.QuestService.getMainQuestSummary(),
+            special = type(svc.QuestService.getSpecialQuestText) == "function" and svc.QuestService.getSpecialQuestText() or "N/A",
+        })
+    end
+
+    if svc.UpgradeService and type(svc.UpgradeService.getAllowedStats) == "function" then
+        record("UpgradeService.Allowed", true, {
+            allowed = svc.UpgradeService.getAllowedStats(),
+        })
+    end
+
+    if svc.GearService and type(svc.GearService.inspectCraftMeta) == "function" then
+        local craftMeta = svc.GearService.inspectCraftMeta(1)
+        local dist = type(svc.GearService.getShardCollectorDistance) == "function" and svc.GearService.getShardCollectorDistance() or nil
+        record("GearService.CraftAndNpc", true, {
+            pack1CraftMeta = craftMeta,
+            shardCollectorDist = dist and (math.floor(dist * 10) / 10) or nil,
+        })
+    end
+
+    if svc.RadarService and type(svc.RadarService.getPlayerList) == "function" then
+        record("RadarService.Players", true, {
+            otherPlayers = #svc.RadarService.getPlayerList(),
+        })
+    end
+
+    if svc.PerfService and type(svc.PerfService.getStats) == "function" then
+        record("PerfService.State", true, svc.PerfService.getStats())
+    end
+
+    local report = {
+        app = "SPTS",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
+        timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+        passed = passed,
+        failed = failed,
+        checks = checks,
+    }
+
+    local savedPath = nil
+    if type(writefile) == "function" then
+        ensureDirs()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(report)
+        end)
+        if okEnc and type(json) == "string" then
+            local okW = pcall(writefile, SELFTEST_PATH, json)
+            if okW then
+                savedPath = SELFTEST_PATH
+            end
+        end
+    end
+
+    local summary = string.format("Self-Test: %d passed, %d failed%s", passed, failed, savedPath and (" -> " .. savedPath) or "")
+    Watcher.recordAction("SELFTEST", summary)
+    return failed == 0, summary, report
 end
 
 function Watcher.destroy()

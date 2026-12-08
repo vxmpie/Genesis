@@ -1,8 +1,11 @@
 -- --- Services ---
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -13,7 +16,10 @@ local GearService = {}
 local LocalPlayer = Players.LocalPlayer
 local lastInvCount = -1
 local lastRollAt = 0
+local lastHiddenRollAt = 0
+local rollBackoffUntil = 0
 local lastEquipBestAt = 0
+local needShardNpcProximity = false
 local rareDropCallback = nil
 
 -- --- Helpers ---
@@ -32,22 +38,129 @@ local function countInventoryItems()
     return count
 end
 
+local function resolveCraftMeta(packId)
+    local out = {
+        packType = "",
+        hasX1 = false,
+        hasX3 = false,
+        hasX9 = false,
+        foundButton = false,
+    }
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local cf = sg and sg:FindFirstChild("CraftFrame")
+    if not cf then
+        return out
+    end
+    local container = cf:FindFirstChild("Container")
+    local itemLists = container and container:FindFirstChild("ItemLists")
+    local btn = itemLists and itemLists:FindFirstChild(tostring(packId))
+    if btn then
+        out.foundButton = true
+        local attrType = nil
+        pcall(function()
+            attrType = btn:GetAttribute("Type")
+        end)
+        if attrType ~= nil then
+            out.packType = tostring(attrType)
+        end
+    end
+    out.hasX1 = cf:FindFirstChild("Craft_x1_Btn", true) ~= nil
+    out.hasX3 = cf:FindFirstChild("Craft_x3_Btn", true) ~= nil
+    out.hasX9 = cf:FindFirstChild("Craft_x9_Btn", true) ~= nil
+    return out
+end
+
+function GearService.inspectCraftMeta(packId)
+    return resolveCraftMeta(tonumber(packId) or 1)
+end
+
+local function findShardCollectorPosition()
+    local shopPart = ReplicatedStorage:FindFirstChild("ShopPart")
+    if shopPart and shopPart:IsA("BasePart") then
+        return shopPart.Position
+    end
+    local map = Workspace:FindFirstChild("Map")
+    local npcFolder = map and map:FindFirstChild("QuestNPC")
+    local npc = npcFolder and npcFolder:FindFirstChild("Shard Collector")
+    if npc then
+        local part = npc:IsA("BasePart") and npc
+            or npc:FindFirstChild("HumanoidRootPart")
+            or npc:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return part.Position
+        end
+    end
+    return nil
+end
+
+function GearService.getShardCollectorDistance()
+    local npcPos = findShardCollectorPosition()
+    local hrp = State.getHRP()
+    if not npcPos or not hrp then
+        return nil
+    end
+    return (hrp.Position - npcPos).Magnitude
+end
+
 local function hideClaimPopupIfEnabled()
     if Config.get("pack_suppress_popup") ~= true then
         return
     end
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
-    local frame = sg and sg:FindFirstChild("Claim_Item_Frame")
+    if not sg then
+        return
+    end
+    local frame = sg:FindFirstChild("Claim_Item_Frame")
     if frame and frame:IsA("GuiObject") and frame.Visible then
         pcall(function()
             frame.Visible = false
         end)
     end
+    if (os.clock() - lastHiddenRollAt) <= 3.5 then
+        local craftFrame = sg:FindFirstChild("CraftFrame")
+        if craftFrame and craftFrame:IsA("GuiObject") and craftFrame.Visible then
+            pcall(function()
+                craftFrame.Visible = false
+            end)
+        end
+    end
 end
 
 function GearService.setRareDropCallback(fn)
     rareDropCallback = fn
+end
+
+-- --- Pack Ownership Intelligence ---
+function GearService.isPackOwned(packId)
+    local packItems = Registry.getPackItems(packId)
+    if #packItems == 0 then
+        return false, 0, 0
+    end
+    local data = State.getClientData()
+    local owned = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+
+    local ownedGroups = {}
+    for k, qty in pairs(owned) do
+        if (tonumber(qty) or 0) > 0 then
+            ownedGroups[k] = true
+            local meta = type(cfgItems) == "table" and cfgItems[k] or nil
+            if type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "" then
+                ownedGroups[tostring(meta.ItemGroup)] = true
+            end
+        end
+    end
+
+    local ownedCount = 0
+    for _, entry in ipairs(packItems) do
+        if ownedGroups[entry.groupKey] or ownedGroups[entry.key] then
+            ownedCount = ownedCount + 1
+        end
+    end
+    return ownedCount >= #packItems, ownedCount, #packItems
 end
 
 -- --- Equipment Controls ---
@@ -80,26 +193,85 @@ function GearService.equipItem(uid)
 end
 
 -- --- Shard Packs & Shop ---
-function GearService.rollPack(packId, count)
+local function getPackPrice(packId)
+    for _, p in ipairs(Registry.getPacks()) do
+        if p.id == packId then
+            return p.price
+        end
+    end
+    return 0
+end
+
+function GearService.rollPack(packId, count, opts)
     local idNum = tonumber(packId) or 1
     local mult = tonumber(count) or 1
     if mult ~= 1 and mult ~= 3 and mult ~= 9 then
         mult = 1
     end
-    local ok = State.fireRemote({
-        "Craft_Request",
-        {
-            craftID = tostring(idNum),
-            Type = "",
-            MultipleRoll = mult,
-        },
-    })
-    if ok then
-        lastRollAt = os.clock()
-        Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d", idNum, mult))
-        task.delay(0.25, hideClaimPopupIfEnabled)
+    local meta = resolveCraftMeta(idNum)
+    local payload = {
+        craftID = tostring(idNum),
+        Type = meta.packType or "",
+    }
+    if mult == 3 or mult == 9 then
+        payload.MultipleRoll = mult
     end
-    return ok
+
+    local beforeShards = State.getStat("Shards")
+    local packPrice = getPackPrice(idNum)
+    local totalCost = packPrice * mult
+    local npcPos = findShardCollectorPosition()
+    local hrp = State.getHRP()
+    local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
+    local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
+
+    local function fireNearNpc()
+        if not npcPos or not hrp then
+            return State.getStat("Shards")
+        end
+        local prevCf = hrp.CFrame
+        Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
+        task.wait(0.2)
+        State.fireRemote({ "Craft_Request", payload })
+        task.wait(0.45)
+        local after = State.getStat("Shards")
+        Movement.tpTo(prevCf, { skyPlatform = true })
+        return after
+    end
+
+    local afterShards = beforeShards
+    if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
+        afterShards = fireNearNpc()
+    else
+        local ok = State.fireRemote({ "Craft_Request", payload })
+        if not ok then
+            return false
+        end
+        task.wait(0.55)
+        afterShards = State.getStat("Shards")
+        if allowProximity and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+            afterShards = fireNearNpc()
+            if afterShards < beforeShards then
+                needShardNpcProximity = true
+            end
+        end
+    end
+
+    lastRollAt = os.clock()
+    lastHiddenRollAt = os.clock()
+    task.delay(0.25, hideClaimPopupIfEnabled)
+    task.delay(1.75, hideClaimPopupIfEnabled)
+
+    local delta = beforeShards - afterShards
+    if delta > 0 then
+        rollBackoffUntil = 0
+        Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
+        return true
+    end
+
+    rollBackoffUntil = os.clock() + 6.0
+    Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
+    return false
 end
 
 function GearService.buyShopItem(itemId)
@@ -129,20 +301,43 @@ function GearService.stepAuto()
     end
     lastInvCount = curInvCount
 
-    if Config.get("pack_auto_roll") == true and (now - lastRollAt) >= 2.0 then
+    if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
-        local rollCount = tonumber(Config.get("pack_roll_count")) or 1
-        local reserve = tonumber(Config.get("pack_shard_reserve")) or 1000
-        local shards = State.getStat("Shards")
-        local packPrice = 0
-        for _, p in ipairs(Registry.getPacks()) do
-            if p.id == packId then
-                packPrice = p.price
-                break
+        if Config.get("pack_stop_when_owned") == true and GearService.isPackOwned(packId) then
+            if Config.get("pack_auto_advance") == true then
+                local nextUnowned = nil
+                for _, p in ipairs(Registry.getPacks()) do
+                    if p.id > packId and not GearService.isPackOwned(p.id) then
+                        nextUnowned = p.id
+                        break
+                    end
+                end
+                if not nextUnowned then
+                    for _, p in ipairs(Registry.getPacks()) do
+                        if not GearService.isPackOwned(p.id) then
+                            nextUnowned = p.id
+                            break
+                        end
+                    end
+                end
+                if nextUnowned then
+                    packId = nextUnowned
+                    Config.set("pack_id", packId)
+                    Watcher.recordAction("PACK", "Advanced auto-roll to Pack #" .. tostring(packId))
+                else
+                    return
+                end
+            else
+                return
             end
         end
+
+        local rollCount = tonumber(Config.get("pack_roll_count")) or 1
+        local reserve = tonumber(Config.get("pack_shard_reserve")) or 0
+        local shards = State.getStat("Shards")
+        local packPrice = getPackPrice(packId)
         local totalCost = packPrice * rollCount
-        if packPrice > 0 and (shards - totalCost) >= reserve then
+        if packPrice > 0 and shards >= totalCost and (shards - totalCost) >= reserve then
             GearService.rollPack(packId, rollCount)
         end
     end
@@ -150,6 +345,8 @@ end
 
 function GearService.destroy()
     rareDropCallback = nil
+    needShardNpcProximity = false
+    rollBackoffUntil = 0
 end
 
 return GearService

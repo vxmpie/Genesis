@@ -23,6 +23,10 @@ local function getSkillCooldown(skillName)
     local base = {
         SwordRain = 2.05,
         SlamHammer = 1.05,
+        DragonBreath = 1.6,
+        QuickSlash = 1.2,
+        PoisonBubble = 1.8,
+        Special = 2.0,
         SoulAttack = 1.2,
         SpherePunch = 1.6,
         BulletPunch = 1.1,
@@ -61,6 +65,26 @@ local function positionNearTarget(pos)
 end
 
 -- --- Quest Mob Requirement Detection ---
+local function isNonMobQuestText(txt)
+    local words = { "player", "hero", "villain", "innocent", "playtime", "alive", "minute", "hour", "pvp", "reputation" }
+    for _, w in ipairs(words) do
+        if string.find(txt, w, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function isMobQuestHintText(txt)
+    local words = { "mob", "npc", "monster", "bandit", "criminal", "boss", "slay", "defeat", "kill", "hunt" }
+    for _, w in ipairs(words) do
+        if string.find(txt, w, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 function CombatService.getQuestMobZoneId()
     local qInfo = Registry.getQuestInfo()
     local nextNo = State.getStat("MainQuestNo") + 1
@@ -77,13 +101,14 @@ function CombatService.getQuestMobZoneId()
         if r.kind == "extra" and not r.met then
             local kLower = string.lower(tostring(r.key or ""))
             local hLower = string.lower(tostring(r.headerTxt or ""))
+            local combined = kLower .. " " .. hLower
             for _, z in ipairs(zones) do
                 local zLower = string.lower(tostring(z.name or ""))
                 if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
                     return z.id
                 end
             end
-            if #zones > 0 then
+            if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
                 return zones[1].id
             end
         end
@@ -186,6 +211,36 @@ local function attackMob(mob, zone)
         State.fireRemote({ "Skill_SlamHammer", targetPart })
         markSkillUsed("SlamHammer")
         return
+    end
+
+    if isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath") then
+        State.fireRemote({ "Skill_DragonBreath", targetPart })
+        markSkillUsed("DragonBreath")
+        return
+    end
+
+    if isSkillAllowed("QuickSlash", unlocked) and isSkillReady("QuickSlash") then
+        State.fireRemote({ "Skill_QuickSlash", targetPart })
+        markSkillUsed("QuickSlash")
+        return
+    end
+
+    if isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble") then
+        State.fireRemote({ "Skill_PoisonBubble", targetPart })
+        markSkillUsed("PoisonBubble")
+        return
+    end
+
+    if type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local cdKey = "Special_" .. tostring(skillId)
+            local last = lastSkillAt[cdKey] or 0
+            if (os.clock() - last) >= getSkillCooldown("Special") then
+                State.fireRemote({ "Skill_Special", skillId, targetPart })
+                lastSkillAt[cdKey] = os.clock()
+                return
+            end
+        end
     end
 
     if isSkillAllowed("SoulAttack", unlocked) and isSkillReady("SoulAttack")

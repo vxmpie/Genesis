@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v3",
-    commit = "14f9586",
-    builtAt = "2026-12-08 21:05",
+    version = "v4",
+    commit = "b730854",
+    builtAt = "2026-12-08 22:09",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b730854", date = "2026-12-08", message = "feat(spts): v3 24/7 hardening, bugfixes, UI polish and Universal Tab pro upgrades" },
         { hash = "14f9586", date = "2026-12-08", message = "fix(spts): overhaul v2 fixing 23 bugs, restoring SaveManager, and adding 11-tab pro UX" },
         { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
         { hash = "bee4cd8", date = "2026-12-06", message = "fix(ui): replace Obsidian AddDialog with self-contained confirm modal" },
@@ -38,7 +39,6 @@ return {
         { hash = "24e5597", date = "2026-12-06", message = "fix(warnetopia): remove v33 version label from GUI footer and splash" },
         { hash = "17a364a", date = "2026-12-06", message = "feat(warnetopia): v33 ultimate smart NPC nuker, FPS booster, modern UX/UI overhaul, and QoL pack" },
         { hash = "8079a6d", date = "2026-12-06", message = "fix(roblox): guard GuiService.ErrorMessageChanged and UniversalTab.attach with pcall" },
-        { hash = "2330a6c", date = "2026-12-06", message = "feat(warnetopia): v32 fix elevated road-snap, add Updates Dashboard, shop rules, and QoL pack" },
     },
 }
 end
@@ -1614,19 +1614,28 @@ end
 
 -- ================= MODULE: universal_dumper =================
 __modules["universal_dumper"] = function(require)
--- ================= SERVICES =================
+-- --- Services ---
 local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
+local StarterPack = game:GetService("StarterPack")
+local StarterPlayer = game:GetService("StarterPlayer")
 local Stats = game:GetService("Stats")
+local Teams = game:GetService("Teams")
 local Workspace = game:GetService("Workspace")
 
--- ================= CONSTANTS =================
+-- --- Constants ---
 local HUB_DIR = "GenesisHub"
 local DUMPS_ROOT = "GenesisHub/dumps"
+local DUMP_SCHEMA_VERSION = "v2"
+local MAX_MODULE_DEPTH = 8
+local MAX_MODULE_ENTRIES = 500
+local MAX_MODULE_STR_LEN = 4096
 local MAX_SPY_DEPTH = 4
 local MAX_SPY_TABLE_ENTRIES = 50
 local MAX_SPY_STRING_LEN = 512
@@ -1634,7 +1643,13 @@ local MAX_SAMPLES_PER_REMOTE = 8
 local MAX_CALLS_PER_SEC = 30
 local MAX_TOTAL_LOGGED = 600
 
--- ================= MODULE =================
+local HIGH_VALUE_WS_KEYWORDS = {
+    "map", "zone", "area", "spawn", "monster", "mob", "npc", "quest",
+    "shop", "train", "tycoon", "plot", "interact", "drop", "loot",
+    "boss", "afk", "safe", "portal", "egg", "pet", "ore", "craft",
+}
+
+-- --- Module ---
 local UniversalDumper = {}
 local LocalPlayer = Players.LocalPlayer
 
@@ -1647,11 +1662,14 @@ local namecallHookInstalled = false
 local spyEnabled = false
 local spyTotalSeen = 0
 local spyTotalLogged = 0
+local spyC2SCount = 0
+local spyS2CCount = 0
 local spyRemotes = {}
 local spyRateWindowStart = os.clock()
 local spyRateWindowCount = 0
+local incomingConns = {}
 
--- ================= HELPERS =================
+-- --- Helpers ---
 local function ensureDir(path)
     if type(makefolder) ~= "function" then
         return
@@ -1664,6 +1682,20 @@ local function safeFullName(inst)
         return inst:GetFullName()
     end)
     return ok and res or tostring(inst)
+end
+
+local function safeGetAttributes(inst)
+    local ok, attrs = pcall(function()
+        return inst:GetAttributes()
+    end)
+    if ok and type(attrs) == "table" and next(attrs) ~= nil then
+        return attrs
+    end
+    return nil
+end
+
+local function isRemoteEventLike(inst)
+    return inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent")
 end
 
 local function resolveGameNames()
@@ -1713,6 +1745,7 @@ function UniversalDumper.getGameInfo()
         jobId = game.JobId,
         executor = execName,
         dumpDir = DUMPS_ROOT .. "/" .. cleanName,
+        dumperVersion = DUMP_SCHEMA_VERSION,
     }
 end
 
@@ -1745,9 +1778,9 @@ end
 local function deepSerialize(val, maxDepth, currentDepth, seen, maxTableEntries, maxStringLen)
     currentDepth = currentDepth or 0
     seen = seen or {}
-    local limitDepth = maxDepth or 4
-    local limitEntries = maxTableEntries or 300
-    local limitStr = maxStringLen or 2048
+    local limitDepth = maxDepth or MAX_MODULE_DEPTH
+    local limitEntries = maxTableEntries or MAX_MODULE_ENTRIES
+    local limitStr = maxStringLen or MAX_MODULE_STR_LEN
 
     if currentDepth > limitDepth then
         return "<MaxDepthReached>"
@@ -1802,7 +1835,7 @@ local function deepSerialize(val, maxDepth, currentDepth, seen, maxTableEntries,
             G = math.floor(val.G * 255),
             B = math.floor(val.B * 255),
         }
-    elseif t == "EnumItem" or t == "UDim2" then
+    elseif t == "EnumItem" or t == "UDim2" or t == "UDim" then
         return tostring(val)
     elseif t == "Instance" then
         local instInfo = {
@@ -1852,7 +1885,104 @@ local function serializeSpyArgs(...)
     return args
 end
 
--- ================= SAFE NAMECALL HOOK =================
+local function recordSpyCall(self, method, direction, isExec, ...)
+    spyTotalSeen = spyTotalSeen + 1
+    if direction == "S->C" then
+        spyS2CCount = spyS2CCount + 1
+    else
+        spyC2SCount = spyC2SCount + 1
+    end
+
+    local path = safeFullName(self)
+    local key = direction .. "|" .. path .. "|" .. method
+    local entry = spyRemotes[key]
+    if not entry then
+        entry = {
+            name = self.Name,
+            className = self.ClassName,
+            direction = direction,
+            method = method,
+            path = path,
+            count = 0,
+            samples = {},
+        }
+        spyRemotes[key] = entry
+    end
+    entry.count = entry.count + 1
+
+    local now = os.clock()
+    if now - spyRateWindowStart >= 1 then
+        spyRateWindowStart = now
+        spyRateWindowCount = 0
+    end
+
+    if spyTotalLogged < MAX_TOTAL_LOGGED
+        and #entry.samples < MAX_SAMPLES_PER_REMOTE
+        and spyRateWindowCount < MAX_CALLS_PER_SEC
+    then
+        spyRateWindowCount = spyRateWindowCount + 1
+        spyTotalLogged = spyTotalLogged + 1
+        table.insert(entry.samples, {
+            t = math.floor(now * 1000) / 1000,
+            direction = direction,
+            isExecutor = isExec == true,
+            args = serializeSpyArgs(...),
+        })
+    end
+end
+
+-- --- Bidirectional Remote Spy ---
+local function disconnectIncomingSpy()
+    for _, conn in ipairs(incomingConns) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    incomingConns = {}
+end
+
+local function attachIncomingSpy()
+    disconnectIncomingSpy()
+    local seen = {}
+    local function hookRemote(obj)
+        if not obj or seen[obj] or not isRemoteEventLike(obj) then
+            return
+        end
+        seen[obj] = true
+        local ok, conn = pcall(function()
+            return obj.OnClientEvent:Connect(function(...)
+                if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+                    return
+                end
+                recordSpyCall(obj, "OnClientEvent", "S->C", false, ...)
+            end)
+        end)
+        if ok and conn then
+            table.insert(incomingConns, conn)
+        end
+    end
+
+    local roots = { ReplicatedStorage, StarterGui, Players, Workspace }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, obj in ipairs(root:GetDescendants()) do
+                if isRemoteEventLike(obj) then
+                    hookRemote(obj)
+                end
+            end
+        end
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                if typeof(obj) == "Instance" and isRemoteEventLike(obj) then
+                    hookRemote(obj)
+                end
+            end
+        end)
+    end
+end
+
 local function ensureNamecallHook()
     if namecallHookInstalled then
         return true
@@ -1874,51 +2004,17 @@ local function ensureNamecallHook()
             end
 
             if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
-                local isEvent = (method == "FireServer" and self:IsA("RemoteEvent"))
+                local isEvent = (method == "FireServer" and isRemoteEventLike(self))
                 local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
                 if isEvent or isFunc then
-                    spyTotalSeen = spyTotalSeen + 1
-                    local path = safeFullName(self)
-                    local key = path .. "|" .. method
-                    local entry = spyRemotes[key]
-                    if not entry then
-                        entry = {
-                            name = self.Name,
-                            className = self.ClassName,
-                            method = method,
-                            path = path,
-                            count = 0,
-                            samples = {},
-                        }
-                        spyRemotes[key] = entry
-                    end
-                    entry.count = entry.count + 1
-
-                    local now = os.clock()
-                    if now - spyRateWindowStart >= 1 then
-                        spyRateWindowStart = now
-                        spyRateWindowCount = 0
-                    end
-
-                    if spyTotalLogged < MAX_TOTAL_LOGGED
-                        and #entry.samples < MAX_SAMPLES_PER_REMOTE
-                        and spyRateWindowCount < MAX_CALLS_PER_SEC
-                    then
-                        spyRateWindowCount = spyRateWindowCount + 1
-                        spyTotalLogged = spyTotalLogged + 1
-                        local isExec = false
-                        if type(checkcaller) == "function" then
-                            local okCaller, res = pcall(checkcaller)
-                            if okCaller then
-                                isExec = res == true
-                            end
+                    local isExec = false
+                    if type(checkcaller) == "function" then
+                        local okCaller, res = pcall(checkcaller)
+                        if okCaller then
+                            isExec = res == true
                         end
-                        table.insert(entry.samples, {
-                            t = math.floor(now * 1000) / 1000,
-                            isExecutor = isExec,
-                            args = serializeSpyArgs(...),
-                        })
                     end
+                    recordSpyCall(self, method, "C->S", isExec, ...)
                 end
             end
 
@@ -1932,18 +2028,20 @@ local function ensureNamecallHook()
     return ok
 end
 
--- ================= REMOTE SPY API =================
 function UniversalDumper.setSpyEnabled(enabled)
     local want = enabled == true
     if want then
         if not ensureNamecallHook() then
             spyEnabled = false
+            disconnectIncomingSpy()
             return false, "hookmetamethod unavailable"
         end
         spyEnabled = true
-        return true, "Remote Spy active"
+        attachIncomingSpy()
+        return true, string.format("Bidirectional Spy active (%d S->C hooks)", #incomingConns)
     end
     spyEnabled = false
+    disconnectIncomingSpy()
     return true, "Remote Spy paused"
 end
 
@@ -1960,13 +2058,18 @@ function UniversalDumper.getSpyStats()
         enabled = spyEnabled,
         seen = spyTotalSeen,
         logged = spyTotalLogged,
+        c2s = spyC2SCount,
+        s2c = spyS2CCount,
         unique = unique,
+        incomingHooks = #incomingConns,
     }
 end
 
 function UniversalDumper.clearSpy()
     spyTotalSeen = 0
     spyTotalLogged = 0
+    spyC2SCount = 0
+    spyS2CCount = 0
     spyRemotes = {}
 end
 
@@ -1983,28 +2086,106 @@ function UniversalDumper.flushSpy()
         enabled = spyEnabled,
         totalSeen = spyTotalSeen,
         totalLogged = spyTotalLogged,
+        c2sCount = spyC2SCount,
+        s2cCount = spyS2CCount,
         remotes = spyRemotes,
     })
     return ok, outPath, bytes
 end
 
--- ================= FULL GAME DUMP =================
-local function safeRequireModule(modScript)
-    local lowerName = string.lower(modScript.Name)
-    local lowerPath = string.lower(safeFullName(modScript))
-    if string.find(lowerName, "server", 1, true)
-        or string.find(lowerPath, "server", 1, true)
-        or string.find(lowerName, "datastore", 1, true)
-        or string.find(lowerPath, "datastore", 1, true)
-        or string.find(lowerName, "backend", 1, true)
-        or string.find(lowerPath, "backend", 1, true)
-        or string.find(lowerName, "savemanager", 1, true)
-        or string.find(lowerPath, "savemanager", 1, true)
-        or string.find(lowerName, "bindtoclose", 1, true)
-    then
-        return false, "<Skipped_ServerOnlyModule>"
+-- --- Client Container Collector ---
+local function getClientRoots()
+    local roots = {
+        ReplicatedStorage,
+        ReplicatedFirst,
+        StarterPlayer,
+        StarterPack,
+        StarterGui,
+    }
+    if LocalPlayer then
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        local bp = LocalPlayer:FindFirstChild("Backpack")
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if ps then
+            table.insert(roots, ps)
+        end
+        if bp then
+            table.insert(roots, bp)
+        end
+        if pg then
+            table.insert(roots, pg)
+        end
+        if LocalPlayer.Character then
+            table.insert(roots, LocalPlayer.Character)
+        end
+    end
+    return roots
+end
+
+-- --- Stage 1: Remotes ---
+local function collectRemotes()
+    local remotesTree = {}
+    local remoteCount = 0
+    local seen = {}
+
+    local function inspectRemote(obj)
+        if not obj or seen[obj] then
+            return
+        end
+        if obj:IsA("RemoteEvent")
+            or obj:IsA("UnreliableRemoteEvent")
+            or obj:IsA("RemoteFunction")
+            or obj:IsA("BindableEvent")
+            or obj:IsA("BindableFunction")
+        then
+            seen[obj] = true
+            remoteCount = remoteCount + 1
+            local category = (obj.Parent and obj.Parent.Name) or "NilParent"
+            remotesTree[category] = remotesTree[category] or {}
+            table.insert(remotesTree[category], {
+                Name = obj.Name,
+                Type = obj.ClassName,
+                Path = safeFullName(obj),
+                Attributes = safeGetAttributes(obj),
+            })
+        end
     end
 
+    local services = { ReplicatedStorage, ReplicatedFirst, StarterGui, StarterPack, StarterPlayer, Players, Workspace }
+    for _, svc in ipairs(services) do
+        if svc then
+            for _, obj in ipairs(svc:GetDescendants()) do
+                inspectRemote(obj)
+            end
+        end
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                if typeof(obj) == "Instance" then
+                    inspectRemote(obj)
+                end
+            end
+        end)
+    end
+    return remotesTree, remoteCount
+end
+
+-- --- Stage 2: Deep Modules ---
+local function isServerOnlyModule(modScript)
+    local lowerPath = string.lower(safeFullName(modScript))
+    local lowerName = string.lower(modScript.Name)
+    return string.find(lowerPath, "serverscriptservice", 1, true) ~= nil
+        or string.find(lowerPath, "serverstorage", 1, true) ~= nil
+        or string.find(lowerPath, "datastore", 1, true) ~= nil
+        or string.find(lowerName, "datastore", 1, true) ~= nil
+        or string.find(lowerName, "bindtoclose", 1, true) ~= nil
+end
+
+local function safeRequireModule(modScript)
+    if isServerOnlyModule(modScript) then
+        return false, "<Skipped_ServerOnlyModule>"
+    end
     local result = nil
     local finished = false
     local err = nil
@@ -2036,16 +2217,264 @@ local function safeRequireModule(modScript)
     return true, result
 end
 
+local function collectModules()
+    local candidates = {}
+    local seen = {}
+    local function addMod(obj)
+        if typeof(obj) == "Instance" and obj:IsA("ModuleScript") and not seen[obj] then
+            seen[obj] = true
+            table.insert(candidates, obj)
+        end
+    end
+
+    for _, root in ipairs(getClientRoots()) do
+        for _, obj in ipairs(root:GetDescendants()) do
+            addMod(obj)
+        end
+    end
+    if type(getloadedmodules) == "function" then
+        pcall(function()
+            for _, mod in ipairs(getloadedmodules()) do
+                addMod(mod)
+            end
+        end)
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                addMod(obj)
+            end
+        end)
+    end
+
+    local allModules = {}
+    local extracted = 0
+    for idx, mod in ipairs(candidates) do
+        local modPath = safeFullName(mod)
+        local key = allModules[mod.Name] == nil and mod.Name or modPath
+        local okReq, res = safeRequireModule(mod)
+        if okReq and res ~= nil then
+            extracted = extracted + 1
+            if type(res) == "table" then
+                allModules[key] = {
+                    Path = modPath,
+                    Type = "table",
+                    Data = deepSerialize(res, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN),
+                }
+            else
+                allModules[key] = {
+                    Path = modPath,
+                    Type = typeof(res),
+                    Value = tostring(res),
+                }
+            end
+        elseif not okReq and res == "<Skipped_ServerOnlyModule>" then
+            allModules[key] = {
+                Path = modPath,
+                Type = "ServerModule_Skipped",
+            }
+        end
+        if idx % 12 == 0 then
+            task.wait()
+        end
+    end
+    return allModules, extracted
+end
+
+-- --- Stage 3: Runtime Globals & Player Data ---
+local function dumpValueTree(inst, depth)
+    depth = depth or 0
+    if depth > 4 then
+        return nil
+    end
+    local node = {
+        Class = inst.ClassName,
+        Attributes = safeGetAttributes(inst),
+    }
+    if inst:IsA("ValueBase") then
+        local okVal, v = pcall(function()
+            return inst.Value
+        end)
+        if okVal then
+            node.Value = deepSerialize(v, 3, 0, {}, 50, 256)
+        end
+    end
+    local children = inst:GetChildren()
+    if #children > 0 and depth < 4 then
+        local sub = {}
+        for _, child in ipairs(children) do
+            if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("ValueBase") then
+                sub[child.Name] = dumpValueTree(child, depth + 1)
+            end
+        end
+        if next(sub) ~= nil then
+            node.Children = sub
+        end
+    end
+    return node
+end
+
+local function collectRuntimeGlobals()
+    local out = {
+        renv_G = {},
+        renv_shared = {},
+        localPlayer = {},
+        environment = {},
+        collectionTags = {},
+    }
+
+    if type(getrenv) == "function" then
+        pcall(function()
+            local renv = getrenv()
+            if type(renv) == "table" and type(renv._G) == "table" then
+                for k, v in pairs(renv._G) do
+                    local ks = tostring(k)
+                    if string.sub(ks, 1, 7) ~= "Genesis" then
+                        out.renv_G[ks] = deepSerialize(v, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN)
+                    end
+                end
+            end
+            if type(renv) == "table" and type(renv.shared) == "table" then
+                for k, v in pairs(renv.shared) do
+                    local ks = tostring(k)
+                    if string.sub(ks, 1, 7) ~= "Genesis" then
+                        out.renv_shared[ks] = deepSerialize(v, 6, 0, {}, 300, 2048)
+                    end
+                end
+            end
+        end)
+    end
+
+    if LocalPlayer then
+        local lpData = {
+            Name = LocalPlayer.Name,
+            UserId = LocalPlayer.UserId,
+            Team = LocalPlayer.Team and LocalPlayer.Team.Name or nil,
+            Attributes = safeGetAttributes(LocalPlayer),
+            Containers = {},
+        }
+        for _, child in ipairs(LocalPlayer:GetChildren()) do
+            if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("ValueBase") then
+                lpData.Containers[child.Name] = dumpValueTree(child, 0)
+            end
+        end
+        out.localPlayer = lpData
+    end
+
+    local teamList = {}
+    pcall(function()
+        for _, t in ipairs(Teams:GetTeams()) do
+            table.insert(teamList, { Name = t.Name, Color = tostring(t.TeamColor) })
+        end
+    end)
+
+    out.environment = {
+        StreamingEnabled = Workspace.StreamingEnabled,
+        Gravity = Workspace.Gravity,
+        ClockTime = Lighting.ClockTime,
+        Brightness = Lighting.Brightness,
+        GlobalShadows = Lighting.GlobalShadows,
+        Teams = teamList,
+    }
+
+    pcall(function()
+        local allTags = CollectionService:GetAllTags()
+        if type(allTags) == "table" then
+            for _, tagName in ipairs(allTags) do
+                local tagged = CollectionService:GetTagged(tagName)
+                local samples = {}
+                for i = 1, math.min(5, #tagged) do
+                    table.insert(samples, safeFullName(tagged[i]))
+                end
+                out.collectionTags[tagName] = {
+                    count = #tagged,
+                    samples = samples,
+                }
+            end
+        end
+    end)
+
+    return out
+end
+
+-- --- Stage 4: Tools & Character ---
+local function collectToolsAndChar()
+    local out = {
+        Backpack = {},
+        Character = {},
+        StarterPack = {},
+        StarterCharacterScripts = {},
+    }
+    local canDecompile = type(decompile) == "function"
+
+    local function inspectContainer(container, bucket)
+        if not container then
+            return
+        end
+        for _, child in ipairs(container:GetChildren()) do
+            if child:IsA("Tool") or child:IsA("HopperBin") or child:IsA("LocalScript") or child:IsA("ModuleScript") then
+                local entry = {
+                    Name = child.Name,
+                    Class = child.ClassName,
+                    Path = safeFullName(child),
+                    Attributes = safeGetAttributes(child),
+                    Children = {},
+                }
+                for _, sub in ipairs(child:GetChildren()) do
+                    table.insert(entry.Children, {
+                        Name = sub.Name,
+                        Class = sub.ClassName,
+                        Attributes = safeGetAttributes(sub),
+                    })
+                end
+                if canDecompile and (child:IsA("LocalScript") or child:IsA("ModuleScript")) then
+                    local okDec, src = pcall(decompile, child)
+                    if okDec and type(src) == "string" then
+                        entry.Source = src
+                    end
+                end
+                table.insert(bucket, entry)
+            end
+        end
+    end
+
+    if LocalPlayer then
+        inspectContainer(LocalPlayer:FindFirstChild("Backpack"), out.Backpack)
+        inspectContainer(LocalPlayer.Character, out.Character)
+    end
+    inspectContainer(StarterPack, out.StarterPack)
+    inspectContainer(StarterPlayer:FindFirstChild("StarterCharacterScripts"), out.StarterCharacterScripts)
+    return out
+end
+
+-- --- Stage 5: Smart Deep Workspace ---
+local function isHighValueWsName(name)
+    local lower = string.lower(tostring(name or ""))
+    for _, kw in ipairs(HIGH_VALUE_WS_KEYWORDS) do
+        if string.find(lower, kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function inspectWorkspaceNode(inst, depth, maxD)
     depth = depth or 0
-    if depth > (maxD or 3) then
+    local limitD = maxD or 5
+    if depth == 0 and isHighValueWsName(inst.Name) then
+        limitD = 8
+    elseif limitD < 8 and isHighValueWsName(inst.Name) then
+        limitD = 8
+    end
+
+    if depth > limitD then
         return { Name = inst.Name, Class = inst.ClassName }
     end
 
     local node = {
         Name = inst.Name,
         Class = inst.ClassName,
-        Attributes = inst:GetAttributes(),
+        Attributes = safeGetAttributes(inst),
     }
 
     local tags = CollectionService:GetTags(inst)
@@ -2079,10 +2508,28 @@ local function inspectWorkspaceNode(inst, depth, maxD)
         local hum = inst:FindFirstChildOfClass("Humanoid")
         if hum then
             node.Humanoid = {
+                DisplayName = hum.DisplayName,
                 Health = hum.Health,
                 MaxHealth = hum.MaxHealth,
                 WalkSpeed = hum.WalkSpeed,
             }
+        end
+    elseif inst:IsA("ValueBase") then
+        local okVal, v = pcall(function()
+            return inst.Value
+        end)
+        if okVal then
+            node.Value = deepSerialize(v, 2, 0, {}, 20, 256)
+        end
+    elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
+        local texts = {}
+        for _, lbl in ipairs(inst:GetDescendants()) do
+            if lbl:IsA("TextLabel") and lbl.Text and #lbl.Text > 0 then
+                table.insert(texts, string.sub(lbl.Text, 1, 160))
+            end
+        end
+        if #texts > 0 then
+            node.Texts = texts
         end
     end
 
@@ -2095,22 +2542,167 @@ local function inspectWorkspaceNode(inst, depth, maxD)
             MaxDistance = prompt.MaxActivationDistance,
         }
     end
+    local clickDet = inst:FindFirstChildOfClass("ClickDetector")
+    if clickDet then
+        node.ClickDetector = { MaxActivationDistance = clickDet.MaxActivationDistance }
+    end
+    if inst:FindFirstChildOfClass("TouchTransmitter") then
+        node.HasTouchInterest = true
+    end
 
     local children = inst:GetChildren()
-    if #children > 0 and depth < (maxD or 3) then
+    if #children > 0 and depth < limitD then
         node.Children = {}
+        local visualCount = 0
         for idx, child in ipairs(children) do
-            if idx > 80 then
-                table.insert(node.Children, { Name = "...truncated " .. tostring(#children - 80) .. " children" })
+            if idx > 120 then
+                table.insert(node.Children, { Name = "...truncated " .. tostring(#children - 120) .. " children" })
                 break
             end
-            table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, maxD))
+            local isVisualLeaf = (child:IsA("MeshPart") or child:IsA("UnionOperation") or child:IsA("Part"))
+                and #child:GetChildren() == 0
+                and safeGetAttributes(child) == nil
+                and not isHighValueWsName(child.Name)
+            if isVisualLeaf then
+                visualCount = visualCount + 1
+                if visualCount <= 25 then
+                    table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, limitD))
+                elseif visualCount == 26 then
+                    table.insert(node.Children, { Name = "...visual leaves capped" })
+                end
+            else
+                table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, limitD))
+            end
         end
     end
 
     return node
 end
 
+local function collectWorkspace()
+    local wsTree = {}
+    for _, child in ipairs(Workspace:GetChildren()) do
+        if child ~= (LocalPlayer and LocalPlayer.Character) and child.Name ~= "Camera" and child.Name ~= "Terrain" then
+            wsTree[child.Name] = inspectWorkspaceNode(child, 0, 5)
+        end
+    end
+    return wsTree
+end
+
+-- --- Stage 6: Full PlayerGui ---
+local function collectPlayerGui()
+    local guiTree = {}
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then
+        return guiTree
+    end
+    for _, screen in ipairs(pg:GetChildren()) do
+        if screen:IsA("ScreenGui") and not string.find(screen.Name, "Genesis", 1, true) then
+            local elements = {}
+            for _, desc in ipairs(screen:GetDescendants()) do
+                local attrs = safeGetAttributes(desc)
+                local keep = desc:IsA("GuiButton")
+                    or desc:IsA("TextBox")
+                    or desc:IsA("TextLabel")
+                    or desc:IsA("ValueBase")
+                    or (desc:IsA("Frame") and attrs ~= nil)
+                if keep then
+                    local elem = {
+                        Name = desc.Name,
+                        Class = desc.ClassName,
+                        Path = safeFullName(desc),
+                        Attributes = attrs,
+                    }
+                    if desc:IsA("GuiObject") then
+                        elem.Visible = desc.Visible
+                    end
+                    if desc:IsA("TextLabel") or desc:IsA("TextButton") or desc:IsA("TextBox") then
+                        local txt = tostring(desc.Text or "")
+                        if #txt > 0 then
+                            elem.Text = #txt > 256 and (string.sub(txt, 1, 256) .. "...[truncated]") or txt
+                        end
+                    elseif desc:IsA("ValueBase") then
+                        local okVal, v = pcall(function()
+                            return desc.Value
+                        end)
+                        if okVal then
+                            elem.Value = deepSerialize(v, 2, 0, {}, 20, 256)
+                        end
+                    end
+                    table.insert(elements, elem)
+                end
+            end
+            guiTree[screen.Name] = {
+                Enabled = screen.Enabled,
+                ElementsCount = #elements,
+                Elements = elements,
+            }
+        end
+    end
+    return guiTree
+end
+
+-- --- Stage 7: Universal Client Decompiler ---
+local function collectDecompiled(info)
+    local decompileData = {
+        gameName = info.gameName,
+        placeId = info.placeId,
+        gameId = info.gameId,
+        available = type(decompile) == "function",
+        scanned = 0,
+        succeeded = 0,
+        scripts = {},
+    }
+    if type(decompile) ~= "function" then
+        return decompileData
+    end
+
+    local seen = {}
+    local targets = {}
+    local function addScript(inst)
+        if typeof(inst) == "Instance" and (inst:IsA("ModuleScript") or inst:IsA("LocalScript")) and not seen[inst] then
+            seen[inst] = true
+            table.insert(targets, inst)
+        end
+    end
+
+    local roots = getClientRoots()
+    table.insert(roots, Workspace)
+    for _, root in ipairs(roots) do
+        for _, inst in ipairs(root:GetDescendants()) do
+            addScript(inst)
+        end
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, inst in ipairs(getnilinstances()) do
+                addScript(inst)
+            end
+        end)
+    end
+
+    for _, inst in ipairs(targets) do
+        decompileData.scanned = decompileData.scanned + 1
+        local okDec, src = pcall(decompile, inst)
+        local valid = okDec and type(src) == "string"
+        if valid then
+            decompileData.succeeded = decompileData.succeeded + 1
+        end
+        table.insert(decompileData.scripts, {
+            name = inst.Name,
+            className = inst.ClassName,
+            path = safeFullName(inst),
+            ok = valid,
+            source = valid and src or tostring(src),
+        })
+        if decompileData.scanned % 10 == 0 then
+            task.wait()
+        end
+    end
+    return decompileData
+end
+
+-- --- Full Dump Orchestrator ---
 function UniversalDumper.isDumping()
     return dumpRunning
 end
@@ -2136,7 +2728,7 @@ function UniversalDumper.runFullDump(onStatus)
 
         local info = UniversalDumper.getGameInfo()
         local dumpDir = UniversalDumper.getDumpDir()
-        report("Scanning memory & remotes...")
+        report("1/7 Scanning memory & remotes...")
 
         local totalRAM = 0
         local luaHeap = 0
@@ -2147,170 +2739,33 @@ function UniversalDumper.runFullDump(onStatus)
             luaHeap = Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
         end)
 
-        local remotesTree = {}
-        local remoteCount = 0
-        local targetServices = { ReplicatedStorage, StarterGui, Players, Workspace }
-        for _, svc in ipairs(targetServices) do
-            if svc then
-                for _, obj in ipairs(svc:GetDescendants()) do
-                    if obj:IsA("RemoteEvent")
-                        or obj:IsA("RemoteFunction")
-                        or obj:IsA("BindableEvent")
-                        or obj:IsA("BindableFunction")
-                    then
-                        remoteCount = remoteCount + 1
-                        local category = (obj.Parent and obj.Parent.Name) or "Root"
-                        remotesTree[category] = remotesTree[category] or {}
-                        table.insert(remotesTree[category], {
-                            Name = obj.Name,
-                            Type = obj.ClassName,
-                            Path = safeFullName(obj),
-                            Attributes = obj:GetAttributes(),
-                        })
-                    end
-                end
-            end
-        end
+        local remotesTree, remoteCount = collectRemotes()
+        report("2/7 Extracting deep ModuleScripts (depth 8)...")
+        local allModules, moduleCount = collectModules()
+        report("3/7 Capturing RuntimeGlobals & CollectionService...")
+        local runtimeGlobals = collectRuntimeGlobals()
+        report("4/7 Inspecting Tools & Character...")
+        local toolsAndChar = collectToolsAndChar()
+        report("5/7 Scanning Workspace (depth 5/8)...")
+        local wsTree = collectWorkspace()
+        report("6/7 Inspecting full PlayerGui...")
+        local guiTree = collectPlayerGui()
+        report("7/7 Decompiling client scripts...")
+        local decompileData = collectDecompiled(info)
 
-        report("Scanning ModuleScripts...")
-        local moduleCandidates = {}
-        local seenModules = {}
-        local function addModuleCandidate(obj)
-            if obj:IsA("ModuleScript") and not seenModules[obj] then
-                seenModules[obj] = true
-                table.insert(moduleCandidates, obj)
-            end
-        end
-
-        for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-            addModuleCandidate(obj)
-        end
-        local playerScripts = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
-        if playerScripts then
-            for _, obj in ipairs(playerScripts:GetDescendants()) do
-                addModuleCandidate(obj)
-            end
-        end
-        if type(getloadedmodules) == "function" then
-            pcall(function()
-                local loaded = getloadedmodules()
-                if type(loaded) == "table" then
-                    for _, mod in ipairs(loaded) do
-                        if typeof(mod) == "Instance" then
-                            addModuleCandidate(mod)
-                        end
-                    end
-                end
-            end)
-        end
-
-        local allModules = {}
-        for idx, mod in ipairs(moduleCandidates) do
-            local modPath = safeFullName(mod)
-            local okReq, res = safeRequireModule(mod)
-            if okReq and res ~= nil then
-                if type(res) == "table" then
-                    allModules[mod.Name] = {
-                        Path = modPath,
-                        Type = "table",
-                        KeysCount = #res > 0 and #res or nil,
-                        Data = deepSerialize(res, 3, 0, {}),
-                    }
-                else
-                    allModules[mod.Name] = {
-                        Path = modPath,
-                        Type = typeof(res),
-                        Value = tostring(res),
-                    }
-                end
-            elseif not okReq and res == "<Skipped_ServerOnlyModule>" then
-                allModules[mod.Name] = {
-                    Path = modPath,
-                    Type = "ServerModule_Skipped",
-                }
-            end
-            if idx % 15 == 0 then
-                task.wait()
-            end
-        end
-
-        report("Scanning Workspace & PlayerGui...")
-        local wsTree = {}
-        for _, child in ipairs(Workspace:GetChildren()) do
-            if child ~= (LocalPlayer and LocalPlayer.Character) and child.Name ~= "Camera" and child.Name ~= "Terrain" then
-                wsTree[child.Name] = inspectWorkspaceNode(child, 0, 3)
-            end
-        end
-
-        local guiTree = {}
-        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then
-            for _, screen in ipairs(pg:GetChildren()) do
-                if screen:IsA("ScreenGui") and not string.find(screen.Name, "Genesis", 1, true) then
-                    local elements = {}
-                    for _, desc in ipairs(screen:GetDescendants()) do
-                        if desc:IsA("GuiButton") or desc:IsA("TextBox") or desc:IsA("TextLabel") then
-                            local elem = {
-                                Name = desc.Name,
-                                Class = desc.ClassName,
-                                Path = safeFullName(desc),
-                            }
-                            if desc:IsA("TextLabel") and desc.Text and #desc.Text > 0 and #desc.Text < 80 then
-                                elem.Text = desc.Text
-                            end
-                            table.insert(elements, elem)
-                        end
-                    end
-                    guiTree[screen.Name] = {
-                        Enabled = screen.Enabled,
-                        ElementsCount = #elements,
-                        Elements = elements,
-                    }
-                end
-            end
-        end
-
-        report("Decompiling client scripts...")
-        local decompileData = {
-            gameName = info.gameName,
-            placeId = info.placeId,
-            gameId = info.gameId,
-            available = type(decompile) == "function",
-            scanned = 0,
-            succeeded = 0,
-            scripts = {},
-        }
-        if type(decompile) == "function" then
-            local roots = { ReplicatedStorage }
-            if playerScripts then
-                table.insert(roots, playerScripts)
-            end
-            for _, root in ipairs(roots) do
-                for _, inst in ipairs(root:GetDescendants()) do
-                    if inst:IsA("ModuleScript") or inst:IsA("LocalScript") then
-                        decompileData.scanned = decompileData.scanned + 1
-                        local okDec, src = pcall(decompile, inst)
-                        local valid = okDec and type(src) == "string"
-                        if valid then
-                            decompileData.succeeded = decompileData.succeeded + 1
-                        end
-                        table.insert(decompileData.scripts, {
-                            name = inst.Name,
-                            className = inst.ClassName,
-                            path = safeFullName(inst),
-                            ok = valid,
-                            source = valid and src or tostring(src),
-                        })
-                        if decompileData.scanned % 10 == 0 then
-                            task.wait()
-                        end
-                    end
-                end
-            end
-        end
+        report("Writing 9 JSON files to " .. dumpDir .. "...")
+        saveJson(dumpDir .. "/Remotes.json", remotesTree)
+        saveJson(dumpDir .. "/Modules.json", allModules)
+        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
+        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
+        saveJson(dumpDir .. "/Workspace.json", wsTree)
+        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
+        saveJson(dumpDir .. "/Decompile.json", decompileData)
+        UniversalDumper.flushSpy()
 
         local masterDump = {
             DumpInfo = {
+                SchemaVersion = DUMP_SCHEMA_VERSION,
                 Timestamp = os.date("%Y-%m-%d %X"),
                 GameName = info.gameName,
                 CleanGameName = info.cleanName,
@@ -2321,26 +2776,25 @@ function UniversalDumper.runFullDump(onStatus)
                 UserId = LocalPlayer and LocalPlayer.UserId or 0,
                 Executor = info.executor,
                 RemoteCount = remoteCount,
+                ModuleCount = moduleCount,
                 DecompiledCount = decompileData.succeeded,
             },
             SystemMemory = {
                 TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
                 LuaHeap_MB = math.floor(luaHeap * 100) / 100,
             },
-            RemotesHierarchy = remotesTree,
-            ModulesDatabase = allModules,
-            WorkspaceMap = wsTree,
-            PlayerGuiSummary = guiTree,
+            Files = {
+                Remotes = dumpDir .. "/Remotes.json",
+                Modules = dumpDir .. "/Modules.json",
+                RuntimeGlobals = dumpDir .. "/RuntimeGlobals.json",
+                ToolsAndChar = dumpDir .. "/ToolsAndChar.json",
+                Workspace = dumpDir .. "/Workspace.json",
+                PlayerGui = dumpDir .. "/PlayerGui.json",
+                Decompile = dumpDir .. "/Decompile.json",
+                RemoteSpy = dumpDir .. "/RemoteSpy.json",
+            },
         }
-
-        report("Writing JSON files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/MasterDump.json", masterDump)
-        saveJson(dumpDir .. "/Remotes.json", remotesTree)
-        saveJson(dumpDir .. "/Modules.json", allModules)
-        saveJson(dumpDir .. "/Workspace.json", wsTree)
-        saveJson(dumpDir .. "/Decompile.json", decompileData)
-        UniversalDumper.flushSpy()
-
         return dumpDir
     end)
 
@@ -2356,6 +2810,7 @@ end
 function UniversalDumper.destroy()
     spyEnabled = false
     blockBindToClose = false
+    disconnectIncomingSpy()
     if spyTotalLogged > 0 then
         pcall(UniversalDumper.flushSpy)
     end
@@ -4384,12 +4839,12 @@ function UniversalTab.attach(hub, opts)
 
     local function formatGameInfoText()
         local info = staticGameInfo
-        local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
+        local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0, c2s = 0, s2c = 0 }
         local shortJob = state.streamerMode
             and "HIDDEN"
             or (#tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId))
         local rawText = string.format(
-            "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (Seen: %d | Logged: %d)\nDump Dir: %s",
+            "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (C->S:%d | S->C:%d | Log:%d)\nDump Dir: %s",
             tostring(info.gameName),
             info.placeId,
             info.gameId,
@@ -4397,7 +4852,8 @@ function UniversalTab.attach(hub, opts)
             #Players:GetPlayers(),
             tostring(info.executor),
             spy.enabled and "ACTIVE" or "OFF",
-            spy.seen,
+            tonumber(spy.c2s) or 0,
+            tonumber(spy.s2c) or 0,
             spy.logged,
             tostring(info.dumpDir)
         )
@@ -4424,12 +4880,19 @@ function UniversalTab.attach(hub, opts)
                     hub:notify("Universal Dumper", "Dump is already running", 3, "info")
                     return
                 end
-                hub:notify("Universal Dumper", "Starting Full Game Dump + Decompile...", 3, "database")
+                hub:notify("Universal Dumper", "Starting Root-of-Everything Dump v2...", 3, "database")
                 task.spawn(function()
-                    local ok, outOrErr = Dumper.runFullDump()
+                    local ok, outOrErr = Dumper.runFullDump(function(stepMsg)
+                        if infoLabel and type(infoLabel.SetText) == "function" then
+                            pcall(infoLabel.SetText, infoLabel, "Dumper v2: " .. tostring(stepMsg))
+                        end
+                    end)
+                    if infoLabel and type(infoLabel.SetText) == "function" then
+                        pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+                    end
                     hub:notify(
                         "Universal Dumper",
-                        ok and ("Saved to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
+                        ok and ("Saved 9 JSON files to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
                         6,
                         ok and "check" or "alert-triangle"
                     )
@@ -4438,9 +4901,9 @@ function UniversalTab.attach(hub, opts)
         })
 
         inspBox:AddToggle("u_remote_spy", {
-            Text = "Remote Spy (Safe)",
+            Text = "Remote Spy (C->S + S->C)",
             Default = false,
-            Tooltip = "Log FireServer/InvokeServer calls safely without touching _G or getgenv metatables",
+            Tooltip = "Log outgoing FireServer/InvokeServer and incoming OnClientEvent safely without touching _G",
             Callback = function(val)
                 if not Dumper then
                     return
@@ -5864,6 +6327,9 @@ local DEFAULTS = {
     cb_manual_skills = {
         SwordRain = true,
         SlamHammer = true,
+        DragonBreath = true,
+        QuickSlash = true,
+        PoisonBubble = true,
         SoulAttack = true,
         SpherePunch = true,
         BulletPunch = true,
@@ -5871,6 +6337,18 @@ local DEFAULTS = {
     },
     cb_use_punch_fallback = true,
     cb_pause_train_when_mob = true,
+
+    -- --- Auto Reputation / PvP Hunter ---
+    rep_enabled = false,
+    rep_side = "Villain Farm",
+    rep_include_innocent = true,
+    rep_skip_friends = true,
+    rep_safe_only = true,
+    rep_fs_safety_mult = 1.5,
+    rep_position_mode = "Stick Behind",
+    rep_train_when_empty = true,
+    rep_hop_when_empty = false,
+    rep_hop_cooldown = 45,
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
@@ -5900,8 +6378,11 @@ local DEFAULTS = {
     pack_auto_roll = false,
     pack_id = 1,
     pack_roll_count = 1,
-    pack_shard_reserve = 1000,
+    pack_shard_reserve = 0,
     pack_suppress_popup = true,
+    pack_stop_when_owned = false,
+    pack_auto_advance = false,
+    _v4_multi_migrated = true,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -5974,6 +6455,17 @@ function Config.load()
         end
     end
     dirty = false
+    if decoded._v4_multi_migrated ~= true then
+        if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
+            values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
+        end
+        if type(values.cb_manual_skills) == "table" and next(values.cb_manual_skills) == nil then
+            values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
+        end
+        values._v4_multi_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
     return values
 end
 
@@ -6058,6 +6550,7 @@ local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local WebhookService = require("services/webhook_service")
@@ -6073,6 +6566,7 @@ local function unload()
     State.destroy()
     TrainService.destroy()
     CombatService.destroy()
+    RepService.destroy()
     QuestService.destroy()
     UpgradeService.destroy()
     GearService.destroy()
@@ -6119,7 +6613,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v3 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v4 initialized")
 Watcher.dumpNow()
 
 local function profileCall(bucket, fn)
@@ -6156,19 +6650,26 @@ task.spawn(function()
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
-                if CombatService.hasActiveWork() then
-                    local okCb, handledCb = profileCall("combat", CombatService.step)
-                    if Config.get("tr_enabled") == true
-                        and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
-                    then
-                        profileCall("train", TrainService.step)
-                    end
-                elseif Config.get("tr_enabled") == true then
-                    profileCall("train", TrainService.step)
-                else
-                    State.setDoing("Idle", "Idle")
+                local handledRep = false
+                if Config.get("rep_enabled") == true then
+                    local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                    handledRep = okRep and resRep == true
                 end
-                profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                if not handledRep then
+                    if CombatService.hasActiveWork() then
+                        local okCb, handledCb = profileCall("combat", CombatService.step)
+                        if Config.get("tr_enabled") == true
+                            and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
+                        then
+                            profileCall("train", TrainService.step)
+                        end
+                    elseif Config.get("tr_enabled") == true then
+                        profileCall("train", TrainService.step)
+                    else
+                        State.setDoing("Idle", "Idle")
+                    end
+                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                end
             end
         end
         task.wait(0.35)
@@ -6402,6 +6903,14 @@ function Registry.getSpecialSkillConfig()
         local mods = ReplicatedStorage:FindFirstChild("Modules")
         return (mods and mods:FindFirstChild("SpecialSkillConfig"))
             or ReplicatedStorage:FindFirstChild("SpecialSkillConfig", true)
+    end)
+end
+
+function Registry.getSpecialQuestConfig()
+    return safeRequire("SpecialQuestConfig", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        return (mods and mods:FindFirstChild("SpecialQuestConfig"))
+            or ReplicatedStorage:FindFirstChild("SpecialQuestConfig", true)
     end)
 end
 
@@ -6820,12 +7329,14 @@ local function readWeightTable(cdsKey, frameName, prefix)
                     req = tonumber(entry.Req.FistStrength or entry.Req.BodyToughness) or req
                 end
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
+                local reqMulti = tonumber(entry.ReqMulti) or 0
                 local areaStartBT = tonumber(entry.AreaStartBT) or req
                 local label = tostring(entry.Name or labelMap[numIdx] or (prefix .. " #" .. tostring(numIdx)))
                 table.insert(list, {
                     id = numIdx,
                     label = label,
                     reqStat = req,
+                    reqMulti = reqMulti,
                     areaStartBT = areaStartBT,
                     give = give,
                     raw = entry,
@@ -6960,6 +7471,10 @@ function Registry.getUnlockedSkills()
         SoulAttack = false,
         SlamHammer = false,
         SwordRain = false,
+        DragonBreath = false,
+        QuickSlash = false,
+        PoisonBubble = false,
+        SpecialSkills = {},
         Invisible = false,
         Fly = false,
         Teleport = false,
@@ -6984,6 +7499,9 @@ function Registry.getUnlockedSkills()
         soulattack = "SoulAttack",
         slamhammer = "SlamHammer",
         swordrain = "SwordRain",
+        dragonbreath = "DragonBreath",
+        quickslash = "QuickSlash",
+        poisonbubble = "PoisonBubble",
         invisibility = "Invisible",
         invisible = "Invisible",
         fly = "Fly",
@@ -7019,6 +7537,12 @@ function Registry.getUnlockedSkills()
                             targetKey = "SlamHammer"
                         elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
                             targetKey = "SwordRain"
+                        elseif string.find(lname, "dragon", 1, true) then
+                            targetKey = "DragonBreath"
+                        elseif string.find(lname, "quickslash", 1, true) or string.find(lname, "slash", 1, true) then
+                            targetKey = "QuickSlash"
+                        elseif string.find(lname, "poison", 1, true) or string.find(lname, "bubble", 1, true) then
+                            targetKey = "PoisonBubble"
                         elseif string.find(lname, "invis", 1, true) then
                             targetKey = "Invisible"
                         elseif string.find(lname, "fly", 1, true) then
@@ -7071,16 +7595,31 @@ function Registry.getUnlockedSkills()
     if not seenInInfo.KillingIntent and mq >= 30 then
         unlocked.KillingIntent = true
     end
+    if not seenInInfo.DragonBreath and mq >= 40 then
+        unlocked.DragonBreath = true
+    end
+    if not seenInInfo.QuickSlash and mq >= 40 then
+        unlocked.QuickSlash = true
+    end
+    if not seenInInfo.PoisonBubble and mq >= 40 then
+        unlocked.PoisonBubble = true
+    end
 
-    if type(sCfg) == "table" and type(sCfg.IsReleased) == "function" then
-        local okSlam, resSlam = pcall(sCfg.IsReleased, "SlamHammer")
-        if okSlam and resSlam == false then
-            unlocked.SlamHammer = false
+    local data = State.getClientData()
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
+        for skillId in pairs(sCfg.Skills) do
+            local released = true
+            if type(sCfg.IsReleased) == "function" then
+                local okRel, resRel = pcall(sCfg.IsReleased, skillId)
+                released = okRel and resRel == true
+            end
+            if released and inv[skillId] == true then
+                table.insert(unlocked.SpecialSkills, tostring(skillId))
+                unlocked[tostring(skillId)] = true
+            end
         end
-        local okRain, resRain = pcall(sCfg.IsReleased, "SwordRain")
-        if okRain and resRain == false then
-            unlocked.SwordRain = false
-        end
+        table.sort(unlocked.SpecialSkills)
     end
 
     return unlocked
@@ -7218,6 +7757,59 @@ function Registry.getPacks()
     end)
     cache.packs = list
     return list
+end
+
+function Registry.getPackItems(packId)
+    local out = {}
+    local cds = Registry.getCDS()
+    local lootInfo = cds and cds.Lootbox_INFO or nil
+    if type(lootInfo) ~= "table" then
+        return out
+    end
+    local idNum = tonumber(packId) or packId
+    local rawPack = lootInfo[idNum] or lootInfo[tostring(idNum)]
+    if type(rawPack) ~= "table" then
+        return out
+    end
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
+    local seen = {}
+
+    local function collectKey(itemKey)
+        if type(itemKey) ~= "string" or #itemKey == 0 then
+            return
+        end
+        if itemKey == "Shard" or itemKey == "Shards" then
+            return
+        end
+        local meta = type(cfgItems) == "table" and cfgItems[itemKey] or nil
+        local isWing = type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= ""
+        local groupKey = isWing and tostring(meta.ItemGroup) or itemKey
+        if not seen[groupKey] then
+            seen[groupKey] = true
+            table.insert(out, {
+                key = itemKey,
+                groupKey = groupKey,
+                isWing = isWing,
+            })
+        end
+    end
+
+    for k, v in pairs(rawPack) do
+        if type(v) == "string" then
+            collectKey(v)
+        elseif type(v) == "table" then
+            local cand = v.Item or v.ItemName or v.Name or v.ID or v[1]
+            if type(cand) == "string" then
+                collectKey(cand)
+            elseif type(k) == "string" then
+                collectKey(k)
+            end
+        elseif type(k) == "string" then
+            collectKey(k)
+        end
+    end
+    return out
 end
 
 function Registry.getShopItems()
@@ -7367,6 +7959,10 @@ local function getSkillCooldown(skillName)
     local base = {
         SwordRain = 2.05,
         SlamHammer = 1.05,
+        DragonBreath = 1.6,
+        QuickSlash = 1.2,
+        PoisonBubble = 1.8,
+        Special = 2.0,
         SoulAttack = 1.2,
         SpherePunch = 1.6,
         BulletPunch = 1.1,
@@ -7405,6 +8001,26 @@ local function positionNearTarget(pos)
 end
 
 -- --- Quest Mob Requirement Detection ---
+local function isNonMobQuestText(txt)
+    local words = { "player", "hero", "villain", "innocent", "playtime", "alive", "minute", "hour", "pvp", "reputation" }
+    for _, w in ipairs(words) do
+        if string.find(txt, w, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function isMobQuestHintText(txt)
+    local words = { "mob", "npc", "monster", "bandit", "criminal", "boss", "slay", "defeat", "kill", "hunt" }
+    for _, w in ipairs(words) do
+        if string.find(txt, w, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 function CombatService.getQuestMobZoneId()
     local qInfo = Registry.getQuestInfo()
     local nextNo = State.getStat("MainQuestNo") + 1
@@ -7421,13 +8037,14 @@ function CombatService.getQuestMobZoneId()
         if r.kind == "extra" and not r.met then
             local kLower = string.lower(tostring(r.key or ""))
             local hLower = string.lower(tostring(r.headerTxt or ""))
+            local combined = kLower .. " " .. hLower
             for _, z in ipairs(zones) do
                 local zLower = string.lower(tostring(z.name or ""))
                 if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
                     return z.id
                 end
             end
-            if #zones > 0 then
+            if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
                 return zones[1].id
             end
         end
@@ -7530,6 +8147,36 @@ local function attackMob(mob, zone)
         State.fireRemote({ "Skill_SlamHammer", targetPart })
         markSkillUsed("SlamHammer")
         return
+    end
+
+    if isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath") then
+        State.fireRemote({ "Skill_DragonBreath", targetPart })
+        markSkillUsed("DragonBreath")
+        return
+    end
+
+    if isSkillAllowed("QuickSlash", unlocked) and isSkillReady("QuickSlash") then
+        State.fireRemote({ "Skill_QuickSlash", targetPart })
+        markSkillUsed("QuickSlash")
+        return
+    end
+
+    if isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble") then
+        State.fireRemote({ "Skill_PoisonBubble", targetPart })
+        markSkillUsed("PoisonBubble")
+        return
+    end
+
+    if type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local cdKey = "Special_" .. tostring(skillId)
+            local last = lastSkillAt[cdKey] or 0
+            if (os.clock() - last) >= getSkillCooldown("Special") then
+                State.fireRemote({ "Skill_Special", skillId, targetPart })
+                lastSkillAt[cdKey] = os.clock()
+                return
+            end
+        end
     end
 
     if isSkillAllowed("SoulAttack", unlocked) and isSkillReady("SoulAttack")
@@ -7655,9 +8302,12 @@ end
 __modules["services/gear_service"] = function(require)
 -- --- Services ---
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -7668,7 +8318,10 @@ local GearService = {}
 local LocalPlayer = Players.LocalPlayer
 local lastInvCount = -1
 local lastRollAt = 0
+local lastHiddenRollAt = 0
+local rollBackoffUntil = 0
 local lastEquipBestAt = 0
+local needShardNpcProximity = false
 local rareDropCallback = nil
 
 -- --- Helpers ---
@@ -7687,22 +8340,129 @@ local function countInventoryItems()
     return count
 end
 
+local function resolveCraftMeta(packId)
+    local out = {
+        packType = "",
+        hasX1 = false,
+        hasX3 = false,
+        hasX9 = false,
+        foundButton = false,
+    }
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local cf = sg and sg:FindFirstChild("CraftFrame")
+    if not cf then
+        return out
+    end
+    local container = cf:FindFirstChild("Container")
+    local itemLists = container and container:FindFirstChild("ItemLists")
+    local btn = itemLists and itemLists:FindFirstChild(tostring(packId))
+    if btn then
+        out.foundButton = true
+        local attrType = nil
+        pcall(function()
+            attrType = btn:GetAttribute("Type")
+        end)
+        if attrType ~= nil then
+            out.packType = tostring(attrType)
+        end
+    end
+    out.hasX1 = cf:FindFirstChild("Craft_x1_Btn", true) ~= nil
+    out.hasX3 = cf:FindFirstChild("Craft_x3_Btn", true) ~= nil
+    out.hasX9 = cf:FindFirstChild("Craft_x9_Btn", true) ~= nil
+    return out
+end
+
+function GearService.inspectCraftMeta(packId)
+    return resolveCraftMeta(tonumber(packId) or 1)
+end
+
+local function findShardCollectorPosition()
+    local shopPart = ReplicatedStorage:FindFirstChild("ShopPart")
+    if shopPart and shopPart:IsA("BasePart") then
+        return shopPart.Position
+    end
+    local map = Workspace:FindFirstChild("Map")
+    local npcFolder = map and map:FindFirstChild("QuestNPC")
+    local npc = npcFolder and npcFolder:FindFirstChild("Shard Collector")
+    if npc then
+        local part = npc:IsA("BasePart") and npc
+            or npc:FindFirstChild("HumanoidRootPart")
+            or npc:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return part.Position
+        end
+    end
+    return nil
+end
+
+function GearService.getShardCollectorDistance()
+    local npcPos = findShardCollectorPosition()
+    local hrp = State.getHRP()
+    if not npcPos or not hrp then
+        return nil
+    end
+    return (hrp.Position - npcPos).Magnitude
+end
+
 local function hideClaimPopupIfEnabled()
     if Config.get("pack_suppress_popup") ~= true then
         return
     end
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
-    local frame = sg and sg:FindFirstChild("Claim_Item_Frame")
+    if not sg then
+        return
+    end
+    local frame = sg:FindFirstChild("Claim_Item_Frame")
     if frame and frame:IsA("GuiObject") and frame.Visible then
         pcall(function()
             frame.Visible = false
         end)
     end
+    if (os.clock() - lastHiddenRollAt) <= 3.5 then
+        local craftFrame = sg:FindFirstChild("CraftFrame")
+        if craftFrame and craftFrame:IsA("GuiObject") and craftFrame.Visible then
+            pcall(function()
+                craftFrame.Visible = false
+            end)
+        end
+    end
 end
 
 function GearService.setRareDropCallback(fn)
     rareDropCallback = fn
+end
+
+-- --- Pack Ownership Intelligence ---
+function GearService.isPackOwned(packId)
+    local packItems = Registry.getPackItems(packId)
+    if #packItems == 0 then
+        return false, 0, 0
+    end
+    local data = State.getClientData()
+    local owned = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+
+    local ownedGroups = {}
+    for k, qty in pairs(owned) do
+        if (tonumber(qty) or 0) > 0 then
+            ownedGroups[k] = true
+            local meta = type(cfgItems) == "table" and cfgItems[k] or nil
+            if type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "" then
+                ownedGroups[tostring(meta.ItemGroup)] = true
+            end
+        end
+    end
+
+    local ownedCount = 0
+    for _, entry in ipairs(packItems) do
+        if ownedGroups[entry.groupKey] or ownedGroups[entry.key] then
+            ownedCount = ownedCount + 1
+        end
+    end
+    return ownedCount >= #packItems, ownedCount, #packItems
 end
 
 -- --- Equipment Controls ---
@@ -7735,26 +8495,85 @@ function GearService.equipItem(uid)
 end
 
 -- --- Shard Packs & Shop ---
-function GearService.rollPack(packId, count)
+local function getPackPrice(packId)
+    for _, p in ipairs(Registry.getPacks()) do
+        if p.id == packId then
+            return p.price
+        end
+    end
+    return 0
+end
+
+function GearService.rollPack(packId, count, opts)
     local idNum = tonumber(packId) or 1
     local mult = tonumber(count) or 1
     if mult ~= 1 and mult ~= 3 and mult ~= 9 then
         mult = 1
     end
-    local ok = State.fireRemote({
-        "Craft_Request",
-        {
-            craftID = tostring(idNum),
-            Type = "",
-            MultipleRoll = mult,
-        },
-    })
-    if ok then
-        lastRollAt = os.clock()
-        Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d", idNum, mult))
-        task.delay(0.25, hideClaimPopupIfEnabled)
+    local meta = resolveCraftMeta(idNum)
+    local payload = {
+        craftID = tostring(idNum),
+        Type = meta.packType or "",
+    }
+    if mult == 3 or mult == 9 then
+        payload.MultipleRoll = mult
     end
-    return ok
+
+    local beforeShards = State.getStat("Shards")
+    local packPrice = getPackPrice(idNum)
+    local totalCost = packPrice * mult
+    local npcPos = findShardCollectorPosition()
+    local hrp = State.getHRP()
+    local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
+    local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
+
+    local function fireNearNpc()
+        if not npcPos or not hrp then
+            return State.getStat("Shards")
+        end
+        local prevCf = hrp.CFrame
+        Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
+        task.wait(0.2)
+        State.fireRemote({ "Craft_Request", payload })
+        task.wait(0.45)
+        local after = State.getStat("Shards")
+        Movement.tpTo(prevCf, { skyPlatform = true })
+        return after
+    end
+
+    local afterShards = beforeShards
+    if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
+        afterShards = fireNearNpc()
+    else
+        local ok = State.fireRemote({ "Craft_Request", payload })
+        if not ok then
+            return false
+        end
+        task.wait(0.55)
+        afterShards = State.getStat("Shards")
+        if allowProximity and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+            afterShards = fireNearNpc()
+            if afterShards < beforeShards then
+                needShardNpcProximity = true
+            end
+        end
+    end
+
+    lastRollAt = os.clock()
+    lastHiddenRollAt = os.clock()
+    task.delay(0.25, hideClaimPopupIfEnabled)
+    task.delay(1.75, hideClaimPopupIfEnabled)
+
+    local delta = beforeShards - afterShards
+    if delta > 0 then
+        rollBackoffUntil = 0
+        Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
+        return true
+    end
+
+    rollBackoffUntil = os.clock() + 6.0
+    Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
+    return false
 end
 
 function GearService.buyShopItem(itemId)
@@ -7784,20 +8603,43 @@ function GearService.stepAuto()
     end
     lastInvCount = curInvCount
 
-    if Config.get("pack_auto_roll") == true and (now - lastRollAt) >= 2.0 then
+    if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
-        local rollCount = tonumber(Config.get("pack_roll_count")) or 1
-        local reserve = tonumber(Config.get("pack_shard_reserve")) or 1000
-        local shards = State.getStat("Shards")
-        local packPrice = 0
-        for _, p in ipairs(Registry.getPacks()) do
-            if p.id == packId then
-                packPrice = p.price
-                break
+        if Config.get("pack_stop_when_owned") == true and GearService.isPackOwned(packId) then
+            if Config.get("pack_auto_advance") == true then
+                local nextUnowned = nil
+                for _, p in ipairs(Registry.getPacks()) do
+                    if p.id > packId and not GearService.isPackOwned(p.id) then
+                        nextUnowned = p.id
+                        break
+                    end
+                end
+                if not nextUnowned then
+                    for _, p in ipairs(Registry.getPacks()) do
+                        if not GearService.isPackOwned(p.id) then
+                            nextUnowned = p.id
+                            break
+                        end
+                    end
+                end
+                if nextUnowned then
+                    packId = nextUnowned
+                    Config.set("pack_id", packId)
+                    Watcher.recordAction("PACK", "Advanced auto-roll to Pack #" .. tostring(packId))
+                else
+                    return
+                end
+            else
+                return
             end
         end
+
+        local rollCount = tonumber(Config.get("pack_roll_count")) or 1
+        local reserve = tonumber(Config.get("pack_shard_reserve")) or 0
+        local shards = State.getStat("Shards")
+        local packPrice = getPackPrice(packId)
         local totalCost = packPrice * rollCount
-        if packPrice > 0 and (shards - totalCost) >= reserve then
+        if packPrice > 0 and shards >= totalCost and (shards - totalCost) >= reserve then
             GearService.rollPack(packId, rollCount)
         end
     end
@@ -7805,6 +8647,8 @@ end
 
 function GearService.destroy()
     rareDropCallback = nil
+    needShardNpcProximity = false
+    rollBackoffUntil = 0
 end
 
 return GearService
@@ -7848,6 +8692,8 @@ local savedLighting = nil
 local potatoApplied = false
 local renderDisabled = false
 local privacyApplied = false
+local vfxNukeApplied = false
+local hideDropVfxApplied = false
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -7883,13 +8729,18 @@ local function cleanEffectsFolder()
 end
 
 function PerfService.applyVfxNuke(enabled)
+    local target = enabled == true
+    if target == vfxNukeApplied and ((not target) or effectsConn ~= nil) then
+        return
+    end
+    vfxNukeApplied = target
     if effectsConn then
         pcall(function()
             effectsConn:Disconnect()
         end)
         effectsConn = nil
     end
-    if not enabled then
+    if not target then
         return
     end
     cleanEffectsFolder()
@@ -7950,6 +8801,11 @@ local function suppressScreenGuiPopups(hide)
 end
 
 function PerfService.applyHideDropVfx(enabled)
+    local target = enabled == true
+    if target == hideDropVfxApplied and ((not target) or wsDropConn ~= nil) then
+        return
+    end
+    hideDropVfxApplied = target
     if wsDropConn then
         pcall(function()
             wsDropConn:Disconnect()
@@ -7962,7 +8818,7 @@ function PerfService.applyHideDropVfx(enabled)
         end)
         sgConn = nil
     end
-    if not enabled then
+    if not target then
         suppressScreenGuiPopups(false)
         return
     end
@@ -8030,7 +8886,11 @@ local function setOverheadTagsVisible(char, visible)
 end
 
 function PerfService.applyStreamerPrivacy(enabled)
-    privacyApplied = enabled == true
+    local target = enabled == true
+    if target == privacyApplied then
+        return
+    end
+    privacyApplied = target
     if privacyCharConn then
         pcall(function()
             privacyCharConn:Disconnect()
@@ -8107,7 +8967,11 @@ local function restoreLighting()
 end
 
 function PerfService.applyExtremeAfk(enabled)
-    potatoApplied = enabled == true
+    local target = enabled == true
+    if target == potatoApplied then
+        return
+    end
+    potatoApplied = target
     if potatoApplied then
         captureLighting()
         pcall(function()
@@ -8216,6 +9080,9 @@ function PerfService.destroy()
     universalCtrl = nil
     toggleSyncFn = nil
     notifier = nil
+    vfxNukeApplied = false
+    hideDropVfxApplied = false
+    potatoApplied = false
 end
 
 return PerfService
@@ -8242,6 +9109,7 @@ local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
+local periodicCooldowns = {}
 
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
@@ -8318,6 +9186,41 @@ function QuestService.getDetailedMainQuestText()
     if mainBackoffUntil > os.clock() then
         table.insert(lines, string.format("Retry cooldown: %ds", math.ceil(mainBackoffUntil - os.clock())))
     end
+    return table.concat(lines, "\n")
+end
+
+function QuestService.getSpecialQuestText()
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sqData = qd and qd.SpecialQuest or nil
+    local sqCfg = Registry.getSpecialQuestConfig()
+    if type(sqData) ~= "table" then
+        return "Special Quest: None active"
+    end
+    local lines = {}
+    for qId, entry in pairs(sqData) do
+        if type(entry) == "table" then
+            local title = tostring(entry.Name or entry.Title or qId)
+            if type(sqCfg) == "table" then
+                local meta = (type(sqCfg.Quests) == "table" and sqCfg.Quests[qId]) or sqCfg[qId]
+                if type(meta) == "table" and (meta.Name or meta.Title) then
+                    title = tostring(meta.Name or meta.Title)
+                end
+            end
+            local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
+            local req = tonumber(entry.Req or entry.Goal or entry.Max) or 0
+            local status = entry.Claim == true and "[CLAIMED]" or (req > 0 and prog >= req and "[READY]" or "")
+            if req > 0 then
+                table.insert(lines, string.format("%s: %s/%s %s", title, State.formatNumber(prog), State.formatNumber(req), status))
+            else
+                table.insert(lines, string.format("%s %s", title, status))
+            end
+        end
+    end
+    if #lines == 0 then
+        return "Special Quest: None active"
+    end
+    table.sort(lines)
     return table.concat(lines, "\n")
 end
 
@@ -8418,17 +9321,22 @@ local function claimPeriodic(remoteTag, dataKey)
         return 0
     end
     local info = Registry.getDailyWeeklyInfo()
+    local now = os.clock()
     local claimed = 0
     for qKey, entry in pairs(bag) do
-        if type(entry) == "table" and entry.Claim == false then
+        local cdKey = remoteTag .. ":" .. tostring(qKey)
+        if type(entry) == "table" and entry.Claim == false and (periodicCooldowns[cdKey] or 0) <= now then
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
             local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
             if req <= 0 then
                 req = findPeriodicReq(info, dataKey, qKey)
             end
             if req > 0 and prog >= req then
-                State.fireRemote({ remoteTag, qKey, "Claim" })
-                claimed = claimed + 1
+                if State.fireRemote({ remoteTag, qKey, "Claim" }) then
+                    entry.Claim = true
+                    periodicCooldowns[cdKey] = now + 15.0
+                    claimed = claimed + 1
+                end
             end
         end
     end
@@ -8459,19 +9367,24 @@ function QuestService.claimCollectionsNow()
     local sentGroup = {}
 
     if type(cfgItems) == "table" then
-        for itemKey, meta in pairs(cfgItems) do
-            if owned[itemKey] ~= nil and type(meta) == "table" and meta.NotCollectable ~= true then
-                local isWingGroup = (meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
-                local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
-                local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
-                if not alreadyUnlocked and not sentGroup[groupKey] then
-                    sentGroup[groupKey] = true
-                    if isWingGroup then
-                        State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
-                    else
-                        State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
+        for itemKey, qty in pairs(owned) do
+            if (tonumber(qty) or 0) > 0 then
+                local meta = cfgItems[itemKey]
+                if type(meta) == "table" then
+                    local isWingGroup = (meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
+                    if isWingGroup or meta.NotCollectable ~= true then
+                        local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
+                        local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
+                        if not alreadyUnlocked and not sentGroup[groupKey] then
+                            sentGroup[groupKey] = true
+                            if isWingGroup then
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
+                            else
+                                State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
+                            end
+                            claimed = claimed + 1
+                        end
                     end
-                    claimed = claimed + 1
                 end
             end
         end
@@ -8501,13 +9414,14 @@ function QuestService.claimIndexSetsNow()
                 local count = 0
                 for _, reqKey in pairs(reqItems) do
                     count = count + 1
-                    if ownedItems[reqKey] == nil then
+                    if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
                         allOwned = false
                         break
                     end
                 end
                 if count > 0 and allOwned then
-                    State.fireRemote({ "Claim_SetItem_Reward", setId })
+                    local payloadSetId = tonumber(setId) or setId
+                    State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
                     claimed = claimed + 1
                 end
             end
@@ -8551,6 +9465,7 @@ end
 function QuestService.destroy()
     mainFailStreak = 0
     mainBackoffUntil = 0
+    periodicCooldowns = {}
 end
 
 return QuestService
@@ -8764,6 +9679,501 @@ end
 return RadarService
 end
 
+-- ================= MODULE: services/rep_service =================
+__modules["services/rep_service"] = function(require)
+-- --- Services ---
+local Players = game:GetService("Players")
+
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local Registry = require("registry")
+local State = require("state")
+local TrainService = require("services/train_service")
+local Watcher = require("watcher")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
+local STALL_BLACKLIST_SEC = 4.5
+local BLACKLIST_DURATION_SEC = 120.0
+
+local STATUS_REP_FALLBACK = {
+    innocent = 0,
+    protector = 10,
+    guardian = 100,
+    superhero = 1000,
+    hero = 100,
+    lawbreaker = -10,
+    criminal = -100,
+    supervillain = -1000,
+    devilish = -5000,
+    villain = -100,
+}
+
+-- --- Module ---
+local RepService = {}
+
+local activeTarget = nil
+local engagedUserId = nil
+local engagedStartAt = 0
+local engagedLastHp = nil
+local engagedLastDmgAt = 0
+local lastDeathCount = 0
+local lastSettingKey = nil
+local emptySinceAt = 0
+local soulAttacking = false
+local punchHand = "Left"
+local lastSkillAt = {}
+local blacklistUntil = {}
+local friendCache = {}
+
+-- --- Helpers ---
+local function isFriendCached(plr)
+    if not plr or not LocalPlayer then
+        return false
+    end
+    local uid = plr.UserId
+    if friendCache[uid] ~= nil then
+        return friendCache[uid]
+    end
+    local ok, res = pcall(function()
+        return LocalPlayer:IsFriendsWith(uid)
+    end)
+    local val = (ok and res == true) or false
+    friendCache[uid] = val
+    return val
+end
+
+local function getSkillCooldown(skillName)
+    local data = State.getClientData()
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    local hasFast = (inv and inv.x2SkillSpeed == true) or (type(data) == "table" and data.x2SkillSpeed == true)
+    local mult = hasFast and 0.5 or 1.0
+    local base = {
+        SwordRain = 2.05,
+        SlamHammer = 1.05,
+        DragonBreath = 1.6,
+        QuickSlash = 1.2,
+        PoisonBubble = 1.8,
+        Special = 2.0,
+        SoulAttack = 1.2,
+        SpherePunch = 1.6,
+        BulletPunch = 1.1,
+        Punch = 0.45,
+    }
+    return (base[skillName] or 1.0) * mult
+end
+
+local function isSkillReady(skillName)
+    local last = lastSkillAt[skillName] or 0
+    return (os.clock() - last) >= getSkillCooldown(skillName)
+end
+
+local function markSkillUsed(skillName)
+    lastSkillAt[skillName] = os.clock()
+end
+
+local function endSoulAttack()
+    if soulAttacking then
+        soulAttacking = false
+        State.fireRemote({ "Skill_SoulAttack_End" })
+    end
+end
+
+-- --- Alignment & Target Safety ---
+function RepService.getPlayerReputation(plr)
+    if not plr then
+        return 0
+    end
+    local okAttr, attr = pcall(function()
+        return plr:GetAttribute("Reputation")
+    end)
+    if okAttr and type(attr) == "number" then
+        return attr
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    local st = ls and ls:FindFirstChild("Status")
+    if st then
+        local txt = string.lower(tostring(st.Value or ""))
+        if STATUS_REP_FALLBACK[txt] ~= nil then
+            return STATUS_REP_FALLBACK[txt]
+        end
+        if string.find(txt, "villain", 1, true) or string.find(txt, "criminal", 1, true) or string.find(txt, "lawbreaker", 1, true) or string.find(txt, "devil", 1, true) then
+            return -100
+        end
+        if string.find(txt, "hero", 1, true) or string.find(txt, "guard", 1, true) or string.find(txt, "protect", 1, true) then
+            return 100
+        end
+    end
+    return 0
+end
+
+local function isProtectedTarget(plr)
+    local char = plr and plr.Character
+    if not char then
+        return true
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not hrp or hum.Health <= 0 then
+        return true
+    end
+    if char:FindFirstChild("SafeZoneShield") or char:FindFirstChildOfClass("ForceField") then
+        return true
+    end
+    local safePart = Registry.getSafeZonePart()
+    if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
+        return true
+    end
+    return false
+end
+
+local function isSafeToEngage(hum, unlocked)
+    if Config.get("rep_safe_only") ~= true then
+        return true
+    end
+    local maxHp = tonumber(hum.MaxHealth) or 100
+    local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
+    local myFS = State.getStat("FS")
+    local myPP = State.getStat("PP")
+    if myFS >= (maxHp * safetyMult) then
+        return true
+    end
+    if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
+        return true
+    end
+    return false
+end
+
+local function matchesSide(rep)
+    local side = tostring(Config.get("rep_side") or "Villain Farm")
+    if side == "Hero Farm" then
+        return rep < 0
+    end
+    if Config.get("rep_include_innocent") == false then
+        return rep > 0
+    end
+    return rep >= 0
+end
+
+local function syncDamageFilterSettings()
+    local side = tostring(Config.get("rep_side") or "Villain Farm")
+    local includeInnocent = Config.get("rep_include_innocent") ~= false
+    local key = side .. ":" .. tostring(includeInnocent)
+    if lastSettingKey == key then
+        return
+    end
+    lastSettingKey = key
+    if side == "Hero Farm" then
+        State.fireRemote({ "Setting", "OnlyDmgVillain", true })
+        State.fireRemote({ "Setting", "OnlyDmgHero", false })
+        Watcher.recordAction("REP", "Enabled OnlyDmgVillain protection for Hero Farm")
+    else
+        State.fireRemote({ "Setting", "OnlyDmgVillain", false })
+        State.fireRemote({ "Setting", "OnlyDmgHero", not includeInnocent })
+        Watcher.recordAction("REP", includeInnocent and "Villain Farm: targeting Innocents & Heroes" or "Villain Farm: targeting Heroes only")
+    end
+end
+
+local function blacklistPlayer(plr, reason)
+    if not plr then
+        return
+    end
+    blacklistUntil[plr.UserId] = os.clock() + BLACKLIST_DURATION_SEC
+    Watcher.recordAction("REP", string.format("Blacklisted %s (%s) for %ds", plr.Name, tostring(reason), math.floor(BLACKLIST_DURATION_SEC)))
+end
+
+local function clearEngagement()
+    endSoulAttack()
+    activeTarget = nil
+    engagedUserId = nil
+    engagedStartAt = 0
+    engagedLastHp = nil
+    engagedLastDmgAt = 0
+end
+
+local function selectBestTarget(unlocked)
+    local myHrp = State.getHRP()
+    local now = os.clock()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local bestPlr = nil
+    local bestScore = math.huge
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local blUntil = blacklistUntil[plr.UserId]
+            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) then
+                local rep = RepService.getPlayerReputation(plr)
+                if matchesSide(rep) and not isProtectedTarget(plr) then
+                    local char = plr.Character
+                    local hum = char and char:FindFirstChildOfClass("Humanoid")
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    if hum and hrp and isSafeToEngage(hum, unlocked) then
+                        local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
+                        local score = hum.MaxHealth + (dist * 0.25)
+                        if score < bestScore then
+                            bestScore = score
+                            bestPlr = plr
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return bestPlr
+end
+
+-- --- PvP Positioning & Attack ---
+local function positionForPvP(targetHrp)
+    local mode = tostring(Config.get("rep_position_mode") or "Stick Behind")
+    if mode == "Hover Above" then
+        local height = tonumber(Config.get("cb_hover_height")) or 26
+        Movement.hoverAbove(targetHrp.Position, height)
+        return
+    end
+    local behindCf = targetHrp.CFrame * CFrame.new(0, 0, 3.2)
+    Movement.tpTo(CFrame.new(behindCf.Position, targetHrp.Position), { skyPlatform = true })
+end
+
+local function attackPlayer(targetPlr, targetHrp, unlocked)
+    local targetPos = targetHrp.Position
+    local myHrp = State.getHRP()
+    local dist = myHrp and (targetPos - myHrp.Position).Magnitude or 999
+    local pp = State.getStat("PP")
+    local soulRange = math.min(500, pp / 10000)
+
+    if unlocked.SwordRain and isSkillReady("SwordRain") then
+        State.fireRemote({ "Skill_SwordRain", targetPlr })
+        markSkillUsed("SwordRain")
+        return
+    end
+
+    if unlocked.SlamHammer and isSkillReady("SlamHammer") then
+        State.fireRemote({ "Skill_SlamHammer", targetPlr })
+        markSkillUsed("SlamHammer")
+        return
+    end
+
+    if unlocked.DragonBreath and isSkillReady("DragonBreath") then
+        State.fireRemote({ "Skill_DragonBreath", targetPlr })
+        markSkillUsed("DragonBreath")
+        return
+    end
+
+    if unlocked.QuickSlash and isSkillReady("QuickSlash") then
+        State.fireRemote({ "Skill_QuickSlash", targetPlr })
+        markSkillUsed("QuickSlash")
+        return
+    end
+
+    if unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
+        State.fireRemote({ "Skill_PoisonBubble", targetPlr })
+        markSkillUsed("PoisonBubble")
+        return
+    end
+
+    if type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local cdKey = "Special_" .. tostring(skillId)
+            if (os.clock() - (lastSkillAt[cdKey] or 0)) >= getSkillCooldown("Special") then
+                State.fireRemote({ "Skill_Special", skillId, targetPlr })
+                lastSkillAt[cdKey] = os.clock()
+                return
+            end
+        end
+    end
+
+    if unlocked.SoulAttack and soulRange >= 15 and dist <= soulRange and isSkillReady("SoulAttack") then
+        State.fireRemote({ "Skill_SoulAttack_Start", targetPlr })
+        soulAttacking = true
+        markSkillUsed("SoulAttack")
+        return
+    end
+
+    if unlocked.SpherePunch and isSkillReady("SpherePunch") then
+        State.fireRemote({ "Skill_SpherePunch", targetPos })
+        markSkillUsed("SpherePunch")
+        return
+    end
+
+    if unlocked.BulletPunch and isSkillReady("BulletPunch") then
+        punchHand = (punchHand == "Left") and "Right" or "Left"
+        State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
+        markSkillUsed("BulletPunch")
+        return
+    end
+
+    if unlocked.Punch and isSkillReady("Punch") then
+        punchHand = (punchHand == "Left") and "Right" or "Left"
+        State.fireRemote({ "Skill_Punch", punchHand })
+        markSkillUsed("Punch")
+    end
+end
+
+-- --- Telemetry & Diagnostics ---
+function RepService.getServerSummary()
+    local unlocked = Registry.getUnlockedSkills()
+    local now = os.clock()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local heroes, innocents, villains, valid = 0, 0, 0, 0
+    local blacklisted = 0
+
+    for _, untilAt in pairs(blacklistUntil) do
+        if untilAt > now then
+            blacklisted = blacklisted + 1
+        end
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local rep = RepService.getPlayerReputation(plr)
+            if rep > 0 then
+                heroes = heroes + 1
+            elseif rep < 0 then
+                villains = villains + 1
+            else
+                innocents = innocents + 1
+            end
+            local blUntil = blacklistUntil[plr.UserId]
+            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) then
+                if matchesSide(rep) and not isProtectedTarget(plr) then
+                    local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+                    if hum and isSafeToEngage(hum, unlocked) then
+                        valid = valid + 1
+                    end
+                end
+            end
+        end
+    end
+
+    return {
+        heroes = heroes,
+        innocents = innocents,
+        villains = villains,
+        validTargets = valid,
+        blacklisted = blacklisted,
+        activeTarget = activeTarget and activeTarget.Name or "None",
+    }
+end
+
+function RepService.getTelemetryText()
+    local rep = State.getStat("Reputation")
+    local status = tostring(State.getStat("Status") or "Innocent")
+    local s = RepService.getServerSummary()
+    return string.format(
+        "Rep: %s (%s) | Session Kills: %d\nServer: %d Hero / %d Inno / %d Villain | Valid: %d | Target: %s",
+        State.formatNumber(rep),
+        status,
+        State.repKills or 0,
+        s.heroes,
+        s.innocents,
+        s.villains,
+        s.validTargets,
+        s.activeTarget
+    )
+end
+
+-- --- Main Step ---
+function RepService.step()
+    if Config.get("rep_enabled") ~= true then
+        if activeTarget or soulAttacking then
+            clearEngagement()
+        end
+        emptySinceAt = 0
+        return false
+    end
+
+    syncDamageFilterSettings()
+
+    if State.deaths > lastDeathCount then
+        lastDeathCount = State.deaths
+        if activeTarget then
+            blacklistPlayer(activeTarget, "killed us")
+            clearEngagement()
+        end
+    end
+
+    local unlocked = Registry.getUnlockedSkills()
+    local now = os.clock()
+
+    if activeTarget then
+        local char = activeTarget.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if (not activeTarget.Parent) or (not char) or (not hum) or hum.Health <= 0 then
+            if hum and hum.Health <= 0 then
+                State.recordRepKill()
+                Watcher.recordAction("REP", "Eliminated " .. activeTarget.Name)
+            end
+            clearEngagement()
+        elseif isProtectedTarget(activeTarget) or not matchesSide(RepService.getPlayerReputation(activeTarget)) then
+            clearEngagement()
+        else
+            if engagedLastHp == nil or hum.Health < (engagedLastHp - 0.5) then
+                engagedLastHp = hum.Health
+                engagedLastDmgAt = now
+            elseif (now - engagedLastDmgAt) >= STALL_BLACKLIST_SEC then
+                blacklistPlayer(activeTarget, "no damage > 4.5s")
+                clearEngagement()
+            end
+        end
+    end
+
+    if not activeTarget then
+        local nextPlr = selectBestTarget(unlocked)
+        if nextPlr then
+            activeTarget = nextPlr
+            engagedUserId = nextPlr.UserId
+            engagedStartAt = now
+            engagedLastDmgAt = now
+            local hum = nextPlr.Character and nextPlr.Character:FindFirstChildOfClass("Humanoid")
+            engagedLastHp = hum and hum.Health or nil
+            emptySinceAt = 0
+        else
+            if emptySinceAt == 0 then
+                emptySinceAt = now
+            end
+            local hopCd = tonumber(Config.get("rep_hop_cooldown")) or 45
+            if Config.get("rep_hop_when_empty") == true and (now - emptySinceAt) >= hopCd then
+                emptySinceAt = now
+                TrainService.triggerServerHop("Rep Hunter: no targets")
+                return true
+            end
+            if Config.get("rep_train_when_empty") == true then
+                return false
+            end
+            State.setDoing("Rep Hunter: Waiting for targets", "Rep")
+            return true
+        end
+    end
+
+    local targetChar = activeTarget.Character
+    local targetHrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
+    local targetHum = targetChar and targetChar:FindFirstChildOfClass("Humanoid")
+    if not targetHrp or not targetHum then
+        clearEngagement()
+        return false
+    end
+
+    TrainService.unequipTrainingLocks()
+    TrainService.unequipChainIfNeeded()
+    positionForPvP(targetHrp)
+    State.setCombatTarget(string.format("[PvP] %s (%s/%s)", activeTarget.Name, State.formatNumber(targetHum.Health), State.formatNumber(targetHum.MaxHealth)))
+    State.setDoing("Rep Hunter: " .. activeTarget.Name, "Rep")
+    attackPlayer(activeTarget, targetHrp, unlocked)
+    return true
+end
+
+function RepService.destroy()
+    clearEngagement()
+    lastSettingKey = nil
+    emptySinceAt = 0
+    blacklistUntil = {}
+    friendCache = {}
+end
+
+return RepService
+end
+
 -- ================= MODULE: services/train_service =================
 __modules["services/train_service"] = function(require)
 -- --- Services ---
@@ -8783,7 +10193,9 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
-local AURA_COOLDOWN = 5.0
+local AURA_COOLDOWN = 2.5
+local MAX_AURA_ATTEMPTS_PER_LIFE = 3
+local SAFEZONE_EXIT_DEBOUNCE = 2.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
 local WEIGHT_VERIFY_DELAY = 0.55
@@ -8794,6 +10206,9 @@ local TrainService = {}
 local notifier = nil
 local lastInvisAt = 0
 local lastAuraAt = 0
+local auraConcealAttempts = 0
+local lastAuraChar = nil
+local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
 local lastIntroSkipAt = 0
@@ -9373,7 +10788,7 @@ local function trainBT()
             end
         end
 
-        if Config.get("tr_auto_chain") == true and #chains > 0 then
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
                 for areaIdx, area in ipairs(areas) do
                     if area.part and mq >= area.reqMainQuest then
@@ -9690,22 +11105,82 @@ function TrainService.applyOptimalGameSettings()
     return sent
 end
 
-local function isAuraCurrentlyVisible()
-    local char = State.getCharacter()
-    if not char then
+local function isEmitterActive(inst)
+    if inst:IsA("ParticleEmitter") then
+        return inst.Enabled == true and (tonumber(inst.Rate) or 0) > 0
+    end
+    if inst:IsA("Beam") or inst:IsA("PointLight") or inst:IsA("Trail") then
+        return inst.Enabled == true
+    end
+    return false
+end
+
+local function isAuraObjectName(name)
+    if type(name) ~= "string" then
         return false
     end
+    if name == "Aura1" or name == "Aura2" or name == "Aura3" then
+        return true
+    end
+    return string.match(name, "^SPTS_.*_AURA$") ~= nil
+end
+
+function TrainService.inspectCharacterAuras()
+    local char = State.getCharacter()
+    local result = {
+        visible = false,
+        count = 0,
+        activeNames = {},
+        attemptsThisLife = auraConcealAttempts,
+        details = {},
+    }
+    if not char then
+        return result
+    end
+    local seen = {}
     for _, desc in ipairs(char:GetDescendants()) do
-        local dname = desc.Name
-        if dname == "Aura1" or dname == "Aura2" or dname == "Aura3" then
-            if desc:IsA("ParticleEmitter") or desc:IsA("Beam") or desc:IsA("PointLight") or desc:IsA("Trail") then
-                if desc.Enabled == true then
-                    return true
+        if isAuraObjectName(desc.Name) then
+            local active = false
+            if isEmitterActive(desc) then
+                active = true
+            elseif desc:IsA("Attachment") or desc:IsA("Folder") or desc:IsA("Model") then
+                for _, sub in ipairs(desc:GetDescendants()) do
+                    if isEmitterActive(sub) then
+                        active = true
+                        break
+                    end
+                end
+            end
+            if not seen[desc] then
+                seen[desc] = true
+                result.count = result.count + 1
+                table.insert(result.details, {
+                    name = desc.Name,
+                    class = desc.ClassName,
+                    active = active,
+                })
+                if active then
+                    result.visible = true
+                    table.insert(result.activeNames, desc.Name)
                 end
             end
         end
     end
-    return false
+    return result
+end
+
+local function isAuraCurrentlyVisible()
+    local info = TrainService.inspectCharacterAuras()
+    return info.visible == true
+end
+
+function TrainService.toggleConcealAuraNow()
+    lastAuraAt = os.clock()
+    local ok = State.fireRemote({ "ConcealRevealAura" })
+    if ok then
+        Watcher.recordAction("SURV", "Toggled character aura manually")
+    end
+    return ok
 end
 
 local function enforceBloxyStealthGuard()
@@ -9764,12 +11239,22 @@ function TrainService.stepSurvival()
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
         weightVerifyPending = nil
+        auraConcealAttempts = 0
+        lastAuraAt = 0
+        lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
             if State.lastFarmAnchor.toolName then
                 TrainService.equipToolNow(State.lastFarmAnchor.toolName)
             end
             Watcher.recordAction("RESPAWN", "Returned to " .. tostring(State.lastFarmAnchor.zoneLabel))
+        end
+    else
+        local curChar = State.getCharacter()
+        if curChar and curChar ~= lastAuraChar then
+            lastAuraChar = curChar
+            auraConcealAttempts = 0
+            lastAuraAt = 0
         end
     end
 
@@ -9826,14 +11311,23 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_auto_conceal_aura") == true then
-        if skills.AuraToggle and (os.clock() - lastAuraAt) >= AURA_COOLDOWN and isAuraCurrentlyVisible() then
+        if skills.AuraToggle
+            and auraConcealAttempts < MAX_AURA_ATTEMPTS_PER_LIFE
+            and (os.clock() - lastAuraAt) >= AURA_COOLDOWN
+            and isAuraCurrentlyVisible()
+        then
             lastAuraAt = os.clock()
+            auraConcealAttempts = auraConcealAttempts + 1
             State.fireRemote({ "ConcealRevealAura" })
-            Watcher.recordAction("SURV", "Concealed visible character aura")
+            Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (attempt %d/%d)", auraConcealAttempts, MAX_AURA_ATTEMPTS_PER_LIFE))
         end
     end
 
-    if Config.get("surv_keep_outside_safezone") == true and Movement.isInSafeZone() then
+    if Config.get("surv_keep_outside_safezone") == true
+        and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
+        and Movement.isInSafeZone()
+    then
+        lastExitSafeZoneAt = os.clock()
         Movement.tpToOutsideSafeZone()
         Watcher.recordAction("SURV", "Stepped outside SafeZone for Rank/Token ticks")
     end
@@ -10181,7 +11675,7 @@ function WebhookService.sendSummaryNow(fps)
             },
         },
         footer = {
-            text = "Genesis Hub SPTS v1 - " .. os.date("%Y-%m-%d %H:%M:%S"),
+            text = "Genesis Hub SPTS - " .. os.date("%Y-%m-%d %H:%M:%S"),
         },
     }
 
@@ -10287,6 +11781,7 @@ local State = {
     lastSwapAt = 0,
     remoteCount = 0,
     mobKills = 0,
+    repKills = 0,
     deaths = 0,
     griefDeaths = 0,
     proxDodgeCount = 0,
@@ -10727,6 +12222,28 @@ function State.getStat(key)
             return State.getRankName()
         elseif key == "AliveTime" then
             return tonumber(data.AliveTime) or 0
+        elseif key == "Reputation" then
+            local rep = tonumber(data.Reputation)
+            if rep ~= nil then
+                return rep
+            end
+            local okAttr, attr = pcall(function()
+                return LocalPlayer and LocalPlayer:GetAttribute("Reputation")
+            end)
+            return (okAttr and tonumber(attr)) or 0
+        elseif key == "Status" then
+            if type(data.Status) == "string" and #data.Status > 0 then
+                return data.Status
+            end
+            local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+            local st = ls and ls:FindFirstChild("Status")
+            return (st and tostring(st.Value)) or "Innocent"
+        elseif key == "HeroKilled" then
+            return tonumber(data.HeroKilled or data.HerosKilled) or 0
+        elseif key == "VillainKilled" then
+            return tonumber(data.VillainKilled or data.VillainsKilled) or 0
+        elseif key == "InnocentKilled" then
+            return tonumber(data.InnocentKilled or data.InnocentsKilled) or 0
         end
     end
 
@@ -10735,6 +12252,8 @@ function State.getStat(key)
         return (fb.FS or 0) + (fb.BT or 0) + (fb.PP or 0) + (fb.MS or 0) + (fb.JF or 0)
     elseif key == "Rank" then
         return "Unknown"
+    elseif key == "Status" then
+        return "Innocent"
     end
     return tonumber(fb[key]) or 0
 end
@@ -10752,6 +12271,11 @@ function State.getAllStats()
         MainQuestNo = State.getStat("MainQuestNo"),
         Rank = State.getStat("Rank"),
         AliveTime = State.getStat("AliveTime"),
+        Reputation = State.getStat("Reputation"),
+        Status = State.getStat("Status"),
+        HeroKilled = State.getStat("HeroKilled"),
+        VillainKilled = State.getStat("VillainKilled"),
+        InnocentKilled = State.getStat("InnocentKilled"),
     }
 end
 
@@ -10820,6 +12344,10 @@ end
 
 function State.recordKill()
     State.mobKills = State.mobKills + 1
+end
+
+function State.recordRepKill()
+    State.repKills = State.repKills + 1
 end
 
 function State.recordProxDodge()
@@ -10908,6 +12436,7 @@ function State.init()
     State.isDead = false
     State.isEvading = false
     State.mobKills = 0
+    State.repKills = 0
     State.deaths = 0
     State.griefDeaths = 0
     State.proxDodgeCount = 0
@@ -10954,6 +12483,7 @@ local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local WebhookService = require("services/webhook_service")
@@ -11007,6 +12537,38 @@ local function cleanMultiMap(val)
         end
     end
     return out
+end
+
+local function multiMapToArray(map)
+    local arr = {}
+    if type(map) ~= "table" then
+        return arr
+    end
+    for k, v in pairs(map) do
+        if type(k) == "string" and v == true then
+            table.insert(arr, k)
+        elseif type(k) == "number" and type(v) == "string" then
+            table.insert(arr, v)
+        end
+    end
+    table.sort(arr)
+    return arr
+end
+
+local function findOptionByPattern(opts, targetId, pattern)
+    if type(opts) ~= "table" or #opts == 0 then
+        return nil
+    end
+    local want = tonumber(targetId)
+    if want ~= nil then
+        for _, opt in ipairs(opts) do
+            local matched = tonumber(string.match(tostring(opt), pattern))
+            if matched == want then
+                return opt
+            end
+        end
+    end
+    return opts[1]
 end
 
 local function copyText(str)
@@ -11380,7 +12942,7 @@ local function buildWeightsGearTab(ctx)
     end
     wBox:AddDropdown("tr_manual_weight_dd", {
         Values = legOpts,
-        Default = legOpts[1],
+        Default = findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
         Text = "Manual Leg Weight",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
@@ -11410,7 +12972,7 @@ local function buildWeightsGearTab(ctx)
     end
     wBox:AddDropdown("tr_manual_db_dd", {
         Values = dbOpts,
-        Default = dbOpts[1],
+        Default = findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
         Text = "Manual Dumbbell",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
@@ -11428,7 +12990,7 @@ local function buildWeightsGearTab(ctx)
     end
     wBox:AddDropdown("tr_manual_chain_dd", {
         Values = chOpts,
-        Default = chOpts[1],
+        Default = findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
         Text = "Manual Body Chain",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
@@ -11481,7 +13043,7 @@ local function buildCombatTab(ctx)
     end
     cbBox:AddDropdown("cb_manual_zone_dd", {
         Values = zoneOpts,
-        Default = zoneOpts[1],
+        Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
         Text = "Manual Monster Zone",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
@@ -11511,8 +13073,8 @@ local function buildCombatTab(ctx)
         end,
     })
     posBox:AddDropdown("cb_manual_skills", {
-        Values = { "SwordRain", "SlamHammer", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
-        Default = Config.get("cb_manual_skills"),
+        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+        Default = multiMapToArray(Config.get("cb_manual_skills")),
         Multi = true,
         Text = "Manual Skills",
         Callback = function(val)
@@ -11520,6 +13082,37 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+
+    local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
+    ctx.repLabel = repBox:AddLabel({
+        Text = RepService.getTelemetryText(),
+        DoesWrap = true,
+    })
+    addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
+    repBox:AddDropdown("rep_side", {
+        Values = { "Villain Farm", "Hero Farm" },
+        Default = Config.get("rep_side"),
+        Text = "Reputation Side",
+        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
+        Callback = function(val)
+            Config.set("rep_side", tostring(val))
+        end,
+    })
+    addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
+    addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+    addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
+    addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
+    repBox:AddDropdown("rep_position_mode", {
+        Values = { "Stick Behind", "Hover Above" },
+        Default = Config.get("rep_position_mode"),
+        Text = "PvP Positioning Mode",
+        Callback = function(val)
+            Config.set("rep_position_mode", tostring(val))
+        end,
+    })
+    addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
+    addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
+    addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
 end
 
 -- --- Tab 6: Survival & PvP ---
@@ -11533,7 +13126,14 @@ local function buildSurvivalTab(ctx)
     addToggle(survBox, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
     addToggle(survBox, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     addToggle(survBox, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
-    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible Aura1/2/3 when unlocked (MQ #13+)")
+    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
+    survBox:AddButton({
+        Text = "Toggle Conceal Aura Now",
+        Func = function()
+            local ok = TrainService.toggleConcealAuraNow()
+            hub:notify("Aura", ok and "Fired ConcealRevealAura" or "Failed to fire remote", 2, ok and "check" or "alert-triangle")
+        end,
+    })
     addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
@@ -11668,7 +13268,7 @@ local function buildUpgradesShopTab(ctx)
 
     upBox:AddDropdown("up_multi_stats", {
         Values = { "FS", "BT", "PP", "MS", "JF" },
-        Default = Config.get("up_multi_stats"),
+        Default = multiMapToArray(Config.get("up_multi_stats")),
         Multi = true,
         Text = "Cheapest-Mode Stats",
         Callback = function(val)
@@ -11719,7 +13319,7 @@ local function buildUpgradesShopTab(ctx)
     end
     packBox:AddDropdown("pack_select_dd", {
         Values = packOpts,
-        Default = packOpts[1],
+        Default = findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
         Text = "Shard Collector Pack",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^#(%d+)")) or 1
@@ -11735,9 +13335,11 @@ local function buildUpgradesShopTab(ctx)
         end,
     })
     addToggle(packBox, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
-    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal during rolls")
+    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal and CraftFrame during rolls")
+    addToggle(packBox, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
+    addToggle(packBox, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
     packBox:AddInput("pack_shard_reserve", {
-        Default = tostring(Config.get("pack_shard_reserve") or 1000),
+        Default = tostring(Config.get("pack_shard_reserve") or 0),
         Text = "Shard Reserve Floor",
         Numeric = true,
         Finished = true,
@@ -12035,7 +13637,7 @@ local function buildSettingsTab(ctx, onUnload)
                     local s = State.getAllStats()
                     local c = Registry.getDiscoveredCounts()
                     local summary = string.format(
-                        "SPTS v3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                        "SPTS v4 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                         tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                         tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
                     )
@@ -12043,11 +13645,29 @@ local function buildSettingsTab(ctx, onUnload)
                     hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
                 end,
             })
-            diagBox:AddButton({
+            hub:addPairedButtons(diagBox, {
                 Text = "Save spts.json Now",
                 Func = function()
                     local ok = Config.save()
                     hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
+                end,
+            }, {
+                Text = "Run Live Self-Test",
+                Func = function()
+                    local ok, summary = Watcher.runSelfTest({
+                        State = State,
+                        Registry = Registry,
+                        Config = Config,
+                        TrainService = TrainService,
+                        CombatService = CombatService,
+                        RepService = RepService,
+                        QuestService = QuestService,
+                        UpgradeService = UpgradeService,
+                        GearService = GearService,
+                        RadarService = RadarService,
+                        PerfService = PerfService,
+                    })
+                    hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
                 end,
             })
         end
@@ -12092,6 +13712,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.radarLabel) then
                     ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+                end
+                if isLabelVisible(ctx.repLabel) then
+                    ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())
                 end
                 if type(ctx.upgradeBtns) == "table" then
                     for code, btn in pairs(ctx.upgradeBtns) do
@@ -12255,6 +13878,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
+local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
 local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
 local FPS_SLOTS = 60
@@ -12407,7 +14031,7 @@ function Watcher.dumpNow()
 
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -12452,6 +14076,134 @@ function Watcher.stepAutoDump()
     if (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         Watcher.dumpNow()
     end
+end
+
+-- --- Live Non-Destructive Self-Test ---
+function Watcher.runSelfTest(services)
+    local svc = type(services) == "table" and services or {}
+    local checks = {}
+    local passed = 0
+    local failed = 0
+
+    local function record(name, ok, detail)
+        if ok then
+            passed = passed + 1
+        else
+            failed = failed + 1
+        end
+        table.insert(checks, {
+            name = tostring(name),
+            ok = ok == true,
+            detail = detail,
+        })
+    end
+
+    local stats = State.getAllStats()
+    record("State.ClientPlrData", State.getClientData() ~= nil, {
+        saveLoaded = State.isSaveLoaded(),
+        rank = stats.Rank,
+        reputation = stats.Reputation,
+        status = stats.Status,
+        shards = stats.Shards,
+        tokens = stats.Tokens,
+    })
+
+    local counts = Registry.getDiscoveredCounts()
+    local skills = Registry.getUnlockedSkills()
+    record("Registry.Discovery", counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0, {
+        counts = counts,
+        unlockedSkills = skills,
+    })
+
+    if svc.Config then
+        local upStats = svc.Config.get("up_multi_stats")
+        local cbSkills = svc.Config.get("cb_manual_skills")
+        local hasUp = type(upStats) == "table" and next(upStats) ~= nil
+        local hasCb = type(cbSkills) == "table" and next(cbSkills) ~= nil
+        record("Config.MultiDropdowns", hasUp and hasCb, {
+            up_multi_stats = upStats,
+            cb_manual_skills = cbSkills,
+            pack_shard_reserve = svc.Config.get("pack_shard_reserve"),
+        })
+    end
+
+    if svc.TrainService and type(svc.TrainService.inspectCharacterAuras) == "function" then
+        local auraInfo = svc.TrainService.inspectCharacterAuras()
+        record("TrainService.Auras", true, auraInfo)
+    end
+
+    if svc.CombatService and type(svc.CombatService.selectTargetZone) == "function" then
+        local z, reason = svc.CombatService.selectTargetZone()
+        record("CombatService.Zone", true, {
+            zone = z and z.label or "None",
+            reason = reason,
+            questMobZoneId = svc.CombatService.getQuestMobZoneId(),
+        })
+    end
+
+    if svc.RepService and type(svc.RepService.getServerSummary) == "function" then
+        local repSum = svc.RepService.getServerSummary()
+        record("RepService.Targets", true, repSum)
+    end
+
+    if svc.QuestService and type(svc.QuestService.getMainQuestSummary) == "function" then
+        record("QuestService.Main", true, {
+            summary = svc.QuestService.getMainQuestSummary(),
+            special = type(svc.QuestService.getSpecialQuestText) == "function" and svc.QuestService.getSpecialQuestText() or "N/A",
+        })
+    end
+
+    if svc.UpgradeService and type(svc.UpgradeService.getAllowedStats) == "function" then
+        record("UpgradeService.Allowed", true, {
+            allowed = svc.UpgradeService.getAllowedStats(),
+        })
+    end
+
+    if svc.GearService and type(svc.GearService.inspectCraftMeta) == "function" then
+        local craftMeta = svc.GearService.inspectCraftMeta(1)
+        local dist = type(svc.GearService.getShardCollectorDistance) == "function" and svc.GearService.getShardCollectorDistance() or nil
+        record("GearService.CraftAndNpc", true, {
+            pack1CraftMeta = craftMeta,
+            shardCollectorDist = dist and (math.floor(dist * 10) / 10) or nil,
+        })
+    end
+
+    if svc.RadarService and type(svc.RadarService.getPlayerList) == "function" then
+        record("RadarService.Players", true, {
+            otherPlayers = #svc.RadarService.getPlayerList(),
+        })
+    end
+
+    if svc.PerfService and type(svc.PerfService.getStats) == "function" then
+        record("PerfService.State", true, svc.PerfService.getStats())
+    end
+
+    local report = {
+        app = "SPTS",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
+        timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+        passed = passed,
+        failed = failed,
+        checks = checks,
+    }
+
+    local savedPath = nil
+    if type(writefile) == "function" then
+        ensureDirs()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(report)
+        end)
+        if okEnc and type(json) == "string" then
+            local okW = pcall(writefile, SELFTEST_PATH, json)
+            if okW then
+                savedPath = SELFTEST_PATH
+            end
+        end
+    end
+
+    local summary = string.format("Self-Test: %d passed, %d failed%s", passed, failed, savedPath and (" -> " .. savedPath) or "")
+    Watcher.recordAction("SELFTEST", summary)
+    return failed == 0, summary, report
 end
 
 function Watcher.destroy()

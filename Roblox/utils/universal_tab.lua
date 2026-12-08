@@ -2016,12 +2016,12 @@ function UniversalTab.attach(hub, opts)
 
     local function formatGameInfoText()
         local info = staticGameInfo
-        local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0 }
+        local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0, c2s = 0, s2c = 0 }
         local shortJob = state.streamerMode
             and "HIDDEN"
             or (#tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId))
         local rawText = string.format(
-            "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (Seen: %d | Logged: %d)\nDump Dir: %s",
+            "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (C->S:%d | S->C:%d | Log:%d)\nDump Dir: %s",
             tostring(info.gameName),
             info.placeId,
             info.gameId,
@@ -2029,7 +2029,8 @@ function UniversalTab.attach(hub, opts)
             #Players:GetPlayers(),
             tostring(info.executor),
             spy.enabled and "ACTIVE" or "OFF",
-            spy.seen,
+            tonumber(spy.c2s) or 0,
+            tonumber(spy.s2c) or 0,
             spy.logged,
             tostring(info.dumpDir)
         )
@@ -2056,12 +2057,19 @@ function UniversalTab.attach(hub, opts)
                     hub:notify("Universal Dumper", "Dump is already running", 3, "info")
                     return
                 end
-                hub:notify("Universal Dumper", "Starting Full Game Dump + Decompile...", 3, "database")
+                hub:notify("Universal Dumper", "Starting Root-of-Everything Dump v2...", 3, "database")
                 task.spawn(function()
-                    local ok, outOrErr = Dumper.runFullDump()
+                    local ok, outOrErr = Dumper.runFullDump(function(stepMsg)
+                        if infoLabel and type(infoLabel.SetText) == "function" then
+                            pcall(infoLabel.SetText, infoLabel, "Dumper v2: " .. tostring(stepMsg))
+                        end
+                    end)
+                    if infoLabel and type(infoLabel.SetText) == "function" then
+                        pcall(infoLabel.SetText, infoLabel, formatGameInfoText())
+                    end
                     hub:notify(
                         "Universal Dumper",
-                        ok and ("Saved to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
+                        ok and ("Saved 9 JSON files to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
                         6,
                         ok and "check" or "alert-triangle"
                     )
@@ -2070,9 +2078,9 @@ function UniversalTab.attach(hub, opts)
         })
 
         inspBox:AddToggle("u_remote_spy", {
-            Text = "Remote Spy (Safe)",
+            Text = "Remote Spy (C->S + S->C)",
             Default = false,
-            Tooltip = "Log FireServer/InvokeServer calls safely without touching _G or getgenv metatables",
+            Tooltip = "Log outgoing FireServer/InvokeServer and incoming OnClientEvent safely without touching _G",
             Callback = function(val)
                 if not Dumper then
                     return

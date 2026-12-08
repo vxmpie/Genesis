@@ -72,6 +72,14 @@ function Registry.getSpecialSkillConfig()
     end)
 end
 
+function Registry.getSpecialQuestConfig()
+    return safeRequire("SpecialQuestConfig", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        return (mods and mods:FindFirstChild("SpecialQuestConfig"))
+            or ReplicatedStorage:FindFirstChild("SpecialQuestConfig", true)
+    end)
+end
+
 function Registry.getRemoteController()
     return safeRequire("RemoteController", function()
         local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
@@ -487,12 +495,14 @@ local function readWeightTable(cdsKey, frameName, prefix)
                     req = tonumber(entry.Req.FistStrength or entry.Req.BodyToughness) or req
                 end
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
+                local reqMulti = tonumber(entry.ReqMulti) or 0
                 local areaStartBT = tonumber(entry.AreaStartBT) or req
                 local label = tostring(entry.Name or labelMap[numIdx] or (prefix .. " #" .. tostring(numIdx)))
                 table.insert(list, {
                     id = numIdx,
                     label = label,
                     reqStat = req,
+                    reqMulti = reqMulti,
                     areaStartBT = areaStartBT,
                     give = give,
                     raw = entry,
@@ -627,6 +637,10 @@ function Registry.getUnlockedSkills()
         SoulAttack = false,
         SlamHammer = false,
         SwordRain = false,
+        DragonBreath = false,
+        QuickSlash = false,
+        PoisonBubble = false,
+        SpecialSkills = {},
         Invisible = false,
         Fly = false,
         Teleport = false,
@@ -651,6 +665,9 @@ function Registry.getUnlockedSkills()
         soulattack = "SoulAttack",
         slamhammer = "SlamHammer",
         swordrain = "SwordRain",
+        dragonbreath = "DragonBreath",
+        quickslash = "QuickSlash",
+        poisonbubble = "PoisonBubble",
         invisibility = "Invisible",
         invisible = "Invisible",
         fly = "Fly",
@@ -686,6 +703,12 @@ function Registry.getUnlockedSkills()
                             targetKey = "SlamHammer"
                         elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
                             targetKey = "SwordRain"
+                        elseif string.find(lname, "dragon", 1, true) then
+                            targetKey = "DragonBreath"
+                        elseif string.find(lname, "quickslash", 1, true) or string.find(lname, "slash", 1, true) then
+                            targetKey = "QuickSlash"
+                        elseif string.find(lname, "poison", 1, true) or string.find(lname, "bubble", 1, true) then
+                            targetKey = "PoisonBubble"
                         elseif string.find(lname, "invis", 1, true) then
                             targetKey = "Invisible"
                         elseif string.find(lname, "fly", 1, true) then
@@ -738,16 +761,31 @@ function Registry.getUnlockedSkills()
     if not seenInInfo.KillingIntent and mq >= 30 then
         unlocked.KillingIntent = true
     end
+    if not seenInInfo.DragonBreath and mq >= 40 then
+        unlocked.DragonBreath = true
+    end
+    if not seenInInfo.QuickSlash and mq >= 40 then
+        unlocked.QuickSlash = true
+    end
+    if not seenInInfo.PoisonBubble and mq >= 40 then
+        unlocked.PoisonBubble = true
+    end
 
-    if type(sCfg) == "table" and type(sCfg.IsReleased) == "function" then
-        local okSlam, resSlam = pcall(sCfg.IsReleased, "SlamHammer")
-        if okSlam and resSlam == false then
-            unlocked.SlamHammer = false
+    local data = State.getClientData()
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
+        for skillId in pairs(sCfg.Skills) do
+            local released = true
+            if type(sCfg.IsReleased) == "function" then
+                local okRel, resRel = pcall(sCfg.IsReleased, skillId)
+                released = okRel and resRel == true
+            end
+            if released and inv[skillId] == true then
+                table.insert(unlocked.SpecialSkills, tostring(skillId))
+                unlocked[tostring(skillId)] = true
+            end
         end
-        local okRain, resRain = pcall(sCfg.IsReleased, "SwordRain")
-        if okRain and resRain == false then
-            unlocked.SwordRain = false
-        end
+        table.sort(unlocked.SpecialSkills)
     end
 
     return unlocked
@@ -885,6 +923,59 @@ function Registry.getPacks()
     end)
     cache.packs = list
     return list
+end
+
+function Registry.getPackItems(packId)
+    local out = {}
+    local cds = Registry.getCDS()
+    local lootInfo = cds and cds.Lootbox_INFO or nil
+    if type(lootInfo) ~= "table" then
+        return out
+    end
+    local idNum = tonumber(packId) or packId
+    local rawPack = lootInfo[idNum] or lootInfo[tostring(idNum)]
+    if type(rawPack) ~= "table" then
+        return out
+    end
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
+    local seen = {}
+
+    local function collectKey(itemKey)
+        if type(itemKey) ~= "string" or #itemKey == 0 then
+            return
+        end
+        if itemKey == "Shard" or itemKey == "Shards" then
+            return
+        end
+        local meta = type(cfgItems) == "table" and cfgItems[itemKey] or nil
+        local isWing = type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= ""
+        local groupKey = isWing and tostring(meta.ItemGroup) or itemKey
+        if not seen[groupKey] then
+            seen[groupKey] = true
+            table.insert(out, {
+                key = itemKey,
+                groupKey = groupKey,
+                isWing = isWing,
+            })
+        end
+    end
+
+    for k, v in pairs(rawPack) do
+        if type(v) == "string" then
+            collectKey(v)
+        elseif type(v) == "table" then
+            local cand = v.Item or v.ItemName or v.Name or v.ID or v[1]
+            if type(cand) == "string" then
+                collectKey(cand)
+            elseif type(k) == "string" then
+                collectKey(k)
+            end
+        elseif type(k) == "string" then
+            collectKey(k)
+        end
+    end
+    return out
 end
 
 function Registry.getShopItems()

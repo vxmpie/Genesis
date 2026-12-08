@@ -13,6 +13,7 @@ local GearService = require("services/gear_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local WebhookService = require("services/webhook_service")
@@ -28,6 +29,7 @@ local function unload()
     State.destroy()
     TrainService.destroy()
     CombatService.destroy()
+    RepService.destroy()
     QuestService.destroy()
     UpgradeService.destroy()
     GearService.destroy()
@@ -74,7 +76,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v3 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v4 initialized")
 Watcher.dumpNow()
 
 local function profileCall(bucket, fn)
@@ -111,19 +113,26 @@ task.spawn(function()
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
-                if CombatService.hasActiveWork() then
-                    local okCb, handledCb = profileCall("combat", CombatService.step)
-                    if Config.get("tr_enabled") == true
-                        and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
-                    then
-                        profileCall("train", TrainService.step)
-                    end
-                elseif Config.get("tr_enabled") == true then
-                    profileCall("train", TrainService.step)
-                else
-                    State.setDoing("Idle", "Idle")
+                local handledRep = false
+                if Config.get("rep_enabled") == true then
+                    local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                    handledRep = okRep and resRep == true
                 end
-                profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                if not handledRep then
+                    if CombatService.hasActiveWork() then
+                        local okCb, handledCb = profileCall("combat", CombatService.step)
+                        if Config.get("tr_enabled") == true
+                            and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
+                        then
+                            profileCall("train", TrainService.step)
+                        end
+                    elseif Config.get("tr_enabled") == true then
+                        profileCall("train", TrainService.step)
+                    else
+                        State.setDoing("Idle", "Idle")
+                    end
+                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                end
             end
         end
         task.wait(0.35)

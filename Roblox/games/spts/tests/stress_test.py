@@ -1,0 +1,374 @@
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+TESTS_DIR = Path(__file__).resolve().parent
+SPTS_DIR = TESTS_DIR.parent
+ROBLOX_DIR = SPTS_DIR.parent.parent
+SPTS_SRC = SPTS_DIR / "src"
+UTILS_DIR = ROBLOX_DIR / "utils"
+
+EMOJI_RE = re.compile(
+    "["
+    "\U0001F300-\U0001FAFF"
+    "\U00002600-\U000027BF"
+    "\U0001F1E6-\U0001F1FF"
+    "]+"
+)
+
+FAILURES: list[str] = []
+PASSED: list[str] = []
+
+
+def check(name: str, condition: bool, detail: str = "") -> None:
+    if condition:
+        PASSED.append(name)
+        print(f"[PASS] {name}" + (f" ({detail})" if detail else ""))
+    else:
+        msg = f"{name}: {detail}" if detail else name
+        FAILURES.append(msg)
+        print(f"[FAIL] {msg}")
+
+
+def strip_luau_comments_and_strings(src: str) -> str:
+    out = []
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        if ch == "-" and i + 1 < n and src[i + 1] == "-":
+            if i + 3 < n and src[i + 2] == "[" and src[i + 3] == "[":
+                end = src.find("]]", i + 4)
+                if end == -1:
+                    break
+                out.append("\n" * src[i : end + 2].count("\n"))
+                i = end + 2
+                continue
+            end = src.find("\n", i + 2)
+            if end == -1:
+                break
+            out.append("\n")
+            i = end + 1
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            j = i + 1
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == quote:
+                    j += 1
+                    break
+                j += 1
+            out.append('""')
+            i = j
+            continue
+        if ch == "[" and i + 1 < n and src[i + 1] == "[":
+            end = src.find("]]", i + 2)
+            if end == -1:
+                break
+            out.append('""')
+            out.append("\n" * src[i : end + 2].count("\n"))
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def analyze_luau_function_locals(path: Path) -> list[tuple[str, int]]:
+    cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
+    tokens = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b|[()=,:;.]", cleaned)
+    results: list[tuple[str, int]] = []
+    func_stack: list[dict] = [{"name": "<chunk>", "locals": 0, "depth": 0}]
+
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok = tokens[i]
+        if tok == "local":
+            if i + 1 < n and tokens[i + 1] == "function":
+                func_stack[-1]["locals"] += 1
+                fname = tokens[i + 2] if i + 2 < n else "<anon>"
+                func_stack.append({"name": fname, "locals": 0, "depth": 1})
+                i += 3
+                continue
+            count = 1
+            j = i + 1
+            while j < n and tokens[j] not in ("=", "\n", "local", "function", "if", "for", "while", "return", "end", "do"):
+                if tokens[j] == ",":
+                    count += 1
+                elif tokens[j] in ("(", ";"):
+                    break
+                j += 1
+            func_stack[-1]["locals"] += count
+            i += 1
+            continue
+        if tok == "function":
+            fname = "<anon>"
+            if i + 1 < n and tokens[i + 1] != "(":
+                parts = [tokens[i + 1]]
+                k = i + 2
+                while k + 1 < n and tokens[k] in (".", ":"):
+                    parts.append(tokens[k] + tokens[k + 1])
+                    k += 2
+                fname = "".join(parts)
+            func_stack.append({"name": fname, "locals": 0, "depth": 1})
+            i += 1
+            continue
+        if tok in ("if", "for", "while"):
+            func_stack[-1]["depth"] += 1
+            if tok == "for":
+                func_stack[-1]["locals"] += 2
+            i += 1
+            continue
+        if tok == "do":
+            if i == 0 or tokens[i - 1] not in ("then", "do"):
+                prev_window = tokens[max(0, i - 10) : i]
+                if "for" not in prev_window and "while" not in prev_window:
+                    func_stack[-1]["depth"] += 1
+            i += 1
+            continue
+        if tok == "end":
+            if func_stack[-1]["depth"] > 0:
+                func_stack[-1]["depth"] -= 1
+            if func_stack[-1]["depth"] == 0 and len(func_stack) > 1:
+                finished = func_stack.pop()
+                results.append((finished["name"], finished["locals"]))
+            i += 1
+            continue
+        i += 1
+
+    while len(func_stack) > 1:
+        finished = func_stack.pop()
+        results.append((finished["name"], finished["locals"]))
+    results.append((func_stack[0]["name"], func_stack[0]["locals"]))
+    return results
+
+
+def test_hygiene() -> None:
+    files = sorted(SPTS_SRC.rglob("*.lua")) + [
+        UTILS_DIR / "universal_dumper.lua",
+        UTILS_DIR / "dump.lua",
+        UTILS_DIR / "universal_tab.lua",
+    ]
+    emoji_hits = []
+    dash_hits = []
+    crlf_hits = []
+    for f in files:
+        raw_bytes = f.read_bytes()
+        if b"\r\n" in raw_bytes:
+            crlf_hits.append(str(f.relative_to(ROBLOX_DIR)))
+        text = raw_bytes.decode("utf-8")
+        if EMOJI_RE.search(text):
+            emoji_hits.append(str(f.relative_to(ROBLOX_DIR)))
+        if "\u2014" in text or "\u2013" in text:
+            dash_hits.append(str(f.relative_to(ROBLOX_DIR)))
+
+    check("Hygiene: Zero Emojis", len(emoji_hits) == 0, ", ".join(emoji_hits) or f"{len(files)} files clean")
+    check("Hygiene: Zero Em/En Dashes", len(dash_hits) == 0, ", ".join(dash_hits) or f"{len(files)} files clean")
+    check("Hygiene: LF Line Endings", len(crlf_hits) == 0, ", ".join(crlf_hits) or f"{len(files)} files LF")
+
+
+def test_local_budgets() -> None:
+    files = sorted(SPTS_SRC.rglob("*.lua")) + [
+        UTILS_DIR / "universal_dumper.lua",
+        UTILS_DIR / "universal_tab.lua",
+    ]
+    over_limit = []
+    ui_init_locals = -1
+    utab_attach_locals = -1
+    max_seen = 0
+    max_label = ""
+
+    for f in files:
+        rel = str(f.relative_to(ROBLOX_DIR))
+        for fname, count in analyze_luau_function_locals(f):
+            if count > max_seen:
+                max_seen = count
+                max_label = f"{rel}:{fname}={count}"
+            if count >= 160:
+                over_limit.append(f"{rel}:{fname}={count}")
+            if f.name == "ui.lua" and fname == "UI.init":
+                ui_init_locals = count
+            if f.name == "universal_tab.lua" and fname == "UniversalTab.attach":
+                utab_attach_locals = count
+
+    check("Luau Locals: All functions < 160", len(over_limit) == 0, ", ".join(over_limit) or f"max {max_label}")
+    check("Luau Locals: UI.init <= 15", 0 <= ui_init_locals <= 15, f"UI.init={ui_init_locals}")
+    check("Luau Locals: UniversalTab.attach < 125", 0 <= utab_attach_locals < 125, f"UniversalTab.attach={utab_attach_locals}")
+
+
+def test_config_integrity() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    m = re.search(r"local\s+DEFAULTS\s*=\s*\{(.*?)\n\}", cfg_src, re.S)
+    check("Config: DEFAULTS block located", m is not None)
+    if not m:
+        return
+    defaults_body = m.group(1)
+    default_keys = set(re.findall(r"(?m)^\s{4}([A-Za-z_][A-Za-z0-9_]*)\s*=", defaults_body))
+
+    missing = []
+    for f in sorted(SPTS_SRC.rglob("*.lua")):
+        src = f.read_text(encoding="utf-8")
+        for key in re.findall(r'Config\.(?:get|set)\(\s*"([A-Za-z0-9_]+)"', src):
+            if key not in default_keys:
+                missing.append(f"{f.name}:{key}")
+
+    check("Config: All Config.get/set keys in DEFAULTS", len(missing) == 0, ", ".join(sorted(set(missing))) or f"{len(default_keys)} keys verified")
+
+
+def test_obsidian_multi_dropdowns() -> None:
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    blocks: list[str] = []
+    for m in re.finditer(r"AddDropdown\s*\([^\{]+\{", ui_src):
+        start = m.start()
+        brace_idx = m.end() - 1
+        depth = 0
+        end = brace_idx
+        while end < len(ui_src):
+            ch = ui_src[end]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(ui_src[start : end + 1])
+                    break
+            end += 1
+    multi_blocks = [b for b in blocks if re.search(r"Multi\s*=\s*true", b)]
+    bad = [b.splitlines()[0] for b in multi_blocks if "multiMapToArray(" not in b]
+    check(
+        "Obsidian Multi-Dropdowns use multiMapToArray",
+        len(multi_blocks) >= 2 and len(bad) == 0,
+        f"{len(multi_blocks)} multi dropdowns checked" + (f", bad: {bad}" if bad else ""),
+    )
+
+
+def test_spts_contracts() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    wh_src = (SPTS_SRC / "services" / "webhook_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "Contract: Auto Conceal Aura inspects SPTS_*_AURA + Attachment + Rate + anti-flap",
+        "SPTS_.*_AURA" in train_src
+        and "Attachment" in train_src
+        and "inst.Rate" in train_src
+        and "MAX_AURA_ATTEMPTS_PER_LIFE" in train_src
+        and "auraConcealAttempts = 0" in train_src,
+    )
+    check(
+        "Contract: trainBT guards auto-chain with findTool('BTWeight') ~= nil",
+        'findTool("BTWeight") ~= nil' in train_src,
+    )
+    check(
+        "Contract: RepService reads Reputation attr, enforces OnlyDmgVillain, SafeZoneShield/ForceField, Player PvP remotes",
+        'GetAttribute("Reputation")' in rep_src
+        and '"OnlyDmgVillain", true' in rep_src
+        and "SafeZoneShield" in rep_src
+        and "ForceField" in rep_src
+        and '"Skill_SoulAttack_Start", targetPlr' in rep_src
+        and '"Skill_SwordRain", targetPlr' in rep_src
+        and '"Skill_SlamHammer", targetPlr' in rep_src,
+    )
+    check(
+        "Contract: Craft_Request omits MultipleRoll on x1 and reads live Type attr",
+        'GetAttribute("Type")' in gear_src
+        and "if mult == 3 or mult == 9 then" in gear_src
+        and "payload.MultipleRoll = mult" in gear_src
+        and "MultipleRoll = mult," not in gear_src,
+    )
+    check(
+        "Contract: Collection Wing ItemGroup claiming without skipping NotCollectable tiers",
+        "isWingGroup or meta.NotCollectable ~= true" in quest_src
+        and '"Claim_Collection_Reward", groupKey, tostring(itemKey)' in quest_src,
+    )
+    check(
+        "Contract: Hunt Index requires numeric qty > 0 & numeric setId",
+        "(tonumber(ownedItems[reqKey]) or 0) <= 0" in quest_src
+        and "tonumber(setId) or setId" in quest_src,
+    )
+    check(
+        "Contract: Periodic DLQ/WLQ sets local entry.Claim = true guard",
+        "entry.Claim = true" in quest_src and "periodicCooldowns" in quest_src,
+    )
+    check(
+        "Contract: SlamHammer & SwordRain not locked by SpecialSkillConfig.IsReleased",
+        'IsReleased, "SlamHammer"' not in reg_src and 'IsReleased, "SwordRain"' not in reg_src,
+    )
+    check(
+        "Contract: GUI footer is 'SPTS - Genesis Hub' and webhook_service has no stale v1",
+        'footer = "SPTS - Genesis Hub"' in ui_src and "SPTS v1" not in wh_src,
+    )
+
+
+def test_dumper_v2() -> None:
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    required_tokens = [
+        "getrenv()",
+        "RuntimeGlobals.json",
+        "ToolsAndChar.json",
+        "PlayerGui.json",
+        "UnreliableRemoteEvent",
+        "GetAttributes",
+        "OnClientEvent",
+        "MAX_MODULE_DEPTH = 8",
+    ]
+    missing = [tok for tok in required_tokens if tok not in dumper_src]
+    check("Universal Dumper v2 Completeness", len(missing) == 0, ", ".join(missing) or "all 8 v2 markers present")
+
+
+def test_bundle_builds() -> None:
+    spts_res = subprocess.run(
+        [sys.executable, str(SPTS_DIR / "build.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check("Bundle Build: SPTS build.py exits 0", spts_res.returncode == 0, spts_res.stderr.strip() or spts_res.stdout.strip())
+    main_lua = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
+    expected_mods = [
+        '__modules["services/rep_service"]',
+        '__modules["universal_dumper"]',
+        '__modules["universal_tab"]',
+        '__modules["build_info"]',
+    ]
+    missing_mods = [m for m in expected_mods if m not in main_lua]
+    check("Bundle Content: SPTS main.lua contains all key modules", len(missing_mods) == 0, ", ".join(missing_mods))
+
+    warn_build = ROBLOX_DIR / "games" / "warnetopia" / "build.py"
+    warn_res = subprocess.run(
+        [sys.executable, str(warn_build)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    check("Bundle Build: Warnetopia regression build.py exits 0", warn_res.returncode == 0, warn_res.stderr.strip() or warn_res.stdout.strip())
+
+
+def main() -> int:
+    print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
+    test_hygiene()
+    test_local_budgets()
+    test_config_integrity()
+    test_obsidian_multi_dropdowns()
+    test_spts_contracts()
+    test_dumper_v2()
+    test_bundle_builds()
+    print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
+    if FAILURES:
+        for item in FAILURES:
+            print(f"  - {item}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

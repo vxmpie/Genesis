@@ -17,6 +17,7 @@ local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
+local periodicCooldowns = {}
 
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
@@ -93,6 +94,41 @@ function QuestService.getDetailedMainQuestText()
     if mainBackoffUntil > os.clock() then
         table.insert(lines, string.format("Retry cooldown: %ds", math.ceil(mainBackoffUntil - os.clock())))
     end
+    return table.concat(lines, "\n")
+end
+
+function QuestService.getSpecialQuestText()
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sqData = qd and qd.SpecialQuest or nil
+    local sqCfg = Registry.getSpecialQuestConfig()
+    if type(sqData) ~= "table" then
+        return "Special Quest: None active"
+    end
+    local lines = {}
+    for qId, entry in pairs(sqData) do
+        if type(entry) == "table" then
+            local title = tostring(entry.Name or entry.Title or qId)
+            if type(sqCfg) == "table" then
+                local meta = (type(sqCfg.Quests) == "table" and sqCfg.Quests[qId]) or sqCfg[qId]
+                if type(meta) == "table" and (meta.Name or meta.Title) then
+                    title = tostring(meta.Name or meta.Title)
+                end
+            end
+            local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
+            local req = tonumber(entry.Req or entry.Goal or entry.Max) or 0
+            local status = entry.Claim == true and "[CLAIMED]" or (req > 0 and prog >= req and "[READY]" or "")
+            if req > 0 then
+                table.insert(lines, string.format("%s: %s/%s %s", title, State.formatNumber(prog), State.formatNumber(req), status))
+            else
+                table.insert(lines, string.format("%s %s", title, status))
+            end
+        end
+    end
+    if #lines == 0 then
+        return "Special Quest: None active"
+    end
+    table.sort(lines)
     return table.concat(lines, "\n")
 end
 
@@ -193,17 +229,22 @@ local function claimPeriodic(remoteTag, dataKey)
         return 0
     end
     local info = Registry.getDailyWeeklyInfo()
+    local now = os.clock()
     local claimed = 0
     for qKey, entry in pairs(bag) do
-        if type(entry) == "table" and entry.Claim == false then
+        local cdKey = remoteTag .. ":" .. tostring(qKey)
+        if type(entry) == "table" and entry.Claim == false and (periodicCooldowns[cdKey] or 0) <= now then
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
             local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
             if req <= 0 then
                 req = findPeriodicReq(info, dataKey, qKey)
             end
             if req > 0 and prog >= req then
-                State.fireRemote({ remoteTag, qKey, "Claim" })
-                claimed = claimed + 1
+                if State.fireRemote({ remoteTag, qKey, "Claim" }) then
+                    entry.Claim = true
+                    periodicCooldowns[cdKey] = now + 15.0
+                    claimed = claimed + 1
+                end
             end
         end
     end
@@ -234,19 +275,24 @@ function QuestService.claimCollectionsNow()
     local sentGroup = {}
 
     if type(cfgItems) == "table" then
-        for itemKey, meta in pairs(cfgItems) do
-            if owned[itemKey] ~= nil and type(meta) == "table" and meta.NotCollectable ~= true then
-                local isWingGroup = (meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
-                local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
-                local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
-                if not alreadyUnlocked and not sentGroup[groupKey] then
-                    sentGroup[groupKey] = true
-                    if isWingGroup then
-                        State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
-                    else
-                        State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
+        for itemKey, qty in pairs(owned) do
+            if (tonumber(qty) or 0) > 0 then
+                local meta = cfgItems[itemKey]
+                if type(meta) == "table" then
+                    local isWingGroup = (meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
+                    if isWingGroup or meta.NotCollectable ~= true then
+                        local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
+                        local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
+                        if not alreadyUnlocked and not sentGroup[groupKey] then
+                            sentGroup[groupKey] = true
+                            if isWingGroup then
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
+                            else
+                                State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
+                            end
+                            claimed = claimed + 1
+                        end
                     end
-                    claimed = claimed + 1
                 end
             end
         end
@@ -276,13 +322,14 @@ function QuestService.claimIndexSetsNow()
                 local count = 0
                 for _, reqKey in pairs(reqItems) do
                     count = count + 1
-                    if ownedItems[reqKey] == nil then
+                    if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
                         allOwned = false
                         break
                     end
                 end
                 if count > 0 and allOwned then
-                    State.fireRemote({ "Claim_SetItem_Reward", setId })
+                    local payloadSetId = tonumber(setId) or setId
+                    State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
                     claimed = claimed + 1
                 end
             end
@@ -326,6 +373,7 @@ end
 function QuestService.destroy()
     mainFailStreak = 0
     mainBackoffUntil = 0
+    periodicCooldowns = {}
 end
 
 return QuestService

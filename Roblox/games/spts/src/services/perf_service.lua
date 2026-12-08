@@ -34,6 +34,8 @@ local savedLighting = nil
 local potatoApplied = false
 local renderDisabled = false
 local privacyApplied = false
+local vfxNukeApplied = false
+local hideDropVfxApplied = false
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -69,13 +71,18 @@ local function cleanEffectsFolder()
 end
 
 function PerfService.applyVfxNuke(enabled)
+    local target = enabled == true
+    if target == vfxNukeApplied and ((not target) or effectsConn ~= nil) then
+        return
+    end
+    vfxNukeApplied = target
     if effectsConn then
         pcall(function()
             effectsConn:Disconnect()
         end)
         effectsConn = nil
     end
-    if not enabled then
+    if not target then
         return
     end
     cleanEffectsFolder()
@@ -136,6 +143,11 @@ local function suppressScreenGuiPopups(hide)
 end
 
 function PerfService.applyHideDropVfx(enabled)
+    local target = enabled == true
+    if target == hideDropVfxApplied and ((not target) or wsDropConn ~= nil) then
+        return
+    end
+    hideDropVfxApplied = target
     if wsDropConn then
         pcall(function()
             wsDropConn:Disconnect()
@@ -148,7 +160,7 @@ function PerfService.applyHideDropVfx(enabled)
         end)
         sgConn = nil
     end
-    if not enabled then
+    if not target then
         suppressScreenGuiPopups(false)
         return
     end
@@ -216,7 +228,11 @@ local function setOverheadTagsVisible(char, visible)
 end
 
 function PerfService.applyStreamerPrivacy(enabled)
-    privacyApplied = enabled == true
+    local target = enabled == true
+    if target == privacyApplied then
+        return
+    end
+    privacyApplied = target
     if privacyCharConn then
         pcall(function()
             privacyCharConn:Disconnect()
@@ -293,7 +309,11 @@ local function restoreLighting()
 end
 
 function PerfService.applyExtremeAfk(enabled)
-    potatoApplied = enabled == true
+    local target = enabled == true
+    if target == potatoApplied then
+        return
+    end
+    potatoApplied = target
     if potatoApplied then
         captureLighting()
         pcall(function()
@@ -402,6 +422,9 @@ function PerfService.destroy()
     universalCtrl = nil
     toggleSyncFn = nil
     notifier = nil
+    vfxNukeApplied = false
+    hideDropVfxApplied = false
+    potatoApplied = false
 end
 
 return PerfService

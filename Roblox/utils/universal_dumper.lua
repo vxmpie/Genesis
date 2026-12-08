@@ -1,16 +1,25 @@
--- ================= SERVICES =================
+-- --- Services ---
 local CollectionService = game:GetService("CollectionService")
 local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
 local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
+local ReplicatedFirst = game:GetService("ReplicatedFirst")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
+local StarterPack = game:GetService("StarterPack")
+local StarterPlayer = game:GetService("StarterPlayer")
 local Stats = game:GetService("Stats")
+local Teams = game:GetService("Teams")
 local Workspace = game:GetService("Workspace")
 
--- ================= CONSTANTS =================
+-- --- Constants ---
 local HUB_DIR = "GenesisHub"
 local DUMPS_ROOT = "GenesisHub/dumps"
+local DUMP_SCHEMA_VERSION = "v2"
+local MAX_MODULE_DEPTH = 8
+local MAX_MODULE_ENTRIES = 500
+local MAX_MODULE_STR_LEN = 4096
 local MAX_SPY_DEPTH = 4
 local MAX_SPY_TABLE_ENTRIES = 50
 local MAX_SPY_STRING_LEN = 512
@@ -18,7 +27,13 @@ local MAX_SAMPLES_PER_REMOTE = 8
 local MAX_CALLS_PER_SEC = 30
 local MAX_TOTAL_LOGGED = 600
 
--- ================= MODULE =================
+local HIGH_VALUE_WS_KEYWORDS = {
+    "map", "zone", "area", "spawn", "monster", "mob", "npc", "quest",
+    "shop", "train", "tycoon", "plot", "interact", "drop", "loot",
+    "boss", "afk", "safe", "portal", "egg", "pet", "ore", "craft",
+}
+
+-- --- Module ---
 local UniversalDumper = {}
 local LocalPlayer = Players.LocalPlayer
 
@@ -31,11 +46,14 @@ local namecallHookInstalled = false
 local spyEnabled = false
 local spyTotalSeen = 0
 local spyTotalLogged = 0
+local spyC2SCount = 0
+local spyS2CCount = 0
 local spyRemotes = {}
 local spyRateWindowStart = os.clock()
 local spyRateWindowCount = 0
+local incomingConns = {}
 
--- ================= HELPERS =================
+-- --- Helpers ---
 local function ensureDir(path)
     if type(makefolder) ~= "function" then
         return
@@ -48,6 +66,20 @@ local function safeFullName(inst)
         return inst:GetFullName()
     end)
     return ok and res or tostring(inst)
+end
+
+local function safeGetAttributes(inst)
+    local ok, attrs = pcall(function()
+        return inst:GetAttributes()
+    end)
+    if ok and type(attrs) == "table" and next(attrs) ~= nil then
+        return attrs
+    end
+    return nil
+end
+
+local function isRemoteEventLike(inst)
+    return inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent")
 end
 
 local function resolveGameNames()
@@ -97,6 +129,7 @@ function UniversalDumper.getGameInfo()
         jobId = game.JobId,
         executor = execName,
         dumpDir = DUMPS_ROOT .. "/" .. cleanName,
+        dumperVersion = DUMP_SCHEMA_VERSION,
     }
 end
 
@@ -129,9 +162,9 @@ end
 local function deepSerialize(val, maxDepth, currentDepth, seen, maxTableEntries, maxStringLen)
     currentDepth = currentDepth or 0
     seen = seen or {}
-    local limitDepth = maxDepth or 4
-    local limitEntries = maxTableEntries or 300
-    local limitStr = maxStringLen or 2048
+    local limitDepth = maxDepth or MAX_MODULE_DEPTH
+    local limitEntries = maxTableEntries or MAX_MODULE_ENTRIES
+    local limitStr = maxStringLen or MAX_MODULE_STR_LEN
 
     if currentDepth > limitDepth then
         return "<MaxDepthReached>"
@@ -186,7 +219,7 @@ local function deepSerialize(val, maxDepth, currentDepth, seen, maxTableEntries,
             G = math.floor(val.G * 255),
             B = math.floor(val.B * 255),
         }
-    elseif t == "EnumItem" or t == "UDim2" then
+    elseif t == "EnumItem" or t == "UDim2" or t == "UDim" then
         return tostring(val)
     elseif t == "Instance" then
         local instInfo = {
@@ -236,7 +269,104 @@ local function serializeSpyArgs(...)
     return args
 end
 
--- ================= SAFE NAMECALL HOOK =================
+local function recordSpyCall(self, method, direction, isExec, ...)
+    spyTotalSeen = spyTotalSeen + 1
+    if direction == "S->C" then
+        spyS2CCount = spyS2CCount + 1
+    else
+        spyC2SCount = spyC2SCount + 1
+    end
+
+    local path = safeFullName(self)
+    local key = direction .. "|" .. path .. "|" .. method
+    local entry = spyRemotes[key]
+    if not entry then
+        entry = {
+            name = self.Name,
+            className = self.ClassName,
+            direction = direction,
+            method = method,
+            path = path,
+            count = 0,
+            samples = {},
+        }
+        spyRemotes[key] = entry
+    end
+    entry.count = entry.count + 1
+
+    local now = os.clock()
+    if now - spyRateWindowStart >= 1 then
+        spyRateWindowStart = now
+        spyRateWindowCount = 0
+    end
+
+    if spyTotalLogged < MAX_TOTAL_LOGGED
+        and #entry.samples < MAX_SAMPLES_PER_REMOTE
+        and spyRateWindowCount < MAX_CALLS_PER_SEC
+    then
+        spyRateWindowCount = spyRateWindowCount + 1
+        spyTotalLogged = spyTotalLogged + 1
+        table.insert(entry.samples, {
+            t = math.floor(now * 1000) / 1000,
+            direction = direction,
+            isExecutor = isExec == true,
+            args = serializeSpyArgs(...),
+        })
+    end
+end
+
+-- --- Bidirectional Remote Spy ---
+local function disconnectIncomingSpy()
+    for _, conn in ipairs(incomingConns) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    incomingConns = {}
+end
+
+local function attachIncomingSpy()
+    disconnectIncomingSpy()
+    local seen = {}
+    local function hookRemote(obj)
+        if not obj or seen[obj] or not isRemoteEventLike(obj) then
+            return
+        end
+        seen[obj] = true
+        local ok, conn = pcall(function()
+            return obj.OnClientEvent:Connect(function(...)
+                if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+                    return
+                end
+                recordSpyCall(obj, "OnClientEvent", "S->C", false, ...)
+            end)
+        end)
+        if ok and conn then
+            table.insert(incomingConns, conn)
+        end
+    end
+
+    local roots = { ReplicatedStorage, StarterGui, Players, Workspace }
+    for _, root in ipairs(roots) do
+        if root then
+            for _, obj in ipairs(root:GetDescendants()) do
+                if isRemoteEventLike(obj) then
+                    hookRemote(obj)
+                end
+            end
+        end
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                if typeof(obj) == "Instance" and isRemoteEventLike(obj) then
+                    hookRemote(obj)
+                end
+            end
+        end)
+    end
+end
+
 local function ensureNamecallHook()
     if namecallHookInstalled then
         return true
@@ -258,51 +388,17 @@ local function ensureNamecallHook()
             end
 
             if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
-                local isEvent = (method == "FireServer" and self:IsA("RemoteEvent"))
+                local isEvent = (method == "FireServer" and isRemoteEventLike(self))
                 local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
                 if isEvent or isFunc then
-                    spyTotalSeen = spyTotalSeen + 1
-                    local path = safeFullName(self)
-                    local key = path .. "|" .. method
-                    local entry = spyRemotes[key]
-                    if not entry then
-                        entry = {
-                            name = self.Name,
-                            className = self.ClassName,
-                            method = method,
-                            path = path,
-                            count = 0,
-                            samples = {},
-                        }
-                        spyRemotes[key] = entry
-                    end
-                    entry.count = entry.count + 1
-
-                    local now = os.clock()
-                    if now - spyRateWindowStart >= 1 then
-                        spyRateWindowStart = now
-                        spyRateWindowCount = 0
-                    end
-
-                    if spyTotalLogged < MAX_TOTAL_LOGGED
-                        and #entry.samples < MAX_SAMPLES_PER_REMOTE
-                        and spyRateWindowCount < MAX_CALLS_PER_SEC
-                    then
-                        spyRateWindowCount = spyRateWindowCount + 1
-                        spyTotalLogged = spyTotalLogged + 1
-                        local isExec = false
-                        if type(checkcaller) == "function" then
-                            local okCaller, res = pcall(checkcaller)
-                            if okCaller then
-                                isExec = res == true
-                            end
+                    local isExec = false
+                    if type(checkcaller) == "function" then
+                        local okCaller, res = pcall(checkcaller)
+                        if okCaller then
+                            isExec = res == true
                         end
-                        table.insert(entry.samples, {
-                            t = math.floor(now * 1000) / 1000,
-                            isExecutor = isExec,
-                            args = serializeSpyArgs(...),
-                        })
                     end
+                    recordSpyCall(self, method, "C->S", isExec, ...)
                 end
             end
 
@@ -316,18 +412,20 @@ local function ensureNamecallHook()
     return ok
 end
 
--- ================= REMOTE SPY API =================
 function UniversalDumper.setSpyEnabled(enabled)
     local want = enabled == true
     if want then
         if not ensureNamecallHook() then
             spyEnabled = false
+            disconnectIncomingSpy()
             return false, "hookmetamethod unavailable"
         end
         spyEnabled = true
-        return true, "Remote Spy active"
+        attachIncomingSpy()
+        return true, string.format("Bidirectional Spy active (%d S->C hooks)", #incomingConns)
     end
     spyEnabled = false
+    disconnectIncomingSpy()
     return true, "Remote Spy paused"
 end
 
@@ -344,13 +442,18 @@ function UniversalDumper.getSpyStats()
         enabled = spyEnabled,
         seen = spyTotalSeen,
         logged = spyTotalLogged,
+        c2s = spyC2SCount,
+        s2c = spyS2CCount,
         unique = unique,
+        incomingHooks = #incomingConns,
     }
 end
 
 function UniversalDumper.clearSpy()
     spyTotalSeen = 0
     spyTotalLogged = 0
+    spyC2SCount = 0
+    spyS2CCount = 0
     spyRemotes = {}
 end
 
@@ -367,28 +470,106 @@ function UniversalDumper.flushSpy()
         enabled = spyEnabled,
         totalSeen = spyTotalSeen,
         totalLogged = spyTotalLogged,
+        c2sCount = spyC2SCount,
+        s2cCount = spyS2CCount,
         remotes = spyRemotes,
     })
     return ok, outPath, bytes
 end
 
--- ================= FULL GAME DUMP =================
-local function safeRequireModule(modScript)
-    local lowerName = string.lower(modScript.Name)
-    local lowerPath = string.lower(safeFullName(modScript))
-    if string.find(lowerName, "server", 1, true)
-        or string.find(lowerPath, "server", 1, true)
-        or string.find(lowerName, "datastore", 1, true)
-        or string.find(lowerPath, "datastore", 1, true)
-        or string.find(lowerName, "backend", 1, true)
-        or string.find(lowerPath, "backend", 1, true)
-        or string.find(lowerName, "savemanager", 1, true)
-        or string.find(lowerPath, "savemanager", 1, true)
-        or string.find(lowerName, "bindtoclose", 1, true)
-    then
-        return false, "<Skipped_ServerOnlyModule>"
+-- --- Client Container Collector ---
+local function getClientRoots()
+    local roots = {
+        ReplicatedStorage,
+        ReplicatedFirst,
+        StarterPlayer,
+        StarterPack,
+        StarterGui,
+    }
+    if LocalPlayer then
+        local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+        local bp = LocalPlayer:FindFirstChild("Backpack")
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if ps then
+            table.insert(roots, ps)
+        end
+        if bp then
+            table.insert(roots, bp)
+        end
+        if pg then
+            table.insert(roots, pg)
+        end
+        if LocalPlayer.Character then
+            table.insert(roots, LocalPlayer.Character)
+        end
+    end
+    return roots
+end
+
+-- --- Stage 1: Remotes ---
+local function collectRemotes()
+    local remotesTree = {}
+    local remoteCount = 0
+    local seen = {}
+
+    local function inspectRemote(obj)
+        if not obj or seen[obj] then
+            return
+        end
+        if obj:IsA("RemoteEvent")
+            or obj:IsA("UnreliableRemoteEvent")
+            or obj:IsA("RemoteFunction")
+            or obj:IsA("BindableEvent")
+            or obj:IsA("BindableFunction")
+        then
+            seen[obj] = true
+            remoteCount = remoteCount + 1
+            local category = (obj.Parent and obj.Parent.Name) or "NilParent"
+            remotesTree[category] = remotesTree[category] or {}
+            table.insert(remotesTree[category], {
+                Name = obj.Name,
+                Type = obj.ClassName,
+                Path = safeFullName(obj),
+                Attributes = safeGetAttributes(obj),
+            })
+        end
     end
 
+    local services = { ReplicatedStorage, ReplicatedFirst, StarterGui, StarterPack, StarterPlayer, Players, Workspace }
+    for _, svc in ipairs(services) do
+        if svc then
+            for _, obj in ipairs(svc:GetDescendants()) do
+                inspectRemote(obj)
+            end
+        end
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                if typeof(obj) == "Instance" then
+                    inspectRemote(obj)
+                end
+            end
+        end)
+    end
+    return remotesTree, remoteCount
+end
+
+-- --- Stage 2: Deep Modules ---
+local function isServerOnlyModule(modScript)
+    local lowerPath = string.lower(safeFullName(modScript))
+    local lowerName = string.lower(modScript.Name)
+    return string.find(lowerPath, "serverscriptservice", 1, true) ~= nil
+        or string.find(lowerPath, "serverstorage", 1, true) ~= nil
+        or string.find(lowerPath, "datastore", 1, true) ~= nil
+        or string.find(lowerName, "datastore", 1, true) ~= nil
+        or string.find(lowerName, "bindtoclose", 1, true) ~= nil
+end
+
+local function safeRequireModule(modScript)
+    if isServerOnlyModule(modScript) then
+        return false, "<Skipped_ServerOnlyModule>"
+    end
     local result = nil
     local finished = false
     local err = nil
@@ -420,16 +601,264 @@ local function safeRequireModule(modScript)
     return true, result
 end
 
+local function collectModules()
+    local candidates = {}
+    local seen = {}
+    local function addMod(obj)
+        if typeof(obj) == "Instance" and obj:IsA("ModuleScript") and not seen[obj] then
+            seen[obj] = true
+            table.insert(candidates, obj)
+        end
+    end
+
+    for _, root in ipairs(getClientRoots()) do
+        for _, obj in ipairs(root:GetDescendants()) do
+            addMod(obj)
+        end
+    end
+    if type(getloadedmodules) == "function" then
+        pcall(function()
+            for _, mod in ipairs(getloadedmodules()) do
+                addMod(mod)
+            end
+        end)
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getnilinstances()) do
+                addMod(obj)
+            end
+        end)
+    end
+
+    local allModules = {}
+    local extracted = 0
+    for idx, mod in ipairs(candidates) do
+        local modPath = safeFullName(mod)
+        local key = allModules[mod.Name] == nil and mod.Name or modPath
+        local okReq, res = safeRequireModule(mod)
+        if okReq and res ~= nil then
+            extracted = extracted + 1
+            if type(res) == "table" then
+                allModules[key] = {
+                    Path = modPath,
+                    Type = "table",
+                    Data = deepSerialize(res, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN),
+                }
+            else
+                allModules[key] = {
+                    Path = modPath,
+                    Type = typeof(res),
+                    Value = tostring(res),
+                }
+            end
+        elseif not okReq and res == "<Skipped_ServerOnlyModule>" then
+            allModules[key] = {
+                Path = modPath,
+                Type = "ServerModule_Skipped",
+            }
+        end
+        if idx % 12 == 0 then
+            task.wait()
+        end
+    end
+    return allModules, extracted
+end
+
+-- --- Stage 3: Runtime Globals & Player Data ---
+local function dumpValueTree(inst, depth)
+    depth = depth or 0
+    if depth > 4 then
+        return nil
+    end
+    local node = {
+        Class = inst.ClassName,
+        Attributes = safeGetAttributes(inst),
+    }
+    if inst:IsA("ValueBase") then
+        local okVal, v = pcall(function()
+            return inst.Value
+        end)
+        if okVal then
+            node.Value = deepSerialize(v, 3, 0, {}, 50, 256)
+        end
+    end
+    local children = inst:GetChildren()
+    if #children > 0 and depth < 4 then
+        local sub = {}
+        for _, child in ipairs(children) do
+            if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("ValueBase") then
+                sub[child.Name] = dumpValueTree(child, depth + 1)
+            end
+        end
+        if next(sub) ~= nil then
+            node.Children = sub
+        end
+    end
+    return node
+end
+
+local function collectRuntimeGlobals()
+    local out = {
+        renv_G = {},
+        renv_shared = {},
+        localPlayer = {},
+        environment = {},
+        collectionTags = {},
+    }
+
+    if type(getrenv) == "function" then
+        pcall(function()
+            local renv = getrenv()
+            if type(renv) == "table" and type(renv._G) == "table" then
+                for k, v in pairs(renv._G) do
+                    local ks = tostring(k)
+                    if string.sub(ks, 1, 7) ~= "Genesis" then
+                        out.renv_G[ks] = deepSerialize(v, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN)
+                    end
+                end
+            end
+            if type(renv) == "table" and type(renv.shared) == "table" then
+                for k, v in pairs(renv.shared) do
+                    local ks = tostring(k)
+                    if string.sub(ks, 1, 7) ~= "Genesis" then
+                        out.renv_shared[ks] = deepSerialize(v, 6, 0, {}, 300, 2048)
+                    end
+                end
+            end
+        end)
+    end
+
+    if LocalPlayer then
+        local lpData = {
+            Name = LocalPlayer.Name,
+            UserId = LocalPlayer.UserId,
+            Team = LocalPlayer.Team and LocalPlayer.Team.Name or nil,
+            Attributes = safeGetAttributes(LocalPlayer),
+            Containers = {},
+        }
+        for _, child in ipairs(LocalPlayer:GetChildren()) do
+            if child:IsA("Folder") or child:IsA("Configuration") or child:IsA("ValueBase") then
+                lpData.Containers[child.Name] = dumpValueTree(child, 0)
+            end
+        end
+        out.localPlayer = lpData
+    end
+
+    local teamList = {}
+    pcall(function()
+        for _, t in ipairs(Teams:GetTeams()) do
+            table.insert(teamList, { Name = t.Name, Color = tostring(t.TeamColor) })
+        end
+    end)
+
+    out.environment = {
+        StreamingEnabled = Workspace.StreamingEnabled,
+        Gravity = Workspace.Gravity,
+        ClockTime = Lighting.ClockTime,
+        Brightness = Lighting.Brightness,
+        GlobalShadows = Lighting.GlobalShadows,
+        Teams = teamList,
+    }
+
+    pcall(function()
+        local allTags = CollectionService:GetAllTags()
+        if type(allTags) == "table" then
+            for _, tagName in ipairs(allTags) do
+                local tagged = CollectionService:GetTagged(tagName)
+                local samples = {}
+                for i = 1, math.min(5, #tagged) do
+                    table.insert(samples, safeFullName(tagged[i]))
+                end
+                out.collectionTags[tagName] = {
+                    count = #tagged,
+                    samples = samples,
+                }
+            end
+        end
+    end)
+
+    return out
+end
+
+-- --- Stage 4: Tools & Character ---
+local function collectToolsAndChar()
+    local out = {
+        Backpack = {},
+        Character = {},
+        StarterPack = {},
+        StarterCharacterScripts = {},
+    }
+    local canDecompile = type(decompile) == "function"
+
+    local function inspectContainer(container, bucket)
+        if not container then
+            return
+        end
+        for _, child in ipairs(container:GetChildren()) do
+            if child:IsA("Tool") or child:IsA("HopperBin") or child:IsA("LocalScript") or child:IsA("ModuleScript") then
+                local entry = {
+                    Name = child.Name,
+                    Class = child.ClassName,
+                    Path = safeFullName(child),
+                    Attributes = safeGetAttributes(child),
+                    Children = {},
+                }
+                for _, sub in ipairs(child:GetChildren()) do
+                    table.insert(entry.Children, {
+                        Name = sub.Name,
+                        Class = sub.ClassName,
+                        Attributes = safeGetAttributes(sub),
+                    })
+                end
+                if canDecompile and (child:IsA("LocalScript") or child:IsA("ModuleScript")) then
+                    local okDec, src = pcall(decompile, child)
+                    if okDec and type(src) == "string" then
+                        entry.Source = src
+                    end
+                end
+                table.insert(bucket, entry)
+            end
+        end
+    end
+
+    if LocalPlayer then
+        inspectContainer(LocalPlayer:FindFirstChild("Backpack"), out.Backpack)
+        inspectContainer(LocalPlayer.Character, out.Character)
+    end
+    inspectContainer(StarterPack, out.StarterPack)
+    inspectContainer(StarterPlayer:FindFirstChild("StarterCharacterScripts"), out.StarterCharacterScripts)
+    return out
+end
+
+-- --- Stage 5: Smart Deep Workspace ---
+local function isHighValueWsName(name)
+    local lower = string.lower(tostring(name or ""))
+    for _, kw in ipairs(HIGH_VALUE_WS_KEYWORDS) do
+        if string.find(lower, kw, 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
 local function inspectWorkspaceNode(inst, depth, maxD)
     depth = depth or 0
-    if depth > (maxD or 3) then
+    local limitD = maxD or 5
+    if depth == 0 and isHighValueWsName(inst.Name) then
+        limitD = 8
+    elseif limitD < 8 and isHighValueWsName(inst.Name) then
+        limitD = 8
+    end
+
+    if depth > limitD then
         return { Name = inst.Name, Class = inst.ClassName }
     end
 
     local node = {
         Name = inst.Name,
         Class = inst.ClassName,
-        Attributes = inst:GetAttributes(),
+        Attributes = safeGetAttributes(inst),
     }
 
     local tags = CollectionService:GetTags(inst)
@@ -463,10 +892,28 @@ local function inspectWorkspaceNode(inst, depth, maxD)
         local hum = inst:FindFirstChildOfClass("Humanoid")
         if hum then
             node.Humanoid = {
+                DisplayName = hum.DisplayName,
                 Health = hum.Health,
                 MaxHealth = hum.MaxHealth,
                 WalkSpeed = hum.WalkSpeed,
             }
+        end
+    elseif inst:IsA("ValueBase") then
+        local okVal, v = pcall(function()
+            return inst.Value
+        end)
+        if okVal then
+            node.Value = deepSerialize(v, 2, 0, {}, 20, 256)
+        end
+    elseif inst:IsA("BillboardGui") or inst:IsA("SurfaceGui") then
+        local texts = {}
+        for _, lbl in ipairs(inst:GetDescendants()) do
+            if lbl:IsA("TextLabel") and lbl.Text and #lbl.Text > 0 then
+                table.insert(texts, string.sub(lbl.Text, 1, 160))
+            end
+        end
+        if #texts > 0 then
+            node.Texts = texts
         end
     end
 
@@ -479,22 +926,167 @@ local function inspectWorkspaceNode(inst, depth, maxD)
             MaxDistance = prompt.MaxActivationDistance,
         }
     end
+    local clickDet = inst:FindFirstChildOfClass("ClickDetector")
+    if clickDet then
+        node.ClickDetector = { MaxActivationDistance = clickDet.MaxActivationDistance }
+    end
+    if inst:FindFirstChildOfClass("TouchTransmitter") then
+        node.HasTouchInterest = true
+    end
 
     local children = inst:GetChildren()
-    if #children > 0 and depth < (maxD or 3) then
+    if #children > 0 and depth < limitD then
         node.Children = {}
+        local visualCount = 0
         for idx, child in ipairs(children) do
-            if idx > 80 then
-                table.insert(node.Children, { Name = "...truncated " .. tostring(#children - 80) .. " children" })
+            if idx > 120 then
+                table.insert(node.Children, { Name = "...truncated " .. tostring(#children - 120) .. " children" })
                 break
             end
-            table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, maxD))
+            local isVisualLeaf = (child:IsA("MeshPart") or child:IsA("UnionOperation") or child:IsA("Part"))
+                and #child:GetChildren() == 0
+                and safeGetAttributes(child) == nil
+                and not isHighValueWsName(child.Name)
+            if isVisualLeaf then
+                visualCount = visualCount + 1
+                if visualCount <= 25 then
+                    table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, limitD))
+                elseif visualCount == 26 then
+                    table.insert(node.Children, { Name = "...visual leaves capped" })
+                end
+            else
+                table.insert(node.Children, inspectWorkspaceNode(child, depth + 1, limitD))
+            end
         end
     end
 
     return node
 end
 
+local function collectWorkspace()
+    local wsTree = {}
+    for _, child in ipairs(Workspace:GetChildren()) do
+        if child ~= (LocalPlayer and LocalPlayer.Character) and child.Name ~= "Camera" and child.Name ~= "Terrain" then
+            wsTree[child.Name] = inspectWorkspaceNode(child, 0, 5)
+        end
+    end
+    return wsTree
+end
+
+-- --- Stage 6: Full PlayerGui ---
+local function collectPlayerGui()
+    local guiTree = {}
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then
+        return guiTree
+    end
+    for _, screen in ipairs(pg:GetChildren()) do
+        if screen:IsA("ScreenGui") and not string.find(screen.Name, "Genesis", 1, true) then
+            local elements = {}
+            for _, desc in ipairs(screen:GetDescendants()) do
+                local attrs = safeGetAttributes(desc)
+                local keep = desc:IsA("GuiButton")
+                    or desc:IsA("TextBox")
+                    or desc:IsA("TextLabel")
+                    or desc:IsA("ValueBase")
+                    or (desc:IsA("Frame") and attrs ~= nil)
+                if keep then
+                    local elem = {
+                        Name = desc.Name,
+                        Class = desc.ClassName,
+                        Path = safeFullName(desc),
+                        Attributes = attrs,
+                    }
+                    if desc:IsA("GuiObject") then
+                        elem.Visible = desc.Visible
+                    end
+                    if desc:IsA("TextLabel") or desc:IsA("TextButton") or desc:IsA("TextBox") then
+                        local txt = tostring(desc.Text or "")
+                        if #txt > 0 then
+                            elem.Text = #txt > 256 and (string.sub(txt, 1, 256) .. "...[truncated]") or txt
+                        end
+                    elseif desc:IsA("ValueBase") then
+                        local okVal, v = pcall(function()
+                            return desc.Value
+                        end)
+                        if okVal then
+                            elem.Value = deepSerialize(v, 2, 0, {}, 20, 256)
+                        end
+                    end
+                    table.insert(elements, elem)
+                end
+            end
+            guiTree[screen.Name] = {
+                Enabled = screen.Enabled,
+                ElementsCount = #elements,
+                Elements = elements,
+            }
+        end
+    end
+    return guiTree
+end
+
+-- --- Stage 7: Universal Client Decompiler ---
+local function collectDecompiled(info)
+    local decompileData = {
+        gameName = info.gameName,
+        placeId = info.placeId,
+        gameId = info.gameId,
+        available = type(decompile) == "function",
+        scanned = 0,
+        succeeded = 0,
+        scripts = {},
+    }
+    if type(decompile) ~= "function" then
+        return decompileData
+    end
+
+    local seen = {}
+    local targets = {}
+    local function addScript(inst)
+        if typeof(inst) == "Instance" and (inst:IsA("ModuleScript") or inst:IsA("LocalScript")) and not seen[inst] then
+            seen[inst] = true
+            table.insert(targets, inst)
+        end
+    end
+
+    local roots = getClientRoots()
+    table.insert(roots, Workspace)
+    for _, root in ipairs(roots) do
+        for _, inst in ipairs(root:GetDescendants()) do
+            addScript(inst)
+        end
+    end
+    if type(getnilinstances) == "function" then
+        pcall(function()
+            for _, inst in ipairs(getnilinstances()) do
+                addScript(inst)
+            end
+        end)
+    end
+
+    for _, inst in ipairs(targets) do
+        decompileData.scanned = decompileData.scanned + 1
+        local okDec, src = pcall(decompile, inst)
+        local valid = okDec and type(src) == "string"
+        if valid then
+            decompileData.succeeded = decompileData.succeeded + 1
+        end
+        table.insert(decompileData.scripts, {
+            name = inst.Name,
+            className = inst.ClassName,
+            path = safeFullName(inst),
+            ok = valid,
+            source = valid and src or tostring(src),
+        })
+        if decompileData.scanned % 10 == 0 then
+            task.wait()
+        end
+    end
+    return decompileData
+end
+
+-- --- Full Dump Orchestrator ---
 function UniversalDumper.isDumping()
     return dumpRunning
 end
@@ -520,7 +1112,7 @@ function UniversalDumper.runFullDump(onStatus)
 
         local info = UniversalDumper.getGameInfo()
         local dumpDir = UniversalDumper.getDumpDir()
-        report("Scanning memory & remotes...")
+        report("1/7 Scanning memory & remotes...")
 
         local totalRAM = 0
         local luaHeap = 0
@@ -531,170 +1123,33 @@ function UniversalDumper.runFullDump(onStatus)
             luaHeap = Stats:GetMemoryUsageMbForTag(Enum.DeveloperMemoryTag.LuaHeap)
         end)
 
-        local remotesTree = {}
-        local remoteCount = 0
-        local targetServices = { ReplicatedStorage, StarterGui, Players, Workspace }
-        for _, svc in ipairs(targetServices) do
-            if svc then
-                for _, obj in ipairs(svc:GetDescendants()) do
-                    if obj:IsA("RemoteEvent")
-                        or obj:IsA("RemoteFunction")
-                        or obj:IsA("BindableEvent")
-                        or obj:IsA("BindableFunction")
-                    then
-                        remoteCount = remoteCount + 1
-                        local category = (obj.Parent and obj.Parent.Name) or "Root"
-                        remotesTree[category] = remotesTree[category] or {}
-                        table.insert(remotesTree[category], {
-                            Name = obj.Name,
-                            Type = obj.ClassName,
-                            Path = safeFullName(obj),
-                            Attributes = obj:GetAttributes(),
-                        })
-                    end
-                end
-            end
-        end
+        local remotesTree, remoteCount = collectRemotes()
+        report("2/7 Extracting deep ModuleScripts (depth 8)...")
+        local allModules, moduleCount = collectModules()
+        report("3/7 Capturing RuntimeGlobals & CollectionService...")
+        local runtimeGlobals = collectRuntimeGlobals()
+        report("4/7 Inspecting Tools & Character...")
+        local toolsAndChar = collectToolsAndChar()
+        report("5/7 Scanning Workspace (depth 5/8)...")
+        local wsTree = collectWorkspace()
+        report("6/7 Inspecting full PlayerGui...")
+        local guiTree = collectPlayerGui()
+        report("7/7 Decompiling client scripts...")
+        local decompileData = collectDecompiled(info)
 
-        report("Scanning ModuleScripts...")
-        local moduleCandidates = {}
-        local seenModules = {}
-        local function addModuleCandidate(obj)
-            if obj:IsA("ModuleScript") and not seenModules[obj] then
-                seenModules[obj] = true
-                table.insert(moduleCandidates, obj)
-            end
-        end
-
-        for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-            addModuleCandidate(obj)
-        end
-        local playerScripts = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
-        if playerScripts then
-            for _, obj in ipairs(playerScripts:GetDescendants()) do
-                addModuleCandidate(obj)
-            end
-        end
-        if type(getloadedmodules) == "function" then
-            pcall(function()
-                local loaded = getloadedmodules()
-                if type(loaded) == "table" then
-                    for _, mod in ipairs(loaded) do
-                        if typeof(mod) == "Instance" then
-                            addModuleCandidate(mod)
-                        end
-                    end
-                end
-            end)
-        end
-
-        local allModules = {}
-        for idx, mod in ipairs(moduleCandidates) do
-            local modPath = safeFullName(mod)
-            local okReq, res = safeRequireModule(mod)
-            if okReq and res ~= nil then
-                if type(res) == "table" then
-                    allModules[mod.Name] = {
-                        Path = modPath,
-                        Type = "table",
-                        KeysCount = #res > 0 and #res or nil,
-                        Data = deepSerialize(res, 3, 0, {}),
-                    }
-                else
-                    allModules[mod.Name] = {
-                        Path = modPath,
-                        Type = typeof(res),
-                        Value = tostring(res),
-                    }
-                end
-            elseif not okReq and res == "<Skipped_ServerOnlyModule>" then
-                allModules[mod.Name] = {
-                    Path = modPath,
-                    Type = "ServerModule_Skipped",
-                }
-            end
-            if idx % 15 == 0 then
-                task.wait()
-            end
-        end
-
-        report("Scanning Workspace & PlayerGui...")
-        local wsTree = {}
-        for _, child in ipairs(Workspace:GetChildren()) do
-            if child ~= (LocalPlayer and LocalPlayer.Character) and child.Name ~= "Camera" and child.Name ~= "Terrain" then
-                wsTree[child.Name] = inspectWorkspaceNode(child, 0, 3)
-            end
-        end
-
-        local guiTree = {}
-        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then
-            for _, screen in ipairs(pg:GetChildren()) do
-                if screen:IsA("ScreenGui") and not string.find(screen.Name, "Genesis", 1, true) then
-                    local elements = {}
-                    for _, desc in ipairs(screen:GetDescendants()) do
-                        if desc:IsA("GuiButton") or desc:IsA("TextBox") or desc:IsA("TextLabel") then
-                            local elem = {
-                                Name = desc.Name,
-                                Class = desc.ClassName,
-                                Path = safeFullName(desc),
-                            }
-                            if desc:IsA("TextLabel") and desc.Text and #desc.Text > 0 and #desc.Text < 80 then
-                                elem.Text = desc.Text
-                            end
-                            table.insert(elements, elem)
-                        end
-                    end
-                    guiTree[screen.Name] = {
-                        Enabled = screen.Enabled,
-                        ElementsCount = #elements,
-                        Elements = elements,
-                    }
-                end
-            end
-        end
-
-        report("Decompiling client scripts...")
-        local decompileData = {
-            gameName = info.gameName,
-            placeId = info.placeId,
-            gameId = info.gameId,
-            available = type(decompile) == "function",
-            scanned = 0,
-            succeeded = 0,
-            scripts = {},
-        }
-        if type(decompile) == "function" then
-            local roots = { ReplicatedStorage }
-            if playerScripts then
-                table.insert(roots, playerScripts)
-            end
-            for _, root in ipairs(roots) do
-                for _, inst in ipairs(root:GetDescendants()) do
-                    if inst:IsA("ModuleScript") or inst:IsA("LocalScript") then
-                        decompileData.scanned = decompileData.scanned + 1
-                        local okDec, src = pcall(decompile, inst)
-                        local valid = okDec and type(src) == "string"
-                        if valid then
-                            decompileData.succeeded = decompileData.succeeded + 1
-                        end
-                        table.insert(decompileData.scripts, {
-                            name = inst.Name,
-                            className = inst.ClassName,
-                            path = safeFullName(inst),
-                            ok = valid,
-                            source = valid and src or tostring(src),
-                        })
-                        if decompileData.scanned % 10 == 0 then
-                            task.wait()
-                        end
-                    end
-                end
-            end
-        end
+        report("Writing 9 JSON files to " .. dumpDir .. "...")
+        saveJson(dumpDir .. "/Remotes.json", remotesTree)
+        saveJson(dumpDir .. "/Modules.json", allModules)
+        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
+        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
+        saveJson(dumpDir .. "/Workspace.json", wsTree)
+        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
+        saveJson(dumpDir .. "/Decompile.json", decompileData)
+        UniversalDumper.flushSpy()
 
         local masterDump = {
             DumpInfo = {
+                SchemaVersion = DUMP_SCHEMA_VERSION,
                 Timestamp = os.date("%Y-%m-%d %X"),
                 GameName = info.gameName,
                 CleanGameName = info.cleanName,
@@ -705,26 +1160,25 @@ function UniversalDumper.runFullDump(onStatus)
                 UserId = LocalPlayer and LocalPlayer.UserId or 0,
                 Executor = info.executor,
                 RemoteCount = remoteCount,
+                ModuleCount = moduleCount,
                 DecompiledCount = decompileData.succeeded,
             },
             SystemMemory = {
                 TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
                 LuaHeap_MB = math.floor(luaHeap * 100) / 100,
             },
-            RemotesHierarchy = remotesTree,
-            ModulesDatabase = allModules,
-            WorkspaceMap = wsTree,
-            PlayerGuiSummary = guiTree,
+            Files = {
+                Remotes = dumpDir .. "/Remotes.json",
+                Modules = dumpDir .. "/Modules.json",
+                RuntimeGlobals = dumpDir .. "/RuntimeGlobals.json",
+                ToolsAndChar = dumpDir .. "/ToolsAndChar.json",
+                Workspace = dumpDir .. "/Workspace.json",
+                PlayerGui = dumpDir .. "/PlayerGui.json",
+                Decompile = dumpDir .. "/Decompile.json",
+                RemoteSpy = dumpDir .. "/RemoteSpy.json",
+            },
         }
-
-        report("Writing JSON files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/MasterDump.json", masterDump)
-        saveJson(dumpDir .. "/Remotes.json", remotesTree)
-        saveJson(dumpDir .. "/Modules.json", allModules)
-        saveJson(dumpDir .. "/Workspace.json", wsTree)
-        saveJson(dumpDir .. "/Decompile.json", decompileData)
-        UniversalDumper.flushSpy()
-
         return dumpDir
     end)
 
@@ -740,6 +1194,7 @@ end
 function UniversalDumper.destroy()
     spyEnabled = false
     blockBindToClose = false
+    disconnectIncomingSpy()
     if spyTotalLogged > 0 then
         pcall(UniversalDumper.flushSpy)
     end

@@ -69,6 +69,9 @@ local DEFAULTS = {
     cb_manual_skills = {
         SwordRain = true,
         SlamHammer = true,
+        DragonBreath = true,
+        QuickSlash = true,
+        PoisonBubble = true,
         SoulAttack = true,
         SpherePunch = true,
         BulletPunch = true,
@@ -76,6 +79,18 @@ local DEFAULTS = {
     },
     cb_use_punch_fallback = true,
     cb_pause_train_when_mob = true,
+
+    -- --- Auto Reputation / PvP Hunter ---
+    rep_enabled = false,
+    rep_side = "Villain Farm",
+    rep_include_innocent = true,
+    rep_skip_friends = true,
+    rep_safe_only = true,
+    rep_fs_safety_mult = 1.5,
+    rep_position_mode = "Stick Behind",
+    rep_train_when_empty = true,
+    rep_hop_when_empty = false,
+    rep_hop_cooldown = 45,
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
@@ -105,8 +120,11 @@ local DEFAULTS = {
     pack_auto_roll = false,
     pack_id = 1,
     pack_roll_count = 1,
-    pack_shard_reserve = 1000,
+    pack_shard_reserve = 0,
     pack_suppress_popup = true,
+    pack_stop_when_owned = false,
+    pack_auto_advance = false,
+    _v4_multi_migrated = true,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -179,6 +197,17 @@ function Config.load()
         end
     end
     dirty = false
+    if decoded._v4_multi_migrated ~= true then
+        if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
+            values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
+        end
+        if type(values.cb_manual_skills) == "table" and next(values.cb_manual_skills) == nil then
+            values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
+        end
+        values._v4_multi_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
     return values
 end
 

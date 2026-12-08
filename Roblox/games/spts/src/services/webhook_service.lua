@@ -89,7 +89,7 @@ function WebhookService.sendSummaryNow(fps)
             },
         },
         footer = {
-            text = "Genesis Hub SPTS v1 - " .. os.date("%Y-%m-%d %H:%M:%S"),
+            text = "Genesis Hub SPTS - " .. os.date("%Y-%m-%d %H:%M:%S"),
         },
     }
 

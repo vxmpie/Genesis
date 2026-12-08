@@ -39,6 +39,7 @@ local State = {
     lastSwapAt = 0,
     remoteCount = 0,
     mobKills = 0,
+    repKills = 0,
     deaths = 0,
     griefDeaths = 0,
     proxDodgeCount = 0,
@@ -479,6 +480,28 @@ function State.getStat(key)
             return State.getRankName()
         elseif key == "AliveTime" then
             return tonumber(data.AliveTime) or 0
+        elseif key == "Reputation" then
+            local rep = tonumber(data.Reputation)
+            if rep ~= nil then
+                return rep
+            end
+            local okAttr, attr = pcall(function()
+                return LocalPlayer and LocalPlayer:GetAttribute("Reputation")
+            end)
+            return (okAttr and tonumber(attr)) or 0
+        elseif key == "Status" then
+            if type(data.Status) == "string" and #data.Status > 0 then
+                return data.Status
+            end
+            local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+            local st = ls and ls:FindFirstChild("Status")
+            return (st and tostring(st.Value)) or "Innocent"
+        elseif key == "HeroKilled" then
+            return tonumber(data.HeroKilled or data.HerosKilled) or 0
+        elseif key == "VillainKilled" then
+            return tonumber(data.VillainKilled or data.VillainsKilled) or 0
+        elseif key == "InnocentKilled" then
+            return tonumber(data.InnocentKilled or data.InnocentsKilled) or 0
         end
     end
 
@@ -487,6 +510,8 @@ function State.getStat(key)
         return (fb.FS or 0) + (fb.BT or 0) + (fb.PP or 0) + (fb.MS or 0) + (fb.JF or 0)
     elseif key == "Rank" then
         return "Unknown"
+    elseif key == "Status" then
+        return "Innocent"
     end
     return tonumber(fb[key]) or 0
 end
@@ -504,6 +529,11 @@ function State.getAllStats()
         MainQuestNo = State.getStat("MainQuestNo"),
         Rank = State.getStat("Rank"),
         AliveTime = State.getStat("AliveTime"),
+        Reputation = State.getStat("Reputation"),
+        Status = State.getStat("Status"),
+        HeroKilled = State.getStat("HeroKilled"),
+        VillainKilled = State.getStat("VillainKilled"),
+        InnocentKilled = State.getStat("InnocentKilled"),
     }
 end
 
@@ -572,6 +602,10 @@ end
 
 function State.recordKill()
     State.mobKills = State.mobKills + 1
+end
+
+function State.recordRepKill()
+    State.repKills = State.repKills + 1
 end
 
 function State.recordProxDodge()
@@ -660,6 +694,7 @@ function State.init()
     State.isDead = false
     State.isEvading = false
     State.mobKills = 0
+    State.repKills = 0
     State.deaths = 0
     State.griefDeaths = 0
     State.proxDodgeCount = 0

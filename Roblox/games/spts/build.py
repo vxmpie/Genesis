@@ -61,7 +61,7 @@ def collect_build_info(repo_root: Path) -> dict:
 
     return {
         "app": "SPTS",
-        "version": "v3",
+        "version": "v4",
         "commit": commit,
         "builtAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "repo": "vxmpie/Genesis",
@@ -210,7 +210,7 @@ def main() -> int:
     modules = [name for name, _ in collect_modules(base_dir, src_dir)]
     bundle_path = build_bundle(base_dir)
     size_kb = bundle_path.stat().st_size / 1024.0
-    print(f"[BUILD] Generated {bundle_path} (version = v3, {size_kb:.1f} KB, {len(modules)} modules: {', '.join(modules)})")
+    print(f"[BUILD] Generated {bundle_path} (version = v4, {size_kb:.1f} KB, {len(modules)} modules: {', '.join(modules)})")
 
     if args.push:
         push_to_device(bundle_path, logo_path)

@@ -15,7 +15,9 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
-local AURA_COOLDOWN = 5.0
+local AURA_COOLDOWN = 2.5
+local MAX_AURA_ATTEMPTS_PER_LIFE = 3
+local SAFEZONE_EXIT_DEBOUNCE = 2.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
 local WEIGHT_VERIFY_DELAY = 0.55
@@ -26,6 +28,9 @@ local TrainService = {}
 local notifier = nil
 local lastInvisAt = 0
 local lastAuraAt = 0
+local auraConcealAttempts = 0
+local lastAuraChar = nil
+local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
 local lastIntroSkipAt = 0
@@ -605,7 +610,7 @@ local function trainBT()
             end
         end
 
-        if Config.get("tr_auto_chain") == true and #chains > 0 then
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
                 for areaIdx, area in ipairs(areas) do
                     if area.part and mq >= area.reqMainQuest then
@@ -922,22 +927,82 @@ function TrainService.applyOptimalGameSettings()
     return sent
 end
 
-local function isAuraCurrentlyVisible()
-    local char = State.getCharacter()
-    if not char then
+local function isEmitterActive(inst)
+    if inst:IsA("ParticleEmitter") then
+        return inst.Enabled == true and (tonumber(inst.Rate) or 0) > 0
+    end
+    if inst:IsA("Beam") or inst:IsA("PointLight") or inst:IsA("Trail") then
+        return inst.Enabled == true
+    end
+    return false
+end
+
+local function isAuraObjectName(name)
+    if type(name) ~= "string" then
         return false
     end
+    if name == "Aura1" or name == "Aura2" or name == "Aura3" then
+        return true
+    end
+    return string.match(name, "^SPTS_.*_AURA$") ~= nil
+end
+
+function TrainService.inspectCharacterAuras()
+    local char = State.getCharacter()
+    local result = {
+        visible = false,
+        count = 0,
+        activeNames = {},
+        attemptsThisLife = auraConcealAttempts,
+        details = {},
+    }
+    if not char then
+        return result
+    end
+    local seen = {}
     for _, desc in ipairs(char:GetDescendants()) do
-        local dname = desc.Name
-        if dname == "Aura1" or dname == "Aura2" or dname == "Aura3" then
-            if desc:IsA("ParticleEmitter") or desc:IsA("Beam") or desc:IsA("PointLight") or desc:IsA("Trail") then
-                if desc.Enabled == true then
-                    return true
+        if isAuraObjectName(desc.Name) then
+            local active = false
+            if isEmitterActive(desc) then
+                active = true
+            elseif desc:IsA("Attachment") or desc:IsA("Folder") or desc:IsA("Model") then
+                for _, sub in ipairs(desc:GetDescendants()) do
+                    if isEmitterActive(sub) then
+                        active = true
+                        break
+                    end
+                end
+            end
+            if not seen[desc] then
+                seen[desc] = true
+                result.count = result.count + 1
+                table.insert(result.details, {
+                    name = desc.Name,
+                    class = desc.ClassName,
+                    active = active,
+                })
+                if active then
+                    result.visible = true
+                    table.insert(result.activeNames, desc.Name)
                 end
             end
         end
     end
-    return false
+    return result
+end
+
+local function isAuraCurrentlyVisible()
+    local info = TrainService.inspectCharacterAuras()
+    return info.visible == true
+end
+
+function TrainService.toggleConcealAuraNow()
+    lastAuraAt = os.clock()
+    local ok = State.fireRemote({ "ConcealRevealAura" })
+    if ok then
+        Watcher.recordAction("SURV", "Toggled character aura manually")
+    end
+    return ok
 end
 
 local function enforceBloxyStealthGuard()
@@ -996,12 +1061,22 @@ function TrainService.stepSurvival()
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
         weightVerifyPending = nil
+        auraConcealAttempts = 0
+        lastAuraAt = 0
+        lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
             if State.lastFarmAnchor.toolName then
                 TrainService.equipToolNow(State.lastFarmAnchor.toolName)
             end
             Watcher.recordAction("RESPAWN", "Returned to " .. tostring(State.lastFarmAnchor.zoneLabel))
+        end
+    else
+        local curChar = State.getCharacter()
+        if curChar and curChar ~= lastAuraChar then
+            lastAuraChar = curChar
+            auraConcealAttempts = 0
+            lastAuraAt = 0
         end
     end
 
@@ -1058,14 +1133,23 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_auto_conceal_aura") == true then
-        if skills.AuraToggle and (os.clock() - lastAuraAt) >= AURA_COOLDOWN and isAuraCurrentlyVisible() then
+        if skills.AuraToggle
+            and auraConcealAttempts < MAX_AURA_ATTEMPTS_PER_LIFE
+            and (os.clock() - lastAuraAt) >= AURA_COOLDOWN
+            and isAuraCurrentlyVisible()
+        then
             lastAuraAt = os.clock()
+            auraConcealAttempts = auraConcealAttempts + 1
             State.fireRemote({ "ConcealRevealAura" })
-            Watcher.recordAction("SURV", "Concealed visible character aura")
+            Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (attempt %d/%d)", auraConcealAttempts, MAX_AURA_ATTEMPTS_PER_LIFE))
         end
     end
 
-    if Config.get("surv_keep_outside_safezone") == true and Movement.isInSafeZone() then
+    if Config.get("surv_keep_outside_safezone") == true
+        and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
+        and Movement.isInSafeZone()
+    then
+        lastExitSafeZoneAt = os.clock()
         Movement.tpToOutsideSafeZone()
         Watcher.recordAction("SURV", "Stepped outside SafeZone for Rank/Token ticks")
     end
