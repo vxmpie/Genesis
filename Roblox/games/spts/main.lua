@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "330e346",
-    builtAt = "2026-12-09 00:15",
+    commit = "6ce6215",
+    builtAt = "2026-12-09 00:19",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6ce6215", date = "2026-12-09", message = "fix(spts): trigger real in-game Fly via JumpRequest before meditating in BT+Fly mode" },
         { hash = "330e346", date = "2026-12-09", message = "fix(spts): lift and hover mid-air inside BT zone before meditating in Fly x10 mode" },
         { hash = "f43d27f", date = "2026-12-08", message = "feat(spts): add BT low-HP step-down retreat and fix Radar tab UI_ERR" },
         { hash = "824c736", date = "2026-12-08", message = "feat(spts): implement v4.3 radar threat clarity, hunt index fix, mob bring + dumbbell AoE, and BT+fly meditate" },
@@ -38,7 +39,6 @@ return {
         { hash = "000f9c8", date = "2026-12-08", message = "fix(spts): guard CombatTab & tab builders in UI.init to prevent splash freeze" },
         { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
         { hash = "439daa3", date = "2026-12-08", message = "fix(spts): preserve thread identity across safeRequire and buildCombatTab" },
-        { hash = "eaea247", date = "2026-12-08", message = "feat(spts): v4 contract fixes, Auto Rep Hunter, Universal Dumper v2 & stress tests" },
     },
 }
 end
@@ -10867,6 +10867,16 @@ local friendPending = {}
 local lastFlyAttemptAt = 0
 local btFlyManaged = false
 
+local function isGameFlying()
+    if type(getrenv) == "function" then
+        local ok, renv = pcall(getrenv)
+        if ok and type(renv) == "table" and type(renv._G) == "table" then
+            return renv._G.Flying == true
+        end
+    end
+    return _G.Flying == true
+end
+
 local function fireJumpRequest()
     if type(firesignal) == "function" then
         local ok = pcall(firesignal, UserInputService.JumpRequest)
@@ -10896,7 +10906,7 @@ local function exitRealFly()
             bp:Destroy()
         end
     end
-    if btFlyManaged and _G.Flying == true then
+    if btFlyManaged and isGameFlying() then
         local char = State.getCharacter()
         local hum = State.getHumanoid()
         if char and hum then
@@ -10913,7 +10923,7 @@ local function exitRealFly()
 end
 
 local function ensureRealFly()
-    if _G.Flying == true then
+    if isGameFlying() then
         return true
     end
     local now = os.clock()
@@ -10924,6 +10934,7 @@ local function ensureRealFly()
 
     local char = State.getCharacter()
     local hum = State.getHumanoid()
+    local hrp = State.getHRP()
     if not char or not hum then
         return false
     end
@@ -10935,12 +10946,17 @@ local function ensureRealFly()
         task.wait(0.08)
     end
 
-    hum.Jump = true
-    task.wait(0.22)
+    if hrp and hum.FloorMaterial ~= Enum.Material.Air then
+        hrp.CFrame = hrp.CFrame + Vector3.new(0, 3, 0)
+    end
+    pcall(function()
+        hum:ChangeState(Enum.HumanoidStateType.Freefall)
+    end)
+    task.wait(0.06)
     fireJumpRequest()
-    task.wait(0.15)
+    task.wait(0.10)
 
-    if _G.Flying == true then
+    if isGameFlying() then
         btFlyManaged = true
         return true
     end
@@ -11618,7 +11634,7 @@ local function trainBT()
                 local skills = Registry.getUnlockedSkills()
                 if skills.Fly == true then
                     local flying = ensureRealFly()
-                    if flying or _G.Flying == true then
+                    if flying or isGameFlying() then
                         TrainService.equipToolNow("Meditate")
                     end
                 else

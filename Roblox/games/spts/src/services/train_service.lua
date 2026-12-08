@@ -53,6 +53,16 @@ local friendPending = {}
 local lastFlyAttemptAt = 0
 local btFlyManaged = false
 
+local function isGameFlying()
+    if type(getrenv) == "function" then
+        local ok, renv = pcall(getrenv)
+        if ok and type(renv) == "table" and type(renv._G) == "table" then
+            return renv._G.Flying == true
+        end
+    end
+    return _G.Flying == true
+end
+
 local function fireJumpRequest()
     if type(firesignal) == "function" then
         local ok = pcall(firesignal, UserInputService.JumpRequest)
@@ -82,7 +92,7 @@ local function exitRealFly()
             bp:Destroy()
         end
     end
-    if btFlyManaged and _G.Flying == true then
+    if btFlyManaged and isGameFlying() then
         local char = State.getCharacter()
         local hum = State.getHumanoid()
         if char and hum then
@@ -99,7 +109,7 @@ local function exitRealFly()
 end
 
 local function ensureRealFly()
-    if _G.Flying == true then
+    if isGameFlying() then
         return true
     end
     local now = os.clock()
@@ -110,6 +120,7 @@ local function ensureRealFly()
 
     local char = State.getCharacter()
     local hum = State.getHumanoid()
+    local hrp = State.getHRP()
     if not char or not hum then
         return false
     end
@@ -121,12 +132,17 @@ local function ensureRealFly()
         task.wait(0.08)
     end
 
-    hum.Jump = true
-    task.wait(0.22)
+    if hrp and hum.FloorMaterial ~= Enum.Material.Air then
+        hrp.CFrame = hrp.CFrame + Vector3.new(0, 3, 0)
+    end
+    pcall(function()
+        hum:ChangeState(Enum.HumanoidStateType.Freefall)
+    end)
+    task.wait(0.06)
     fireJumpRequest()
-    task.wait(0.15)
+    task.wait(0.10)
 
-    if _G.Flying == true then
+    if isGameFlying() then
         btFlyManaged = true
         return true
     end
@@ -804,7 +820,7 @@ local function trainBT()
                 local skills = Registry.getUnlockedSkills()
                 if skills.Fly == true then
                     local flying = ensureRealFly()
-                    if flying or _G.Flying == true then
+                    if flying or isGameFlying() then
                         TrainService.equipToolNow("Meditate")
                     end
                 else
