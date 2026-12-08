@@ -44,6 +44,7 @@ local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
 local weightVerifyPending = nil
 local currentDeathTrainActive = false
+local btRetreatActive = false
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
@@ -668,41 +669,78 @@ local function trainBT()
     end
 
     if bestArea then
-        ensureInsideArea(bestArea, "BT")
-        if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
-            local db = pickBestDumbbell()
-            if db then
-                TrainService.applyDumbbellNow(db.id)
-            end
-            TrainService.equipToolNow("Fist Training2")
-            State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
-            if State.lastFarmAnchor then
-                State.lastFarmAnchor.toolName = "Fist Training2"
-            end
-        elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
-            local skills = Registry.getUnlockedSkills()
-            if skills.Fly == true then
-                local now = os.clock()
-                if (now - lastBtFlyAt) >= 2.0 then
-                    lastBtFlyAt = now
-                    State.fireRemote({ "Update_Flying_Status", true })
+        if Config.get("tr_bt_hp_retreat") == true then
+            local hum = State.getHumanoid()
+            if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
+                btRetreatActive = false
+            else
+                local hpPct = (hum.Health / hum.MaxHealth) * 100
+                local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
+                local returnPct = math.max(retreatPct + 5, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
+                if not btRetreatActive and hpPct <= retreatPct then
+                    btRetreatActive = true
+                elseif btRetreatActive and hpPct >= returnPct then
+                    btRetreatActive = false
                 end
             end
-            TrainService.equipToolNow("Meditate")
-            State.setDoing(
-                string.format("Dual-Train BT+PP%s (%s)", skills.Fly and " Fly x10" or "", bestArea.label),
-                "Train BT+PP"
-            )
-            if State.lastFarmAnchor then
-                State.lastFarmAnchor.toolName = "Meditate"
+        else
+            btRetreatActive = false
+        end
+
+        if btRetreatActive then
+            local prevArea = nil
+            for _, area in ipairs(areas) do
+                if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
+                    if (not prevArea) or (area.give > prevArea.give) or (area.give == prevArea.give and area.reqStat > prevArea.reqStat) then
+                        prevArea = area
+                    end
+                end
+            end
+            if prevArea then
+                ensureInsideArea(prevArea, "BT")
+                State.setDoing("BT Regen Step-Down (" .. prevArea.label .. ")", "Train BT")
+            else
+                Movement.tpToSafeZone()
+                State.setDoing("BT Regen Step-Down (SafeZone)", "Train BT")
             end
         else
-            State.setDoing(
-                string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
-                "Train BT"
-            )
+            ensureInsideArea(bestArea, "BT")
+            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
+                local db = pickBestDumbbell()
+                if db then
+                    TrainService.applyDumbbellNow(db.id)
+                end
+                TrainService.equipToolNow("Fist Training2")
+                State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
+                if State.lastFarmAnchor then
+                    State.lastFarmAnchor.toolName = "Fist Training2"
+                end
+            elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
+                local skills = Registry.getUnlockedSkills()
+                if skills.Fly == true then
+                    local now = os.clock()
+                    if (now - lastBtFlyAt) >= 2.0 then
+                        lastBtFlyAt = now
+                        State.fireRemote({ "Update_Flying_Status", true })
+                    end
+                end
+                TrainService.equipToolNow("Meditate")
+                State.setDoing(
+                    string.format("Dual-Train BT+PP%s (%s)", skills.Fly and " Fly x10" or "", bestArea.label),
+                    "Train BT+PP"
+                )
+                if State.lastFarmAnchor then
+                    State.lastFarmAnchor.toolName = "Meditate"
+                end
+            else
+                State.setDoing(
+                    string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
+                    "Train BT"
+                )
+            end
         end
     else
+        btRetreatActive = false
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -1077,6 +1115,7 @@ function TrainService.stepSurvival()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
     if isCurrentlyDead then
+        btRetreatActive = false
         if not wasDead then
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
@@ -1232,11 +1271,13 @@ end
 function TrainService.step()
     if Config.get("tr_enabled") ~= true then
         currentDeathTrainActive = false
+        btRetreatActive = false
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
     if not stat then
         currentDeathTrainActive = false
+        btRetreatActive = false
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
         else
@@ -1265,6 +1306,7 @@ function TrainService.destroy()
     end
     notifier = nil
     currentDeathTrainActive = false
+    btRetreatActive = false
     friendCache = {}
     friendPending = {}
     lastBtFlyAt = 0

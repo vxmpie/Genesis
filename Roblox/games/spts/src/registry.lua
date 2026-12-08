@@ -47,7 +47,7 @@ local function restoreThreadIdentity(prevId)
     if prevId and prevId ~= target and pcall(setter, prevId) then
         return
     end
-    pcall(setter, 4)
+    pcall(setter, 8)
 end
 
 local function safeRequire(key, finderFn)

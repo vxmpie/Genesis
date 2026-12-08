@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "36581c6",
-    builtAt = "2026-12-08 23:40",
+    commit = "824c736",
+    builtAt = "2026-12-08 23:49",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "824c736", date = "2026-12-08", message = "feat(spts): implement v4.3 radar threat clarity, hunt index fix, mob bring + dumbbell AoE, and BT+fly meditate" },
         { hash = "36581c6", date = "2026-12-08", message = "fix(spts): preserve thread identity in Combat tab and harden loader/UI fallback" },
         { hash = "000f9c8", date = "2026-12-08", message = "fix(spts): guard CombatTab & tab builders in UI.init to prevent splash freeze" },
         { hash = "2385170", date = "2026-12-08", message = "feat(spts): v4.1 Hunt Index automation, Set_INFO monster naming, and smart skill rotation" },
@@ -38,7 +39,6 @@ return {
         { hash = "eaea247", date = "2026-12-08", message = "feat(spts): v4 contract fixes, Auto Rep Hunter, Universal Dumper v2 & stress tests" },
         { hash = "b730854", date = "2026-12-08", message = "feat(spts): v3 24/7 hardening, bugfixes, UI polish and Universal Tab pro upgrades" },
         { hash = "14f9586", date = "2026-12-08", message = "fix(spts): overhaul v2 fixing 23 bugs, restoring SaveManager, and adding 11-tab pro UX" },
-        { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
     },
 }
 end
@@ -6377,6 +6377,9 @@ local DEFAULTS = {
     tr_manual_zone_pp = "",
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
+    tr_bt_hp_retreat = false,
+    tr_bt_hp_retreat_pct = 35,
+    tr_bt_hp_return_pct = 85,
     tr_auto_weight = true,
     tr_manual_weight = 0,
     tr_auto_chain = true,
@@ -6986,7 +6989,7 @@ local function restoreThreadIdentity(prevId)
     if prevId and prevId ~= target and pcall(setter, prevId) then
         return
     end
-    pcall(setter, 4)
+    pcall(setter, 8)
 end
 
 local function safeRequire(key, finderFn)
@@ -10855,6 +10858,7 @@ local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
 local weightVerifyPending = nil
 local currentDeathTrainActive = false
+local btRetreatActive = false
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
@@ -11479,41 +11483,78 @@ local function trainBT()
     end
 
     if bestArea then
-        ensureInsideArea(bestArea, "BT")
-        if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
-            local db = pickBestDumbbell()
-            if db then
-                TrainService.applyDumbbellNow(db.id)
-            end
-            TrainService.equipToolNow("Fist Training2")
-            State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
-            if State.lastFarmAnchor then
-                State.lastFarmAnchor.toolName = "Fist Training2"
-            end
-        elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
-            local skills = Registry.getUnlockedSkills()
-            if skills.Fly == true then
-                local now = os.clock()
-                if (now - lastBtFlyAt) >= 2.0 then
-                    lastBtFlyAt = now
-                    State.fireRemote({ "Update_Flying_Status", true })
+        if Config.get("tr_bt_hp_retreat") == true then
+            local hum = State.getHumanoid()
+            if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
+                btRetreatActive = false
+            else
+                local hpPct = (hum.Health / hum.MaxHealth) * 100
+                local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
+                local returnPct = math.max(retreatPct + 5, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
+                if not btRetreatActive and hpPct <= retreatPct then
+                    btRetreatActive = true
+                elseif btRetreatActive and hpPct >= returnPct then
+                    btRetreatActive = false
                 end
             end
-            TrainService.equipToolNow("Meditate")
-            State.setDoing(
-                string.format("Dual-Train BT+PP%s (%s)", skills.Fly and " Fly x10" or "", bestArea.label),
-                "Train BT+PP"
-            )
-            if State.lastFarmAnchor then
-                State.lastFarmAnchor.toolName = "Meditate"
+        else
+            btRetreatActive = false
+        end
+
+        if btRetreatActive then
+            local prevArea = nil
+            for _, area in ipairs(areas) do
+                if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
+                    if (not prevArea) or (area.give > prevArea.give) or (area.give == prevArea.give and area.reqStat > prevArea.reqStat) then
+                        prevArea = area
+                    end
+                end
+            end
+            if prevArea then
+                ensureInsideArea(prevArea, "BT")
+                State.setDoing("BT Regen Step-Down (" .. prevArea.label .. ")", "Train BT")
+            else
+                Movement.tpToSafeZone()
+                State.setDoing("BT Regen Step-Down (SafeZone)", "Train BT")
             end
         else
-            State.setDoing(
-                string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
-                "Train BT"
-            )
+            ensureInsideArea(bestArea, "BT")
+            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
+                local db = pickBestDumbbell()
+                if db then
+                    TrainService.applyDumbbellNow(db.id)
+                end
+                TrainService.equipToolNow("Fist Training2")
+                State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
+                if State.lastFarmAnchor then
+                    State.lastFarmAnchor.toolName = "Fist Training2"
+                end
+            elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
+                local skills = Registry.getUnlockedSkills()
+                if skills.Fly == true then
+                    local now = os.clock()
+                    if (now - lastBtFlyAt) >= 2.0 then
+                        lastBtFlyAt = now
+                        State.fireRemote({ "Update_Flying_Status", true })
+                    end
+                end
+                TrainService.equipToolNow("Meditate")
+                State.setDoing(
+                    string.format("Dual-Train BT+PP%s (%s)", skills.Fly and " Fly x10" or "", bestArea.label),
+                    "Train BT+PP"
+                )
+                if State.lastFarmAnchor then
+                    State.lastFarmAnchor.toolName = "Meditate"
+                end
+            else
+                State.setDoing(
+                    string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
+                    "Train BT"
+                )
+            end
         end
     else
+        btRetreatActive = false
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -11888,6 +11929,7 @@ function TrainService.stepSurvival()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
     if isCurrentlyDead then
+        btRetreatActive = false
         if not wasDead then
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
@@ -12043,11 +12085,13 @@ end
 function TrainService.step()
     if Config.get("tr_enabled") ~= true then
         currentDeathTrainActive = false
+        btRetreatActive = false
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
     if not stat then
         currentDeathTrainActive = false
+        btRetreatActive = false
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
         else
@@ -12076,6 +12120,7 @@ function TrainService.destroy()
     end
     notifier = nil
     currentDeathTrainActive = false
+    btRetreatActive = false
     friendCache = {}
     friendPending = {}
     lastBtFlyAt = 0
@@ -13546,6 +13591,9 @@ local function buildTrainingTab(ctx)
         end,
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Retreat to previous BT zone when HP drops below threshold and return when healed")
+    addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool")
     addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT")
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
@@ -14205,9 +14253,16 @@ local function buildRadarTravelTab(ctx)
     })
 
     ctx.radarLabel = enableRichText(radarBox:AddLabel({
-        Text = RadarService.formatInspectText(ctx.selectedRadarPlayer),
+        Text = "Loading player info...",
         DoesWrap = true,
     }))
+    task.defer(function()
+        pcall(function()
+            if ctx.radarLabel then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end)
+    end)
 
     radarBox:AddToggle("radar_spectate", {
         Text = "Spectate Selected Player",

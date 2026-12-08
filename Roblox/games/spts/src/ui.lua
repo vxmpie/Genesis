@@ -391,6 +391,9 @@ local function buildTrainingTab(ctx)
         end,
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Retreat to previous BT zone when HP drops below threshold and return when healed")
+    addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool")
     addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT")
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
@@ -1050,9 +1053,16 @@ local function buildRadarTravelTab(ctx)
     })
 
     ctx.radarLabel = enableRichText(radarBox:AddLabel({
-        Text = RadarService.formatInspectText(ctx.selectedRadarPlayer),
+        Text = "Loading player info...",
         DoesWrap = true,
     }))
+    task.defer(function()
+        pcall(function()
+            if ctx.radarLabel then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end)
+    end)
 
     radarBox:AddToggle("radar_spectate", {
         Text = "Spectate Selected Player",
