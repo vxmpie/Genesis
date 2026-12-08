@@ -27,13 +27,39 @@ end
 
 function UpgradeService.getButtonLabel(statCode)
     local price, nextMulti = UpgradeService.getUpgradeInfo(statCode)
-    local curMulti = State.getMultiplier(statCode)
     if price > 0 and nextMulti > 0 then
-        return string.format("Upgrade %s (x%s -> x%s | %s)", statCode, State.formatNumber(curMulti), State.formatNumber(nextMulti), State.formatNumber(price))
+        return string.format("%s -> x%s (%s)", statCode, State.formatNumber(nextMulti), State.formatNumber(price))
     elseif price > 0 then
-        return string.format("Upgrade %s (%s Tokens)", statCode, State.formatNumber(price))
+        return string.format("%s (%s)", statCode, State.formatNumber(price))
     end
-    return string.format("Upgrade %s Multiplier", statCode)
+    return string.format("%s: MAX", statCode)
+end
+
+function UpgradeService.getAllowedStats()
+    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
+    local allowed = {}
+    if buyMode == "Priority Order" then
+        local seen = {}
+        for _, pKey in ipairs(PRIORITY_KEYS) do
+            local code = tostring(Config.get(pKey) or "None")
+            if code ~= "None" and code ~= "" and not seen[code] then
+                seen[code] = true
+                table.insert(allowed, code)
+            end
+        end
+        return allowed, buyMode
+    end
+
+    local enabledMap = Config.get("up_multi_stats")
+    if type(enabledMap) ~= "table" then
+        return allowed, buyMode
+    end
+    for _, code in ipairs(STAT_CODES) do
+        if enabledMap[code] == true then
+            table.insert(allowed, code)
+        end
+    end
+    return allowed, buyMode
 end
 
 -- --- Manual & Auto Execution ---
@@ -52,22 +78,41 @@ end
 
 function UpgradeService.upgradeAllAffordable()
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
+    local strictPriority = Config.get("up_strict_priority") == true
     local bought = 0
     for _ = 1, 10 do
-        local tokens = State.getStat("Tokens")
-        local bestStat = nil
-        local bestPrice = math.huge
-        for _, code in ipairs(STAT_CODES) do
-            local price = UpgradeService.getUpgradeInfo(code)
-            if price > 0 and (tokens - price) >= reserve and price < bestPrice then
-                bestPrice = price
-                bestStat = code
-            end
-        end
-        if not bestStat then
+        local allowed, buyMode = UpgradeService.getAllowedStats()
+        if #allowed == 0 then
             break
         end
-        if UpgradeService.upgradeStat(bestStat) then
+        local tokens = State.getStat("Tokens")
+        local chosenStat = nil
+        if buyMode == "Priority Order" then
+            for _, code in ipairs(allowed) do
+                local price = UpgradeService.getUpgradeInfo(code)
+                if price > 0 then
+                    if (tokens - price) >= reserve then
+                        chosenStat = code
+                        break
+                    elseif strictPriority then
+                        break
+                    end
+                end
+            end
+        else
+            local bestPrice = math.huge
+            for _, code in ipairs(allowed) do
+                local price = UpgradeService.getUpgradeInfo(code)
+                if price > 0 and (tokens - price) >= reserve and price < bestPrice then
+                    bestPrice = price
+                    chosenStat = code
+                end
+            end
+        end
+        if not chosenStat then
+            break
+        end
+        if UpgradeService.upgradeStat(chosenStat) then
             bought = bought + 1
             task.wait(0.12)
         else
@@ -85,20 +130,23 @@ function UpgradeService.stepAuto()
     if (now - lastUpgradeAt) < 1.2 then
         return
     end
+    local allowed, buyMode = UpgradeService.getAllowedStats()
+    if #allowed == 0 then
+        return
+    end
     local tokens = State.getStat("Tokens")
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
-    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
 
     if buyMode == "Priority Order" then
-        local seen = {}
-        for _, pKey in ipairs(PRIORITY_KEYS) do
-            local code = tostring(Config.get(pKey) or "None")
-            if code ~= "None" and code ~= "" and not seen[code] then
-                seen[code] = true
-                local price = UpgradeService.getUpgradeInfo(code)
-                if price > 0 and (tokens - price) >= reserve then
+        local strictPriority = Config.get("up_strict_priority") == true
+        for _, code in ipairs(allowed) do
+            local price = UpgradeService.getUpgradeInfo(code)
+            if price > 0 then
+                if (tokens - price) >= reserve then
                     lastUpgradeAt = now
                     UpgradeService.upgradeStat(code)
+                    return
+                elseif strictPriority then
                     return
                 end
             end
@@ -106,19 +154,13 @@ function UpgradeService.stepAuto()
         return
     end
 
-    local enabledMap = Config.get("up_multi_stats")
-    if type(enabledMap) ~= "table" then
-        return
-    end
     local bestStat = nil
     local bestPrice = math.huge
-    for _, code in ipairs(STAT_CODES) do
-        if enabledMap[code] == true then
-            local price = UpgradeService.getUpgradeInfo(code)
-            if price > 0 and (tokens - price) >= reserve and price < bestPrice then
-                bestPrice = price
-                bestStat = code
-            end
+    for _, code in ipairs(allowed) do
+        local price = UpgradeService.getUpgradeInfo(code)
+        if price > 0 and (tokens - price) >= reserve and price < bestPrice then
+            bestPrice = price
+            bestStat = code
         end
     end
     if bestStat then

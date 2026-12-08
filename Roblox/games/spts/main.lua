@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v2",
-    commit = "721d18f",
-    builtAt = "2026-12-08 20:08",
+    version = "v3",
+    commit = "14f9586",
+    builtAt = "2026-12-08 21:05",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "14f9586", date = "2026-12-08", message = "fix(spts): overhaul v2 fixing 23 bugs, restoring SaveManager, and adding 11-tab pro UX" },
         { hash = "721d18f", date = "2026-12-08", message = "feat(spts): add Genesis Hub SPTS v1 dynamic automation suite" },
         { hash = "bee4cd8", date = "2026-12-06", message = "fix(ui): replace Obsidian AddDialog with self-contained confirm modal" },
         { hash = "8d97edf", date = "2026-12-06", message = "fix(ui): auto-stack long paired buttons to prevent label overlap" },
@@ -38,7 +39,6 @@ return {
         { hash = "17a364a", date = "2026-12-06", message = "feat(warnetopia): v33 ultimate smart NPC nuker, FPS booster, modern UX/UI overhaul, and QoL pack" },
         { hash = "8079a6d", date = "2026-12-06", message = "fix(roblox): guard GuiService.ErrorMessageChanged and UniversalTab.attach with pcall" },
         { hash = "2330a6c", date = "2026-12-06", message = "feat(warnetopia): v32 fix elevated road-snap, add Updates Dashboard, shop rules, and QoL pack" },
-        { hash = "236c37a", date = "2026-12-06", message = "fix(warnetopia): prevent facade shift on exactGoal, restore ProfessorByte raycast collisions, and log byteHistory" },
     },
 }
 end
@@ -2371,6 +2371,7 @@ local CoreGui = game:GetService("CoreGui")
 local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
+local LogService = game:GetService("LogService")
 local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local RunService = game:GetService("RunService")
@@ -2867,6 +2868,466 @@ local function createPromptReachEngine(state)
         destroy = function()
             state.promptReach = false
             restoreAll()
+        end,
+    }
+end
+
+-- ================= V3 PRO UPGRADE HELPERS =================
+local CHAT_ALERT_KEYWORDS = {
+    "mod", "admin", "ban", "banned", "report", "reported", "exploit", "exploiter", "hacker", "cheater", "record", "recording",
+}
+
+local function getMemoryUsageMb()
+    local ok, mb = pcall(function()
+        return Stats:GetTotalMemoryUsageMb()
+    end)
+    if ok and type(mb) == "number" then
+        return mb
+    end
+    return 0
+end
+
+local function exportConsoleLogs(hub)
+    if type(writefile) ~= "function" then
+        hub:notify("Logs", "writefile unavailable", 3, "alert-triangle")
+        return false
+    end
+    ensureHubDir()
+    if type(makefolder) == "function" then
+        pcall(makefolder, HUB_DIR .. "/logs")
+    end
+    local okHist, history = pcall(function()
+        return LogService:GetLogHistory()
+    end)
+    if not okHist or type(history) ~= "table" then
+        hub:notify("Logs", "LogService history unavailable", 3, "alert-triangle")
+        return false
+    end
+    local lines = {}
+    for _, entry in ipairs(history) do
+        local msg = tostring(entry.message or "")
+        local msgType = tostring(entry.messageType or "Info")
+        local ts = tonumber(entry.timestamp) or 0
+        table.insert(lines, string.format("[%.1f][%s] %s", ts, msgType, msg))
+    end
+    local outPath = string.format("%s/logs/console_%d.txt", HUB_DIR, game.PlaceId)
+    local okWrite = pcall(writefile, outPath, table.concat(lines, "\n"))
+    hub:notify(
+        "Console Logs",
+        okWrite and string.format("Exported %d lines to %s", #lines, outPath) or "Failed to write console log",
+        4,
+        okWrite and "check" or "alert-triangle"
+    )
+    return okWrite
+end
+
+local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
+    if not perfTab then
+        return { destroy = function() end }
+    end
+    local gcGen = 0
+
+    local function setNumericFps(val)
+        local n = math.floor(tonumber(val) or 60)
+        state.fpsCap = (n <= 0) and "Unlimited" or tostring(n)
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, n <= 0 and 0 or n)
+        else
+            applyFpsCap()
+        end
+    end
+
+    perfTab:AddSlider("u_fps_cap_slider", {
+        Text = "FPS Cap Slider",
+        Default = 60,
+        Min = 10,
+        Max = 240,
+        Rounding = 0,
+        Suffix = " fps",
+        Callback = function(val)
+            setNumericFps(val)
+        end,
+    })
+
+    hub:addPairedButtons(perfTab, {
+        Text = "15 FPS (AFK)",
+        Func = function()
+            setNumericFps(15)
+            local sld = hub.Options and hub.Options.u_fps_cap_slider
+            if sld and type(sld.SetValue) == "function" then
+                pcall(sld.SetValue, sld, 15)
+            end
+            hub:notify("FPS Cap", "Capped to 15 FPS (AFK)", 2, "gauge")
+        end,
+    }, {
+        Text = "60 FPS",
+        Func = function()
+            setNumericFps(60)
+            local sld = hub.Options and hub.Options.u_fps_cap_slider
+            if sld and type(sld.SetValue) == "function" then
+                pcall(sld.SetValue, sld, 60)
+            end
+            hub:notify("FPS Cap", "Capped to 60 FPS", 2, "gauge")
+        end,
+    })
+
+    perfTab:AddButton({
+        Text = "Max / Uncap FPS",
+        Func = function()
+            setNumericFps(0)
+            hub:notify("FPS Cap", "Uncapped FPS (Max)", 2, "gauge")
+        end,
+    })
+
+    perfTab:AddToggle("u_gc_cleaner", {
+        Text = "GC Auto-Cleaner (45s)",
+        Default = false,
+        Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
+        Callback = function(val)
+            state.gcCleaner = val == true
+            gcGen = gcGen + 1
+            local myGen = gcGen
+            if not state.gcCleaner then
+                return
+            end
+            task.spawn(function()
+                while state.running and state.gcCleaner and gcGen == myGen do
+                    task.wait(45)
+                    if state.running and state.gcCleaner and gcGen == myGen then
+                        pcall(collectgarbage, "step", 200)
+                    end
+                end
+            end)
+        end,
+    })
+
+    return {
+        destroy = function()
+            state.gcCleaner = false
+            gcGen = gcGen + 1
+        end,
+    }
+end
+
+local function attachAntiSit(safetyTab, state)
+    if not safetyTab then
+        return { destroy = function() end }
+    end
+    local charConn = nil
+    local seatConn = nil
+
+    local function clearSeatConn()
+        if seatConn then
+            pcall(function()
+                seatConn:Disconnect()
+            end)
+            seatConn = nil
+        end
+    end
+
+    local function applyToHum(hum, enabled)
+        if not hum then
+            return
+        end
+        pcall(function()
+            hum:SetStateEnabled(Enum.HumanoidStateType.Seated, not enabled)
+            if enabled and hum.Sit then
+                hum.Sit = false
+            end
+        end)
+    end
+
+    local function bindChar(char)
+        clearSeatConn()
+        if not char or not state.antiSit then
+            return
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+        if not hum or not state.antiSit then
+            return
+        end
+        applyToHum(hum, true)
+        seatConn = hum.Seated:Connect(function(active)
+            if state.antiSit and active then
+                pcall(function()
+                    hum.Sit = false
+                end)
+            end
+        end)
+    end
+
+    local function setEnabled(enabled)
+        state.antiSit = enabled == true
+        clearSeatConn()
+        if charConn then
+            pcall(function()
+                charConn:Disconnect()
+            end)
+            charConn = nil
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if state.antiSit then
+            if char then
+                task.spawn(bindChar, char)
+            end
+            if LocalPlayer then
+                charConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+                    if state.antiSit then
+                        task.spawn(bindChar, newChar)
+                    end
+                end)
+            end
+        else
+            applyToHum(hum, false)
+        end
+    end
+
+    safetyTab:AddToggle("u_antisit", {
+        Text = "Anti-Sit",
+        Default = false,
+        Tooltip = "Prevent seats from trapping your character; cleanly restores on disable",
+        Callback = function(val)
+            setEnabled(val == true)
+        end,
+    })
+
+    return {
+        destroy = function()
+            setEnabled(false)
+        end,
+    }
+end
+
+local function attachSmartHop(hub, serverTab, state)
+    if not serverTab then
+        return
+    end
+    local visitedJobIds = {}
+    if game.JobId and #game.JobId > 0 then
+        visitedJobIds[game.JobId] = true
+    end
+    local hopping = false
+
+    local function fetchPublicServers(sortOrder, maxPages)
+        local collected = {}
+        local cursor = nil
+        for _ = 1, (maxPages or 2) do
+            local url = string.format(
+                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
+                game.PlaceId,
+                sortOrder or "Asc",
+                cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+            )
+            local ok, raw = pcall(function()
+                return game:HttpGet(url)
+            end)
+            if not ok or type(raw) ~= "string" then
+                break
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if not okDec or type(decoded) ~= "table" or type(decoded.data) ~= "table" then
+                break
+            end
+            for _, srv in ipairs(decoded.data) do
+                table.insert(collected, srv)
+            end
+            cursor = decoded.nextPageCursor
+            if not cursor or #tostring(cursor) == 0 then
+                break
+            end
+        end
+        return collected
+    end
+
+    local function hopByMode(mode)
+        if hopping then
+            hub:notify("Server Hop", "Hop already in progress...", 2, "clock")
+            return
+        end
+        hopping = true
+        hub:notify("Server Hop", "Searching for " .. mode .. " server...", 3, "server")
+        task.spawn(function()
+            local servers = fetchPublicServers("Asc", 2)
+            local candidates = {}
+            for _, srv in ipairs(servers) do
+                local sid = srv.id
+                local playing = tonumber(srv.playing) or 0
+                local maxP = tonumber(srv.maxPlayers) or 20
+                if sid and sid ~= game.JobId and not visitedJobIds[sid] and playing > 0 and playing < maxP then
+                    table.insert(candidates, {
+                        id = sid,
+                        playing = playing,
+                        ping = tonumber(srv.ping) or 9999,
+                    })
+                end
+            end
+            if #candidates == 0 then
+                hopping = false
+                hub:notify("Server Hop", "No unvisited servers found, teleporting randomly", 3, "alert-triangle")
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                return
+            end
+            if mode == "Lowest Ping" then
+                table.sort(candidates, function(a, b)
+                    if a.ping ~= b.ping then
+                        return a.ping < b.ping
+                    end
+                    return a.playing < b.playing
+                end)
+            else
+                table.sort(candidates, function(a, b)
+                    if a.playing ~= b.playing then
+                        return a.playing < b.playing
+                    end
+                    return a.ping < b.ping
+                end)
+            end
+            local best = candidates[1]
+            visitedJobIds[best.id] = true
+            hub:notify(
+                "Server Hop",
+                string.format("Joining (%d plrs | %dms)", best.playing, best.ping),
+                3,
+                "server"
+            )
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+            end)
+            task.wait(4)
+            hopping = false
+        end)
+    end
+
+    hub:addPairedButtons(serverTab, {
+        Text = "Hop Lowest Players",
+        Func = function()
+            hopByMode("Lowest Players")
+        end,
+    }, {
+        Text = "Hop Lowest Ping",
+        Func = function()
+            hopByMode("Lowest Ping")
+        end,
+    })
+end
+
+local function attachChatSpy(hub, protectTab, state)
+    if not protectTab then
+        return { destroy = function() end }
+    end
+    local chatConns = {}
+    local recentLogs = {}
+    local statusLabel = nil
+
+    local function disconnectAll()
+        for _, c in ipairs(chatConns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        chatConns = {}
+    end
+
+    local function updateStatus()
+        if statusLabel and type(statusLabel.SetText) == "function" then
+            local lastMsg = recentLogs[#recentLogs] or "No alerts yet"
+            pcall(statusLabel.SetText, statusLabel, "Chat Spy: " .. lastMsg)
+        end
+    end
+
+    local function inspectMessage(senderName, text, isWhisper)
+        if not state.chatSpy or type(text) ~= "string" or #text == 0 then
+            return
+        end
+        local line = string.format("[%s] %s", tostring(senderName or "?"), string.sub(text, 1, 70))
+        table.insert(recentLogs, line)
+        if #recentLogs > 30 then
+            table.remove(recentLogs, 1)
+        end
+        local lower = string.lower(text)
+        local matchedKw = isWhisper and "whisper" or nil
+        if not matchedKw then
+            for _, kw in ipairs(CHAT_ALERT_KEYWORDS) do
+                if string.find(lower, kw, 1, true) then
+                    matchedKw = kw
+                    break
+                end
+            end
+        end
+        if matchedKw then
+            hub:notify("Chat Alert (" .. matchedKw .. ")", line, 5, "message-square")
+            updateStatus()
+        end
+    end
+
+    local function setEnabled(enabled)
+        state.chatSpy = enabled == true
+        disconnectAll()
+        if not state.chatSpy then
+            return
+        end
+        local okTcs, tcs = pcall(function()
+            return game:GetService("TextChatService")
+        end)
+        if okTcs and tcs and tcs.MessageReceived then
+            local okConn, conn = pcall(function()
+                return tcs.MessageReceived:Connect(function(msg)
+                    if not state.chatSpy or not msg then
+                        return
+                    end
+                    local src = msg.TextSource
+                    local sender = src and src.Name or "System"
+                    if LocalPlayer and sender == LocalPlayer.Name then
+                        return
+                    end
+                    local chName = msg.TextChannel and tostring(msg.TextChannel.Name) or ""
+                    local isWhisper = string.find(string.lower(chName), "whisper", 1, true) ~= nil
+                    inspectMessage(sender, msg.Text, isWhisper)
+                end)
+            end)
+            if okConn and conn then
+                table.insert(chatConns, conn)
+                return
+            end
+        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                table.insert(chatConns, plr.Chatted:Connect(function(msg)
+                    inspectMessage(plr.Name, msg, string.sub(msg, 1, 2) == "/w")
+                end))
+            end
+        end
+        table.insert(chatConns, Players.PlayerAdded:Connect(function(plr)
+            if state.chatSpy and plr ~= LocalPlayer then
+                table.insert(chatConns, plr.Chatted:Connect(function(msg)
+                    inspectMessage(plr.Name, msg, string.sub(msg, 1, 2) == "/w")
+                end))
+            end
+        end))
+    end
+
+    protectTab:AddToggle("u_chat_spy", {
+        Text = "Chat Spy & Mod Alerts",
+        Default = false,
+        Tooltip = "Monitor TextChatService for whispers and mod/ban/report keywords",
+        Callback = function(val)
+            setEnabled(val == true)
+        end,
+    })
+    statusLabel = protectTab:AddLabel({
+        Text = "Chat Spy: Idle",
+        DoesWrap = true,
+    })
+
+    return {
+        destroy = function()
+            setEnabled(false)
+            recentLogs = {}
         end,
     }
 end
@@ -4034,6 +4495,12 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
             end,
         })
+        inspBox:AddButton({
+            Text = "Export Console Logs",
+            Func = function()
+                exportConsoleLogs(hub)
+            end,
+        })
     end
 
     local moveTabbox = hub:addLeftTabbox(uTab, "Movement & Safety")
@@ -4311,6 +4778,7 @@ function UniversalTab.attach(hub, opts)
                 state.antiFling = val == true
             end,
         })
+        pro.antiSit = attachAntiSit(safetyTab, state)
     end
 
     local updatesBox = hub:addRightGroupbox(uTab, "Updates & Changelog", "history")
@@ -4533,6 +5001,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
     end
 
     local spectateDropdown = nil
@@ -4710,6 +5179,7 @@ function UniversalTab.attach(hub, opts)
                 end)
             end,
         })
+        attachSmartHop(hub, serverTab, state)
     end
 
     if protectTab then
@@ -4777,6 +5247,10 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        if type(protectTab.AddDivider) == "function" then
+            protectTab:AddDivider("Chat Monitor")
+        end
+        pro.chatSpy = attachChatSpy(hub, protectTab, state)
     end
 
     -- ================= RUNTIME LOOPS =================
@@ -5094,12 +5568,12 @@ function UniversalTab.attach(hub, opts)
                         and "HIDDEN"
                         or (#tostring(game.JobId) > 12 and (string.sub(tostring(game.JobId), 1, 12) .. "...") or tostring(game.JobId))
                     local telText = string.format(
-                        "Ping: %dms | FPS: %d | Players: %d/%d\nPlaceId: %d | JobId: %s",
+                        "Ping: %dms | FPS: %d | RAM: %.0fMB\nPlayers: %d/%d | JobId: %s",
                         getServerPingMs(),
                         math.floor((pro.fpsSample or 0) + 0.5),
+                        getMemoryUsageMb(),
                         #Players:GetPlayers(),
                         Players.MaxPlayers or 0,
-                        game.PlaceId,
                         shortJob
                     )
                     if telText ~= pro.lastTelemetryText then
@@ -5257,6 +5731,15 @@ function UniversalTab.attach(hub, opts)
         pro.hidePlayers.destroy()
         pro.esp.destroy()
         pro.reach.destroy()
+        if pro.perfExtras then
+            pro.perfExtras.destroy()
+        end
+        if pro.antiSit then
+            pro.antiSit.destroy()
+        end
+        if pro.chatSpy then
+            pro.chatSpy.destroy()
+        end
 
         if Dumper and type(Dumper.destroy) == "function" then
             pcall(Dumper.destroy)
@@ -5348,6 +5831,9 @@ local DEFAULTS = {
     tr_target_jf = "1M",
 
     -- --- Respawn & Anti-PvP ---
+    surv_auto_skip_intro = true,
+    surv_auto_dismiss_restart = true,
+    surv_bloxy_guard = true,
     surv_auto_respawn = true,
     surv_return_spot = true,
     surv_auto_invis = true,
@@ -5394,11 +5880,12 @@ local DEFAULTS = {
     q_auto_index = true,
     up_auto_multi = false,
     up_buy_mode = "Priority Order",
+    up_strict_priority = true,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
     up_priority_3 = "FS",
-    up_priority_4 = "MS",
-    up_priority_5 = "JF",
+    up_priority_4 = "None",
+    up_priority_5 = "None",
     up_multi_stats = {
         FS = true,
         BT = true,
@@ -5632,7 +6119,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v3 initialized")
 Watcher.dumpNow()
 
 local function profileCall(bucket, fn)
@@ -5665,7 +6152,8 @@ end)
 -- --- Action & World Loop (0.35s) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
-        if not State.paused then
+        local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
+        if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
                 if CombatService.hasActiveWork() then
@@ -6013,47 +6501,49 @@ end
 -- --- Known Friendly Names & Verified Leg Weight Thresholds ---
 local FRIENDLY_AREA_NAMES = {
     FS = {
-        [1] = "The Rock",
-        [2] = "The Crystal",
-        [3] = "Blue Sky Orb",
-        [4] = "Green Sky Orb",
-        [5] = "Red Sky Orb",
-        [6] = "White Star",
+        [1] = "Open Air Punch",
+        [2] = "The Rock",
+        [3] = "The Crystal",
+        [4] = "Blue Sky Orb",
+        [5] = "Green Sky Orb",
+        [6] = "Red Sky Orb",
     },
     BT = {
         [1] = "Ice Bath",
-        [2] = "Fire Bath",
+        [2] = "Fire Pit",
         [3] = "Iceberg",
         [4] = "Tornado",
         [5] = "Volcano",
-        [6] = "Green Acid Pool",
-        [7] = "Blue Acid Pool",
+        [6] = "Hellfire Pit",
+        [7] = "Green Acid Pool",
         [8] = "Red Acid Pool",
     },
     PP = {
-        [1] = "First Lawn",
-        [2] = "Second Lawn",
-        [3] = "Bridge",
-        [4] = "Waterfall",
-        [5] = "White Sky Island",
-        [6] = "Dark Sky Island",
-        [7] = "Blue Crystal Island",
-        [8] = "Pink Crystal Island",
-        [9] = "Red Crystal Island",
-        [10] = "Crescent Moon",
+        [1] = "Meditate",
+        [2] = "Air Meditate",
+        [3] = "First Lawn",
+        [4] = "Second Lawn",
+        [5] = "Bridge",
+        [6] = "Waterfall",
+        [7] = "Spirit Lantern",
+        [8] = "Yin Yang Lawn",
+        [9] = "Life Tree",
+        [10] = "Mind Moai",
+        [11] = "Spirit Gate",
+        [12] = "Crescent Moon",
     },
 }
 
 local LEG_WEIGHT_REQS = {
-    [1] = { ms = 100, jf = 100 },
-    [2] = { ms = 1000, jf = 1000 },
-    [3] = { ms = 5000, jf = 5000 },
-    [4] = { ms = 25000, jf = 25000 },
-    [5] = { ms = 100000, jf = 100000 },
-    [6] = { ms = 500000, jf = 500000 },
+    [1] = { ms = 100, jf = 500 },
+    [2] = { ms = 5000, jf = 10000 },
+    [3] = { ms = 10000, jf = 20000 },
+    [4] = { ms = 50000, jf = 50000 },
+    [5] = { ms = 250000, jf = 250000 },
+    [6] = { ms = 1000000, jf = 1000000 },
     [7] = { ms = 5000000, jf = 5000000 },
-    [8] = { ms = 50000000, jf = 50000000 },
-    [9] = { ms = 500000000, jf = 500000000 },
+    [8] = { ms = 25000000, jf = 25000000 },
+    [9] = { ms = 100000000, jf = 100000000 },
 }
 
 local STAT_FIELD_TO_CODE = {
@@ -6242,7 +6732,7 @@ function Registry.getLegWeightReq(tier)
     if known then
         return known.ms, known.jf
     end
-    local extra = 500000000 * (10 ^ math.max(1, t - 9))
+    local extra = 100000000 * (5 ^ math.max(1, t - 9))
     return extra, extra
 end
 
@@ -6485,47 +6975,67 @@ function Registry.getUnlockedSkills()
     local sCfg = Registry.getSpecialSkillConfig()
     local seenInInfo = {}
 
+    local EXACT_SKILL_MAP = {
+        auratoggle = "AuraToggle",
+        killingintentaura = "KillingIntent",
+        killingintent = "KillingIntent",
+        spherepunch = "SpherePunch",
+        bulletpunch = "BulletPunch",
+        soulattack = "SoulAttack",
+        slamhammer = "SlamHammer",
+        swordrain = "SwordRain",
+        invisibility = "Invisible",
+        invisible = "Invisible",
+        fly = "Fly",
+        teleport = "Teleport",
+    }
+
     local cds = Registry.getCDS()
     local uInfo = cds and cds.Unlocked_INFO or nil
     if type(uInfo) == "table" then
         for name, req in pairs(uInfo) do
             if type(req) == "table" then
-                local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
-                local okMq = (qReq <= 0) or (mq >= qReq)
-                local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
-                local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
-                local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
-                local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
-                local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
-                local isMet = okMq and okFs and okBt and okPp and okMs and okJf
+                local cat = req.catagory or req.category
+                if cat == nil or tostring(cat) == "Skill" then
+                    local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
+                    local okMq = (qReq <= 0) or (mq >= qReq)
+                    local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
+                    local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
+                    local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
+                    local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
+                    local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
+                    local isMet = okMq and okFs and okBt and okPp and okMs and okJf
 
-                local lname = string.lower(tostring(name))
-                local targetKey = nil
-                if string.find(lname, "sphere", 1, true) then
-                    targetKey = "SpherePunch"
-                elseif string.find(lname, "bullet", 1, true) then
-                    targetKey = "BulletPunch"
-                elseif string.find(lname, "soul", 1, true) then
-                    targetKey = "SoulAttack"
-                elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
-                    targetKey = "SlamHammer"
-                elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
-                    targetKey = "SwordRain"
-                elseif string.find(lname, "invis", 1, true) then
-                    targetKey = "Invisible"
-                elseif string.find(lname, "fly", 1, true) then
-                    targetKey = "Fly"
-                elseif string.find(lname, "teleport", 1, true) then
-                    targetKey = "Teleport"
-                elseif string.find(lname, "aura", 1, true) or string.find(lname, "conceal", 1, true) then
-                    targetKey = "AuraToggle"
-                elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
-                    targetKey = "KillingIntent"
-                end
+                    local lname = string.lower(tostring(name))
+                    local targetKey = EXACT_SKILL_MAP[lname]
+                    if not targetKey and lname ~= "hideaura" then
+                        if string.find(lname, "sphere", 1, true) then
+                            targetKey = "SpherePunch"
+                        elseif string.find(lname, "bullet", 1, true) then
+                            targetKey = "BulletPunch"
+                        elseif string.find(lname, "soul", 1, true) then
+                            targetKey = "SoulAttack"
+                        elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
+                            targetKey = "SlamHammer"
+                        elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
+                            targetKey = "SwordRain"
+                        elseif string.find(lname, "invis", 1, true) then
+                            targetKey = "Invisible"
+                        elseif string.find(lname, "fly", 1, true) then
+                            targetKey = "Fly"
+                        elseif string.find(lname, "teleport", 1, true) then
+                            targetKey = "Teleport"
+                        elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
+                            targetKey = "KillingIntent"
+                        elseif string.find(lname, "auratoggle", 1, true) or string.find(lname, "conceal", 1, true) then
+                            targetKey = "AuraToggle"
+                        end
+                    end
 
-                if targetKey then
-                    seenInInfo[targetKey] = true
-                    unlocked[targetKey] = isMet
+                    if targetKey then
+                        seenInInfo[targetKey] = true
+                        unlocked[targetKey] = isMet
+                    end
                 end
             end
         end
@@ -7120,6 +7630,7 @@ function CombatService.step()
     end
 
     TrainService.unequipTrainingLocks()
+    TrainService.unequipChainIfNeeded()
     local _, anchorCf = positionNearTarget(activeMob.hrp.Position)
     State.setCurrentZone(zone.label)
     State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(activeMob.health), State.formatNumber(activeMob.maxHealth)))
@@ -8258,6 +8769,7 @@ __modules["services/train_service"] = function(require)
 -- --- Services ---
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 
 -- --- Modules ---
@@ -8271,9 +8783,10 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
-local AURA_COOLDOWN = 8.0
+local AURA_COOLDOWN = 5.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
+local WEIGHT_VERIFY_DELAY = 0.55
 
 -- --- Module ---
 local TrainService = {}
@@ -8283,6 +8796,8 @@ local lastInvisAt = 0
 local lastAuraAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
+local lastIntroSkipAt = 0
+local lastRestartClaimAt = 0
 local lastHopAt = 0
 local proxDodgeUntil = 0
 local appliedWeightIdx = -1
@@ -8290,9 +8805,9 @@ local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
+local weightVerifyPending = nil
 local currentDeathTrainActive = false
 local wasDead = false
-local auraConcealedThisLife = false
 local warnConn = nil
 local friendCache = {}
 
@@ -8312,10 +8827,11 @@ function TrainService.isDeathTraining()
 end
 
 function TrainService.getWeightCapStatus()
+    local liveW, ws, jp = State.getServerMovementStats()
     if sessionMaxWeightTier ~= nil then
-        return string.format("Session Cap: Tier %d (WarnTxt triggered)", sessionMaxWeightTier)
+        return string.format("Cap: Tier %d | Live W%d (WS:%d JP:%d)", sessionMaxWeightTier, liveW, math.floor(ws), math.floor(jp))
     end
-    return string.format("Active Tier: %d (No cap)", math.max(0, appliedWeightIdx))
+    return string.format("Live W%d (WS:%d JP:%d) | No cap", liveW, math.floor(ws), math.floor(jp))
 end
 
 local function isFriendCached(plr)
@@ -8352,7 +8868,15 @@ local function findTool(toolName)
     return nil, false
 end
 
+local function isBloxyToolName(name)
+    local lower = string.lower(tostring(name or ""))
+    return string.find(lower, "trophy", 1, true) ~= nil or string.find(lower, "bloxy", 1, true) ~= nil
+end
+
 function TrainService.equipToolNow(toolName)
+    if Config.get("surv_bloxy_guard") == true and Config.get("surv_auto_invis") == true and isBloxyToolName(toolName) then
+        return false
+    end
     local tool, equipped = findTool(toolName)
     if not tool then
         return false
@@ -8393,19 +8917,45 @@ function TrainService.unequipTrainingLocks()
     end
 end
 
--- --- WarnTxt Weight Guard ---
+-- --- WarnTxt & Live Server Weight Guard ---
+local function stepDownWeight(currentTier, reason)
+    local steppedDown = math.max(0, (tonumber(currentTier) or 1) - 1)
+    sessionMaxWeightTier = steppedDown
+    sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
+    weightVerifyPending = nil
+    appliedWeightIdx = -1
+    TrainService.applyLegWeightNow(steppedDown)
+    Watcher.recordAction("WEIGHT", string.format("%s -> stepped down to Tier %d", tostring(reason), steppedDown))
+end
+
+local function verifyPendingLegWeight()
+    if not weightVerifyPending then
+        return
+    end
+    if os.clock() < weightVerifyPending.checkAt then
+        return
+    end
+    local pending = weightVerifyPending
+    weightVerifyPending = nil
+    local liveWeight, ws, jp = State.getServerMovementStats()
+    appliedWeightIdx = liveWeight
+    local tooHeavyMS = pending.needMS and ws <= 9
+    local tooHeavyJF = pending.needJF and jp <= 9
+    if tooHeavyMS or tooHeavyJF then
+        local activeTier = liveWeight > 0 and liveWeight or pending.tier
+        stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)))
+    end
+end
+
 local function handleWarnText(txt)
     if type(txt) ~= "string" or #txt == 0 then
         return
     end
     if string.find(string.lower(txt), "too heavy", 1, true) then
-        if appliedWeightIdx > 0 then
-            local steppedDown = math.max(0, appliedWeightIdx - 1)
-            sessionMaxWeightTier = steppedDown
-            sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
-            appliedWeightIdx = -1
-            TrainService.applyLegWeightNow(steppedDown)
-            Watcher.recordAction("WEIGHT", string.format("WarnTxt 'too heavy' -> stepped down to Tier %d", steppedDown))
+        local liveWeight = select(1, State.getServerMovementStats())
+        local activeTier = liveWeight > 0 and liveWeight or appliedWeightIdx
+        if activeTier > 0 then
+            stepDownWeight(activeTier, "WarnTxt 'too heavy'")
         end
     end
 end
@@ -8425,14 +8975,28 @@ function TrainService.ensureWarnWatcher()
 end
 
 -- --- Weight / Chain / Dumbbell Controls ---
-function TrainService.applyLegWeightNow(idx)
+function TrainService.applyLegWeightNow(idx, verifyOpts)
     local target = tonumber(idx) or 0
-    if appliedWeightIdx == target then
+    local liveWeight = select(1, State.getServerMovementStats())
+    if liveWeight >= 0 and appliedWeightIdx == -1 then
+        appliedWeightIdx = liveWeight
+    end
+    if appliedWeightIdx == target and liveWeight == target then
         return true
     end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
     if ok then
         appliedWeightIdx = target
+        if target > 0 and type(verifyOpts) == "table" then
+            weightVerifyPending = {
+                tier = target,
+                checkAt = os.clock() + WEIGHT_VERIFY_DELAY,
+                needMS = verifyOpts.needMS == true,
+                needJF = verifyOpts.needJF == true,
+            }
+        else
+            weightVerifyPending = nil
+        end
         Watcher.recordAction("WEIGHT", "Equipped Leg Weight tier " .. tostring(target))
     end
     return ok
@@ -8457,6 +9021,9 @@ end
 
 function TrainService.applyBodyChainNow(idx)
     local target = tonumber(idx) or 0
+    if target > 0 and findTool("BTWeight") == nil then
+        return false
+    end
     if appliedChainIdx == target then
         return true
     end
@@ -8467,9 +9034,20 @@ function TrainService.applyBodyChainNow(idx)
     if ok then
         appliedChainIdx = target
         State.lastSwapAt = os.clock()
-        Watcher.recordAction("CHAIN", "Equipped Body Chain tier " .. tostring(target))
+        Watcher.recordAction("CHAIN", target > 0 and ("Equipped Body Chain tier " .. tostring(target)) or "Unequipped Body Chain")
     end
     return ok
+end
+
+function TrainService.unequipChainIfNeeded()
+    local data = State.getClientData()
+    local liveChain = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+    if appliedChainIdx > 0 or liveChain > 0 then
+        if appliedChainIdx <= 0 and liveChain > 0 then
+            appliedChainIdx = liveChain
+        end
+        TrainService.applyBodyChainNow(0)
+    end
 end
 
 local function pickBestLegWeight()
@@ -8481,7 +9059,7 @@ local function pickBestLegWeight()
     local jf = State.getStat("JF")
     local curMin = math.min(ms, jf)
 
-    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 2) then
+    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 1.20) then
         sessionMaxWeightTier = nil
         sessionCapStatLevel = 0
     end
@@ -8697,6 +9275,7 @@ end
 
 local function trainFS()
     currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
     local fs = State.getStat("FS")
     local mq = State.getStat("MainQuestNo")
     local areas = Registry.getTrainingAreas("FS")
@@ -8853,6 +9432,7 @@ end
 
 local function trainPP()
     currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
     local pp = State.getStat("PP")
     local mq = State.getStat("MainQuestNo")
     local areas = Registry.getTrainingAreas("PP")
@@ -8898,9 +9478,14 @@ end
 
 local function trainMSorJF(statKey)
     currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
+    verifyPendingLegWeight()
     local bestWeight = pickBestLegWeight()
     if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight)
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = statKey == "MS",
+            needJF = statKey == "JF",
+        })
     end
     local method = tostring(Config.get("tr_ms_jf_method") or "Remote")
     if method == "Gym AFK" then
@@ -9028,14 +9613,129 @@ local function checkProximityThreat()
     return false
 end
 
+-- --- 24/7 Boot, IntroGui, RestartNotice & Server AFK Settings ---
+function TrainService.stepBootAndNotices()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then
+        return false
+    end
+
+    local restartGui = pg:FindFirstChild("RestartNoticeGui")
+    if restartGui and restartGui:IsA("ScreenGui") and restartGui.Enabled and Config.get("surv_auto_dismiss_restart") == true then
+        local now = os.clock()
+        if (now - lastRestartClaimAt) >= 2.0 then
+            lastRestartClaimAt = now
+            local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
+            if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
+                pcall(function()
+                    local ev = ReplicatedStorage:FindFirstChild("RestartNoticeEvent")
+                    if ev and ev:IsA("RemoteEvent") then
+                        ev:FireServer("Claim")
+                    end
+                end)
+                Watcher.recordAction("BOOT", "Claimed RestartNoticeEvent reward")
+            end
+            pcall(function()
+                restartGui.Enabled = false
+            end)
+            Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+        end
+    end
+
+    local introGui = pg:FindFirstChild("IntroGui")
+    if introGui and introGui:IsA("ScreenGui") and introGui.Enabled and Config.get("surv_auto_skip_intro") == true then
+        if not State.isSaveLoaded() then
+            State.setDoing("Waiting for Save Data...", "Boot")
+            return true
+        end
+        pcall(function()
+            introGui.Enabled = false
+        end)
+        local screenGui = pg:FindFirstChild("ScreenGui")
+        if screenGui and screenGui:IsA("ScreenGui") then
+            pcall(function()
+                screenGui.Enabled = true
+            end)
+        end
+        local now = os.clock()
+        if (now - lastIntroSkipAt) >= 2.0 then
+            lastIntroSkipAt = now
+            State.fireRemote({ "Respawn" })
+            State.setDoing("Skipping IntroGui (Respawning)...", "Boot")
+            Watcher.recordAction("BOOT", "Auto-skipped IntroGui & fired Respawn")
+        end
+        return true
+    end
+
+    return false
+end
+
+function TrainService.applyOptimalGameSettings()
+    local settings = {
+        { "BGMusic", false },
+        { "SFX", false },
+        { "HideTutorial", true },
+        { "ShortXpText", true },
+        { "ToggleFlight", true },
+        { "ToggleWaterRun", true },
+        { "HideRankFx", true },
+    }
+    local sent = 0
+    for _, pair in ipairs(settings) do
+        if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+            sent = sent + 1
+        end
+    end
+    Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
+    return sent
+end
+
+local function isAuraCurrentlyVisible()
+    local char = State.getCharacter()
+    if not char then
+        return false
+    end
+    for _, desc in ipairs(char:GetDescendants()) do
+        local dname = desc.Name
+        if dname == "Aura1" or dname == "Aura2" or dname == "Aura3" then
+            if desc:IsA("ParticleEmitter") or desc:IsA("Beam") or desc:IsA("PointLight") or desc:IsA("Trail") then
+                if desc.Enabled == true then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function enforceBloxyStealthGuard()
+    if Config.get("surv_bloxy_guard") ~= true or Config.get("surv_auto_invis") ~= true then
+        return
+    end
+    local char = State.getCharacter()
+    local hum = State.getHumanoid()
+    if not char or not hum then
+        return
+    end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") and isBloxyToolName(child.Name) then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+            Watcher.recordAction("SURV", "Unequipped Bloxy Trophy for stealth")
+            return
+        end
+    end
+end
+
 function TrainService.stepSurvival()
+    verifyPendingLegWeight()
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
     if isCurrentlyDead then
         if not wasDead then
             wasDead = true
-            auraConcealedThisLife = false
             State.recordDeath(currentDeathTrainActive)
             Watcher.recordAction("DEATH", currentDeathTrainActive and "BT Death-Train cycle" or "Player died")
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
@@ -9060,10 +9760,10 @@ function TrainService.stepSurvival()
 
     if wasDead then
         wasDead = false
-        auraConcealedThisLife = false
         appliedWeightIdx = -1
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
+        weightVerifyPending = nil
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
             if State.lastFarmAnchor.toolName then
@@ -9111,6 +9811,8 @@ function TrainService.stepSurvival()
         return true
     end
 
+    enforceBloxyStealthGuard()
+
     local skills = Registry.getUnlockedSkills()
     if Config.get("surv_auto_invis") == true then
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
@@ -9124,11 +9826,10 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_auto_conceal_aura") == true then
-        if skills.AuraToggle and (not auraConcealedThisLife) and (os.clock() - lastAuraAt) >= AURA_COOLDOWN then
+        if skills.AuraToggle and (os.clock() - lastAuraAt) >= AURA_COOLDOWN and isAuraCurrentlyVisible() then
             lastAuraAt = os.clock()
-            auraConcealedThisLife = true
             State.fireRemote({ "ConcealRevealAura" })
-            Watcher.recordAction("SURV", "Concealed character aura")
+            Watcher.recordAction("SURV", "Concealed visible character aura")
         end
     end
 
@@ -9153,9 +9854,13 @@ function TrainService.stepConcurrentMsJf()
         return
     end
     lastMsJfAt = now
+    verifyPendingLegWeight()
     local bestWeight = pickBestLegWeight()
     if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight)
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = true,
+            needJF = true,
+        })
     end
     State.fireRemote({ "Add_MS_Request" })
     State.fireRemote({ "Add_JF_Request" })
@@ -9235,13 +9940,39 @@ end
 
 function UpgradeService.getButtonLabel(statCode)
     local price, nextMulti = UpgradeService.getUpgradeInfo(statCode)
-    local curMulti = State.getMultiplier(statCode)
     if price > 0 and nextMulti > 0 then
-        return string.format("Upgrade %s (x%s -> x%s | %s)", statCode, State.formatNumber(curMulti), State.formatNumber(nextMulti), State.formatNumber(price))
+        return string.format("%s -> x%s (%s)", statCode, State.formatNumber(nextMulti), State.formatNumber(price))
     elseif price > 0 then
-        return string.format("Upgrade %s (%s Tokens)", statCode, State.formatNumber(price))
+        return string.format("%s (%s)", statCode, State.formatNumber(price))
     end
-    return string.format("Upgrade %s Multiplier", statCode)
+    return string.format("%s: MAX", statCode)
+end
+
+function UpgradeService.getAllowedStats()
+    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
+    local allowed = {}
+    if buyMode == "Priority Order" then
+        local seen = {}
+        for _, pKey in ipairs(PRIORITY_KEYS) do
+            local code = tostring(Config.get(pKey) or "None")
+            if code ~= "None" and code ~= "" and not seen[code] then
+                seen[code] = true
+                table.insert(allowed, code)
+            end
+        end
+        return allowed, buyMode
+    end
+
+    local enabledMap = Config.get("up_multi_stats")
+    if type(enabledMap) ~= "table" then
+        return allowed, buyMode
+    end
+    for _, code in ipairs(STAT_CODES) do
+        if enabledMap[code] == true then
+            table.insert(allowed, code)
+        end
+    end
+    return allowed, buyMode
 end
 
 -- --- Manual & Auto Execution ---
@@ -9260,22 +9991,41 @@ end
 
 function UpgradeService.upgradeAllAffordable()
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
+    local strictPriority = Config.get("up_strict_priority") == true
     local bought = 0
     for _ = 1, 10 do
-        local tokens = State.getStat("Tokens")
-        local bestStat = nil
-        local bestPrice = math.huge
-        for _, code in ipairs(STAT_CODES) do
-            local price = UpgradeService.getUpgradeInfo(code)
-            if price > 0 and (tokens - price) >= reserve and price < bestPrice then
-                bestPrice = price
-                bestStat = code
-            end
-        end
-        if not bestStat then
+        local allowed, buyMode = UpgradeService.getAllowedStats()
+        if #allowed == 0 then
             break
         end
-        if UpgradeService.upgradeStat(bestStat) then
+        local tokens = State.getStat("Tokens")
+        local chosenStat = nil
+        if buyMode == "Priority Order" then
+            for _, code in ipairs(allowed) do
+                local price = UpgradeService.getUpgradeInfo(code)
+                if price > 0 then
+                    if (tokens - price) >= reserve then
+                        chosenStat = code
+                        break
+                    elseif strictPriority then
+                        break
+                    end
+                end
+            end
+        else
+            local bestPrice = math.huge
+            for _, code in ipairs(allowed) do
+                local price = UpgradeService.getUpgradeInfo(code)
+                if price > 0 and (tokens - price) >= reserve and price < bestPrice then
+                    bestPrice = price
+                    chosenStat = code
+                end
+            end
+        end
+        if not chosenStat then
+            break
+        end
+        if UpgradeService.upgradeStat(chosenStat) then
             bought = bought + 1
             task.wait(0.12)
         else
@@ -9293,20 +10043,23 @@ function UpgradeService.stepAuto()
     if (now - lastUpgradeAt) < 1.2 then
         return
     end
+    local allowed, buyMode = UpgradeService.getAllowedStats()
+    if #allowed == 0 then
+        return
+    end
     local tokens = State.getStat("Tokens")
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
-    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
 
     if buyMode == "Priority Order" then
-        local seen = {}
-        for _, pKey in ipairs(PRIORITY_KEYS) do
-            local code = tostring(Config.get(pKey) or "None")
-            if code ~= "None" and code ~= "" and not seen[code] then
-                seen[code] = true
-                local price = UpgradeService.getUpgradeInfo(code)
-                if price > 0 and (tokens - price) >= reserve then
+        local strictPriority = Config.get("up_strict_priority") == true
+        for _, code in ipairs(allowed) do
+            local price = UpgradeService.getUpgradeInfo(code)
+            if price > 0 then
+                if (tokens - price) >= reserve then
                     lastUpgradeAt = now
                     UpgradeService.upgradeStat(code)
+                    return
+                elseif strictPriority then
                     return
                 end
             end
@@ -9314,19 +10067,13 @@ function UpgradeService.stepAuto()
         return
     end
 
-    local enabledMap = Config.get("up_multi_stats")
-    if type(enabledMap) ~= "table" then
-        return
-    end
     local bestStat = nil
     local bestPrice = math.huge
-    for _, code in ipairs(STAT_CODES) do
-        if enabledMap[code] == true then
-            local price = UpgradeService.getUpgradeInfo(code)
-            if price > 0 and (tokens - price) >= reserve and price < bestPrice then
-                bestPrice = price
-                bestStat = code
-            end
+    for _, code in ipairs(allowed) do
+        local price = UpgradeService.getUpgradeInfo(code)
+        if price > 0 and (tokens - price) >= reserve and price < bestPrice then
+            bestPrice = price
+            bestStat = code
         end
     end
     if bestStat then
@@ -9500,11 +10247,13 @@ end
 -- ================= MODULE: state =================
 __modules["state"] = function(require)
 -- --- Services ---
+local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 -- --- Constants ---
 local LocalPlayer = Players.LocalPlayer
+local AUTOSTART_PATH = "GenesisHub/autostart.json"
 
 local SUFFIXES = {
     "", "K", "M", "B", "T",
@@ -9699,6 +10448,115 @@ function State.getClientData()
         return data
     end
     return nil
+end
+
+function State.isSaveLoaded()
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return false
+    end
+    if data.Finished_SetUpGuiInfo == true then
+        return true
+    end
+    return (tonumber(data.FistStrength) or 0) > 0
+        or (tonumber(data.BodyToughness) or 0) > 0
+        or (tonumber(data.PsychicPower) or 0) > 0
+end
+
+function State.getServerMovementStats()
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return 0, 16, 50
+    end
+    return tonumber(data.EquippedWeight) or 0,
+        tonumber(data.WalkSpeed) or 16,
+        tonumber(data.JumpPower) or 50
+end
+
+function State.getAutoStartStatus()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return { mode = "Unknown", activeForSPTS = false, detail = "FS API unavailable" }
+    end
+    local okExists, exists = pcall(isfile, AUTOSTART_PATH)
+    if not okExists or not exists then
+        return { mode = "Off", activeForSPTS = false, detail = "autostart.json missing" }
+    end
+    local okRead, raw = pcall(readfile, AUTOSTART_PATH)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return { mode = "Off", activeForSPTS = false, detail = "Empty autostart.json" }
+    end
+    local okDec, data = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if not okDec or type(data) ~= "table" then
+        return { mode = "Off", activeForSPTS = false, detail = "Invalid autostart.json" }
+    end
+    local modeStr = tostring(data.mode or "")
+    local modeLower = string.lower(modeStr)
+    local enabled = data.enabled ~= false
+    local pid = tonumber(data.placeId) or 0
+    if not enabled or modeLower == "off" or modeLower == "none" or modeLower == "" then
+        return { mode = "Off", activeForSPTS = false, detail = "Disabled" }
+    end
+    if modeLower == "all" or modeLower == "all games" then
+        return { mode = "All Games", activeForSPTS = true, detail = "Active for All Games" }
+    end
+    if pid == game.PlaceId then
+        return { mode = "SPTS", activeForSPTS = true, detail = "Active for SPTS (" .. tostring(pid) .. ")" }
+    end
+    return {
+        mode = "Other (" .. tostring(pid) .. ")",
+        activeForSPTS = false,
+        detail = "Bound to PlaceId " .. tostring(pid),
+    }
+end
+
+function State.setAutoStart(mode)
+    if type(writefile) ~= "function" then
+        return false, "writefile unavailable"
+    end
+    if type(makefolder) == "function" then
+        pcall(makefolder, "GenesisHub")
+    end
+    local payload
+    if mode == "All Games" then
+        payload = { enabled = true, mode = "All Games", placeId = 0 }
+    elseif mode == "This Game" or mode == "SPTS" then
+        payload = { enabled = true, mode = "This Game", placeId = game.PlaceId }
+    else
+        payload = { enabled = false, mode = "Off", placeId = 0 }
+    end
+    local okEnc, encoded = pcall(function()
+        return HttpService:JSONEncode(payload)
+    end)
+    if not okEnc or type(encoded) ~= "string" then
+        return false, "JSON encode failed"
+    end
+    local okWrite, err = pcall(writefile, AUTOSTART_PATH, encoded)
+    return okWrite, err
+end
+
+function State.getSquadPointsInfo()
+    local data = State.getClientData()
+    local aliveSec = tonumber(type(data) == "table" and data.AliveTime or 0) or 0
+    local gangVal = type(data) == "table" and (data.Gang or data.Squad) or nil
+    local gangName = "None"
+    local inSquad = false
+    if type(gangVal) == "string" and #gangVal > 0 and string.lower(gangVal) ~= "none" then
+        gangName = gangVal
+        inSquad = true
+    elseif type(gangVal) == "table" then
+        local name = gangVal.Name or gangVal.GangName or gangVal.Tag
+        if type(name) == "string" and #name > 0 then
+            gangName = name
+            inSquad = true
+        end
+    end
+    return {
+        inSquad = inSquad,
+        gangName = gangName,
+        aliveSec = aliveSec,
+    }
 end
 
 local function resolveRankInfoTable()
@@ -10256,15 +11114,27 @@ local function formatStatusRichText()
     )
 end
 
+local function formatAutoStartRichText()
+    local st = State.getAutoStartStatus()
+    if st.activeForSPTS then
+        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+    end
+    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+end
+
 local function formatRankProgressRichText()
     local s = State.getAllStats()
     local aliveMin = math.floor((tonumber(s.AliveTime) or 0) / 60)
+    local sq = State.getSquadPointsInfo()
+    local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#4ADE80">Outside SafeZone (Active)</font>'
     return string.format(
-        '<font color="#C084FC"><b>Rank & Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad & Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
         tostring(s.Rank),
         State.getRankNumber(),
         aliveMin,
         State.formatNumber(s.TP),
+        tostring(sq.gangName),
+        zoneState,
         TrainService.getNextRankETA()
     )
 end
@@ -10291,7 +11161,7 @@ local function buildDashboardTab(ctx)
     end
 
     local panicBtn = ctrlBox:AddButton({
-        Text = "Emergency Panic SafeZone",
+        Text = "Panic SafeZone",
         Risky = true,
         Func = function()
             TrainService.panicSafeZone()
@@ -10334,6 +11204,29 @@ local function buildDashboardTab(ctx)
             State.mobKills = 0
             State.deaths = 0
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
+        end,
+    })
+
+    if type(ctrlBox.AddDivider) == "function" then
+        ctrlBox:AddDivider()
+    end
+    ctx.autoStartLabel = enableRichText(ctrlBox:AddLabel({
+        Text = formatAutoStartRichText(),
+        DoesWrap = true,
+    }))
+    hub:addPairedButtons(ctrlBox, {
+        Text = "Auto-Start: SPTS",
+        Func = function()
+            local ok = State.setAutoStart("This Game")
+            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
+            hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Auto-Start: All Games",
+        Func = function()
+            local ok = State.setAutoStart("All Games")
+            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
+            hub:notify("Auto-Start", ok and "Set autostart.json to All Games" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
         end,
     })
 
@@ -10498,7 +11391,7 @@ local function buildWeightsGearTab(ctx)
         end,
     })
     wBox:AddButton({
-        Text = "Apply Manual Leg Weight Now",
+        Text = "Apply Manual Weight",
         Func = function()
             local id = tonumber(Config.get("tr_manual_weight")) or 0
             TrainService.applyLegWeightNow(id)
@@ -10547,7 +11440,7 @@ local function buildWeightsGearTab(ctx)
     })
 
     local eqBox = hub:addRightGroupbox(tab, "Equipment Auto-Manager", "package")
-    addToggle(eqBox, "gear_auto_best", "Auto Equip Best on New Drop", "Monitors data.Items (excluding Shard) and auto-equips best")
+    addToggle(eqBox, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
     hub:addPairedButtons(eqBox, {
         Text = "Equip Best Now",
         Func = function()
@@ -10596,7 +11489,7 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-    addToggle(cbBox, "cb_train_during_respawn", "Train During Mob Respawn Gap", "Run Auto-Train while waiting for zone mobs to respawn")
+    addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
 
     local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
     posBox:AddDropdown("cb_position_mode", {
@@ -10626,7 +11519,7 @@ local function buildCombatTab(ctx)
             Config.set("cb_manual_skills", cleanMultiMap(val))
         end,
     })
-    addToggle(posBox, "cb_use_punch_fallback", "Allow Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
 end
 
 -- --- Tab 6: Survival & PvP ---
@@ -10635,10 +11528,13 @@ local function buildSurvivalTab(ctx)
     local tab = hub:addTab("Survival & PvP", "shield-alert")
 
     local survBox = hub:addLeftGroupbox(tab, "Respawn, Stealth & HP Evade", "shield")
+    addToggle(survBox, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
+    addToggle(survBox, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
     addToggle(survBox, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
-    addToggle(survBox, "surv_return_spot", "Auto Return to Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    addToggle(survBox, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     addToggle(survBox, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
-    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible character aura when unlocked (MQ #13+)")
+    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible Aura1/2/3 when unlocked (MQ #13+)")
+    addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
@@ -10650,9 +11546,16 @@ local function buildSurvivalTab(ctx)
             Config.set("surv_evade_dest", tostring(val))
         end,
     })
+    survBox:AddButton({
+        Text = "Apply AFK Game Settings",
+        Func = function()
+            local sent = TrainService.applyOptimalGameSettings()
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+        end,
+    })
 
     local proxBox = hub:addRightGroupbox(tab, "Proximity Auto-Dodge & Server Hop", "radar")
-    addToggle(proxBox, "surv_prox_dodge", "Enable Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
+    addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
         Values = { "High Sky", "SafeZone", "Server Hop" },
@@ -10662,7 +11565,7 @@ local function buildSurvivalTab(ctx)
             Config.set("surv_prox_action", tostring(val))
         end,
     })
-    addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Servers on Hop", "Pick smallest unvisited public server under max player cap")
+    addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     addSlider(proxBox, "surv_hop_max_players", "Low-Pop Max Players", 2, 18, 0, " plrs")
     addToggle(proxBox, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
     addSlider(proxBox, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
@@ -10692,11 +11595,11 @@ local function buildQuestsRanksTab(ctx)
         Text = QuestService.getDetailedMainQuestText(),
         DoesWrap = true,
     }))
-    addToggle(qBox, "q_auto_main", "Auto Claim Sath Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
+    addToggle(qBox, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
     addToggle(qBox, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
     addToggle(qBox, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
-    addToggle(qBox, "q_auto_collection", "Auto Claim Collection Rewards", "Claim newly discovered Item Collection rewards")
-    addToggle(qBox, "q_auto_index", "Auto Claim Hunt Index Sets", "Claim completed 5-piece Hunt Index set rewards")
+    addToggle(qBox, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
+    addToggle(qBox, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
 
     hub:addPairedButtons(qBox, {
         Text = "Claim Main Now",
@@ -10739,7 +11642,8 @@ local function buildUpgradesShopTab(ctx)
     local tab = hub:addTab("Upgrades & Shop", "trending-up")
 
     local upBox = hub:addLeftGroupbox(tab, "Stat Multiplier Upgrades", "trending-up")
-    addToggle(upBox, "up_auto_multi", "Auto Buy Stat Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    addToggle(upBox, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     upBox:AddDropdown("up_buy_mode", {
         Values = { "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
@@ -10766,7 +11670,7 @@ local function buildUpgradesShopTab(ctx)
         Values = { "FS", "BT", "PP", "MS", "JF" },
         Default = Config.get("up_multi_stats"),
         Multi = true,
-        Text = "Cheapest-Mode Enabled Stats",
+        Text = "Cheapest-Mode Stats",
         Callback = function(val)
             Config.set("up_multi_stats", cleanMultiMap(val))
         end,
@@ -10798,7 +11702,7 @@ local function buildUpgradesShopTab(ctx)
         })
     end
     upBox:AddButton({
-        Text = "Upgrade All Affordable Now",
+        Text = "Upgrade Enabled Now",
         Func = function()
             local n = UpgradeService.upgradeAllAffordable()
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
@@ -10831,7 +11735,7 @@ local function buildUpgradesShopTab(ctx)
         end,
     })
     addToggle(packBox, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
-    addToggle(packBox, "pack_suppress_popup", "Suppress Claim_Item_Frame Popup", "Automatically hide pack claim modal during rolls")
+    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal during rolls")
     packBox:AddInput("pack_shard_reserve", {
         Default = tostring(Config.get("pack_shard_reserve") or 1000),
         Text = "Shard Reserve Floor",
@@ -11039,10 +11943,10 @@ local function buildPerfWebhookTab(ctx)
     addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    addToggle(perfBox, "perf_hide_drop_vfx", "Suppress DropVFX & XP Popups", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
+    addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
         PerfService.applyHideDropVfx(val)
     end)
-    addToggle(perfBox, "perf_extreme_afk", "Extreme AFK / Potato Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
+    addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
     end)
     addToggle(perfBox, "perf_3d_disabled", "Disable 3D Rendering", "Turn off 3D viewport rendering for ultra-low GPU/RAM usage", function(val)
@@ -11054,7 +11958,7 @@ local function buildPerfWebhookTab(ctx)
     addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
     perfBox:AddButton({
-        Text = "Restore 3D Rendering Now",
+        Text = "Restore 3D Render",
         Func = function()
             Config.set("perf_3d_disabled", false)
             PerfService.set3dRenderDisabled(false)
@@ -11063,7 +11967,7 @@ local function buildPerfWebhookTab(ctx)
     })
 
     local whBox = hub:addRightGroupbox(tab, "Discord Webhook Telemetry", "bell")
-    addToggle(whBox, "wh_enabled", "Enable Scheduled Webhook", "Send periodic session stats embed to Discord")
+    addToggle(whBox, "wh_enabled", "Scheduled Webhook", "Send periodic session stats embed to Discord")
     whBox:AddInput("wh_url", {
         Default = tostring(Config.get("wh_url") or ""),
         Text = "Discord Webhook URL",
@@ -11073,7 +11977,7 @@ local function buildPerfWebhookTab(ctx)
         end,
     })
     addSlider(whBox, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
-    addToggle(whBox, "wh_rare_drop", "Notify Rank Up / New Gear Drops", "Send instant alert on Rank change or new gear drops")
+    addToggle(whBox, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
     hub:addPairedButtons(whBox, {
         Text = "Send Test",
         Func = function()
@@ -11131,7 +12035,7 @@ local function buildSettingsTab(ctx, onUnload)
                     local s = State.getAllStats()
                     local c = Registry.getDiscoveredCounts()
                     local summary = string.format(
-                        "SPTS v2 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                        "SPTS v3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                         tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                         tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
                     )
@@ -11171,6 +12075,9 @@ local function startLiveRefreshLoop(ctx)
                 if isLabelVisible(ctx.statusLabel) then
                     ctx.setLabelIfChanged("status", ctx.statusLabel, formatStatusRichText())
                 end
+                if isLabelVisible(ctx.autoStartLabel) then
+                    ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
+                end
                 if isLabelVisible(ctx.actionLogLabel) then
                     ctx.setLabelIfChanged("actionLog", ctx.actionLogLabel, Watcher.getRecentActionsText(8))
                 end
@@ -11208,7 +12115,7 @@ end
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "GENESIS",
-        footer = "SPTS v2 - Genesis Hub",
+        footer = "SPTS - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "SPTS",
         onUnload = onUnload,
@@ -11232,7 +12139,7 @@ function UI.init(onUnload)
     UI.running = true
 
     local splash = UIHub.createLoading(hub, {
-        Title = "GENESIS SPTS v2",
+        Title = "GENESIS SPTS",
         Icon = "zap",
         TotalSteps = 5,
     })
@@ -11245,7 +12152,7 @@ function UI.init(onUnload)
             onTiming = Watcher.recordTiming,
             getAfkText = function()
                 local s = State.getAllStats()
-                return string.format("GENESIS SPTS v2 AFK\nTP: %s | Tokens: %s | Shards: %s", State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards))
+                return string.format("GENESIS SPTS AFK\nTP: %s | Tokens: %s | Shards: %s", State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards))
             end,
         })
     end)
@@ -11272,7 +12179,7 @@ function UI.init(onUnload)
     local ctx = {
         hub = hub,
         lastBtnTexts = {},
-        miniHudPill = hub:addDraggablePill("FPS -- | SPTS v2 Ready", "activity"),
+        miniHudPill = hub:addDraggablePill("FPS -- | SPTS Ready", "activity"),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
                 return

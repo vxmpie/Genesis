@@ -168,47 +168,49 @@ end
 -- --- Known Friendly Names & Verified Leg Weight Thresholds ---
 local FRIENDLY_AREA_NAMES = {
     FS = {
-        [1] = "The Rock",
-        [2] = "The Crystal",
-        [3] = "Blue Sky Orb",
-        [4] = "Green Sky Orb",
-        [5] = "Red Sky Orb",
-        [6] = "White Star",
+        [1] = "Open Air Punch",
+        [2] = "The Rock",
+        [3] = "The Crystal",
+        [4] = "Blue Sky Orb",
+        [5] = "Green Sky Orb",
+        [6] = "Red Sky Orb",
     },
     BT = {
         [1] = "Ice Bath",
-        [2] = "Fire Bath",
+        [2] = "Fire Pit",
         [3] = "Iceberg",
         [4] = "Tornado",
         [5] = "Volcano",
-        [6] = "Green Acid Pool",
-        [7] = "Blue Acid Pool",
+        [6] = "Hellfire Pit",
+        [7] = "Green Acid Pool",
         [8] = "Red Acid Pool",
     },
     PP = {
-        [1] = "First Lawn",
-        [2] = "Second Lawn",
-        [3] = "Bridge",
-        [4] = "Waterfall",
-        [5] = "White Sky Island",
-        [6] = "Dark Sky Island",
-        [7] = "Blue Crystal Island",
-        [8] = "Pink Crystal Island",
-        [9] = "Red Crystal Island",
-        [10] = "Crescent Moon",
+        [1] = "Meditate",
+        [2] = "Air Meditate",
+        [3] = "First Lawn",
+        [4] = "Second Lawn",
+        [5] = "Bridge",
+        [6] = "Waterfall",
+        [7] = "Spirit Lantern",
+        [8] = "Yin Yang Lawn",
+        [9] = "Life Tree",
+        [10] = "Mind Moai",
+        [11] = "Spirit Gate",
+        [12] = "Crescent Moon",
     },
 }
 
 local LEG_WEIGHT_REQS = {
-    [1] = { ms = 100, jf = 100 },
-    [2] = { ms = 1000, jf = 1000 },
-    [3] = { ms = 5000, jf = 5000 },
-    [4] = { ms = 25000, jf = 25000 },
-    [5] = { ms = 100000, jf = 100000 },
-    [6] = { ms = 500000, jf = 500000 },
+    [1] = { ms = 100, jf = 500 },
+    [2] = { ms = 5000, jf = 10000 },
+    [3] = { ms = 10000, jf = 20000 },
+    [4] = { ms = 50000, jf = 50000 },
+    [5] = { ms = 250000, jf = 250000 },
+    [6] = { ms = 1000000, jf = 1000000 },
     [7] = { ms = 5000000, jf = 5000000 },
-    [8] = { ms = 50000000, jf = 50000000 },
-    [9] = { ms = 500000000, jf = 500000000 },
+    [8] = { ms = 25000000, jf = 25000000 },
+    [9] = { ms = 100000000, jf = 100000000 },
 }
 
 local STAT_FIELD_TO_CODE = {
@@ -397,7 +399,7 @@ function Registry.getLegWeightReq(tier)
     if known then
         return known.ms, known.jf
     end
-    local extra = 500000000 * (10 ^ math.max(1, t - 9))
+    local extra = 100000000 * (5 ^ math.max(1, t - 9))
     return extra, extra
 end
 
@@ -640,47 +642,67 @@ function Registry.getUnlockedSkills()
     local sCfg = Registry.getSpecialSkillConfig()
     local seenInInfo = {}
 
+    local EXACT_SKILL_MAP = {
+        auratoggle = "AuraToggle",
+        killingintentaura = "KillingIntent",
+        killingintent = "KillingIntent",
+        spherepunch = "SpherePunch",
+        bulletpunch = "BulletPunch",
+        soulattack = "SoulAttack",
+        slamhammer = "SlamHammer",
+        swordrain = "SwordRain",
+        invisibility = "Invisible",
+        invisible = "Invisible",
+        fly = "Fly",
+        teleport = "Teleport",
+    }
+
     local cds = Registry.getCDS()
     local uInfo = cds and cds.Unlocked_INFO or nil
     if type(uInfo) == "table" then
         for name, req in pairs(uInfo) do
             if type(req) == "table" then
-                local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
-                local okMq = (qReq <= 0) or (mq >= qReq)
-                local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
-                local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
-                local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
-                local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
-                local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
-                local isMet = okMq and okFs and okBt and okPp and okMs and okJf
+                local cat = req.catagory or req.category
+                if cat == nil or tostring(cat) == "Skill" then
+                    local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
+                    local okMq = (qReq <= 0) or (mq >= qReq)
+                    local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
+                    local okBt = (not req.BodyToughness) or (bt >= (tonumber(req.BodyToughness) or 0))
+                    local okPp = (not req.PsychicPower) or (pp >= (tonumber(req.PsychicPower) or 0))
+                    local okMs = (not req.MovementSpeed) or (ms >= (tonumber(req.MovementSpeed) or 0))
+                    local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
+                    local isMet = okMq and okFs and okBt and okPp and okMs and okJf
 
-                local lname = string.lower(tostring(name))
-                local targetKey = nil
-                if string.find(lname, "sphere", 1, true) then
-                    targetKey = "SpherePunch"
-                elseif string.find(lname, "bullet", 1, true) then
-                    targetKey = "BulletPunch"
-                elseif string.find(lname, "soul", 1, true) then
-                    targetKey = "SoulAttack"
-                elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
-                    targetKey = "SlamHammer"
-                elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
-                    targetKey = "SwordRain"
-                elseif string.find(lname, "invis", 1, true) then
-                    targetKey = "Invisible"
-                elseif string.find(lname, "fly", 1, true) then
-                    targetKey = "Fly"
-                elseif string.find(lname, "teleport", 1, true) then
-                    targetKey = "Teleport"
-                elseif string.find(lname, "aura", 1, true) or string.find(lname, "conceal", 1, true) then
-                    targetKey = "AuraToggle"
-                elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
-                    targetKey = "KillingIntent"
-                end
+                    local lname = string.lower(tostring(name))
+                    local targetKey = EXACT_SKILL_MAP[lname]
+                    if not targetKey and lname ~= "hideaura" then
+                        if string.find(lname, "sphere", 1, true) then
+                            targetKey = "SpherePunch"
+                        elseif string.find(lname, "bullet", 1, true) then
+                            targetKey = "BulletPunch"
+                        elseif string.find(lname, "soul", 1, true) then
+                            targetKey = "SoulAttack"
+                        elseif string.find(lname, "slam", 1, true) or string.find(lname, "hammer", 1, true) then
+                            targetKey = "SlamHammer"
+                        elseif string.find(lname, "sword", 1, true) or string.find(lname, "rain", 1, true) then
+                            targetKey = "SwordRain"
+                        elseif string.find(lname, "invis", 1, true) then
+                            targetKey = "Invisible"
+                        elseif string.find(lname, "fly", 1, true) then
+                            targetKey = "Fly"
+                        elseif string.find(lname, "teleport", 1, true) then
+                            targetKey = "Teleport"
+                        elseif string.find(lname, "killing", 1, true) or string.find(lname, "intent", 1, true) then
+                            targetKey = "KillingIntent"
+                        elseif string.find(lname, "auratoggle", 1, true) or string.find(lname, "conceal", 1, true) then
+                            targetKey = "AuraToggle"
+                        end
+                    end
 
-                if targetKey then
-                    seenInInfo[targetKey] = true
-                    unlocked[targetKey] = isMet
+                    if targetKey then
+                        seenInInfo[targetKey] = true
+                        unlocked[targetKey] = isMet
+                    end
                 end
             end
         end

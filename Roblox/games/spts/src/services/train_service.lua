@@ -1,6 +1,7 @@
 -- --- Services ---
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 
 -- --- Modules ---
@@ -14,9 +15,10 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
-local AURA_COOLDOWN = 8.0
+local AURA_COOLDOWN = 5.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
+local WEIGHT_VERIFY_DELAY = 0.55
 
 -- --- Module ---
 local TrainService = {}
@@ -26,6 +28,8 @@ local lastInvisAt = 0
 local lastAuraAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
+local lastIntroSkipAt = 0
+local lastRestartClaimAt = 0
 local lastHopAt = 0
 local proxDodgeUntil = 0
 local appliedWeightIdx = -1
@@ -33,9 +37,9 @@ local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
+local weightVerifyPending = nil
 local currentDeathTrainActive = false
 local wasDead = false
-local auraConcealedThisLife = false
 local warnConn = nil
 local friendCache = {}
 
@@ -55,10 +59,11 @@ function TrainService.isDeathTraining()
 end
 
 function TrainService.getWeightCapStatus()
+    local liveW, ws, jp = State.getServerMovementStats()
     if sessionMaxWeightTier ~= nil then
-        return string.format("Session Cap: Tier %d (WarnTxt triggered)", sessionMaxWeightTier)
+        return string.format("Cap: Tier %d | Live W%d (WS:%d JP:%d)", sessionMaxWeightTier, liveW, math.floor(ws), math.floor(jp))
     end
-    return string.format("Active Tier: %d (No cap)", math.max(0, appliedWeightIdx))
+    return string.format("Live W%d (WS:%d JP:%d) | No cap", liveW, math.floor(ws), math.floor(jp))
 end
 
 local function isFriendCached(plr)
@@ -95,7 +100,15 @@ local function findTool(toolName)
     return nil, false
 end
 
+local function isBloxyToolName(name)
+    local lower = string.lower(tostring(name or ""))
+    return string.find(lower, "trophy", 1, true) ~= nil or string.find(lower, "bloxy", 1, true) ~= nil
+end
+
 function TrainService.equipToolNow(toolName)
+    if Config.get("surv_bloxy_guard") == true and Config.get("surv_auto_invis") == true and isBloxyToolName(toolName) then
+        return false
+    end
     local tool, equipped = findTool(toolName)
     if not tool then
         return false
@@ -136,19 +149,45 @@ function TrainService.unequipTrainingLocks()
     end
 end
 
--- --- WarnTxt Weight Guard ---
+-- --- WarnTxt & Live Server Weight Guard ---
+local function stepDownWeight(currentTier, reason)
+    local steppedDown = math.max(0, (tonumber(currentTier) or 1) - 1)
+    sessionMaxWeightTier = steppedDown
+    sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
+    weightVerifyPending = nil
+    appliedWeightIdx = -1
+    TrainService.applyLegWeightNow(steppedDown)
+    Watcher.recordAction("WEIGHT", string.format("%s -> stepped down to Tier %d", tostring(reason), steppedDown))
+end
+
+local function verifyPendingLegWeight()
+    if not weightVerifyPending then
+        return
+    end
+    if os.clock() < weightVerifyPending.checkAt then
+        return
+    end
+    local pending = weightVerifyPending
+    weightVerifyPending = nil
+    local liveWeight, ws, jp = State.getServerMovementStats()
+    appliedWeightIdx = liveWeight
+    local tooHeavyMS = pending.needMS and ws <= 9
+    local tooHeavyJF = pending.needJF and jp <= 9
+    if tooHeavyMS or tooHeavyJF then
+        local activeTier = liveWeight > 0 and liveWeight or pending.tier
+        stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)))
+    end
+end
+
 local function handleWarnText(txt)
     if type(txt) ~= "string" or #txt == 0 then
         return
     end
     if string.find(string.lower(txt), "too heavy", 1, true) then
-        if appliedWeightIdx > 0 then
-            local steppedDown = math.max(0, appliedWeightIdx - 1)
-            sessionMaxWeightTier = steppedDown
-            sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
-            appliedWeightIdx = -1
-            TrainService.applyLegWeightNow(steppedDown)
-            Watcher.recordAction("WEIGHT", string.format("WarnTxt 'too heavy' -> stepped down to Tier %d", steppedDown))
+        local liveWeight = select(1, State.getServerMovementStats())
+        local activeTier = liveWeight > 0 and liveWeight or appliedWeightIdx
+        if activeTier > 0 then
+            stepDownWeight(activeTier, "WarnTxt 'too heavy'")
         end
     end
 end
@@ -168,14 +207,28 @@ function TrainService.ensureWarnWatcher()
 end
 
 -- --- Weight / Chain / Dumbbell Controls ---
-function TrainService.applyLegWeightNow(idx)
+function TrainService.applyLegWeightNow(idx, verifyOpts)
     local target = tonumber(idx) or 0
-    if appliedWeightIdx == target then
+    local liveWeight = select(1, State.getServerMovementStats())
+    if liveWeight >= 0 and appliedWeightIdx == -1 then
+        appliedWeightIdx = liveWeight
+    end
+    if appliedWeightIdx == target and liveWeight == target then
         return true
     end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
     if ok then
         appliedWeightIdx = target
+        if target > 0 and type(verifyOpts) == "table" then
+            weightVerifyPending = {
+                tier = target,
+                checkAt = os.clock() + WEIGHT_VERIFY_DELAY,
+                needMS = verifyOpts.needMS == true,
+                needJF = verifyOpts.needJF == true,
+            }
+        else
+            weightVerifyPending = nil
+        end
         Watcher.recordAction("WEIGHT", "Equipped Leg Weight tier " .. tostring(target))
     end
     return ok
@@ -200,6 +253,9 @@ end
 
 function TrainService.applyBodyChainNow(idx)
     local target = tonumber(idx) or 0
+    if target > 0 and findTool("BTWeight") == nil then
+        return false
+    end
     if appliedChainIdx == target then
         return true
     end
@@ -210,9 +266,20 @@ function TrainService.applyBodyChainNow(idx)
     if ok then
         appliedChainIdx = target
         State.lastSwapAt = os.clock()
-        Watcher.recordAction("CHAIN", "Equipped Body Chain tier " .. tostring(target))
+        Watcher.recordAction("CHAIN", target > 0 and ("Equipped Body Chain tier " .. tostring(target)) or "Unequipped Body Chain")
     end
     return ok
+end
+
+function TrainService.unequipChainIfNeeded()
+    local data = State.getClientData()
+    local liveChain = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+    if appliedChainIdx > 0 or liveChain > 0 then
+        if appliedChainIdx <= 0 and liveChain > 0 then
+            appliedChainIdx = liveChain
+        end
+        TrainService.applyBodyChainNow(0)
+    end
 end
 
 local function pickBestLegWeight()
@@ -224,7 +291,7 @@ local function pickBestLegWeight()
     local jf = State.getStat("JF")
     local curMin = math.min(ms, jf)
 
-    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 2) then
+    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 1.20) then
         sessionMaxWeightTier = nil
         sessionCapStatLevel = 0
     end
@@ -440,6 +507,7 @@ end
 
 local function trainFS()
     currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
     local fs = State.getStat("FS")
     local mq = State.getStat("MainQuestNo")
     local areas = Registry.getTrainingAreas("FS")
@@ -596,6 +664,7 @@ end
 
 local function trainPP()
     currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
     local pp = State.getStat("PP")
     local mq = State.getStat("MainQuestNo")
     local areas = Registry.getTrainingAreas("PP")
@@ -641,9 +710,14 @@ end
 
 local function trainMSorJF(statKey)
     currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
+    verifyPendingLegWeight()
     local bestWeight = pickBestLegWeight()
     if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight)
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = statKey == "MS",
+            needJF = statKey == "JF",
+        })
     end
     local method = tostring(Config.get("tr_ms_jf_method") or "Remote")
     if method == "Gym AFK" then
@@ -771,14 +845,129 @@ local function checkProximityThreat()
     return false
 end
 
+-- --- 24/7 Boot, IntroGui, RestartNotice & Server AFK Settings ---
+function TrainService.stepBootAndNotices()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then
+        return false
+    end
+
+    local restartGui = pg:FindFirstChild("RestartNoticeGui")
+    if restartGui and restartGui:IsA("ScreenGui") and restartGui.Enabled and Config.get("surv_auto_dismiss_restart") == true then
+        local now = os.clock()
+        if (now - lastRestartClaimAt) >= 2.0 then
+            lastRestartClaimAt = now
+            local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
+            if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
+                pcall(function()
+                    local ev = ReplicatedStorage:FindFirstChild("RestartNoticeEvent")
+                    if ev and ev:IsA("RemoteEvent") then
+                        ev:FireServer("Claim")
+                    end
+                end)
+                Watcher.recordAction("BOOT", "Claimed RestartNoticeEvent reward")
+            end
+            pcall(function()
+                restartGui.Enabled = false
+            end)
+            Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+        end
+    end
+
+    local introGui = pg:FindFirstChild("IntroGui")
+    if introGui and introGui:IsA("ScreenGui") and introGui.Enabled and Config.get("surv_auto_skip_intro") == true then
+        if not State.isSaveLoaded() then
+            State.setDoing("Waiting for Save Data...", "Boot")
+            return true
+        end
+        pcall(function()
+            introGui.Enabled = false
+        end)
+        local screenGui = pg:FindFirstChild("ScreenGui")
+        if screenGui and screenGui:IsA("ScreenGui") then
+            pcall(function()
+                screenGui.Enabled = true
+            end)
+        end
+        local now = os.clock()
+        if (now - lastIntroSkipAt) >= 2.0 then
+            lastIntroSkipAt = now
+            State.fireRemote({ "Respawn" })
+            State.setDoing("Skipping IntroGui (Respawning)...", "Boot")
+            Watcher.recordAction("BOOT", "Auto-skipped IntroGui & fired Respawn")
+        end
+        return true
+    end
+
+    return false
+end
+
+function TrainService.applyOptimalGameSettings()
+    local settings = {
+        { "BGMusic", false },
+        { "SFX", false },
+        { "HideTutorial", true },
+        { "ShortXpText", true },
+        { "ToggleFlight", true },
+        { "ToggleWaterRun", true },
+        { "HideRankFx", true },
+    }
+    local sent = 0
+    for _, pair in ipairs(settings) do
+        if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+            sent = sent + 1
+        end
+    end
+    Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
+    return sent
+end
+
+local function isAuraCurrentlyVisible()
+    local char = State.getCharacter()
+    if not char then
+        return false
+    end
+    for _, desc in ipairs(char:GetDescendants()) do
+        local dname = desc.Name
+        if dname == "Aura1" or dname == "Aura2" or dname == "Aura3" then
+            if desc:IsA("ParticleEmitter") or desc:IsA("Beam") or desc:IsA("PointLight") or desc:IsA("Trail") then
+                if desc.Enabled == true then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function enforceBloxyStealthGuard()
+    if Config.get("surv_bloxy_guard") ~= true or Config.get("surv_auto_invis") ~= true then
+        return
+    end
+    local char = State.getCharacter()
+    local hum = State.getHumanoid()
+    if not char or not hum then
+        return
+    end
+    for _, child in ipairs(char:GetChildren()) do
+        if child:IsA("Tool") and isBloxyToolName(child.Name) then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+            Watcher.recordAction("SURV", "Unequipped Bloxy Trophy for stealth")
+            return
+        end
+    end
+end
+
 function TrainService.stepSurvival()
+    verifyPendingLegWeight()
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
     if isCurrentlyDead then
         if not wasDead then
             wasDead = true
-            auraConcealedThisLife = false
             State.recordDeath(currentDeathTrainActive)
             Watcher.recordAction("DEATH", currentDeathTrainActive and "BT Death-Train cycle" or "Player died")
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
@@ -803,10 +992,10 @@ function TrainService.stepSurvival()
 
     if wasDead then
         wasDead = false
-        auraConcealedThisLife = false
         appliedWeightIdx = -1
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
+        weightVerifyPending = nil
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
             if State.lastFarmAnchor.toolName then
@@ -854,6 +1043,8 @@ function TrainService.stepSurvival()
         return true
     end
 
+    enforceBloxyStealthGuard()
+
     local skills = Registry.getUnlockedSkills()
     if Config.get("surv_auto_invis") == true then
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
@@ -867,11 +1058,10 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_auto_conceal_aura") == true then
-        if skills.AuraToggle and (not auraConcealedThisLife) and (os.clock() - lastAuraAt) >= AURA_COOLDOWN then
+        if skills.AuraToggle and (os.clock() - lastAuraAt) >= AURA_COOLDOWN and isAuraCurrentlyVisible() then
             lastAuraAt = os.clock()
-            auraConcealedThisLife = true
             State.fireRemote({ "ConcealRevealAura" })
-            Watcher.recordAction("SURV", "Concealed character aura")
+            Watcher.recordAction("SURV", "Concealed visible character aura")
         end
     end
 
@@ -896,9 +1086,13 @@ function TrainService.stepConcurrentMsJf()
         return
     end
     lastMsJfAt = now
+    verifyPendingLegWeight()
     local bestWeight = pickBestLegWeight()
     if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight)
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = true,
+            needJF = true,
+        })
     end
     State.fireRemote({ "Add_MS_Request" })
     State.fireRemote({ "Add_JF_Request" })

@@ -286,6 +286,7 @@ function CombatService.step()
     end
 
     TrainService.unequipTrainingLocks()
+    TrainService.unequipChainIfNeeded()
     local _, anchorCf = positionNearTarget(activeMob.hrp.Position)
     State.setCurrentZone(zone.label)
     State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(activeMob.health), State.formatNumber(activeMob.maxHealth)))

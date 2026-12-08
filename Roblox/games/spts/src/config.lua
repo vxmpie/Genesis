@@ -36,6 +36,9 @@ local DEFAULTS = {
     tr_target_jf = "1M",
 
     -- --- Respawn & Anti-PvP ---
+    surv_auto_skip_intro = true,
+    surv_auto_dismiss_restart = true,
+    surv_bloxy_guard = true,
     surv_auto_respawn = true,
     surv_return_spot = true,
     surv_auto_invis = true,
@@ -82,11 +85,12 @@ local DEFAULTS = {
     q_auto_index = true,
     up_auto_multi = false,
     up_buy_mode = "Priority Order",
+    up_strict_priority = true,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
     up_priority_3 = "FS",
-    up_priority_4 = "MS",
-    up_priority_5 = "JF",
+    up_priority_4 = "None",
+    up_priority_5 = "None",
     up_multi_stats = {
         FS = true,
         BT = true,

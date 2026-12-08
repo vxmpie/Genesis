@@ -74,7 +74,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v3 initialized")
 Watcher.dumpNow()
 
 local function profileCall(bucket, fn)
@@ -107,7 +107,8 @@ end)
 -- --- Action & World Loop (0.35s) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
-        if not State.paused then
+        local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
+        if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
                 if CombatService.hasActiveWork() then

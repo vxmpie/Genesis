@@ -169,15 +169,27 @@ local function formatStatusRichText()
     )
 end
 
+local function formatAutoStartRichText()
+    local st = State.getAutoStartStatus()
+    if st.activeForSPTS then
+        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+    end
+    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+end
+
 local function formatRankProgressRichText()
     local s = State.getAllStats()
     local aliveMin = math.floor((tonumber(s.AliveTime) or 0) / 60)
+    local sq = State.getSquadPointsInfo()
+    local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#4ADE80">Outside SafeZone (Active)</font>'
     return string.format(
-        '<font color="#C084FC"><b>Rank & Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad & Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
         tostring(s.Rank),
         State.getRankNumber(),
         aliveMin,
         State.formatNumber(s.TP),
+        tostring(sq.gangName),
+        zoneState,
         TrainService.getNextRankETA()
     )
 end
@@ -204,7 +216,7 @@ local function buildDashboardTab(ctx)
     end
 
     local panicBtn = ctrlBox:AddButton({
-        Text = "Emergency Panic SafeZone",
+        Text = "Panic SafeZone",
         Risky = true,
         Func = function()
             TrainService.panicSafeZone()
@@ -247,6 +259,29 @@ local function buildDashboardTab(ctx)
             State.mobKills = 0
             State.deaths = 0
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
+        end,
+    })
+
+    if type(ctrlBox.AddDivider) == "function" then
+        ctrlBox:AddDivider()
+    end
+    ctx.autoStartLabel = enableRichText(ctrlBox:AddLabel({
+        Text = formatAutoStartRichText(),
+        DoesWrap = true,
+    }))
+    hub:addPairedButtons(ctrlBox, {
+        Text = "Auto-Start: SPTS",
+        Func = function()
+            local ok = State.setAutoStart("This Game")
+            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
+            hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Auto-Start: All Games",
+        Func = function()
+            local ok = State.setAutoStart("All Games")
+            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
+            hub:notify("Auto-Start", ok and "Set autostart.json to All Games" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
         end,
     })
 
@@ -411,7 +446,7 @@ local function buildWeightsGearTab(ctx)
         end,
     })
     wBox:AddButton({
-        Text = "Apply Manual Leg Weight Now",
+        Text = "Apply Manual Weight",
         Func = function()
             local id = tonumber(Config.get("tr_manual_weight")) or 0
             TrainService.applyLegWeightNow(id)
@@ -460,7 +495,7 @@ local function buildWeightsGearTab(ctx)
     })
 
     local eqBox = hub:addRightGroupbox(tab, "Equipment Auto-Manager", "package")
-    addToggle(eqBox, "gear_auto_best", "Auto Equip Best on New Drop", "Monitors data.Items (excluding Shard) and auto-equips best")
+    addToggle(eqBox, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
     hub:addPairedButtons(eqBox, {
         Text = "Equip Best Now",
         Func = function()
@@ -509,7 +544,7 @@ local function buildCombatTab(ctx)
         end,
     })
     addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-    addToggle(cbBox, "cb_train_during_respawn", "Train During Mob Respawn Gap", "Run Auto-Train while waiting for zone mobs to respawn")
+    addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
 
     local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
     posBox:AddDropdown("cb_position_mode", {
@@ -539,7 +574,7 @@ local function buildCombatTab(ctx)
             Config.set("cb_manual_skills", cleanMultiMap(val))
         end,
     })
-    addToggle(posBox, "cb_use_punch_fallback", "Allow Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
 end
 
 -- --- Tab 6: Survival & PvP ---
@@ -548,10 +583,13 @@ local function buildSurvivalTab(ctx)
     local tab = hub:addTab("Survival & PvP", "shield-alert")
 
     local survBox = hub:addLeftGroupbox(tab, "Respawn, Stealth & HP Evade", "shield")
+    addToggle(survBox, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
+    addToggle(survBox, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
     addToggle(survBox, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
-    addToggle(survBox, "surv_return_spot", "Auto Return to Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    addToggle(survBox, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     addToggle(survBox, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
-    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible character aura when unlocked (MQ #13+)")
+    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible Aura1/2/3 when unlocked (MQ #13+)")
+    addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
@@ -563,9 +601,16 @@ local function buildSurvivalTab(ctx)
             Config.set("surv_evade_dest", tostring(val))
         end,
     })
+    survBox:AddButton({
+        Text = "Apply AFK Game Settings",
+        Func = function()
+            local sent = TrainService.applyOptimalGameSettings()
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+        end,
+    })
 
     local proxBox = hub:addRightGroupbox(tab, "Proximity Auto-Dodge & Server Hop", "radar")
-    addToggle(proxBox, "surv_prox_dodge", "Enable Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
+    addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
         Values = { "High Sky", "SafeZone", "Server Hop" },
@@ -575,7 +620,7 @@ local function buildSurvivalTab(ctx)
             Config.set("surv_prox_action", tostring(val))
         end,
     })
-    addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Servers on Hop", "Pick smallest unvisited public server under max player cap")
+    addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     addSlider(proxBox, "surv_hop_max_players", "Low-Pop Max Players", 2, 18, 0, " plrs")
     addToggle(proxBox, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
     addSlider(proxBox, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
@@ -605,11 +650,11 @@ local function buildQuestsRanksTab(ctx)
         Text = QuestService.getDetailedMainQuestText(),
         DoesWrap = true,
     }))
-    addToggle(qBox, "q_auto_main", "Auto Claim Sath Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
+    addToggle(qBox, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
     addToggle(qBox, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
     addToggle(qBox, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
-    addToggle(qBox, "q_auto_collection", "Auto Claim Collection Rewards", "Claim newly discovered Item Collection rewards")
-    addToggle(qBox, "q_auto_index", "Auto Claim Hunt Index Sets", "Claim completed 5-piece Hunt Index set rewards")
+    addToggle(qBox, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
+    addToggle(qBox, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
 
     hub:addPairedButtons(qBox, {
         Text = "Claim Main Now",
@@ -652,7 +697,8 @@ local function buildUpgradesShopTab(ctx)
     local tab = hub:addTab("Upgrades & Shop", "trending-up")
 
     local upBox = hub:addLeftGroupbox(tab, "Stat Multiplier Upgrades", "trending-up")
-    addToggle(upBox, "up_auto_multi", "Auto Buy Stat Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    addToggle(upBox, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     upBox:AddDropdown("up_buy_mode", {
         Values = { "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
@@ -679,7 +725,7 @@ local function buildUpgradesShopTab(ctx)
         Values = { "FS", "BT", "PP", "MS", "JF" },
         Default = Config.get("up_multi_stats"),
         Multi = true,
-        Text = "Cheapest-Mode Enabled Stats",
+        Text = "Cheapest-Mode Stats",
         Callback = function(val)
             Config.set("up_multi_stats", cleanMultiMap(val))
         end,
@@ -711,7 +757,7 @@ local function buildUpgradesShopTab(ctx)
         })
     end
     upBox:AddButton({
-        Text = "Upgrade All Affordable Now",
+        Text = "Upgrade Enabled Now",
         Func = function()
             local n = UpgradeService.upgradeAllAffordable()
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
@@ -744,7 +790,7 @@ local function buildUpgradesShopTab(ctx)
         end,
     })
     addToggle(packBox, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
-    addToggle(packBox, "pack_suppress_popup", "Suppress Claim_Item_Frame Popup", "Automatically hide pack claim modal during rolls")
+    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal during rolls")
     packBox:AddInput("pack_shard_reserve", {
         Default = tostring(Config.get("pack_shard_reserve") or 1000),
         Text = "Shard Reserve Floor",
@@ -952,10 +998,10 @@ local function buildPerfWebhookTab(ctx)
     addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    addToggle(perfBox, "perf_hide_drop_vfx", "Suppress DropVFX & XP Popups", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
+    addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
         PerfService.applyHideDropVfx(val)
     end)
-    addToggle(perfBox, "perf_extreme_afk", "Extreme AFK / Potato Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
+    addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
     end)
     addToggle(perfBox, "perf_3d_disabled", "Disable 3D Rendering", "Turn off 3D viewport rendering for ultra-low GPU/RAM usage", function(val)
@@ -967,7 +1013,7 @@ local function buildPerfWebhookTab(ctx)
     addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
     perfBox:AddButton({
-        Text = "Restore 3D Rendering Now",
+        Text = "Restore 3D Render",
         Func = function()
             Config.set("perf_3d_disabled", false)
             PerfService.set3dRenderDisabled(false)
@@ -976,7 +1022,7 @@ local function buildPerfWebhookTab(ctx)
     })
 
     local whBox = hub:addRightGroupbox(tab, "Discord Webhook Telemetry", "bell")
-    addToggle(whBox, "wh_enabled", "Enable Scheduled Webhook", "Send periodic session stats embed to Discord")
+    addToggle(whBox, "wh_enabled", "Scheduled Webhook", "Send periodic session stats embed to Discord")
     whBox:AddInput("wh_url", {
         Default = tostring(Config.get("wh_url") or ""),
         Text = "Discord Webhook URL",
@@ -986,7 +1032,7 @@ local function buildPerfWebhookTab(ctx)
         end,
     })
     addSlider(whBox, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
-    addToggle(whBox, "wh_rare_drop", "Notify Rank Up / New Gear Drops", "Send instant alert on Rank change or new gear drops")
+    addToggle(whBox, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
     hub:addPairedButtons(whBox, {
         Text = "Send Test",
         Func = function()
@@ -1044,7 +1090,7 @@ local function buildSettingsTab(ctx, onUnload)
                     local s = State.getAllStats()
                     local c = Registry.getDiscoveredCounts()
                     local summary = string.format(
-                        "SPTS v2 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                        "SPTS v3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                         tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                         tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
                     )
@@ -1084,6 +1130,9 @@ local function startLiveRefreshLoop(ctx)
                 if isLabelVisible(ctx.statusLabel) then
                     ctx.setLabelIfChanged("status", ctx.statusLabel, formatStatusRichText())
                 end
+                if isLabelVisible(ctx.autoStartLabel) then
+                    ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
+                end
                 if isLabelVisible(ctx.actionLogLabel) then
                     ctx.setLabelIfChanged("actionLog", ctx.actionLogLabel, Watcher.getRecentActionsText(8))
                 end
@@ -1121,7 +1170,7 @@ end
 function UI.init(onUnload)
     local hub = UIHub.create({
         title = "GENESIS",
-        footer = "SPTS v2 - Genesis Hub",
+        footer = "SPTS - Genesis Hub",
         folder = "GenesisHub",
         subFolder = "SPTS",
         onUnload = onUnload,
@@ -1145,7 +1194,7 @@ function UI.init(onUnload)
     UI.running = true
 
     local splash = UIHub.createLoading(hub, {
-        Title = "GENESIS SPTS v2",
+        Title = "GENESIS SPTS",
         Icon = "zap",
         TotalSteps = 5,
     })
@@ -1158,7 +1207,7 @@ function UI.init(onUnload)
             onTiming = Watcher.recordTiming,
             getAfkText = function()
                 local s = State.getAllStats()
-                return string.format("GENESIS SPTS v2 AFK\nTP: %s | Tokens: %s | Shards: %s", State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards))
+                return string.format("GENESIS SPTS AFK\nTP: %s | Tokens: %s | Shards: %s", State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards))
             end,
         })
     end)
@@ -1185,7 +1234,7 @@ function UI.init(onUnload)
     local ctx = {
         hub = hub,
         lastBtnTexts = {},
-        miniHudPill = hub:addDraggablePill("FPS -- | SPTS v2 Ready", "activity"),
+        miniHudPill = hub:addDraggablePill("FPS -- | SPTS Ready", "activity"),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
                 return

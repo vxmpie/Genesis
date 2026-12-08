@@ -3,6 +3,7 @@ local CoreGui = game:GetService("CoreGui")
 local GuiService = game:GetService("GuiService")
 local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
+local LogService = game:GetService("LogService")
 local Players = game:GetService("Players")
 local ProximityPromptService = game:GetService("ProximityPromptService")
 local RunService = game:GetService("RunService")
@@ -499,6 +500,466 @@ local function createPromptReachEngine(state)
         destroy = function()
             state.promptReach = false
             restoreAll()
+        end,
+    }
+end
+
+-- ================= V3 PRO UPGRADE HELPERS =================
+local CHAT_ALERT_KEYWORDS = {
+    "mod", "admin", "ban", "banned", "report", "reported", "exploit", "exploiter", "hacker", "cheater", "record", "recording",
+}
+
+local function getMemoryUsageMb()
+    local ok, mb = pcall(function()
+        return Stats:GetTotalMemoryUsageMb()
+    end)
+    if ok and type(mb) == "number" then
+        return mb
+    end
+    return 0
+end
+
+local function exportConsoleLogs(hub)
+    if type(writefile) ~= "function" then
+        hub:notify("Logs", "writefile unavailable", 3, "alert-triangle")
+        return false
+    end
+    ensureHubDir()
+    if type(makefolder) == "function" then
+        pcall(makefolder, HUB_DIR .. "/logs")
+    end
+    local okHist, history = pcall(function()
+        return LogService:GetLogHistory()
+    end)
+    if not okHist or type(history) ~= "table" then
+        hub:notify("Logs", "LogService history unavailable", 3, "alert-triangle")
+        return false
+    end
+    local lines = {}
+    for _, entry in ipairs(history) do
+        local msg = tostring(entry.message or "")
+        local msgType = tostring(entry.messageType or "Info")
+        local ts = tonumber(entry.timestamp) or 0
+        table.insert(lines, string.format("[%.1f][%s] %s", ts, msgType, msg))
+    end
+    local outPath = string.format("%s/logs/console_%d.txt", HUB_DIR, game.PlaceId)
+    local okWrite = pcall(writefile, outPath, table.concat(lines, "\n"))
+    hub:notify(
+        "Console Logs",
+        okWrite and string.format("Exported %d lines to %s", #lines, outPath) or "Failed to write console log",
+        4,
+        okWrite and "check" or "alert-triangle"
+    )
+    return okWrite
+end
+
+local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
+    if not perfTab then
+        return { destroy = function() end }
+    end
+    local gcGen = 0
+
+    local function setNumericFps(val)
+        local n = math.floor(tonumber(val) or 60)
+        state.fpsCap = (n <= 0) and "Unlimited" or tostring(n)
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, n <= 0 and 0 or n)
+        else
+            applyFpsCap()
+        end
+    end
+
+    perfTab:AddSlider("u_fps_cap_slider", {
+        Text = "FPS Cap Slider",
+        Default = 60,
+        Min = 10,
+        Max = 240,
+        Rounding = 0,
+        Suffix = " fps",
+        Callback = function(val)
+            setNumericFps(val)
+        end,
+    })
+
+    hub:addPairedButtons(perfTab, {
+        Text = "15 FPS (AFK)",
+        Func = function()
+            setNumericFps(15)
+            local sld = hub.Options and hub.Options.u_fps_cap_slider
+            if sld and type(sld.SetValue) == "function" then
+                pcall(sld.SetValue, sld, 15)
+            end
+            hub:notify("FPS Cap", "Capped to 15 FPS (AFK)", 2, "gauge")
+        end,
+    }, {
+        Text = "60 FPS",
+        Func = function()
+            setNumericFps(60)
+            local sld = hub.Options and hub.Options.u_fps_cap_slider
+            if sld and type(sld.SetValue) == "function" then
+                pcall(sld.SetValue, sld, 60)
+            end
+            hub:notify("FPS Cap", "Capped to 60 FPS", 2, "gauge")
+        end,
+    })
+
+    perfTab:AddButton({
+        Text = "Max / Uncap FPS",
+        Func = function()
+            setNumericFps(0)
+            hub:notify("FPS Cap", "Uncapped FPS (Max)", 2, "gauge")
+        end,
+    })
+
+    perfTab:AddToggle("u_gc_cleaner", {
+        Text = "GC Auto-Cleaner (45s)",
+        Default = false,
+        Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
+        Callback = function(val)
+            state.gcCleaner = val == true
+            gcGen = gcGen + 1
+            local myGen = gcGen
+            if not state.gcCleaner then
+                return
+            end
+            task.spawn(function()
+                while state.running and state.gcCleaner and gcGen == myGen do
+                    task.wait(45)
+                    if state.running and state.gcCleaner and gcGen == myGen then
+                        pcall(collectgarbage, "step", 200)
+                    end
+                end
+            end)
+        end,
+    })
+
+    return {
+        destroy = function()
+            state.gcCleaner = false
+            gcGen = gcGen + 1
+        end,
+    }
+end
+
+local function attachAntiSit(safetyTab, state)
+    if not safetyTab then
+        return { destroy = function() end }
+    end
+    local charConn = nil
+    local seatConn = nil
+
+    local function clearSeatConn()
+        if seatConn then
+            pcall(function()
+                seatConn:Disconnect()
+            end)
+            seatConn = nil
+        end
+    end
+
+    local function applyToHum(hum, enabled)
+        if not hum then
+            return
+        end
+        pcall(function()
+            hum:SetStateEnabled(Enum.HumanoidStateType.Seated, not enabled)
+            if enabled and hum.Sit then
+                hum.Sit = false
+            end
+        end)
+    end
+
+    local function bindChar(char)
+        clearSeatConn()
+        if not char or not state.antiSit then
+            return
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+        if not hum or not state.antiSit then
+            return
+        end
+        applyToHum(hum, true)
+        seatConn = hum.Seated:Connect(function(active)
+            if state.antiSit and active then
+                pcall(function()
+                    hum.Sit = false
+                end)
+            end
+        end)
+    end
+
+    local function setEnabled(enabled)
+        state.antiSit = enabled == true
+        clearSeatConn()
+        if charConn then
+            pcall(function()
+                charConn:Disconnect()
+            end)
+            charConn = nil
+        end
+        local char = LocalPlayer and LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if state.antiSit then
+            if char then
+                task.spawn(bindChar, char)
+            end
+            if LocalPlayer then
+                charConn = LocalPlayer.CharacterAdded:Connect(function(newChar)
+                    if state.antiSit then
+                        task.spawn(bindChar, newChar)
+                    end
+                end)
+            end
+        else
+            applyToHum(hum, false)
+        end
+    end
+
+    safetyTab:AddToggle("u_antisit", {
+        Text = "Anti-Sit",
+        Default = false,
+        Tooltip = "Prevent seats from trapping your character; cleanly restores on disable",
+        Callback = function(val)
+            setEnabled(val == true)
+        end,
+    })
+
+    return {
+        destroy = function()
+            setEnabled(false)
+        end,
+    }
+end
+
+local function attachSmartHop(hub, serverTab, state)
+    if not serverTab then
+        return
+    end
+    local visitedJobIds = {}
+    if game.JobId and #game.JobId > 0 then
+        visitedJobIds[game.JobId] = true
+    end
+    local hopping = false
+
+    local function fetchPublicServers(sortOrder, maxPages)
+        local collected = {}
+        local cursor = nil
+        for _ = 1, (maxPages or 2) do
+            local url = string.format(
+                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&limit=100%s",
+                game.PlaceId,
+                sortOrder or "Asc",
+                cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+            )
+            local ok, raw = pcall(function()
+                return game:HttpGet(url)
+            end)
+            if not ok or type(raw) ~= "string" then
+                break
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if not okDec or type(decoded) ~= "table" or type(decoded.data) ~= "table" then
+                break
+            end
+            for _, srv in ipairs(decoded.data) do
+                table.insert(collected, srv)
+            end
+            cursor = decoded.nextPageCursor
+            if not cursor or #tostring(cursor) == 0 then
+                break
+            end
+        end
+        return collected
+    end
+
+    local function hopByMode(mode)
+        if hopping then
+            hub:notify("Server Hop", "Hop already in progress...", 2, "clock")
+            return
+        end
+        hopping = true
+        hub:notify("Server Hop", "Searching for " .. mode .. " server...", 3, "server")
+        task.spawn(function()
+            local servers = fetchPublicServers("Asc", 2)
+            local candidates = {}
+            for _, srv in ipairs(servers) do
+                local sid = srv.id
+                local playing = tonumber(srv.playing) or 0
+                local maxP = tonumber(srv.maxPlayers) or 20
+                if sid and sid ~= game.JobId and not visitedJobIds[sid] and playing > 0 and playing < maxP then
+                    table.insert(candidates, {
+                        id = sid,
+                        playing = playing,
+                        ping = tonumber(srv.ping) or 9999,
+                    })
+                end
+            end
+            if #candidates == 0 then
+                hopping = false
+                hub:notify("Server Hop", "No unvisited servers found, teleporting randomly", 3, "alert-triangle")
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                return
+            end
+            if mode == "Lowest Ping" then
+                table.sort(candidates, function(a, b)
+                    if a.ping ~= b.ping then
+                        return a.ping < b.ping
+                    end
+                    return a.playing < b.playing
+                end)
+            else
+                table.sort(candidates, function(a, b)
+                    if a.playing ~= b.playing then
+                        return a.playing < b.playing
+                    end
+                    return a.ping < b.ping
+                end)
+            end
+            local best = candidates[1]
+            visitedJobIds[best.id] = true
+            hub:notify(
+                "Server Hop",
+                string.format("Joining (%d plrs | %dms)", best.playing, best.ping),
+                3,
+                "server"
+            )
+            pcall(function()
+                TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+            end)
+            task.wait(4)
+            hopping = false
+        end)
+    end
+
+    hub:addPairedButtons(serverTab, {
+        Text = "Hop Lowest Players",
+        Func = function()
+            hopByMode("Lowest Players")
+        end,
+    }, {
+        Text = "Hop Lowest Ping",
+        Func = function()
+            hopByMode("Lowest Ping")
+        end,
+    })
+end
+
+local function attachChatSpy(hub, protectTab, state)
+    if not protectTab then
+        return { destroy = function() end }
+    end
+    local chatConns = {}
+    local recentLogs = {}
+    local statusLabel = nil
+
+    local function disconnectAll()
+        for _, c in ipairs(chatConns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        chatConns = {}
+    end
+
+    local function updateStatus()
+        if statusLabel and type(statusLabel.SetText) == "function" then
+            local lastMsg = recentLogs[#recentLogs] or "No alerts yet"
+            pcall(statusLabel.SetText, statusLabel, "Chat Spy: " .. lastMsg)
+        end
+    end
+
+    local function inspectMessage(senderName, text, isWhisper)
+        if not state.chatSpy or type(text) ~= "string" or #text == 0 then
+            return
+        end
+        local line = string.format("[%s] %s", tostring(senderName or "?"), string.sub(text, 1, 70))
+        table.insert(recentLogs, line)
+        if #recentLogs > 30 then
+            table.remove(recentLogs, 1)
+        end
+        local lower = string.lower(text)
+        local matchedKw = isWhisper and "whisper" or nil
+        if not matchedKw then
+            for _, kw in ipairs(CHAT_ALERT_KEYWORDS) do
+                if string.find(lower, kw, 1, true) then
+                    matchedKw = kw
+                    break
+                end
+            end
+        end
+        if matchedKw then
+            hub:notify("Chat Alert (" .. matchedKw .. ")", line, 5, "message-square")
+            updateStatus()
+        end
+    end
+
+    local function setEnabled(enabled)
+        state.chatSpy = enabled == true
+        disconnectAll()
+        if not state.chatSpy then
+            return
+        end
+        local okTcs, tcs = pcall(function()
+            return game:GetService("TextChatService")
+        end)
+        if okTcs and tcs and tcs.MessageReceived then
+            local okConn, conn = pcall(function()
+                return tcs.MessageReceived:Connect(function(msg)
+                    if not state.chatSpy or not msg then
+                        return
+                    end
+                    local src = msg.TextSource
+                    local sender = src and src.Name or "System"
+                    if LocalPlayer and sender == LocalPlayer.Name then
+                        return
+                    end
+                    local chName = msg.TextChannel and tostring(msg.TextChannel.Name) or ""
+                    local isWhisper = string.find(string.lower(chName), "whisper", 1, true) ~= nil
+                    inspectMessage(sender, msg.Text, isWhisper)
+                end)
+            end)
+            if okConn and conn then
+                table.insert(chatConns, conn)
+                return
+            end
+        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                table.insert(chatConns, plr.Chatted:Connect(function(msg)
+                    inspectMessage(plr.Name, msg, string.sub(msg, 1, 2) == "/w")
+                end))
+            end
+        end
+        table.insert(chatConns, Players.PlayerAdded:Connect(function(plr)
+            if state.chatSpy and plr ~= LocalPlayer then
+                table.insert(chatConns, plr.Chatted:Connect(function(msg)
+                    inspectMessage(plr.Name, msg, string.sub(msg, 1, 2) == "/w")
+                end))
+            end
+        end))
+    end
+
+    protectTab:AddToggle("u_chat_spy", {
+        Text = "Chat Spy & Mod Alerts",
+        Default = false,
+        Tooltip = "Monitor TextChatService for whispers and mod/ban/report keywords",
+        Callback = function(val)
+            setEnabled(val == true)
+        end,
+    })
+    statusLabel = protectTab:AddLabel({
+        Text = "Chat Spy: Idle",
+        DoesWrap = true,
+    })
+
+    return {
+        destroy = function()
+            setEnabled(false)
+            recentLogs = {}
         end,
     }
 end
@@ -1666,6 +2127,12 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
             end,
         })
+        inspBox:AddButton({
+            Text = "Export Console Logs",
+            Func = function()
+                exportConsoleLogs(hub)
+            end,
+        })
     end
 
     local moveTabbox = hub:addLeftTabbox(uTab, "Movement & Safety")
@@ -1943,6 +2410,7 @@ function UniversalTab.attach(hub, opts)
                 state.antiFling = val == true
             end,
         })
+        pro.antiSit = attachAntiSit(safetyTab, state)
     end
 
     local updatesBox = hub:addRightGroupbox(uTab, "Updates & Changelog", "history")
@@ -2165,6 +2633,7 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
     end
 
     local spectateDropdown = nil
@@ -2342,6 +2811,7 @@ function UniversalTab.attach(hub, opts)
                 end)
             end,
         })
+        attachSmartHop(hub, serverTab, state)
     end
 
     if protectTab then
@@ -2409,6 +2879,10 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
+        if type(protectTab.AddDivider) == "function" then
+            protectTab:AddDivider("Chat Monitor")
+        end
+        pro.chatSpy = attachChatSpy(hub, protectTab, state)
     end
 
     -- ================= RUNTIME LOOPS =================
@@ -2726,12 +3200,12 @@ function UniversalTab.attach(hub, opts)
                         and "HIDDEN"
                         or (#tostring(game.JobId) > 12 and (string.sub(tostring(game.JobId), 1, 12) .. "...") or tostring(game.JobId))
                     local telText = string.format(
-                        "Ping: %dms | FPS: %d | Players: %d/%d\nPlaceId: %d | JobId: %s",
+                        "Ping: %dms | FPS: %d | RAM: %.0fMB\nPlayers: %d/%d | JobId: %s",
                         getServerPingMs(),
                         math.floor((pro.fpsSample or 0) + 0.5),
+                        getMemoryUsageMb(),
                         #Players:GetPlayers(),
                         Players.MaxPlayers or 0,
-                        game.PlaceId,
                         shortJob
                     )
                     if telText ~= pro.lastTelemetryText then
@@ -2889,6 +3363,15 @@ function UniversalTab.attach(hub, opts)
         pro.hidePlayers.destroy()
         pro.esp.destroy()
         pro.reach.destroy()
+        if pro.perfExtras then
+            pro.perfExtras.destroy()
+        end
+        if pro.antiSit then
+            pro.antiSit.destroy()
+        end
+        if pro.chatSpy then
+            pro.chatSpy.destroy()
+        end
 
         if Dumper and type(Dumper.destroy) == "function" then
             pcall(Dumper.destroy)
