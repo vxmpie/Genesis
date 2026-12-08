@@ -50,6 +50,67 @@ local warnConn = nil
 local friendCache = {}
 local friendPending = {}
 local lastBtFlyAt = 0
+local btFlyActive = false
+
+local function clearBtFlyHover()
+    local hrp = State.getHRP()
+    if hrp then
+        local bp = hrp:FindFirstChild("GenesisBTFlyHover")
+        if bp then
+            bp:Destroy()
+        end
+    end
+    if btFlyActive then
+        State.fireRemote({ "Update_Flying_Status", false })
+        btFlyActive = false
+    end
+end
+
+local function ensureBtFlyHover(area)
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not hrp or not hum or not area or not area.part then
+        return
+    end
+
+    local minY = area.part.Position.Y - area.part.Size.Y * 0.5 + 3
+    local maxY = area.part.Position.Y + area.part.Size.Y * 0.5 - 3
+    local targetY
+    if maxY > minY then
+        targetY = math.clamp(math.max(hrp.Position.Y, minY + 6), minY, maxY)
+    else
+        targetY = area.part.Position.Y + 4
+    end
+
+    if hum.FloorMaterial ~= Enum.Material.Air or hrp.Position.Y < targetY - 1.5 then
+        local char = hum.Parent
+        if char and char:FindFirstChild("Meditate") then
+            hum:UnequipTools()
+        end
+        pcall(function()
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end)
+        hrp.CFrame = CFrame.new(hrp.Position.X, targetY, hrp.Position.Z) * (hrp.CFrame - hrp.CFrame.Position)
+    end
+
+    local bp = hrp:FindFirstChild("GenesisBTFlyHover")
+    if not bp then
+        bp = Instance.new("BodyPosition")
+        bp.Name = "GenesisBTFlyHover"
+        bp.Parent = hrp
+    end
+    bp.MaxForce = Vector3.new(0, 1e6, 0)
+    bp.P = 20000
+    bp.D = 1200
+    bp.Position = Vector3.new(hrp.Position.X, targetY, hrp.Position.Z)
+
+    local now = os.clock()
+    if (now - lastBtFlyAt) >= 2.0 then
+        lastBtFlyAt = now
+        State.fireRemote({ "Update_Flying_Status", true })
+    end
+    btFlyActive = true
+end
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -541,6 +602,7 @@ function TrainService.warpToTrainingArea(statKey, label)
 end
 
 local function trainFS()
+    clearBtFlyHover()
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
     local fs = State.getStat("FS")
@@ -688,6 +750,7 @@ local function trainBT()
         end
 
         if btRetreatActive then
+            clearBtFlyHover()
             local prevArea = nil
             for _, area in ipairs(areas) do
                 if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
@@ -706,6 +769,7 @@ local function trainBT()
         else
             ensureInsideArea(bestArea, "BT")
             if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
+                clearBtFlyHover()
                 local db = pickBestDumbbell()
                 if db then
                     TrainService.applyDumbbellNow(db.id)
@@ -718,11 +782,9 @@ local function trainBT()
             elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
                 local skills = Registry.getUnlockedSkills()
                 if skills.Fly == true then
-                    local now = os.clock()
-                    if (now - lastBtFlyAt) >= 2.0 then
-                        lastBtFlyAt = now
-                        State.fireRemote({ "Update_Flying_Status", true })
-                    end
+                    ensureBtFlyHover(bestArea)
+                else
+                    clearBtFlyHover()
                 end
                 TrainService.equipToolNow("Meditate")
                 State.setDoing(
@@ -733,6 +795,7 @@ local function trainBT()
                     State.lastFarmAnchor.toolName = "Meditate"
                 end
             else
+                clearBtFlyHover()
                 State.setDoing(
                     string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
                     "Train BT"
@@ -740,6 +803,7 @@ local function trainBT()
             end
         end
     else
+        clearBtFlyHover()
         btRetreatActive = false
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
@@ -772,6 +836,7 @@ local function trainPP()
     end
 
     if bestArea then
+        clearBtFlyHover()
         ensureInsideArea(bestArea, "PP")
         TrainService.equipToolNow("Meditate")
         State.setDoing("Training PP (" .. bestArea.label .. ")", "Train PP")
@@ -1270,12 +1335,14 @@ end
 -- --- Main Step ---
 function TrainService.step()
     if Config.get("tr_enabled") ~= true then
+        clearBtFlyHover()
         currentDeathTrainActive = false
         btRetreatActive = false
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
     if not stat then
+        clearBtFlyHover()
         currentDeathTrainActive = false
         btRetreatActive = false
         if reason == "quest_mob" then
@@ -1305,6 +1372,7 @@ function TrainService.destroy()
         warnConn = nil
     end
     notifier = nil
+    clearBtFlyHover()
     currentDeathTrainActive = false
     btRetreatActive = false
     friendCache = {}
