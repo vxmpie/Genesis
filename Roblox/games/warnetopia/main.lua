@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "040a343",
-    builtAt = "2026-12-09 08:04",
+    commit = "eb490b5",
+    builtAt = "2026-12-09 23:24",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
-        { hash = "040a343", date = "2026-12-09", message = "fix(watchdog): support MuMu multi-display focus, SurfaceFlinger OCR targeting, and PID-scoped logcat" },
-        { hash = "3da1761", date = "2026-12-09", message = "feat(roblox): add Universal Update Guard v4.5, Dumper v3, SPTS safe-mode pause, and pull_and_audit CLI" },
-        { hash = "7094971", date = "2026-12-09", message = "fix(watchdog): add 4-layer Roblox Auto-Rejoin detection, WinRT OCR, and deterministic recovery" },
-        { hash = "b97a39f", date = "2026-12-09", message = "feat(spts): v4.4 post-update InputPing, Admin Guard, Quest_INFO & FX hardening" },
-        { hash = "f9de893", date = "2026-12-09", message = "fix(spts): fire TouchGui JumpButton.MouseButton1Down and Space key to trigger real in-game Fly" },
-        { hash = "4a6cd24", date = "2026-12-09", message = "fix(spts): use getrenv()._G.Flying and Freefall state to trigger real in-game Fly" },
-        { hash = "6ce6215", date = "2026-12-09", message = "fix(spts): trigger real in-game Fly via JumpRequest before meditating in BT+Fly mode" },
-        { hash = "330e346", date = "2026-12-09", message = "fix(spts): lift and hover mid-air inside BT zone before meditating in Fly x10 mode" },
+        { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
+        { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
+        { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
+        { hash = "86fd286", date = "2026-12-09", message = "build(spts): rebuild v4.9 bundle" },
+        { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
+        { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
+        { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
+        { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
     },
 }
 end
@@ -59,8 +59,8 @@ local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
 local LOGO_DIR = "GenesisHub/assets"
-local LOGO_PATH = "GenesisHub/assets/genesis_logo.png"
-local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png"
+local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
+local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
 local GENESIS_GOLD_HEX = {
@@ -1356,7 +1356,7 @@ function UIHub.create(opts)
     if type(Library.AddDraggableImageButton) == "function" then
         floatingToggle = safeCall(Library.AddDraggableImageButton, Library, {
             Icon = floatingAsset,
-            IconSize = 26,
+            IconSize = 34,
             ExcludeScaling = true,
             Callback = function()
                 if type(Library.Toggle) == "function" then
@@ -3640,6 +3640,10 @@ local SoundService = game:GetService("SoundService")
 local Stats = game:GetService("Stats")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 local VirtualUser = game:GetService("VirtualUser")
 local Workspace = game:GetService("Workspace")
 
@@ -3685,6 +3689,130 @@ local function maskLocalName(str)
         out = string.gsub(out, LocalPlayer.DisplayName, "Player")
     end
     return out
+end
+
+-- ================= ANTI-AFK & REJOIN DIAGNOSTICS =================
+local function appendRejoinHistory(entry)
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        local diagDir = HUB_DIR .. "/diagnostics"
+        local histFile = diagDir .. "/rejoin_history.json"
+        if type(makefolder) == "function" then
+            if type(isfolder) ~= "function" or not isfolder(HUB_DIR) then
+                makefolder(HUB_DIR)
+            end
+            if type(isfolder) ~= "function" or not isfolder(diagDir) then
+                makefolder(diagDir)
+            end
+        end
+        local list = {}
+        if type(isfile) == "function" and type(readfile) == "function" then
+            local okEx, exists = pcall(isfile, histFile)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, histFile)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        list = decoded
+                    end
+                end
+            end
+        end
+        local record = type(entry) == "table" and entry or {}
+        record.timestamp = record.timestamp or os.time()
+        record.placeId = record.placeId or game.PlaceId
+        record.jobId = record.jobId or game.JobId
+        record.players = record.players or #Players:GetPlayers()
+        table.insert(list, record)
+        while #list > 20 do
+            table.remove(list, 1)
+        end
+        writefile(histFile, HttpService:JSONEncode(list))
+    end)
+end
+
+local function extractErrorPromptReason(prompt)
+    local titleText = nil
+    local msgText = nil
+    pcall(function()
+        for _, desc in ipairs(prompt:GetDescendants()) do
+            if desc:IsA("TextLabel") and type(desc.Text) == "string" and #desc.Text > 0 then
+                local n = desc.Name:lower()
+                if n:find("errormessage") or n:find("message") then
+                    msgText = desc.Text
+                elseif n:find("title") and not titleText then
+                    titleText = desc.Text
+                end
+            end
+        end
+    end)
+    if titleText and msgText then
+        return string.sub(titleText .. " - " .. msgText, 1, 220)
+    elseif msgText then
+        return string.sub(msgText, 1, 220)
+    elseif titleText then
+        return string.sub(titleText, 1, 220)
+    end
+    return prompt.Name
+end
+
+local function isIntentionalTeleportWindow()
+    return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
+end
+
+local function performAntiAfkPulse(nudgeCamera)
+    pcall(function()
+        VirtualUser:CaptureController()
+        local cam = Workspace.CurrentCamera
+        local cf = cam and cam.CFrame or CFrame.new()
+        VirtualUser:Button2Down(Vector2.new(0, 0), cf)
+        task.wait(0.12)
+        VirtualUser:Button2Up(Vector2.new(0, 0), cf)
+        if nudgeCamera and cam then
+            local origCf = cam.CFrame
+            cam.CFrame = origCf * CFrame.Angles(0, 0.0001, 0)
+            cam.CFrame = origCf
+        end
+    end)
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+        end)
+    end
+    if type(getconnections) == "function" then
+        pcall(function()
+            for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+                local fn = conn and conn.Function
+                if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
+                    local okName, fnName = pcall(debug.info, fn, "n")
+                    if okName and fnName == "resetTimer" then
+                        pcall(fn)
+                    end
+                end
+            end
+        end)
+    end
+end
+
+local function disableCoreIdledConnections(keepConn)
+    if type(getconnections) ~= "function" or not LocalPlayer then
+        return
+    end
+    pcall(function()
+        for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
+            if conn ~= keepConn and type(conn.Disable) == "function" then
+                pcall(function()
+                    conn:Disable()
+                end)
+            end
+        end
+    end)
 end
 
 local function getUiContainer()
@@ -4428,6 +4556,7 @@ local function attachSmartHop(hub, serverTab, state)
             if #candidates == 0 then
                 hopping = false
                 hub:notify("Server Hop", "No unvisited servers found, teleporting randomly", 3, "alert-triangle")
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -4456,6 +4585,7 @@ local function attachSmartHop(hub, serverTab, state)
                 3,
                 "server"
             )
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
             end)
@@ -5037,6 +5167,7 @@ function UniversalTab.attach(hub, opts)
             end
             if state.staffAutoLeave and LocalPlayer then
                 staffKickTriggered = true
+                _G.GenesisIntentionalLeave = true
                 pcall(function()
                     LocalPlayer:Kick("\nGenesis Staff Detector: " .. plr.Name .. " (" .. tostring(role) .. ")")
                 end)
@@ -6086,6 +6217,9 @@ function UniversalTab.attach(hub, opts)
             Default = true,
             Callback = function(val)
                 state.antiAfk = val == true
+                if state.antiAfk then
+                    disableCoreIdledConnections(pro.antiAfkConn)
+                end
             end,
         })
         moveTab:AddButton({
@@ -6599,6 +6733,7 @@ function UniversalTab.attach(hub, opts)
                     return
                 end
                 hub:notify("Server", "Joining instance...", 3, "server")
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, jid, LocalPlayer)
                 end)
@@ -6680,14 +6815,38 @@ function UniversalTab.attach(hub, opts)
 
     -- ================= RUNTIME LOOPS =================
     if LocalPlayer then
-        table.insert(connections, LocalPlayer.Idled:Connect(function()
+        if state.antiAfk then
+            disableCoreIdledConnections(nil)
+        end
+        pro.antiAfkConn = LocalPlayer.Idled:Connect(function()
             if state.antiAfk then
-                pcall(function()
-                    VirtualUser:CaptureController()
-                    VirtualUser:ClickButton2(Vector2.new())
-                end)
+                local now = os.clock()
+                if _G.GenesisAntiAfkHandled and (now - _G.GenesisAntiAfkHandled) < 2 then
+                    return
+                end
+                _G.GenesisAntiAfkHandled = now
+                performAntiAfkPulse(false)
             end
-        end))
+        end)
+        table.insert(connections, pro.antiAfkConn)
+
+        pro.antiAfkHeartbeat = task.spawn(function()
+            while state.running do
+                local waitSec = math.random(60, 95)
+                local elapsed = 0
+                while state.running and elapsed < waitSec do
+                    task.wait(5)
+                    elapsed = elapsed + 5
+                end
+                if not state.running then
+                    break
+                end
+                if state.antiAfk then
+                    _G.GenesisAntiAfkHandled = os.clock()
+                    performAntiAfkPulse(true)
+                end
+            end
+        end)
 
         table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
             bindLocalCharacter(char)
@@ -6792,17 +6951,23 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    local function triggerAutoRejoin()
+    local function triggerAutoRejoin(reason)
         if not state.running or state.autoRejoin ~= true then
             return
         end
-        if _G.GenesisRejoining == true or staffKickTriggered == true then
+        if _G.GenesisIntentionalLeave == true or _G.GenesisRejoining == true or staffKickTriggered == true then
             return
         end
         _G.GenesisRejoining = true
+        local cleanReason = tostring(reason or "Connection lost")
+        appendRejoinHistory({
+            source = "UNIVERSAL_REJOIN",
+            reason = cleanReason,
+        })
         task.spawn(function()
             task.wait(1.5)
             for attempt = 1, 4 do
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -6838,7 +7003,10 @@ function UniversalTab.attach(hub, opts)
             if type(errMsg) ~= "string" or #errMsg == 0 then
                 return
             end
-            triggerAutoRejoin()
+            if string.find(errMsg, "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
+                return
+            end
+            triggerAutoRejoin("GuiService Error: " .. errMsg)
         end)
     end)
     if okErrMsg and errMsgConn then
@@ -6853,7 +7021,15 @@ function UniversalTab.attach(hub, opts)
         end
         return promptOverlay.ChildAdded:Connect(function(child)
             if child and child.Name == "ErrorPrompt" then
-                triggerAutoRejoin()
+                if isIntentionalTeleportWindow() then
+                    return
+                end
+                task.wait(0.25)
+                if isIntentionalTeleportWindow() then
+                    return
+                end
+                local detail = extractErrorPromptReason(child)
+                triggerAutoRejoin("Roblox ErrorPrompt: " .. detail)
             end
         end)
     end)
@@ -7161,6 +7337,10 @@ function UniversalTab.attach(hub, opts)
         state.running = false
         liveNoclipActive = false
         _G.GenesisUniversalNoclip = false
+        if pro.antiAfkHeartbeat and type(task.cancel) == "function" then
+            pcall(task.cancel, pro.antiAfkHeartbeat)
+            pro.antiAfkHeartbeat = nil
+        end
         disconnectLocalCharConns()
         for _, conn in ipairs(connections) do
             pcall(function()

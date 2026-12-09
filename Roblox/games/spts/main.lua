@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "f8e575e",
-    builtAt = "2026-12-09 22:16",
+    commit = "eb490b5",
+    builtAt = "2026-12-09 23:24",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
+        { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
         { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
         { hash = "86fd286", date = "2026-12-09", message = "build(spts): rebuild v4.9 bundle" },
         { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
         { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
         { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
         { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
-        { hash = "50adb8e", date = "2026-12-09", message = "build(spts): rebuild bundle with c657157 commit info" },
-        { hash = "c657157", date = "2026-12-09", message = "fix(spts): enforce auto leg weight across all training modes" },
     },
 }
 end
@@ -59,8 +59,8 @@ local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
 local LOGO_DIR = "GenesisHub/assets"
-local LOGO_PATH = "GenesisHub/assets/genesis_logo.png"
-local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png"
+local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
+local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
 local GENESIS_GOLD_HEX = {
@@ -1356,7 +1356,7 @@ function UIHub.create(opts)
     if type(Library.AddDraggableImageButton) == "function" then
         floatingToggle = safeCall(Library.AddDraggableImageButton, Library, {
             Icon = floatingAsset,
-            IconSize = 26,
+            IconSize = 34,
             ExcludeScaling = true,
             Callback = function()
                 if type(Library.Toggle) == "function" then
@@ -7514,6 +7514,7 @@ local DEFAULTS = {
     cb_pause_train_when_mob = true,
     cb_bring_mobs = false,
     cb_hold_dumbbell = false,
+    cb_fs_oneshot_guard = true,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,
@@ -7847,7 +7848,9 @@ task.spawn(function()
                     handledRep = okRep and resRep == true
                 end
                 if not handledRep then
-                    if CombatService.hasActiveWork() then
+                    if State.isQuestTalking == true then
+                        State.setDoing("Quest: Talking to Sath", "Quest")
+                    elseif CombatService.hasActiveWork() then
                         local okCb, handledCb = profileCall("combat", CombatService.step)
                         if Config.get("tr_enabled") == true
                             and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
@@ -7859,7 +7862,9 @@ task.spawn(function()
                     else
                         State.setDoing("Idle", "Idle")
                     end
-                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                    if State.isQuestTalking ~= true then
+                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                    end
                 end
             end
         end
@@ -9370,11 +9375,16 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local ZONE_SWITCH_COOLDOWN = 0.45
+local POPUP_PRE_FIRE_WAIT = 0.06
+local POPUP_POST_FIRE_WAIT = 0.08
+local FS_ONESHOT_CHECK_SEC = 1.25
 
 -- --- Module ---
 local CombatService = {}
 
 local LocalPlayer = Players.LocalPlayer
+local notifier = nil
+local pendingFsOneShot = nil
 local activeMob = nil
 local activeHuntZoneId = nil
 local currentZoneId = nil
@@ -9433,6 +9443,10 @@ function CombatService.setToggleSync(fn)
     toggleSyncFn = fn
 end
 
+function CombatService.setNotifier(fn)
+    notifier = fn
+end
+
 local function setConfigAndSync(key, val)
     Config.set(key, val)
     if type(toggleSyncFn) == "function" then
@@ -9459,6 +9473,7 @@ local function markZoneSwitched(newZoneId)
     zoneSwitchJitter = 0.05 + (math.random() * 0.10)
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         endSoulAttack()
+        pendingFsOneShot = nil
         activeMob = nil
     end
     currentZoneId = newZoneId
@@ -9537,8 +9552,13 @@ function CombatService.isZoneSafe(zone)
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local unlocked = Registry.getUnlockedSkills()
+    local posMode = tostring(Config.get("cb_position_mode") or "Underground Hide")
     local safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
-    local safeFS = (zone.bt > 0) and (fs >= zone.bt)
+    local hasUsableFS = unlocked.SlamHammer
+        or unlocked.SpherePunch
+        or unlocked.BulletPunch
+        or (posMode == "Melee Dip" and unlocked.Punch)
+    local safeFS = (zone.bt > 0) and (fs >= zone.bt) and hasUsableFS
     return safePP or safeFS
 end
 
@@ -9794,11 +9814,54 @@ local function isSkillAllowed(skillName, unlocked)
     return true
 end
 
+local function canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+    if type(zone) ~= "table" or type(unlocked) ~= "table" then
+        return false
+    end
+    if isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
+        return true
+    end
+    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 100)) then
+        return true
+    end
+    if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zone.bt > 0 and fs >= zone.bt * 100)) then
+        return true
+    end
+    if isSkillAllowed("DragonBreath", unlocked)
+        or isSkillAllowed("QuickSlash", unlocked)
+        or isSkillAllowed("PoisonBubble", unlocked)
+        or isSkillAllowed("SpecialSkills", unlocked)
+    then
+        return true
+    end
+    return false
+end
+
+local function canUseFSProjectileInZone(zone, unlocked, isManual, fs)
+    if type(zone) ~= "table" or type(unlocked) ~= "table" then
+        return false
+    end
+    local hasProj = isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked)
+    if not hasProj then
+        return false
+    end
+    return isManual or (zone.bt > 0 and fs >= zone.bt * 0.5)
+end
+
 local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     if not (isSkillAllowed("SoulAttack", unlocked) and isSkillReady("SoulAttack")) then
         return false
     end
     if not (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
+        return false
+    end
+    local char = State.getCharacter()
+    if char and char:FindFirstChildOfClass("ForceField") then
+        return false
+    end
+    local hrp = State.getHRP()
+    local maxRange = math.min(500, pp / 10000)
+    if hrp and mob and mob.hrp and (hrp.Position - mob.hrp.Position).Magnitude > maxRange then
         return false
     end
     if soulAttacking and soulTargetModel == mob.model and (os.clock() - lastSoulRefreshAt) < 4.0 then
@@ -9813,23 +9876,63 @@ local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     return true
 end
 
-local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked)
+local function fireFSProjectileWithPopUp(skillName, targetPos, mob, zone, isUnderground, armOneShotGuard)
+    if isUnderground then
+        local hoverHeight = tonumber(Config.get("cb_hover_height")) or 26
+        local popHeight = math.max(16, math.min(24, hoverHeight))
+        local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
+        local popPos = targetPos + Vector3.new(0, popHeight, 0)
+        local flatLook = Vector3.new(targetPos.X, popPos.Y, targetPos.Z)
+        local popCf = (flatLook - popPos).Magnitude > 0.1 and CFrame.lookAt(popPos, flatLook) or CFrame.new(popPos)
+        Movement.setNoclip(false)
+        Movement.tpTo(popCf, { skyPlatform = true })
+        task.wait(POPUP_PRE_FIRE_WAIT)
+        pcall(function()
+            if skillName == "SpherePunch" then
+                State.fireRemote({ "Skill_SpherePunch", targetPos })
+            else
+                punchHand = (punchHand == "Left") and "Right" or "Left"
+                State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
+            end
+        end)
+        task.wait(POPUP_POST_FIRE_WAIT)
+        Movement.undergroundBelow(targetPos, underDepth)
+    else
+        if skillName == "SpherePunch" then
+            State.fireRemote({ "Skill_SpherePunch", targetPos })
+        else
+            punchHand = (punchHand == "Left") and "Right" or "Left"
+            State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
+        end
+    end
+    markSkillUsed(skillName)
+    if armOneShotGuard and Config.get("cb_fs_oneshot_guard") == true and mob and mob.model then
+        pendingFsOneShot = {
+            mobModel = mob.model,
+            humanoid = mob.humanoid,
+            zoneId = zone and zone.id or nil,
+            zoneLabel = zone and zone.label or "",
+            mobName = mob.displayName or "Mob",
+            firedAt = os.clock(),
+            checkAt = os.clock() + FS_ONESHOT_CHECK_SEC,
+        }
+    end
+end
+
+local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground)
     if skipBlocked then
         return false
     end
     if isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
-        State.fireRemote({ "Skill_SpherePunch", targetPos })
-        markSkillUsed("SpherePunch")
+        fireFSProjectileWithPopUp("SpherePunch", targetPos, mob, zone, isUnderground, isUnderground)
         return true
     end
     if isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
-        punchHand = (punchHand == "Left") and "Right" or "Left"
-        State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
-        markSkillUsed("BulletPunch")
+        fireFSProjectileWithPopUp("BulletPunch", targetPos, mob, zone, isUnderground, isUnderground)
         return true
     end
     return false
@@ -9870,19 +9973,17 @@ local function attackMob(mob, zone, clusterPos)
         endSoulAttack()
     end
     local bringActive = Config.get("cb_bring_mobs") == true
-    local hasAoEOrBeam = unlocked.SoulAttack or unlocked.SwordRain or unlocked.SlamHammer
-        or unlocked.DragonBreath or unlocked.QuickSlash or unlocked.PoisonBubble
-        or (type(unlocked.SpecialSkills) == "table" and #unlocked.SpecialSkills > 0)
-    local skipBlocked = (not isManual) and isUnderground and hasAoEOrBeam
+    local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+    local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
 
-    if bringActive and (not isUnderground)
+    if bringActive
+        and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
-        State.fireRemote({ "Skill_SpherePunch", targetPos })
-        markSkillUsed("SpherePunch")
+        fireFSProjectileWithPopUp("SpherePunch", targetPos, mob, zone, isUnderground, isUnderground)
         return
     end
 
@@ -9933,7 +10034,7 @@ local function attackMob(mob, zone, clusterPos)
     end
 
     if favorFS then
-        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked) then
+        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground) then
             return
         end
         if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
@@ -9943,7 +10044,7 @@ local function attackMob(mob, zone, clusterPos)
         if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
             return
         end
-        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked) then
+        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground) then
             return
         end
     end
@@ -10028,18 +10129,31 @@ function CombatService.getStrategySummary()
         end
     end
 
+    local targetZone = nil
+    if Config.get("cb_hunt_index_enabled") == true and activeHuntZoneId ~= nil then
+        targetZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
+    else
+        targetZone = CombatService.selectTargetZone()
+    end
+    local hasUG = targetZone and canUseUndergroundSkillInZone(targetZone, unlocked, mode == "Manual", fs, pp) or false
+    local usePopUp = (posMode == "Underground Hide") and (not hasUG) and canUseFSProjectileInZone(targetZone, unlocked, mode == "Manual", fs)
+
     local activeNames = {}
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch" }
-    local hasProjectileSelected = false
+    local hasBlockedProjectile = false
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
-            if mode ~= "Manual" and posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
-                table.insert(activeNames, name .. "(Skip:UG)")
+            if posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
+                if usePopUp then
+                    table.insert(activeNames, name .. "(PopUp)")
+                elseif hasUG then
+                    table.insert(activeNames, name .. "(Skip:UG)")
+                else
+                    table.insert(activeNames, name .. "(Skip:UG)")
+                    hasBlockedProjectile = true
+                end
             else
                 table.insert(activeNames, name)
-                if name == "SpherePunch" or name == "BulletPunch" then
-                    hasProjectileSelected = true
-                end
             end
         end
     end
@@ -10049,7 +10163,7 @@ function CombatService.getStrategySummary()
 
     local skillList = #activeNames > 0 and table.concat(activeNames, ", ") or "Punch only (quest-locked)"
     local summary = string.format("<b>Strategy:</b> %s (%s)\n<b>Active:</b> %s", mode, priority, skillList)
-    if posMode == "Underground Hide" and hasProjectileSelected then
+    if posMode == "Underground Hide" and hasBlockedProjectile then
         summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
     end
     if Config.get("cb_multi_zone_sweep") == true then
@@ -10075,6 +10189,7 @@ function CombatService.step()
         endSoulAttack()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
+        pendingFsOneShot = nil
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
@@ -10087,6 +10202,7 @@ function CombatService.step()
         endSoulAttack()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
+        pendingFsOneShot = nil
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
@@ -10101,6 +10217,7 @@ function CombatService.step()
         endSoulAttack()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
+        pendingFsOneShot = nil
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
@@ -10198,6 +10315,37 @@ function CombatService.step()
         end
     end
 
+    if pendingFsOneShot then
+        local pModel = pendingFsOneShot.mobModel
+        local pHum = pendingFsOneShot.humanoid
+        if (not pModel) or (not pModel.Parent) or (not pHum) or pHum.Health <= 0 then
+            pendingFsOneShot = nil
+        elseif os.clock() < pendingFsOneShot.checkAt then
+            local waitPos = (activeMob and activeMob.hrp and activeMob.hrp.Parent and activeMob.hrp.Position)
+                or (zone and zone.position)
+            if waitPos then
+                positionNearTarget(waitPos)
+            end
+            return true
+        else
+            local failMobName = tostring(pendingFsOneShot.mobName or "Mob")
+            pendingFsOneShot = nil
+            endSoulAttack()
+            Movement.setNoclip(false)
+            State.isCombatEngaged = false
+            activeMob = nil
+            setConfigAndSync("cb_enabled", false)
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("tr_enabled", true)
+            Watcher.recordAction("SAFETY", "FS 1-shot failed on " .. failMobName .. " -> Switched to Auto-Train")
+            State.setDoing("Safety: FS 1-shot failed -> Switched to Auto-Train", "Train")
+            if type(notifier) == "function" then
+                pcall(notifier, "SPTS Safety Guard", "FS 1-shot failed on " .. failMobName .. " -> Switched to Auto-Train", 5, "shield-alert")
+            end
+            return true
+        end
+    end
+
     if not activeMob then
         mobs = mobs or Registry.getLiveMonsters(zone.id)
         local hrp = State.getHRP()
@@ -10261,11 +10409,13 @@ function CombatService.destroy()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.isSoulAttacking = false
+    pendingFsOneShot = nil
     activeMob = nil
     activeHuntZoneId = nil
     currentZoneId = nil
     sweepZoneId = nil
     toggleSyncFn = nil
+    notifier = nil
 end
 
 return CombatService
@@ -11093,7 +11243,13 @@ end
 -- ================= MODULE: services/quest_service =================
 __modules["services/quest_service"] = function(require)
 -- --- Services ---
+local PathfindingService = game:GetService("PathfindingService")
+local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 
 -- --- Modules ---
 local Config = require("config")
@@ -11101,6 +11257,9 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
 
 -- --- Module ---
 local QuestService = {}
@@ -11226,15 +11385,147 @@ function QuestService.getSpecialQuestText()
     return table.concat(lines, "\n")
 end
 
+-- --- Natural Sath Dialog Helpers ---
+local function getQuestScreenGui()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    return pg and pg:FindFirstChild("ScreenGui") or nil
+end
+
+local function getSathTalkButton()
+    local sg = getQuestScreenGui()
+    local btn = sg and sg:FindFirstChild("QuestTalkBtn") or nil
+    if btn and btn.Visible == true then
+        local npcVal = btn:FindFirstChild("Npc")
+        if npcVal and tostring(npcVal.Value) == "Sath" then
+            return btn
+        end
+    end
+    return nil
+end
+
+local function getQuestMsgFrame()
+    local sg = getQuestScreenGui()
+    local frame = sg and sg:FindFirstChild("QuestMsgFrame") or nil
+    if frame and frame.Visible == true then
+        return frame
+    end
+    return nil
+end
+
+local function clickGuiButton(btn)
+    if not btn then
+        return false
+    end
+    local clicked = false
+    if type(firesignal) == "function" then
+        local ok = pcall(firesignal, btn.Activated)
+        if ok then
+            clicked = true
+        end
+    end
+    if not clicked and VirtualInputManager then
+        pcall(function()
+            local pos = btn.AbsolutePosition
+            local size = btn.AbsoluteSize
+            local cx = pos.X + (size.X * 0.5)
+            local cy = pos.Y + (size.Y * 0.5) + 36
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+            clicked = true
+        end)
+    end
+    return clicked
+end
+
+local function walkToSathNatural(sathPos)
+    local walkDeadline = os.clock() + 10.0
+    local nudged = false
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not (hrp and hum) then
+        return getSathTalkButton() ~= nil
+    end
+
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2,
+        AgentHeight = 5,
+        AgentCanJump = true,
+    })
+    local okPath = pcall(function()
+        path:ComputeAsync(hrp.Position, sathPos)
+    end)
+
+    if okPath and path.Status == Enum.PathStatus.Success then
+        local waypoints = path:GetWaypoints()
+        for idx, wp in ipairs(waypoints) do
+            if not State.running or os.clock() >= walkDeadline then
+                break
+            end
+            if getSathTalkButton() then
+                break
+            end
+            if idx > 1 or (wp.Position - hrp.Position).Magnitude > 2.5 then
+                if wp.Action == Enum.PathWaypointAction.Jump then
+                    hum.Jump = true
+                end
+                hum:MoveTo(wp.Position)
+                while os.clock() < walkDeadline and State.running do
+                    if getSathTalkButton() then
+                        break
+                    end
+                    local curHrp = State.getHRP()
+                    if not curHrp or (curHrp.Position - wp.Position).Magnitude <= 4.0 then
+                        break
+                    end
+                    task.wait(0.12)
+                end
+            end
+        end
+    end
+
+    while os.clock() < walkDeadline and State.running do
+        if getSathTalkButton() then
+            break
+        end
+        local curHrp = State.getHRP()
+        local curHum = State.getHumanoid()
+        if not (curHrp and curHum) then
+            break
+        end
+        local dist = (curHrp.Position - sathPos).Magnitude
+        if dist <= 5.0 and not nudged then
+            nudged = true
+            curHum:MoveTo(sathPos + Vector3.new(2, 0, 0))
+            task.wait(0.24)
+            curHum:MoveTo(sathPos)
+        else
+            curHum:MoveTo(sathPos)
+        end
+        task.wait(0.12)
+    end
+
+    local stopHrp = State.getHRP()
+    local stopHum = State.getHumanoid()
+    if stopHrp and stopHum then
+        stopHum:MoveTo(stopHrp.Position)
+    end
+    return getSathTalkButton() ~= nil
+end
+
 -- --- Manual & Auto Claimers ---
 function QuestService.claimMainNow(force)
+    if State.isQuestTalking then
+        return false
+    end
     local nextNo, q = getNextMainQuest()
     if (not force) and (not isMainQuestReady(q)) then
         return false
     end
-    local beforeNo = State.getStat("MainQuestNo")
-    local hrp = State.getHRP()
-    local prevCf = hrp and hrp.CFrame or nil
+    if (not force) and State.isCombatEngaged == true then
+        return false
+    end
+
     local sathNpc = nil
     for _, npc in ipairs(Registry.getNPCs()) do
         if string.find(string.lower(npc.name), "sath", 1, true) then
@@ -11242,40 +11533,81 @@ function QuestService.claimMainNow(force)
             break
         end
     end
-
-    local didTeleport = false
-    if sathNpc and hrp and (hrp.Position - sathNpc.position).Magnitude > 16 then
-        if (not force) and State.isCombatEngaged == true then
-            return false
-        end
-        Movement.tpTo(CFrame.new(sathNpc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
-        didTeleport = true
-        task.wait(0.25)
+    if not sathNpc then
+        return false
     end
 
-    State.fireRemote({ "QuestTalkStart" })
-    task.wait(0.25)
-    State.fireRemote({ "QuestTalkEnd", "Sath" })
-
+    local beforeNo = State.getStat("MainQuestNo")
     local succeeded = false
-    local deadline = os.clock() + 1.5
-    while os.clock() < deadline do
-        if State.getStat("MainQuestNo") > beforeNo then
-            succeeded = true
-            break
-        end
-        task.wait(0.15)
-    end
 
-    pcall(function()
-        local cam = Workspace.CurrentCamera
-        if cam and cam.CameraType ~= Enum.CameraType.Custom then
-            cam.CameraType = Enum.CameraType.Custom
+    State.isQuestTalking = true
+    local okRun, runErr = pcall(function()
+        Movement.setNoclip(false)
+        Movement.hideSkyPad()
+
+        local char = State.getCharacter()
+        if char and (char:FindFirstChild("Meditate") or char:FindFirstChild("Meditating")) then
+            State.fireRemote({ "Meditation_Request", false })
+        end
+        local hum = State.getHumanoid()
+        if hum then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+        end
+
+        Movement.tpToSafeZone()
+        task.wait(0.25)
+
+        if walkToSathNatural(sathNpc.position) then
+            task.wait(0.25 + (math.random() * 0.20))
+            local talkBtn = getSathTalkButton()
+            if talkBtn then
+                clickGuiButton(talkBtn)
+            end
+
+            local msgDeadline = os.clock() + 2.5
+            local msgFrame = nil
+            while os.clock() < msgDeadline and State.running do
+                msgFrame = getQuestMsgFrame()
+                if msgFrame then
+                    break
+                end
+                task.wait(0.12)
+            end
+
+            if msgFrame then
+                local clickDeadline = os.clock() + 14.0
+                for _ = 1, 15 do
+                    if not State.running or os.clock() >= clickDeadline then
+                        break
+                    end
+                    if State.getStat("MainQuestNo") > beforeNo then
+                        succeeded = true
+                        break
+                    end
+                    local liveFrame = getQuestMsgFrame()
+                    if not liveFrame then
+                        break
+                    end
+                    local nextBtn = liveFrame:FindFirstChild("Btn")
+                    if nextBtn then
+                        clickGuiButton(nextBtn)
+                    end
+                    task.wait(0.45 + (math.random() * 0.35))
+                end
+            end
+
+            task.wait(0.35)
+            if State.getStat("MainQuestNo") > beforeNo then
+                succeeded = true
+            end
         end
     end)
+    State.isQuestTalking = false
 
-    if didTeleport and prevCf then
-        Movement.tpTo(prevCf, { skyPlatform = true })
+    if not okRun then
+        Watcher.recordAction("QUEST_ERR", tostring(runErr))
     end
 
     if succeeded then
@@ -12236,7 +12568,7 @@ local AURA_COOLDOWN = 2.5
 local AURA_BACKOFF_STEPS = { 3.5, 7.0, 15.0 }
 local AURA_HIDDEN_RESET_SEC = 10.0
 local SAFEZONE_EXIT_DEBOUNCE = 2.0
-local REMOTE_MS_JF_COOLDOWN = 0.35
+local REMOTE_MS_JF_COOLDOWN = 2.05
 local PROX_DODGE_HOLD_SEC = 5.0
 local WEIGHT_VERIFY_DELAY = 0.55
 local WEIGHT_REFIRE_COOLDOWN = 1.5
@@ -13223,7 +13555,7 @@ local function trainMSorJF(statKey)
     end
 
     local now = os.clock()
-    if (now - lastMsJfAt) >= REMOTE_MS_JF_COOLDOWN then
+    if State.getStat("MainQuestNo") >= 2 and (now - lastMsJfAt) >= REMOTE_MS_JF_COOLDOWN then
         lastMsJfAt = now
         if statKey == "MS" then
             State.fireRemote({ "Add_MS_Request" })
@@ -14047,6 +14379,7 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_keep_outside_safezone") == true
+        and (not State.isQuestTalking)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then
@@ -14061,6 +14394,9 @@ end
 -- --- Concurrent MS/JF Tick ---
 function TrainService.stepConcurrentMsJf()
     if Config.get("tr_concurrent_ms_jf") ~= true then
+        return
+    end
+    if State.getStat("MainQuestNo") < 2 then
         return
     end
     if Movement.isInSafeZone() then
@@ -14672,6 +15008,7 @@ local State = {
     isEvading = false,
     isCombatEngaged = false,
     isSoulAttacking = false,
+    isQuestTalking = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     remoteCount = 0,
@@ -15466,6 +15803,7 @@ function State.init()
     State.isEvading = false
     State.isCombatEngaged = false
     State.isSoulAttacking = false
+    State.isQuestTalking = false
     State.mobKills = 0
     State.repKills = 0
     State.deaths = 0
@@ -15492,6 +15830,7 @@ function State.destroy()
     State.activeTrainDualStat = nil
     State.isCombatEngaged = false
     State.isSoulAttacking = false
+    State.isQuestTalking = false
     if activeDiedConn then
         pcall(function()
             activeDiedConn:Disconnect()
@@ -16215,6 +16554,7 @@ local function buildCombatTab(ctx)
         addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
         addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
+        addToggle(posBox, "cb_fs_oneshot_guard", "FS 1-Shot Safety Guard", "If first FS Pop-Up hit does not kill the mob, stop farming and switch to Auto-Train")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()
@@ -16976,6 +17316,7 @@ function UI.init(onUnload)
     end
     TrainService.setNotifier(notifyFn)
     PerfService.setNotifier(notifyFn)
+    CombatService.setNotifier(notifyFn)
 
     if hub.isFallback then
         hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
@@ -17121,6 +17462,7 @@ function UI.destroy()
     UI.running = false
     TrainService.setNotifier(nil)
     PerfService.setNotifier(nil)
+    CombatService.setNotifier(nil)
     PerfService.setUniversalController(nil)
     PerfService.setToggleSync(nil)
     CombatService.setToggleSync(nil)
