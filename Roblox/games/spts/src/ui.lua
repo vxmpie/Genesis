@@ -813,6 +813,16 @@ local function buildSurvivalTab(ctx)
     })
     addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     addSlider(proxBox, "surv_hop_max_players", "Low-Pop Max Players", 2, 18, 0, " plrs")
+    addToggle(proxBox, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
+    addSlider(proxBox, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
+    proxBox:AddDropdown("surv_crowd_hop_fallback", {
+        Values = { "Smart (Lower Only)", "Strict (<= Cap Only)", "Always Lowest" },
+        Default = Config.get("surv_crowd_hop_fallback"),
+        Text = "Crowd Hop Fallback",
+        Callback = function(val)
+            Config.set("surv_crowd_hop_fallback", tostring(val))
+        end,
+    })
     addToggle(proxBox, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
     addSlider(proxBox, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
     addSlider(proxBox, "surv_grief_window", "Grief Window", 30, 300, 0, "s")

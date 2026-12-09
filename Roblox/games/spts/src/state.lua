@@ -56,6 +56,107 @@ local cachedRemote = nil
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
+local VISITED_CACHE_TTL = 1800
+
+local function getVisitedCachePath()
+    return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
+end
+
+local function ensureCacheDir()
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+            makefolder("GenesisHub")
+        end
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+            makefolder("GenesisHub/cache")
+        end
+    end)
+end
+
+local function saveVisitedServers()
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        ensureCacheDir()
+        local now = os.time()
+        local clean = {}
+        for sid, ts in pairs(State.visitedJobIds) do
+            if type(sid) == "string" and #sid > 0 then
+                local numTs = type(ts) == "number" and ts or now
+                if (now - numTs) < VISITED_CACHE_TTL then
+                    clean[sid] = numTs
+                end
+            end
+        end
+        State.visitedJobIds = clean
+        writefile(getVisitedCachePath(), HttpService:JSONEncode(clean))
+    end)
+end
+
+function State.loadVisitedServers()
+    local now = os.time()
+    local loaded = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local path = getVisitedCachePath()
+            local okEx, exists = pcall(isfile, path)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, path)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        for sid, ts in pairs(decoded) do
+                            local numTs = tonumber(ts)
+                            if type(sid) == "string" and #sid > 0 and numTs and (now - numTs) < VISITED_CACHE_TTL then
+                                loaded[sid] = numTs
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+    end
+    State.visitedJobIds = loaded
+    if game.JobId and #game.JobId > 0 then
+        State.markServerVisited(game.JobId)
+    end
+end
+
+function State.markServerVisited(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return
+    end
+    State.visitedJobIds[jobId] = os.time()
+    saveVisitedServers()
+end
+
+function State.isServerVisited(jobId)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return false
+    end
+    local ts = State.visitedJobIds[jobId]
+    if ts == nil then
+        return false
+    end
+    if ts == true then
+        return true
+    end
+    local numTs = tonumber(ts)
+    if not numTs then
+        return false
+    end
+    if (os.time() - numTs) >= VISITED_CACHE_TTL then
+        State.visitedJobIds[jobId] = nil
+        return false
+    end
+    return true
+end
 
 -- --- Number Formatting & Parsing ---
 function State.formatNumber(n)
@@ -709,9 +810,7 @@ function State.init()
     State.deaths = 0
     State.griefDeaths = 0
     State.proxDodgeCount = 0
-    if game.JobId and #game.JobId > 0 then
-        State.visitedJobIds[game.JobId] = true
-    end
+    State.loadVisitedServers()
     deathTimestamps = {}
     State.captureBaseline()
 

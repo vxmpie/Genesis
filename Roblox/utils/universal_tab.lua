@@ -58,6 +58,106 @@ local function maskLocalName(str)
     return out
 end
 
+-- ================= ANTI-AFK & REJOIN DIAGNOSTICS =================
+local function appendRejoinHistory(entry)
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        local diagDir = HUB_DIR .. "/diagnostics"
+        local histFile = diagDir .. "/rejoin_history.json"
+        if type(makefolder) == "function" then
+            if type(isfolder) ~= "function" or not isfolder(HUB_DIR) then
+                makefolder(HUB_DIR)
+            end
+            if type(isfolder) ~= "function" or not isfolder(diagDir) then
+                makefolder(diagDir)
+            end
+        end
+        local list = {}
+        if type(isfile) == "function" and type(readfile) == "function" then
+            local okEx, exists = pcall(isfile, histFile)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, histFile)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        list = decoded
+                    end
+                end
+            end
+        end
+        local record = type(entry) == "table" and entry or {}
+        record.timestamp = record.timestamp or os.time()
+        record.placeId = record.placeId or game.PlaceId
+        record.jobId = record.jobId or game.JobId
+        record.players = record.players or #Players:GetPlayers()
+        table.insert(list, record)
+        while #list > 20 do
+            table.remove(list, 1)
+        end
+        writefile(histFile, HttpService:JSONEncode(list))
+    end)
+end
+
+local function extractErrorPromptReason(prompt)
+    local titleText = nil
+    local msgText = nil
+    pcall(function()
+        for _, desc in ipairs(prompt:GetDescendants()) do
+            if desc:IsA("TextLabel") and type(desc.Text) == "string" and #desc.Text > 0 then
+                local n = desc.Name:lower()
+                if n:find("errormessage") or n:find("message") then
+                    msgText = desc.Text
+                elseif n:find("title") and not titleText then
+                    titleText = desc.Text
+                end
+            end
+        end
+    end)
+    if titleText and msgText then
+        return string.sub(titleText .. " - " .. msgText, 1, 220)
+    elseif msgText then
+        return string.sub(msgText, 1, 220)
+    elseif titleText then
+        return string.sub(titleText, 1, 220)
+    end
+    return prompt.Name
+end
+
+local function performAntiAfkPulse(nudgeCamera)
+    pcall(function()
+        VirtualUser:CaptureController()
+        local cam = Workspace.CurrentCamera
+        local cf = cam and cam.CFrame or CFrame.new()
+        VirtualUser:Button2Down(Vector2.new(0, 0), cf)
+        task.wait(0.12)
+        VirtualUser:Button2Up(Vector2.new(0, 0), cf)
+        if nudgeCamera and cam then
+            local origCf = cam.CFrame
+            cam.CFrame = origCf * CFrame.Angles(0, 0.0001, 0)
+            cam.CFrame = origCf
+        end
+    end)
+end
+
+local function disableCoreIdledConnections(keepConn)
+    if type(getconnections) ~= "function" or not LocalPlayer then
+        return
+    end
+    pcall(function()
+        for _, conn in ipairs(getconnections(LocalPlayer.Idled)) do
+            if conn ~= keepConn and type(conn.Disable) == "function" then
+                pcall(function()
+                    conn:Disable()
+                end)
+            end
+        end
+    end)
+end
+
 local function getUiContainer()
     if type(gethui) == "function" then
         local ok, hui = pcall(gethui)
@@ -1408,6 +1508,7 @@ function UniversalTab.attach(hub, opts)
             end
             if state.staffAutoLeave and LocalPlayer then
                 staffKickTriggered = true
+                _G.GenesisIntentionalLeave = true
                 pcall(function()
                     LocalPlayer:Kick("\nGenesis Staff Detector: " .. plr.Name .. " (" .. tostring(role) .. ")")
                 end)
@@ -2457,6 +2558,9 @@ function UniversalTab.attach(hub, opts)
             Default = true,
             Callback = function(val)
                 state.antiAfk = val == true
+                if state.antiAfk then
+                    disableCoreIdledConnections(pro.antiAfkConn)
+                end
             end,
         })
         moveTab:AddButton({
@@ -3051,14 +3155,38 @@ function UniversalTab.attach(hub, opts)
 
     -- ================= RUNTIME LOOPS =================
     if LocalPlayer then
-        table.insert(connections, LocalPlayer.Idled:Connect(function()
+        if state.antiAfk then
+            disableCoreIdledConnections(nil)
+        end
+        pro.antiAfkConn = LocalPlayer.Idled:Connect(function()
             if state.antiAfk then
-                pcall(function()
-                    VirtualUser:CaptureController()
-                    VirtualUser:ClickButton2(Vector2.new())
-                end)
+                local now = os.clock()
+                if _G.GenesisAntiAfkHandled and (now - _G.GenesisAntiAfkHandled) < 2 then
+                    return
+                end
+                _G.GenesisAntiAfkHandled = now
+                performAntiAfkPulse(false)
             end
-        end))
+        end)
+        table.insert(connections, pro.antiAfkConn)
+
+        pro.antiAfkHeartbeat = task.spawn(function()
+            while state.running do
+                local waitSec = math.random(540, 720)
+                local elapsed = 0
+                while state.running and elapsed < waitSec do
+                    task.wait(5)
+                    elapsed = elapsed + 5
+                end
+                if not state.running then
+                    break
+                end
+                if state.antiAfk then
+                    _G.GenesisAntiAfkHandled = os.clock()
+                    performAntiAfkPulse(true)
+                end
+            end
+        end)
 
         table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
             bindLocalCharacter(char)
@@ -3163,14 +3291,19 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    local function triggerAutoRejoin()
+    local function triggerAutoRejoin(reason)
         if not state.running or state.autoRejoin ~= true then
             return
         end
-        if _G.GenesisRejoining == true or staffKickTriggered == true then
+        if _G.GenesisIntentionalLeave == true or _G.GenesisRejoining == true or staffKickTriggered == true then
             return
         end
         _G.GenesisRejoining = true
+        local cleanReason = tostring(reason or "Connection lost")
+        appendRejoinHistory({
+            source = "UNIVERSAL_REJOIN",
+            reason = cleanReason,
+        })
         task.spawn(function()
             task.wait(1.5)
             for attempt = 1, 4 do
@@ -3209,7 +3342,7 @@ function UniversalTab.attach(hub, opts)
             if type(errMsg) ~= "string" or #errMsg == 0 then
                 return
             end
-            triggerAutoRejoin()
+            triggerAutoRejoin("GuiService Error: " .. errMsg)
         end)
     end)
     if okErrMsg and errMsgConn then
@@ -3224,7 +3357,9 @@ function UniversalTab.attach(hub, opts)
         end
         return promptOverlay.ChildAdded:Connect(function(child)
             if child and child.Name == "ErrorPrompt" then
-                triggerAutoRejoin()
+                task.wait(0.25)
+                local detail = extractErrorPromptReason(child)
+                triggerAutoRejoin("Roblox ErrorPrompt: " .. detail)
             end
         end)
     end)
@@ -3532,6 +3667,10 @@ function UniversalTab.attach(hub, opts)
         state.running = false
         liveNoclipActive = false
         _G.GenesisUniversalNoclip = false
+        if pro.antiAfkHeartbeat and type(task.cancel) == "function" then
+            pcall(task.cancel, pro.antiAfkHeartbeat)
+            pro.antiAfkHeartbeat = nil
+        end
         disconnectLocalCharConns()
         for _, conn in ipairs(connections) do
             pcall(function()

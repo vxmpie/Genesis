@@ -38,6 +38,12 @@ local lastRespawnFireAt = 0
 local lastIntroSkipAt = 0
 local lastRestartClaimAt = 0
 local lastHopAt = 0
+local hopScanCooldownUntil = 0
+local crowdOverSince = 0
+local lastRespawnAt = 0
+local activeHopCandidates = nil
+local activeHopIndex = 0
+local hopInitFailedConn = nil
 local proxDodgeUntil = 0
 local appliedWeightIdx = -1
 local appliedChainIdx = -1
@@ -965,50 +971,260 @@ local function trainMSorJF(statKey)
 end
 
 -- --- Survival, Respawn Recovery, Proximity Dodge & Server Hop ---
-function TrainService.triggerServerHop(reason)
-    if (os.clock() - lastHopAt) < 15 then
-        return false
+local function appendHopHistory(entry)
+    if type(writefile) ~= "function" then
+        return
     end
-    lastHopAt = os.clock()
-    local label = tostring(reason or "Server Hop")
-    Watcher.recordAction("HOP", label .. " triggered")
-    notify("Server Hop", label .. ": finding low-pop server...", 4, "shield-alert")
-
-    local preferLowPop = Config.get("surv_low_pop_hop") == true
-    local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
-
     pcall(function()
-        local url = string.format(
-            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=50",
-            game.PlaceId
-        )
-        local raw = game:HttpGet(url)
-        local decoded = HttpService:JSONDecode(raw)
-        if type(decoded) == "table" and type(decoded.data) == "table" then
-            local fallbackId = nil
-            for _, srv in ipairs(decoded.data) do
-                local sid = srv.id
-                local playing = tonumber(srv.playing) or 0
-                local maxP = tonumber(srv.maxPlayers) or 20
-                if sid and sid ~= game.JobId and not State.visitedJobIds[sid] and playing < maxP then
-                    if not preferLowPop or playing <= maxPlayersCap then
-                        State.visitedJobIds[sid] = true
-                        TeleportService:TeleportToPlaceInstance(game.PlaceId, sid, LocalPlayer)
-                        return
-                    elseif not fallbackId then
-                        fallbackId = sid
+        local diagDir = "GenesisHub/diagnostics"
+        local histFile = diagDir .. "/rejoin_history.json"
+        if type(makefolder) == "function" then
+            if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                makefolder("GenesisHub")
+            end
+            if type(isfolder) ~= "function" or not isfolder(diagDir) then
+                makefolder(diagDir)
+            end
+        end
+        local list = {}
+        if type(isfile) == "function" and type(readfile) == "function" then
+            local okEx, exists = pcall(isfile, histFile)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, histFile)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        list = decoded
                     end
                 end
             end
-            if fallbackId then
-                State.visitedJobIds[fallbackId] = true
-                TeleportService:TeleportToPlaceInstance(game.PlaceId, fallbackId, LocalPlayer)
-                return
+        end
+        local record = type(entry) == "table" and entry or {}
+        record.timestamp = record.timestamp or os.time()
+        record.placeId = record.placeId or game.PlaceId
+        record.jobId = record.jobId or game.JobId
+        record.players = record.players or #Players:GetPlayers()
+        table.insert(list, record)
+        while #list > 20 do
+            table.remove(list, 1)
+        end
+        writefile(histFile, HttpService:JSONEncode(list))
+    end)
+end
+
+local function fetchPublicServersPage(cursor)
+    local url = string.format(
+        "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100%s",
+        game.PlaceId,
+        cursor and ("&cursor=" .. HttpService:UrlEncode(cursor)) or ""
+    )
+    local req = (syn and syn.request) or (http and http.request) or http_request or request
+    for attempt = 1, 2 do
+        local rawBody = nil
+        local statusCode = 200
+        if type(req) == "function" then
+            local okReq, resp = pcall(req, {
+                Url = url,
+                Method = "GET",
+                Timeout = 6,
+            })
+            if okReq and type(resp) == "table" then
+                statusCode = tonumber(resp.StatusCode or resp.status) or 200
+                rawBody = resp.Body or resp.body
+            else
+                statusCode = 0
+            end
+        else
+            local okGet, body = pcall(function()
+                return game:HttpGet(url)
+            end)
+            if okGet and type(body) == "string" then
+                rawBody = body
+            else
+                statusCode = 0
             end
         end
-        TeleportService:Teleport(game.PlaceId, LocalPlayer)
+        if statusCode == 200 and type(rawBody) == "string" and #rawBody > 0 then
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(rawBody)
+            end)
+            if okDec and type(decoded) == "table" then
+                return decoded
+            end
+        end
+        if attempt == 1 and (statusCode == 429 or statusCode == 0 or statusCode >= 500) then
+            task.wait(1.5)
+        else
+            break
+        end
+    end
+    return nil
+end
+
+local function ensureHopInitFailedListener()
+    if hopInitFailedConn then
+        return
+    end
+    local okConn, conn = pcall(function()
+        return TeleportService.TeleportInitFailed:Connect(function(_, result, errMsg)
+            if not activeHopCandidates or activeHopIndex <= 0 then
+                return
+            end
+            local failedSrv = activeHopCandidates[activeHopIndex]
+            if failedSrv and failedSrv.id then
+                State.markServerVisited(failedSrv.id)
+                Watcher.recordAction("HOP", "Teleport failed (" .. tostring(result) .. "), retrying next")
+            end
+            if activeHopIndex < math.min(#activeHopCandidates, 4) then
+                activeHopIndex = activeHopIndex + 1
+                local nextSrv = activeHopCandidates[activeHopIndex]
+                if nextSrv and nextSrv.id then
+                    State.markServerVisited(nextSrv.id)
+                    pcall(function()
+                        TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSrv.id, LocalPlayer)
+                    end)
+                    return
+                end
+            end
+            activeHopCandidates = nil
+            activeHopIndex = 0
+            if errMsg and #errMsg > 0 then
+                Watcher.recordAction("HOP", "All hop candidates failed: " .. tostring(errMsg))
+            end
+        end)
     end)
-    return true
+    if okConn and conn then
+        hopInitFailedConn = conn
+    end
+end
+
+function TrainService.triggerServerHop(reason, opts)
+    opts = type(opts) == "table" and opts or {}
+    local now = os.clock()
+    if (now - lastHopAt) < 15 then
+        return false
+    end
+    if opts.isCrowdHop and now < hopScanCooldownUntil then
+        return false
+    end
+    lastHopAt = now
+    local label = tostring(reason or "Server Hop")
+    Watcher.recordAction("HOP", label .. " triggered")
+    notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
+
+    local preferLowPop = Config.get("surv_low_pop_hop") == true
+    local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
+    local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
+    local currentPlayerCount = #Players:GetPlayers()
+
+    local candidates = {}
+    local cursor = nil
+    for _ = 1, 4 do
+        local decoded = fetchPublicServersPage(cursor)
+        if not decoded or type(decoded.data) ~= "table" then
+            break
+        end
+        local foundUnderCap = false
+        for _, srv in ipairs(decoded.data) do
+            local sid = srv.id
+            local playing = tonumber(srv.playing) or 0
+            local maxP = tonumber(srv.maxPlayers) or 20
+            if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
+                table.insert(candidates, {
+                    id = sid,
+                    playing = playing,
+                    maxPlayers = maxP,
+                    ping = tonumber(srv.ping) or 9999,
+                })
+                if playing <= maxPlayersCap then
+                    foundUnderCap = true
+                end
+            end
+        end
+        cursor = decoded.nextPageCursor
+        if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
+            break
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        if a.playing ~= b.playing then
+            return a.playing < b.playing
+        end
+        return a.ping < b.ping
+    end)
+
+    local selectedList = {}
+    if preferLowPop then
+        for _, srv in ipairs(candidates) do
+            if srv.playing <= maxPlayersCap then
+                table.insert(selectedList, srv)
+            end
+        end
+        if #selectedList == 0 then
+            if fallbackMode == "Strict (<= Cap Only)" then
+                hopScanCooldownUntil = os.clock() + 60
+                Watcher.recordAction("HOP", "Stay: no server <= " .. maxPlayersCap .. " plrs (Strict)")
+                notify("Server Hop", "No server <= " .. maxPlayersCap .. " plrs; staying (60s cooldown)", 3, "shield")
+                return false
+            elseif fallbackMode == "Smart (Lower Only)" then
+                for _, srv in ipairs(candidates) do
+                    if srv.playing < currentPlayerCount then
+                        table.insert(selectedList, srv)
+                    end
+                end
+                if #selectedList == 0 then
+                    hopScanCooldownUntil = os.clock() + 60
+                    Watcher.recordAction("HOP", "Stay: server (" .. currentPlayerCount .. " plrs) already lowest")
+                    notify("Server Hop", "Current server (" .. currentPlayerCount .. " plrs) is already lowest", 3, "shield")
+                    return false
+                end
+            else
+                selectedList = candidates
+            end
+        end
+    else
+        selectedList = candidates
+    end
+
+    if #selectedList > 0 then
+        local best = selectedList[1]
+        State.markServerVisited(best.id)
+        appendHopHistory({
+            source = "SPTS_HOP",
+            reason = label,
+            targetJobId = best.id,
+            targetPlaying = best.playing,
+            currentPlaying = currentPlayerCount,
+        })
+        activeHopCandidates = selectedList
+        activeHopIndex = 1
+        ensureHopInitFailedListener()
+        local okTp = pcall(function()
+            TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+        end)
+        return okTp
+    end
+
+    if not opts.isCrowdHop then
+        appendHopHistory({
+            source = "SPTS_HOP",
+            reason = label .. " (Empty API Fallback)",
+            targetJobId = "random",
+            targetPlaying = 0,
+            currentPlaying = currentPlayerCount,
+        })
+        local okTp = pcall(function()
+            TeleportService:Teleport(game.PlaceId, LocalPlayer)
+        end)
+        return okTp
+    end
+
+    hopScanCooldownUntil = os.clock() + 60
+    Watcher.recordAction("HOP", "Stay: no valid servers from API")
+    return false
 end
 
 function TrainService.panicSafeZone()
@@ -1314,11 +1530,39 @@ local function checkAdminGuard()
     return false
 end
 
+local function stepCrowdAutoHop()
+    if Config.get("surv_crowd_hop_enabled") ~= true or State.paused or State.isDead then
+        crowdOverSince = 0
+        return false
+    end
+    if State.combatTarget ~= "None" or (os.clock() - lastRespawnAt) < 10 then
+        crowdOverSince = 0
+        return false
+    end
+    local count = #Players:GetPlayers()
+    local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
+    if count > maxPlayersCap then
+        local now = os.clock()
+        if crowdOverSince == 0 then
+            crowdOverSince = now
+        end
+        local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
+        if (now - crowdOverSince) >= graceSec and now >= hopScanCooldownUntil and (now - lastHopAt) >= 15 then
+            crowdOverSince = 0
+            return TrainService.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
+        end
+    else
+        crowdOverSince = 0
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     verifyPendingLegWeight()
     if checkAdminGuard() then
         return true
     end
+    stepHumanInputPing()
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
@@ -1350,6 +1594,7 @@ function TrainService.stepSurvival()
 
     if wasDead then
         wasDead = false
+        lastRespawnAt = os.clock()
         appliedWeightIdx = -1
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
@@ -1411,6 +1656,10 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if stepCrowdAutoHop() then
+        return true
+    end
+
     enforceBloxyStealthGuard()
 
     local skills = Registry.getUnlockedSkills()
@@ -1446,8 +1695,6 @@ function TrainService.stepSurvival()
         Movement.tpToOutsideSafeZone()
         Watcher.recordAction("SURV", "Stepped outside SafeZone for Rank/Token ticks")
     end
-
-    stepHumanInputPing()
 
     return false
 end
@@ -1516,6 +1763,15 @@ function TrainService.destroy()
         end)
         warnConn = nil
     end
+    if hopInitFailedConn then
+        pcall(function()
+            hopInitFailedConn:Disconnect()
+        end)
+        hopInitFailedConn = nil
+    end
+    activeHopCandidates = nil
+    activeHopIndex = 0
+    crowdOverSince = 0
     notifier = nil
     toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end

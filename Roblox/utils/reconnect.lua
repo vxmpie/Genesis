@@ -19,6 +19,82 @@ local heartbeatInFlight = false
 
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
+local DIAGNOSTICS_DIR = "GenesisHub/diagnostics"
+local REJOIN_HISTORY_FILE = "GenesisHub/diagnostics/rejoin_history.json"
+
+-- ================= DIAGNOSTIC LOGGING =================
+local function ensureDiagnosticsDir()
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+            makefolder("GenesisHub")
+        end
+        if type(isfolder) ~= "function" or not isfolder(DIAGNOSTICS_DIR) then
+            makefolder(DIAGNOSTICS_DIR)
+        end
+    end)
+end
+
+local function appendRejoinHistory(entry)
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        ensureDiagnosticsDir()
+        local list = {}
+        if type(isfile) == "function" and type(readfile) == "function" then
+            local okEx, exists = pcall(isfile, REJOIN_HISTORY_FILE)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, REJOIN_HISTORY_FILE)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        list = decoded
+                    end
+                end
+            end
+        end
+        local record = type(entry) == "table" and entry or {}
+        record.timestamp = record.timestamp or os.time()
+        record.placeId = record.placeId or game.PlaceId
+        record.jobId = record.jobId or game.JobId
+        record.players = record.players or #Players:GetPlayers()
+        table.insert(list, record)
+        while #list > 20 do
+            table.remove(list, 1)
+        end
+        writefile(REJOIN_HISTORY_FILE, HttpService:JSONEncode(list))
+    end)
+end
+
+local function extractErrorPromptReason(prompt)
+    local titleText = nil
+    local msgText = nil
+    pcall(function()
+        for _, desc in ipairs(prompt:GetDescendants()) do
+            if desc:IsA("TextLabel") and type(desc.Text) == "string" and #desc.Text > 0 then
+                local n = desc.Name:lower()
+                if n:find("errormessage") or n:find("message") then
+                    msgText = desc.Text
+                elseif n:find("title") and not titleText then
+                    titleText = desc.Text
+                end
+            end
+        end
+    end)
+    if titleText and msgText then
+        return string.sub(titleText .. " - " .. msgText, 1, 220)
+    elseif msgText then
+        return string.sub(msgText, 1, 220)
+    elseif titleText then
+        return string.sub(titleText, 1, 220)
+    end
+    return prompt.Name
+end
 
 local function readAutoStartConfig()
     if type(isfile) ~= "function" or type(readfile) ~= "function" then
@@ -169,13 +245,20 @@ local function queueScriptOnTeleport()
 end
 
 local function executeRejoin(reason)
-    if isReconnecting then
+    if _G.GenesisIntentionalLeave == true or _G.GenesisRejoining == true or isReconnecting then
         return
     end
     isReconnecting = true
-    warn("[GENESIS AUTO-RECONNECT] Triggered: " .. tostring(reason or "Connection lost"))
+    _G.GenesisRejoining = true
+    local cleanReason = tostring(reason or "Connection lost")
+    warn("[GENESIS AUTO-RECONNECT] Triggered: " .. cleanReason)
 
-    sendDashboardHeartbeat("disconnected", { reason = tostring(reason) })
+    appendRejoinHistory({
+        source = "RECONNECT",
+        reason = cleanReason,
+    })
+
+    sendDashboardHeartbeat("disconnected", { reason = cleanReason })
 
     pcall(function()
         game:GetService("StarterGui"):SetCore("SendNotification", {
@@ -203,6 +286,7 @@ local function executeRejoin(reason)
         local placeId = game.PlaceId
         local jobId = game.JobId
 
+        local anySuccess = false
         for attempt = 1, 6 do
             warn("[GENESIS AUTO-RECONNECT] Teleport attempt " .. attempt .. "/6...")
             local success = pcall(function()
@@ -214,9 +298,14 @@ local function executeRejoin(reason)
             end)
 
             if success then
+                anySuccess = true
                 break
             end
             task.wait(attempt * 2)
+        end
+        if not anySuccess then
+            isReconnecting = false
+            _G.GenesisRejoining = false
         end
     end)
 end
@@ -238,10 +327,18 @@ function Reconnect.Start()
 
     pcall(function()
         LocalPlayer.Idled:Connect(function()
+            local now = os.clock()
+            if _G.GenesisAntiAfkHandled and (now - _G.GenesisAntiAfkHandled) < 2 then
+                return
+            end
+            _G.GenesisAntiAfkHandled = now
             pcall(function()
-                VirtualUser:Button2Down(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
-                task.wait(0.2)
-                VirtualUser:Button2Up(Vector2.new(0, 0), workspace.CurrentCamera.CFrame)
+                VirtualUser:CaptureController()
+                local cam = workspace.CurrentCamera
+                local cf = cam and cam.CFrame or CFrame.new()
+                VirtualUser:Button2Down(Vector2.new(0, 0), cf)
+                task.wait(0.12)
+                VirtualUser:Button2Up(Vector2.new(0, 0), cf)
             end)
         end)
     end)
@@ -264,9 +361,10 @@ function Reconnect.Start()
                 local promptOverlay = promptGui:WaitForChild("promptOverlay", 10)
                 if promptOverlay then
                     promptOverlay.ChildAdded:Connect(function(child)
-                        if child.Name == "ErrorPrompt" or string.find(child.Name:lower(), "prompt") or string.find(child.Name:lower(), "error") then
-                            task.wait(0.2)
-                            executeRejoin("Roblox ErrorPrompt Detected: " .. child.Name)
+                        if child and child.Name == "ErrorPrompt" then
+                            task.wait(0.25)
+                            local detail = extractErrorPromptReason(child)
+                            executeRejoin("Roblox ErrorPrompt: " .. detail)
                         end
                     end)
                 end

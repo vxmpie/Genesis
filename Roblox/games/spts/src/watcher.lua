@@ -258,10 +258,21 @@ function Watcher.runSelfTest(services)
     if svc.Config then
         local upStats = svc.Config.get("up_multi_stats")
         local cbSkills = svc.Config.get("cb_manual_skills")
-        local hasUp = type(upStats) == "table" and next(upStats) ~= nil
-        local hasCb = type(cbSkills) == "table" and next(cbSkills) ~= nil
+        local hasUpPriority = false
+        for _, key in ipairs({ "up_priority_1", "up_priority_2", "up_priority_3", "up_priority_4", "up_priority_5" }) do
+            local slotVal = svc.Config.get(key)
+            if type(slotVal) == "string" and #slotVal > 0 and slotVal ~= "None" then
+                hasUpPriority = true
+                break
+            end
+        end
+        local hasUp = hasUpPriority or (type(upStats) == "table" and next(upStats) ~= nil)
+        local cbSkillMode = svc.Config.get("cb_skill_mode")
+        local hasCb = (cbSkillMode == "Auto Smart") or (type(cbSkills) == "table" and next(cbSkills) ~= nil)
         record("Config.MultiDropdowns", hasUp and hasCb, {
+            up_priority_1 = svc.Config.get("up_priority_1"),
             up_multi_stats = upStats,
+            cb_skill_mode = cbSkillMode,
             cb_manual_skills = cbSkills,
             pack_shard_reserve = svc.Config.get("pack_shard_reserve"),
         })
