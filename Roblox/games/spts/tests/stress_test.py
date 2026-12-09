@@ -263,7 +263,8 @@ def test_spts_contracts() -> None:
         "SPTS_.*_AURA" in train_src
         and "Attachment" in train_src
         and "inst.Rate" in train_src
-        and "MAX_AURA_ATTEMPTS_PER_LIFE" in train_src
+        and "AURA_BACKOFF_STEPS" in train_src
+        and "auraBackoffUntil" in train_src
         and "auraConcealAttempts = 0" in train_src,
     )
     check(
@@ -457,6 +458,44 @@ def test_spts_contracts() -> None:
         and '"surv_admin_guard"' in ui_src
         and '"surv_admin_action"' in ui_src
         and '"SPTS - Genesis Hub"' in ui_src,
+    )
+
+    mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.8: Movement.setNoclip uses RunService.Stepped & undergroundBelow clamps FallenPartsDestroyHeight + 25",
+        "function Movement.setNoclip(enabled)" in mov_src
+        and "RunService.Stepped" in mov_src
+        and "FallenPartsDestroyHeight" in mov_src
+        and "+ 25" in mov_src,
+    )
+    check(
+        "Contract v4.8: Multi-Zone Sweep & ZONE_SWITCH_COOLDOWN = 0.45 in CombatService, Config, & UI",
+        "ZONE_SWITCH_COOLDOWN = 0.45" in combat_src
+        and "cb_multi_zone_sweep = true" in cfg_src
+        and "cb_sweep_min_zone = 1" in cfg_src
+        and '"cb_multi_zone_sweep"' in ui_src
+        and '"cb_sweep_min_zone"' in ui_src
+        and '"cb_pause_train_when_mob"' in ui_src
+        and '"SpecialSkills"' in ui_src,
+    )
+    check(
+        "Contract v4.8: Aura anti-flap backoff (3.5/7/15s), single ensureDesiredLegWeight, & _G.GenesisSptsRejoinGuard",
+        "{ 3.5, 7.0, 15.0 }" in train_src
+        and "AURA_HIDDEN_RESET_SEC = 10.0" in train_src
+        and "State.isSoulAttacking" in train_src
+        and "State.isCombatEngaged" in train_src
+        and "_G.GenesisSptsRejoinGuard" in train_src
+        and train_src.count("local function ensureDesiredLegWeight()") == 1
+        and "activeDiedConn" in state_src,
+    )
+    check(
+        "Contract v4.8: UpgradeService.getAutoStatusText, up_strict_priority = false, & 0.35s wait",
+        "function UpgradeService.getAutoStatusText()" in up_src
+        and "up_strict_priority = false" in cfg_src
+        and "task.wait(0.35)" in up_src
+        and "ctx.upgradeStatusLabel" in ui_src,
     )
 
 

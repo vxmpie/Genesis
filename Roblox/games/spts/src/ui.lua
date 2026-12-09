@@ -664,6 +664,8 @@ local function buildCombatTab(ctx)
         })
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
+        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
+        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone", 1, 20, 0, "")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
@@ -687,7 +689,7 @@ local function buildCombatTab(ctx)
             end,
         })
         posBox:AddDropdown("cb_manual_skills", {
-            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
             Default = multiMapToArray(Config.get("cb_manual_skills")),
             Multi = true,
             Text = "Manual Skills",
@@ -696,6 +698,7 @@ local function buildCombatTab(ctx)
             end,
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+        addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
         addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
@@ -912,6 +915,10 @@ local function buildUpgradesShopTab(ctx)
 
     local upBox = hub:addLeftGroupbox(tab, "Stat Multiplier Upgrades", "trending-up")
     addToggle(upBox, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    ctx.upgradeStatusLabel = upBox:AddLabel({
+        Text = UpgradeService.getAutoStatusText(),
+        DoesWrap = true,
+    })
     addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     upBox:AddDropdown("up_buy_mode", {
         Values = { "Priority Order", "Cheapest First" },
@@ -1398,6 +1405,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.combatStrategyLabel) then
                     ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary())
+                end
+                if isLabelVisible(ctx.upgradeStatusLabel) then
+                    ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText())
                 end
                 if ctx.hub and ctx.hub.Toggles then
                     for _, syncKey in ipairs({ "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do

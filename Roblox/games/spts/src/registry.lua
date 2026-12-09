@@ -809,6 +809,7 @@ function Registry.getUnlockedSkills()
     local jf = State.getStat("JF")
     local sCfg = Registry.getSpecialSkillConfig()
     local seenInInfo = {}
+    local exactMatched = {}
 
     local EXACT_SKILL_MAP = {
         auratoggle = "AuraToggle",
@@ -845,7 +846,8 @@ function Registry.getUnlockedSkills()
                     local isMet = okMq and okFs and okBt and okPp and okMs and okJf
 
                     local lname = string.lower(tostring(name))
-                    local targetKey = EXACT_SKILL_MAP[lname]
+                    local exactKey = EXACT_SKILL_MAP[lname]
+                    local targetKey = exactKey
                     if not targetKey and lname ~= "hideaura" then
                         if string.find(lname, "sphere", 1, true) then
                             targetKey = "SpherePunch"
@@ -877,8 +879,14 @@ function Registry.getUnlockedSkills()
                     end
 
                     if targetKey then
-                        seenInInfo[targetKey] = true
-                        unlocked[targetKey] = isMet
+                        if exactKey then
+                            exactMatched[targetKey] = true
+                            seenInInfo[targetKey] = true
+                            unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
+                        elseif not exactMatched[targetKey] then
+                            seenInInfo[targetKey] = true
+                            unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
+                        end
                     end
                 end
             end

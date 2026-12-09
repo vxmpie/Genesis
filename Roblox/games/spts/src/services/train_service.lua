@@ -21,7 +21,8 @@ local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
 local AURA_COOLDOWN = 2.5
-local MAX_AURA_ATTEMPTS_PER_LIFE = 3
+local AURA_BACKOFF_STEPS = { 3.5, 7.0, 15.0 }
+local AURA_HIDDEN_RESET_SEC = 10.0
 local SAFEZONE_EXIT_DEBOUNCE = 2.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
@@ -36,6 +37,8 @@ local toggleSyncFn = nil
 local lastInvisAt = 0
 local lastAuraAt = 0
 local auraConcealAttempts = 0
+local auraBackoffUntil = 0
+local auraHiddenSince = 0
 local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
@@ -494,22 +497,6 @@ local function pickBestDumbbell()
         end
     end
     return best
-end
-
-local function ensureDesiredLegWeight()
-    local bestWeight = pickBestLegWeight()
-    if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight, {
-            needMS = true,
-            needJF = true,
-        })
-    elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
-        local liveWeight = select(1, State.getServerMovementStats())
-        if liveWeight > 0 then
-            TrainService.applyLegWeightNow(0)
-        end
-    end
-    return bestWeight
 end
 
 function TrainService.equipBestDumbbellForCombat()
@@ -1627,6 +1614,18 @@ local function stepCrowdAutoHop()
 end
 
 local function ensureRejoinBlocker()
+    _G.GenesisSptsRejoinGuard = {
+        shouldBlock = function()
+            return State.running and Config.get("surv_block_game_rejoin") == true
+        end,
+        onBlocked = function()
+            local now = os.clock()
+            if (now - lastRejoinBlockLogAt) >= 30 then
+                lastRejoinBlockLogAt = now
+                Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+            end
+        end,
+    }
     if _G.GenesisSptsRejoinHookInstalled then
         return
     end
@@ -1637,13 +1636,12 @@ local function ensureRejoinBlocker()
     pcall(function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if not checkcaller() and getnamecallmethod() == "FireServer" and Config.get("surv_block_game_rejoin") == true then
+            local guard = _G.GenesisSptsRejoinGuard
+            if not checkcaller() and getnamecallmethod() == "FireServer" and type(guard) == "table" and type(guard.shouldBlock) == "function" and guard.shouldBlock() then
                 local arg1 = ...
                 if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
-                    local now = os.clock()
-                    if (now - lastRejoinBlockLogAt) >= 30 then
-                        lastRejoinBlockLogAt = now
-                        Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+                    if type(guard.onBlocked) == "function" then
+                        guard.onBlocked()
                     end
                     return nil
                 end
@@ -1727,6 +1725,8 @@ function TrainService.stepSurvival()
         appliedDumbbellIdx = -1
         weightVerifyPending = nil
         auraConcealAttempts = 0
+        auraBackoffUntil = 0
+        auraHiddenSince = 0
         lastAuraAt = 0
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
@@ -1741,6 +1741,8 @@ function TrainService.stepSurvival()
         if curChar and curChar ~= lastAuraChar then
             lastAuraChar = curChar
             auraConcealAttempts = 0
+            auraBackoffUntil = 0
+            auraHiddenSince = 0
             lastAuraAt = 0
         end
     end
@@ -1790,7 +1792,10 @@ function TrainService.stepSurvival()
     enforceBloxyStealthGuard()
 
     local skills = Registry.getUnlockedSkills()
-    if Config.get("surv_auto_invis") == true then
+    if Config.get("surv_auto_invis") == true
+        and State.isSoulAttacking ~= true
+        and State.isCombatEngaged ~= true
+    then
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
             local head = char and char:FindFirstChild("Head")
@@ -1802,15 +1807,26 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_auto_conceal_aura") == true then
-        if skills.AuraToggle
-            and auraConcealAttempts < MAX_AURA_ATTEMPTS_PER_LIFE
-            and (os.clock() - lastAuraAt) >= AURA_COOLDOWN
-            and isAuraCurrentlyVisible()
-        then
-            lastAuraAt = os.clock()
-            auraConcealAttempts = auraConcealAttempts + 1
-            State.fireRemote({ "ConcealRevealAura" })
-            Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (attempt %d/%d)", auraConcealAttempts, MAX_AURA_ATTEMPTS_PER_LIFE))
+        local nowAura = os.clock()
+        if isAuraCurrentlyVisible() then
+            auraHiddenSince = 0
+            if skills.AuraToggle and nowAura >= auraBackoffUntil and (nowAura - lastAuraAt) >= AURA_COOLDOWN then
+                lastAuraAt = nowAura
+                auraConcealAttempts = auraConcealAttempts + 1
+                local stepIdx = math.min(auraConcealAttempts, #AURA_BACKOFF_STEPS)
+                local delaySec = AURA_BACKOFF_STEPS[stepIdx]
+                auraBackoffUntil = nowAura + delaySec
+                State.fireRemote({ "ConcealRevealAura" })
+                Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (backoff %.1fs)", delaySec))
+            end
+        elseif auraConcealAttempts > 0 then
+            if auraHiddenSince == 0 then
+                auraHiddenSince = nowAura
+            elseif (nowAura - auraHiddenSince) >= AURA_HIDDEN_RESET_SEC then
+                auraConcealAttempts = 0
+                auraBackoffUntil = 0
+                auraHiddenSince = 0
+            end
         end
     end
 

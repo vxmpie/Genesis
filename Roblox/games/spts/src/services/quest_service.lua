@@ -151,6 +151,9 @@ function QuestService.claimMainNow(force)
 
     local didTeleport = false
     if sathNpc and hrp and (hrp.Position - sathNpc.position).Magnitude > 16 then
+        if (not force) and State.isCombatEngaged == true then
+            return false
+        end
         Movement.tpTo(CFrame.new(sathNpc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
         didTeleport = true
         task.wait(0.25)

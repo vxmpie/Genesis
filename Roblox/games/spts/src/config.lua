@@ -46,7 +46,7 @@ local DEFAULTS = {
     surv_auto_respawn = true,
     surv_return_spot = true,
     surv_auto_invis = true,
-    surv_auto_conceal_aura = false,
+    surv_auto_conceal_aura = true,
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
     surv_evade_dest = "High Sky",
@@ -75,9 +75,11 @@ local DEFAULTS = {
     cb_hunt_index_enabled = false,
     cb_hunt_index_target = "Auto Lowest",
     cb_hunt_index_after = "Continue Next Index",
-    cb_position_mode = "Hover Above",
+    cb_position_mode = "Underground Hide",
     cb_hover_height = 26,
     cb_underground_depth = 16,
+    cb_multi_zone_sweep = true,
+    cb_sweep_min_zone = 1,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {
@@ -86,6 +88,7 @@ local DEFAULTS = {
         DragonBreath = true,
         QuickSlash = true,
         PoisonBubble = true,
+        SpecialSkills = true,
         SoulAttack = true,
         SpherePunch = true,
         BulletPunch = true,
@@ -116,7 +119,7 @@ local DEFAULTS = {
     q_auto_index = true,
     up_auto_multi = false,
     up_buy_mode = "Priority Order",
-    up_strict_priority = true,
+    up_strict_priority = false,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
     up_priority_3 = "FS",
@@ -213,6 +216,9 @@ function Config.load()
         end
     end
     dirty = false
+    if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
+        values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
+    end
     if decoded._v4_multi_migrated ~= true then
         if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
             values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)

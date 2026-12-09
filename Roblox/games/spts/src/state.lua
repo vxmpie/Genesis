@@ -37,6 +37,8 @@ local State = {
     combatTarget = "None",
     isDead = false,
     isEvading = false,
+    isCombatEngaged = false,
+    isSoulAttacking = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     remoteCount = 0,
@@ -51,6 +53,7 @@ local State = {
 }
 
 local connections = {}
+local activeDiedConn = nil
 local deathTimestamps = {}
 local cachedRemote = nil
 local cachedRankInfo = nil
@@ -563,7 +566,12 @@ function State.getStat(key)
                 + (tonumber(data.MovementSpeed) or 0)
                 + (tonumber(data.JumpForce) or 0)
         elseif key == "Tokens" then
-            return tonumber(data.Token or data.Tokens) or 0
+            local tok = tonumber(data.Token or data.Tokens) or 0
+            if tok > 0 then
+                return tok
+            end
+            local fb = readGuiFallback()
+            return tonumber(fb.Tokens) or 0
         elseif key == "Shards" then
             local items = data.Items
             if type(items) == "table" then
@@ -786,16 +794,27 @@ local function bindCharacter(char)
     if not char then
         return
     end
+    if activeDiedConn then
+        pcall(function()
+            activeDiedConn:Disconnect()
+        end)
+        activeDiedConn = nil
+    end
     State.isDead = false
     task.spawn(function()
         local hum = char:WaitForChild("Humanoid", 8)
-        if not hum or not State.running then
+        if not hum or not State.running or (LocalPlayer and LocalPlayer.Character ~= char) then
             return
         end
-        local diedConn = hum.Died:Connect(function()
+        if activeDiedConn then
+            pcall(function()
+                activeDiedConn:Disconnect()
+            end)
+            activeDiedConn = nil
+        end
+        activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
         end)
-        table.insert(connections, diedConn)
     end)
 end
 
@@ -805,6 +824,8 @@ function State.init()
     State.paused = false
     State.isDead = false
     State.isEvading = false
+    State.isCombatEngaged = false
+    State.isSoulAttacking = false
     State.mobKills = 0
     State.repKills = 0
     State.deaths = 0
@@ -827,6 +848,14 @@ end
 
 function State.destroy()
     State.running = false
+    State.isCombatEngaged = false
+    State.isSoulAttacking = false
+    if activeDiedConn then
+        pcall(function()
+            activeDiedConn:Disconnect()
+        end)
+        activeDiedConn = nil
+    end
     for _, conn in ipairs(connections) do
         pcall(function()
             conn:Disconnect()

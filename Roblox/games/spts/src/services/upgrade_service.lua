@@ -12,6 +12,21 @@ local UpgradeService = {}
 
 local lastUpgradeAt = 0
 
+-- --- Helpers ---
+local function parseNumeric(val)
+    if type(val) == "number" then
+        return val
+    end
+    if type(val) == "string" then
+        local direct = tonumber(val)
+        if direct then
+            return direct
+        end
+        return State.parseShorthand(val) or 0
+    end
+    return 0
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -20,8 +35,16 @@ function UpgradeService.getUpgradeInfo(statCode)
     end
     local priceKey = "Next_" .. statCode .. "Multiplier_Price"
     local multiKey = "Next_" .. statCode .. "Multiplier_Multi"
-    local price = tonumber(data[priceKey]) or 0
-    local nextMulti = tonumber(data[multiKey]) or 0
+    local price = parseNumeric(data[priceKey])
+    local nextMulti = parseNumeric(data[multiKey])
+    if (price <= 0 or nextMulti <= 0) and type(data.Inventory) == "table" then
+        if price <= 0 then
+            price = parseNumeric(data.Inventory[priceKey])
+        end
+        if nextMulti <= 0 then
+            nextMulti = parseNumeric(data.Inventory[multiKey])
+        end
+    end
     return price, nextMulti
 end
 
@@ -51,29 +74,94 @@ function UpgradeService.getAllowedStats()
     end
 
     local enabledMap = Config.get("up_multi_stats")
-    if type(enabledMap) ~= "table" then
-        return allowed, buyMode
+    if type(enabledMap) == "table" then
+        for _, code in ipairs(STAT_CODES) do
+            if enabledMap[code] == true then
+                table.insert(allowed, code)
+            end
+        end
     end
-    for _, code in ipairs(STAT_CODES) do
-        if enabledMap[code] == true then
-            table.insert(allowed, code)
+    if #allowed == 0 then
+        allowed = { "FS", "BT", "PP" }
+        if type(enabledMap) == "table" and next(enabledMap) == nil then
+            Config.set("up_multi_stats", { FS = true, BT = true, PP = true, MS = false, JF = false })
         end
     end
     return allowed, buyMode
 end
 
+function UpgradeService.getAutoStatusText()
+    local enabled = Config.get("up_auto_multi") == true
+    local allowed, buyMode = UpgradeService.getAllowedStats()
+    local tokens = State.getStat("Tokens")
+    local reserve = tonumber(Config.get("up_token_reserve")) or 0
+    local strict = Config.get("up_strict_priority") == true
+    local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
+    if not enabled then
+        return string.format("Auto-Buy: OFF | Mode: %s | Tokens: %s", modeTag, State.formatNumber(tokens))
+    end
+    if #allowed == 0 then
+        return string.format("Auto-Buy: ON (%s) | No stats enabled", modeTag)
+    end
+    local nextTarget = nil
+    local nextPrice = 0
+    if buyMode == "Priority Order" then
+        for _, code in ipairs(allowed) do
+            local p = UpgradeService.getUpgradeInfo(code)
+            if p > 0 then
+                nextTarget = code
+                nextPrice = p
+                if (tokens - p) >= reserve or strict then
+                    break
+                end
+            end
+        end
+    else
+        local bestP = math.huge
+        for _, code in ipairs(allowed) do
+            local p = UpgradeService.getUpgradeInfo(code)
+            if p > 0 and p < bestP then
+                bestP = p
+                nextTarget = code
+                nextPrice = p
+            end
+        end
+    end
+    if not nextTarget then
+        return string.format("Auto-Buy: ON (%s) | All MAX | Tokens: %s", modeTag, State.formatNumber(tokens))
+    end
+    local stateStr = (tokens - nextPrice) >= reserve and "Ready" or "Saving"
+    return string.format(
+        "Auto-Buy: ON (%s) | Next: %s (%s) | %s (%s Tokens)",
+        modeTag,
+        nextTarget,
+        State.formatNumber(nextPrice),
+        stateStr,
+        State.formatNumber(tokens)
+    )
+end
+
 -- --- Manual & Auto Execution ---
 function UpgradeService.upgradeStat(statCode)
-    local price = UpgradeService.getUpgradeInfo(statCode)
+    local price, beforeMulti = UpgradeService.getUpgradeInfo(statCode)
     local tokens = State.getStat("Tokens")
     if price <= 0 or tokens < price then
         return false, "Insufficient tokens"
     end
     local ok = State.fireRemote({ "StatMultiplier", statCode })
-    if ok then
-        Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
+    if not ok then
+        return false, "Remote failed"
     end
-    return ok
+    task.wait(0.15)
+    local afterTokens = State.getStat("Tokens")
+    local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
+    local verified = (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti)
+    if verified then
+        Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
+    else
+        Watcher.recordAction("UPGRADE", string.format("Upgrade %s unconfirmed (Tokens/Multi unchanged)", statCode))
+    end
+    return verified
 end
 
 function UpgradeService.upgradeAllAffordable()
@@ -114,7 +202,7 @@ function UpgradeService.upgradeAllAffordable()
         end
         if UpgradeService.upgradeStat(chosenStat) then
             bought = bought + 1
-            task.wait(0.12)
+            task.wait(0.35)
         else
             break
         end

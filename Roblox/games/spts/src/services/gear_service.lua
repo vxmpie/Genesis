@@ -245,6 +245,8 @@ function GearService.rollPack(packId, count, opts)
     local hrp = State.getHRP()
     local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
     local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
+    local isForceRoll = type(opts) == "table" and opts.force == true
+    local deferNpcTp = (not isForceRoll) and State.isCombatEngaged == true
 
     local function fireNearNpc()
         if not npcPos or not hrp then
@@ -262,6 +264,9 @@ function GearService.rollPack(packId, count, opts)
 
     local afterShards = beforeShards
     if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
+        if deferNpcTp then
+            return false
+        end
         afterShards = fireNearNpc()
     else
         local ok = State.fireRemote({ "Craft_Request", payload })
@@ -270,7 +275,7 @@ function GearService.rollPack(packId, count, opts)
         end
         task.wait(0.55)
         afterShards = State.getStat("Shards")
-        if allowProximity and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+        if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
             afterShards = fireNearNpc()
             if afterShards < beforeShards then
                 needShardNpcProximity = true
