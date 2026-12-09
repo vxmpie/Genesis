@@ -16,7 +16,11 @@ local Workspace = game:GetService("Workspace")
 -- --- Constants ---
 local HUB_DIR = "GenesisHub"
 local DUMPS_ROOT = "GenesisHub/dumps"
-local DUMP_SCHEMA_VERSION = "v2"
+local UPDATE_GUARD_PATH = "GenesisHub/update_guard.json"
+local DUMP_SCHEMA_VERSION = "v3"
+local DEFAULT_KEEP_VERSIONS = 2
+local MAX_FALLBACK_CONSTANTS = 120
+local MAX_ATTR_VALUE_ENTRIES = 400
 local MAX_MODULE_DEPTH = 8
 local MAX_MODULE_ENTRIES = 500
 local MAX_MODULE_STR_LEN = 4096
@@ -39,7 +43,10 @@ local LocalPlayer = Players.LocalPlayer
 
 local cachedGameName = nil
 local cachedCleanName = nil
+local cachedUpdatedIso = ""
+local cachedCreatorId = 0
 local dumpRunning = false
+local lastGuardStatus = nil
 local blockBindToClose = false
 local namecallHookInstalled = false
 
@@ -90,8 +97,16 @@ local function resolveGameNames()
     local rawName = "Place_" .. tostring(game.PlaceId)
     pcall(function()
         local info = MarketplaceService:GetProductInfo(game.PlaceId)
-        if type(info) == "table" and type(info.Name) == "string" and #info.Name > 0 then
-            rawName = info.Name
+        if type(info) == "table" then
+            if type(info.Name) == "string" and #info.Name > 0 then
+                rawName = info.Name
+            end
+            if type(info.Updated) == "string" then
+                cachedUpdatedIso = info.Updated
+            end
+            if type(info.Creator) == "table" and tonumber(info.Creator.CreatorTargetId) then
+                cachedCreatorId = tonumber(info.Creator.CreatorTargetId) or 0
+            end
         end
     end)
 
@@ -121,14 +136,20 @@ function UniversalDumper.getGameInfo()
             execName = name
         end
     end
+    local placeVer = tonumber(game.PlaceVersion) or 0
+    local creatorId = tonumber(game.CreatorId) or cachedCreatorId or 0
     return {
         gameName = rawName,
         cleanName = cleanName,
         placeId = game.PlaceId,
         gameId = game.GameId,
         jobId = game.JobId,
+        placeVersion = placeVer,
+        creatorId = creatorId,
+        updatedIso = cachedUpdatedIso,
         executor = execName,
         dumpDir = DUMPS_ROOT .. "/" .. cleanName,
+        versionedDumpDir = DUMPS_ROOT .. "/" .. cleanName .. "/v" .. tostring(math.max(0, math.floor(placeVer))),
         dumperVersion = DUMP_SCHEMA_VERSION,
     }
 end
@@ -140,6 +161,55 @@ function UniversalDumper.getDumpDir()
     local dir = DUMPS_ROOT .. "/" .. cleanName
     ensureDir(dir)
     return dir
+end
+
+function UniversalDumper.getVersionedDumpDir(placeVersion)
+    local ver = math.max(0, math.floor(tonumber(placeVersion) or tonumber(game.PlaceVersion) or 0))
+    local baseDir = UniversalDumper.getDumpDir()
+    local verDir = baseDir .. "/v" .. tostring(ver)
+    ensureDir(verDir)
+    return verDir
+end
+
+local function readJson(path)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return nil
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return nil
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDec and type(decoded) == "table" then
+        return decoded
+    end
+    return nil
+end
+
+local function fnv1a32(str)
+    if type(str) ~= "string" then
+        return "00000000"
+    end
+    local hash = 2166136261
+    local bxor = type(bit32) == "table" and bit32.bxor or nil
+    local band = type(bit32) == "table" and bit32.band or nil
+    local len = #str
+    for i = 1, len do
+        local b = string.byte(str, i)
+        if bxor and band then
+            hash = bxor(hash, b)
+            hash = band(hash * 16777619, 0xFFFFFFFF)
+        else
+            hash = ((hash + b * 131) * 16777619) % 4294967296
+        end
+    end
+    return string.format("%08x", hash)
 end
 
 local function saveJson(path, tbl)
@@ -457,8 +527,8 @@ function UniversalDumper.clearSpy()
     spyRemotes = {}
 end
 
-function UniversalDumper.flushSpy()
-    local dir = UniversalDumper.getDumpDir()
+function UniversalDumper.flushSpy(targetDir)
+    local dir = (type(targetDir) == "string" and #targetDir > 0) and targetDir or UniversalDumper.getDumpDir()
     local info = UniversalDumper.getGameInfo()
     local outPath = dir .. "/RemoteSpy.json"
     local ok, bytes = saveJson(outPath, {
@@ -1026,18 +1096,60 @@ local function collectPlayerGui()
     return guiTree
 end
 
--- --- Stage 7: Universal Client Decompiler ---
+-- --- Stage 7: Universal Client Decompiler & Blind-Spot Capture ---
+local function extractFallbackConstants(inst)
+    if type(getscriptclosure) ~= "function" then
+        return nil
+    end
+    local getConstsFn = (type(debug) == "table" and type(debug.getconstants) == "function" and debug.getconstants)
+        or (type(getconstants) == "function" and getconstants)
+        or nil
+    if not getConstsFn then
+        return nil
+    end
+    local okClosure, closure = pcall(getscriptclosure, inst)
+    if not okClosure or type(closure) ~= "function" then
+        return nil
+    end
+    local okConsts, consts = pcall(getConstsFn, closure)
+    if not okConsts or type(consts) ~= "table" then
+        return nil
+    end
+    local seen = {}
+    local out = {}
+    for _, val in pairs(consts) do
+        local t = type(val)
+        if t == "string" or t == "number" then
+            local key = t .. ":" .. tostring(val)
+            if not seen[key] then
+                seen[key] = true
+                local s = t == "string" and string.sub(val, 1, 200) or val
+                table.insert(out, s)
+                if #out >= MAX_FALLBACK_CONSTANTS then
+                    break
+                end
+            end
+        end
+    end
+    return #out > 0 and out or nil
+end
+
 local function collectDecompiled(info)
+    local canDecompile = type(decompile) == "function"
+    local canConstants = type(getscriptclosure) == "function"
     local decompileData = {
         gameName = info.gameName,
         placeId = info.placeId,
         gameId = info.gameId,
-        available = type(decompile) == "function",
+        placeVersion = info.placeVersion,
+        available = canDecompile,
+        constantsFallbackAvailable = canConstants,
         scanned = 0,
         succeeded = 0,
+        fallbackSucceeded = 0,
         scripts = {},
     }
-    if type(decompile) ~= "function" then
+    if not canDecompile and not canConstants then
         return decompileData
     end
 
@@ -1067,17 +1179,33 @@ local function collectDecompiled(info)
 
     for _, inst in ipairs(targets) do
         decompileData.scanned = decompileData.scanned + 1
-        local okDec, src = pcall(decompile, inst)
-        local valid = okDec and type(src) == "string"
+        local valid = false
+        local src = ""
+        if canDecompile then
+            local okDec, resSrc = pcall(decompile, inst)
+            valid = okDec and type(resSrc) == "string"
+            src = valid and resSrc or tostring(resSrc or "")
+        end
         if valid then
             decompileData.succeeded = decompileData.succeeded + 1
         end
+        local fallbackConsts = nil
+        if not valid or #src < 32 then
+            fallbackConsts = extractFallbackConstants(inst)
+            if fallbackConsts then
+                decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+            end
+        end
+        local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
         table.insert(decompileData.scripts, {
             name = inst.Name,
             className = inst.ClassName,
             path = safeFullName(inst),
             ok = valid,
+            len = valid and #src or 0,
+            hash = hash,
             source = valid and src or tostring(src),
+            fallbackConstants = fallbackConsts,
         })
         if decompileData.scanned % 10 == 0 then
             task.wait()
@@ -1086,18 +1214,290 @@ local function collectDecompiled(info)
     return decompileData
 end
 
+local function serializeAttrValue(val)
+    local t = typeof(val)
+    if t == "string" or t == "number" or t == "boolean" then
+        return val
+    end
+    return tostring(val)
+end
+
+local function collectAttributesAndValues()
+    local entries = {}
+    local function scanRoot(rootInst, maxDepth)
+        if not rootInst then
+            return
+        end
+        local queue = { { inst = rootInst, depth = 0 } }
+        local idx = 1
+        while idx <= #queue and #entries < MAX_ATTR_VALUE_ENTRIES do
+            local node = queue[idx]
+            idx = idx + 1
+            local obj = node.inst
+            local depth = node.depth
+            local attrs = safeGetAttributes(obj)
+            local isVal = obj:IsA("ValueBase")
+            if attrs or isVal then
+                local cleanAttrs = nil
+                if attrs then
+                    cleanAttrs = {}
+                    for k, v in pairs(attrs) do
+                        cleanAttrs[tostring(k)] = serializeAttrValue(v)
+                    end
+                end
+                local valOut = nil
+                if isVal then
+                    local okVal, rawVal = pcall(function()
+                        return obj.Value
+                    end)
+                    if okVal then
+                        valOut = serializeAttrValue(rawVal)
+                    end
+                end
+                table.insert(entries, {
+                    path = safeFullName(obj),
+                    className = obj.ClassName,
+                    value = valOut,
+                    attributes = cleanAttrs,
+                })
+            end
+            if depth < maxDepth then
+                for _, child in ipairs(obj:GetChildren()) do
+                    table.insert(queue, { inst = child, depth = depth + 1 })
+                end
+            end
+        end
+    end
+
+    scanRoot(LocalPlayer, 3)
+    scanRoot(ReplicatedStorage, 3)
+
+    return {
+        rootAttributes = {
+            LocalPlayer = safeGetAttributes(LocalPlayer),
+            ReplicatedStorage = safeGetAttributes(ReplicatedStorage),
+            Workspace = safeGetAttributes(Workspace),
+        },
+        entriesCount = #entries,
+        entries = entries,
+    }
+end
+
+-- --- Signature, Diff & Version Pruning ---
+local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
+    local remotesMap = {}
+    for _, list in pairs(remotesTree or {}) do
+        if type(list) == "table" then
+            for _, item in ipairs(list) do
+                if type(item) == "table" and item.Path then
+                    remotesMap[item.Path] = item.Type or "Remote"
+                end
+            end
+        end
+    end
+
+    local modulesMap = {}
+    for _, modEntry in pairs(allModules or {}) do
+        if type(modEntry) == "table" and modEntry.Path then
+            local keys = {}
+            local keyCount = 0
+            if type(modEntry.Data) == "table" then
+                for k, _ in pairs(modEntry.Data) do
+                    keyCount = keyCount + 1
+                    if #keys < 60 then
+                        table.insert(keys, tostring(k))
+                    end
+                end
+                table.sort(keys)
+            end
+            modulesMap[modEntry.Path] = {
+                keyCount = keyCount,
+                keys = keys,
+            }
+        end
+    end
+
+    local scriptsMap = {}
+    for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
+        if type(scr) == "table" and scr.path then
+            scriptsMap[scr.path] = {
+                ok = scr.ok == true,
+                len = tonumber(scr.len) or 0,
+                hash = tostring(scr.hash or "00000000"),
+            }
+        end
+    end
+
+    return {
+        schemaVersion = DUMP_SCHEMA_VERSION,
+        placeId = info.placeId,
+        placeVersion = info.placeVersion,
+        updatedIso = info.updatedIso,
+        timestamp = os.date("%Y-%m-%d %X"),
+        remotes = remotesMap,
+        modules = modulesMap,
+        scripts = scriptsMap,
+        attrCount = attrData and attrData.entriesCount or 0,
+    }
+end
+
+local function computeUpdateDiff(prevSig, newSig)
+    local remotesAdded, remotesRemoved = {}, {}
+    local prevRemotes = (prevSig and prevSig.remotes) or {}
+    local newRemotes = (newSig and newSig.remotes) or {}
+    for path, _ in pairs(newRemotes) do
+        if prevRemotes[path] == nil then
+            table.insert(remotesAdded, path)
+        end
+    end
+    for path, _ in pairs(prevRemotes) do
+        if newRemotes[path] == nil then
+            table.insert(remotesRemoved, path)
+        end
+    end
+    table.sort(remotesAdded)
+    table.sort(remotesRemoved)
+
+    local modulesAdded, modulesRemoved, modulesChanged = {}, {}, {}
+    local prevMods = (prevSig and prevSig.modules) or {}
+    local newMods = (newSig and newSig.modules) or {}
+    for path, newInfo in pairs(newMods) do
+        local oldInfo = prevMods[path]
+        if oldInfo == nil then
+            table.insert(modulesAdded, path)
+        else
+            local oldSet, newSet = {}, {}
+            for _, k in ipairs(oldInfo.keys or {}) do
+                oldSet[k] = true
+            end
+            for _, k in ipairs(newInfo.keys or {}) do
+                newSet[k] = true
+            end
+            local kAdded, kRemoved = {}, {}
+            for k, _ in pairs(newSet) do
+                if not oldSet[k] then
+                    table.insert(kAdded, k)
+                end
+            end
+            for k, _ in pairs(oldSet) do
+                if not newSet[k] then
+                    table.insert(kRemoved, k)
+                end
+            end
+            if #kAdded > 0 or #kRemoved > 0 then
+                table.sort(kAdded)
+                table.sort(kRemoved)
+                table.insert(modulesChanged, {
+                    path = path,
+                    keysAdded = kAdded,
+                    keysRemoved = kRemoved,
+                })
+            end
+        end
+    end
+    for path, _ in pairs(prevMods) do
+        if newMods[path] == nil then
+            table.insert(modulesRemoved, path)
+        end
+    end
+    table.sort(modulesAdded)
+    table.sort(modulesRemoved)
+
+    local scriptsAdded, scriptsRemoved, scriptsChanged = {}, {}, {}
+    local prevScripts = (prevSig and prevSig.scripts) or {}
+    local newScripts = (newSig and newSig.scripts) or {}
+    for path, newInfo in pairs(newScripts) do
+        local oldInfo = prevScripts[path]
+        if oldInfo == nil then
+            table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
+        elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
+            table.insert(scriptsChanged, {
+                path = path,
+                prevLen = oldInfo.len,
+                newLen = newInfo.len,
+                prevHash = oldInfo.hash,
+                newHash = newInfo.hash,
+            })
+        end
+    end
+    for path, oldInfo in pairs(prevScripts) do
+        if newScripts[path] == nil then
+            table.insert(scriptsRemoved, { path = path, len = oldInfo.len, hash = oldInfo.hash })
+        end
+    end
+
+    return {
+        prevVersion = prevSig and prevSig.placeVersion or 0,
+        newVersion = newSig and newSig.placeVersion or 0,
+        prevUpdatedIso = prevSig and prevSig.updatedIso or "",
+        newUpdatedIso = newSig and newSig.updatedIso or "",
+        detectedAt = os.date("%Y-%m-%d %X"),
+        remotesAdded = remotesAdded,
+        remotesRemoved = remotesRemoved,
+        modulesAdded = modulesAdded,
+        modulesRemoved = modulesRemoved,
+        modulesChanged = modulesChanged,
+        scriptsAdded = scriptsAdded,
+        scriptsRemoved = scriptsRemoved,
+        scriptsChanged = scriptsChanged,
+        summaryCounts = {
+            remotesAdded = #remotesAdded,
+            remotesRemoved = #remotesRemoved,
+            modulesAdded = #modulesAdded,
+            modulesRemoved = #modulesRemoved,
+            modulesChanged = #modulesChanged,
+            scriptsAdded = #scriptsAdded,
+            scriptsRemoved = #scriptsRemoved,
+            scriptsChanged = #scriptsChanged,
+        },
+    }
+end
+
+local function pruneOldVersionDirs(baseDir, keepCount, activeVersion)
+    if type(listfiles) ~= "function" or type(delfolder) ~= "function" then
+        return
+    end
+    local limit = math.max(1, math.floor(tonumber(keepCount) or DEFAULT_KEEP_VERSIONS))
+    local okList, items = pcall(listfiles, baseDir)
+    if not okList or type(items) ~= "table" then
+        return
+    end
+    local versions = {}
+    for _, itemPath in ipairs(items) do
+        local norm = string.gsub(tostring(itemPath), "\\", "/")
+        local verStr = string.match(norm, "/v(%d+)$") or string.match(norm, "^v(%d+)$")
+        local verNum = verStr and tonumber(verStr) or nil
+        if verNum then
+            table.insert(versions, { ver = verNum, path = itemPath })
+        end
+    end
+    table.sort(versions, function(a, b)
+        return a.ver > b.ver
+    end)
+    for i = limit + 1, #versions do
+        local entry = versions[i]
+        if entry.ver ~= activeVersion then
+            pcall(delfolder, entry.path)
+        end
+    end
+end
+
 -- --- Full Dump Orchestrator ---
 function UniversalDumper.isDumping()
     return dumpRunning
 end
 
-function UniversalDumper.runFullDump(onStatus)
+function UniversalDumper.runFullDump(onStatus, opts)
     if dumpRunning then
         return false, "Dump already running"
     end
     if type(writefile) ~= "function" then
         return false, "writefile unavailable"
     end
+
+    opts = type(opts) == "table" and opts or {}
+    local versioned = opts.versioned ~= false
+    local keepVersions = tonumber(opts.keepVersions) or DEFAULT_KEEP_VERSIONS
 
     dumpRunning = true
     local function report(msg)
@@ -1106,13 +1506,15 @@ function UniversalDumper.runFullDump(onStatus)
         end
     end
 
+    local diffSummaryOut = nil
     local okRun, outDirOrErr = pcall(function()
         ensureNamecallHook()
         blockBindToClose = true
 
         local info = UniversalDumper.getGameInfo()
-        local dumpDir = UniversalDumper.getDumpDir()
-        report("1/7 Scanning memory & remotes...")
+        local baseDir = UniversalDumper.getDumpDir()
+        local dumpDir = versioned and UniversalDumper.getVersionedDumpDir(info.placeVersion) or baseDir
+        report("1/8 Scanning memory & remotes...")
 
         local totalRAM = 0
         local luaHeap = 0
@@ -1124,20 +1526,41 @@ function UniversalDumper.runFullDump(onStatus)
         end)
 
         local remotesTree, remoteCount = collectRemotes()
-        report("2/7 Extracting deep ModuleScripts (depth 8)...")
+        report("2/8 Extracting deep ModuleScripts (depth 8)...")
         local allModules, moduleCount = collectModules()
-        report("3/7 Capturing RuntimeGlobals & CollectionService...")
+        report("3/8 Capturing RuntimeGlobals & CollectionService...")
         local runtimeGlobals = collectRuntimeGlobals()
-        report("4/7 Inspecting Tools & Character...")
+        report("4/8 Inspecting Tools & Character...")
         local toolsAndChar = collectToolsAndChar()
-        report("5/7 Scanning Workspace (depth 5/8)...")
+        report("5/8 Scanning Workspace (depth 5/8)...")
         local wsTree = collectWorkspace()
-        report("6/7 Inspecting full PlayerGui...")
+        report("6/8 Inspecting full PlayerGui...")
         local guiTree = collectPlayerGui()
-        report("7/7 Decompiling client scripts...")
+        report("7/8 Decompiling scripts & fallback constants...")
         local decompileData = collectDecompiled(info)
+        report("8/8 Capturing Attributes, Values & Signature...")
+        local attrData = collectAttributesAndValues()
+        local signature = buildSignature(info, remotesTree, allModules, decompileData, attrData)
 
-        report("Writing 9 JSON files to " .. dumpDir .. "...")
+        local prevSig = nil
+        local prevVer = tonumber(opts.prevVersion)
+        if not prevVer then
+            local latestMeta = readJson(baseDir .. "/latest_meta.json")
+            if type(latestMeta) == "table" and tonumber(latestMeta.placeVersion) and tonumber(latestMeta.placeVersion) ~= info.placeVersion then
+                prevVer = tonumber(latestMeta.placeVersion)
+            end
+        end
+        if prevVer and prevVer ~= info.placeVersion then
+            prevSig = readJson(baseDir .. "/v" .. tostring(prevVer) .. "/Signature.json")
+        end
+
+        local diffData = nil
+        if type(prevSig) == "table" then
+            diffData = computeUpdateDiff(prevSig, signature)
+            diffSummaryOut = diffData.summaryCounts
+        end
+
+        report("Writing v3 JSON files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/Remotes.json", remotesTree)
         saveJson(dumpDir .. "/Modules.json", allModules)
         saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
@@ -1145,7 +1568,12 @@ function UniversalDumper.runFullDump(onStatus)
         saveJson(dumpDir .. "/Workspace.json", wsTree)
         saveJson(dumpDir .. "/PlayerGui.json", guiTree)
         saveJson(dumpDir .. "/Decompile.json", decompileData)
-        UniversalDumper.flushSpy()
+        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        saveJson(dumpDir .. "/Signature.json", signature)
+        if diffData then
+            saveJson(dumpDir .. "/UpdateDiff.json", diffData)
+        end
+        UniversalDumper.flushSpy(dumpDir)
 
         local masterDump = {
             DumpInfo = {
@@ -1156,12 +1584,17 @@ function UniversalDumper.runFullDump(onStatus)
                 PlaceId = info.placeId,
                 GameId = info.gameId,
                 JobId = info.jobId,
+                PlaceVersion = info.placeVersion,
+                CreatorId = info.creatorId,
+                UpdatedIso = info.updatedIso,
                 PlayerName = LocalPlayer and LocalPlayer.Name or "Unknown",
                 UserId = LocalPlayer and LocalPlayer.UserId or 0,
                 Executor = info.executor,
                 RemoteCount = remoteCount,
                 ModuleCount = moduleCount,
                 DecompiledCount = decompileData.succeeded,
+                FallbackConstantsCount = decompileData.fallbackSucceeded,
+                AttributesValuesCount = attrData.entriesCount,
             },
             SystemMemory = {
                 TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
@@ -1175,10 +1608,23 @@ function UniversalDumper.runFullDump(onStatus)
                 Workspace = dumpDir .. "/Workspace.json",
                 PlayerGui = dumpDir .. "/PlayerGui.json",
                 Decompile = dumpDir .. "/Decompile.json",
+                AttributesAndValues = dumpDir .. "/AttributesAndValues.json",
+                Signature = dumpDir .. "/Signature.json",
+                UpdateDiff = diffData and (dumpDir .. "/UpdateDiff.json") or nil,
                 RemoteSpy = dumpDir .. "/RemoteSpy.json",
             },
         }
         saveJson(dumpDir .. "/MasterDump.json", masterDump)
+        saveJson(baseDir .. "/latest_meta.json", {
+            placeVersion = info.placeVersion,
+            updatedIso = info.updatedIso,
+            dumpDir = dumpDir,
+            timestamp = os.date("%Y-%m-%d %X"),
+            schemaVersion = DUMP_SCHEMA_VERSION,
+        })
+        if versioned then
+            pruneOldVersionDirs(baseDir, keepVersions, info.placeVersion)
+        end
         return dumpDir
     end)
 
@@ -1188,7 +1634,284 @@ function UniversalDumper.runFullDump(onStatus)
     if not okRun then
         return false, tostring(outDirOrErr)
     end
-    return true, outDirOrErr
+    return true, outDirOrErr, diffSummaryOut
+end
+
+-- --- Update Guard Engine ---
+function UniversalDumper.loadGuardConfig()
+    ensureDir(HUB_DIR)
+    local raw = readJson(UPDATE_GUARD_PATH)
+    local cfg = type(raw) == "table" and raw or {}
+    if type(cfg.enabled) ~= "boolean" then
+        cfg.enabled = true
+    end
+    if type(cfg.autoDump) ~= "boolean" then
+        cfg.autoDump = true
+    end
+    cfg.keepVersions = tonumber(cfg.keepVersions) or DEFAULT_KEEP_VERSIONS
+    cfg.globalWebhookUrl = type(cfg.globalWebhookUrl) == "string" and cfg.globalWebhookUrl or ""
+    if type(cfg.places) ~= "table" then
+        cfg.places = {}
+    end
+    return cfg
+end
+
+function UniversalDumper.saveGuardConfig(cfg)
+    ensureDir(HUB_DIR)
+    return saveJson(UPDATE_GUARD_PATH, cfg)
+end
+
+function UniversalDumper.getGuardStatus()
+    if lastGuardStatus then
+        return lastGuardStatus
+    end
+    local cfg = UniversalDumper.loadGuardConfig()
+    local info = UniversalDumper.getGameInfo()
+    local placeEntry = cfg.places[tostring(info.placeId)]
+    return {
+        enabled = cfg.enabled,
+        autoDump = cfg.autoDump,
+        keepVersions = cfg.keepVersions,
+        globalWebhookUrl = cfg.globalWebhookUrl,
+        placeVersion = info.placeVersion,
+        lastPlaceVersion = placeEntry and placeEntry.lastPlaceVersion or info.placeVersion,
+        updated = false,
+        pendingAudit = placeEntry and placeEntry.pendingAudit == true or false,
+        lastDumpDir = placeEntry and placeEntry.lastDumpDir or nil,
+    }
+end
+
+function UniversalDumper.setGuardSettings(partial)
+    local cfg = UniversalDumper.loadGuardConfig()
+    if type(partial) == "table" then
+        if type(partial.enabled) == "boolean" then
+            cfg.enabled = partial.enabled
+        end
+        if type(partial.autoDump) == "boolean" then
+            cfg.autoDump = partial.autoDump
+        end
+        if tonumber(partial.keepVersions) then
+            cfg.keepVersions = math.max(1, math.floor(tonumber(partial.keepVersions)))
+        end
+        if type(partial.globalWebhookUrl) == "string" then
+            cfg.globalWebhookUrl = partial.globalWebhookUrl
+        end
+    end
+    UniversalDumper.saveGuardConfig(cfg)
+    return cfg
+end
+
+function UniversalDumper.sendUpdateWebhook(webhookUrl, info, diffSummary, outDir)
+    local url = tostring(webhookUrl or "")
+    if #url < 12 or not string.find(url, "^https?://") then
+        return false, "Invalid webhook URL"
+    end
+    local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+    if type(reqFn) ~= "function" then
+        return false, "HTTP request function unavailable"
+    end
+
+    local prevVer = diffSummary and diffSummary.prevVersion or (info and info.prevVersion) or "?"
+    local newVer = (info and (info.newVersion or info.placeVersion)) or "?"
+    local counts = (diffSummary and diffSummary.summaryCounts) or diffSummary or {}
+    local diffText = string.format(
+        "+%d / -%d Remotes\n+%d / -%d / ~%d Modules\n+%d / -%d / ~%d Scripts",
+        tonumber(counts.remotesAdded) or 0,
+        tonumber(counts.remotesRemoved) or 0,
+        tonumber(counts.modulesAdded) or 0,
+        tonumber(counts.modulesRemoved) or 0,
+        tonumber(counts.modulesChanged) or 0,
+        tonumber(counts.scriptsAdded) or 0,
+        tonumber(counts.scriptsRemoved) or 0,
+        tonumber(counts.scriptsChanged) or 0
+    )
+
+    local embed = {
+        title = "Genesis Update Guard - Game Updated",
+        color = 15105570,
+        fields = {
+            {
+                name = "Game / PlaceId",
+                value = string.format("%s (`%s`)", tostring(info and info.gameName or "Unknown"), tostring(info and info.placeId or game.PlaceId)),
+                inline = false,
+            },
+            {
+                name = "Version Change",
+                value = string.format("`v%s` -> `v%s`\nUpdated: %s", tostring(prevVer), tostring(newVer), tostring(info and info.updatedIso or "")),
+                inline = true,
+            },
+            {
+                name = "Diff Summary",
+                value = diffText,
+                inline = true,
+            },
+            {
+                name = "Dump Path",
+                value = tostring(outDir or "Auto-dump disabled"),
+                inline = false,
+            },
+        },
+        footer = {
+            text = "Genesis Hub Update Guard v3",
+        },
+    }
+
+    local okEnc, body = pcall(function()
+        return HttpService:JSONEncode({
+            username = "Genesis Update Guard",
+            embeds = { embed },
+        })
+    end)
+    if not okEnc or type(body) ~= "string" then
+        return false, "JSONEncode failed"
+    end
+
+    task.spawn(function()
+        pcall(reqFn, {
+            Url = url,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = body,
+        })
+    end)
+    return true, "Queued"
+end
+
+function UniversalDumper.checkAndGuardUpdate(opts)
+    opts = type(opts) == "table" and opts or {}
+    local cfg = UniversalDumper.loadGuardConfig()
+    local info = UniversalDumper.getGameInfo()
+    local placeKey = tostring(info.placeId)
+    local curVer = tonumber(info.placeVersion) or 0
+
+    local entry = cfg.places[placeKey]
+    if type(entry) ~= "table" then
+        cfg.places[placeKey] = {
+            gameName = info.gameName,
+            cleanName = info.cleanName,
+            lastPlaceVersion = curVer,
+            updatedIso = info.updatedIso,
+            lastCheckedAt = os.date("%Y-%m-%d %X"),
+            pendingAudit = false,
+        }
+        UniversalDumper.saveGuardConfig(cfg)
+        lastGuardStatus = {
+            enabled = cfg.enabled,
+            autoDump = cfg.autoDump,
+            placeVersion = curVer,
+            lastPlaceVersion = curVer,
+            updated = false,
+            firstBaseline = true,
+        }
+        return lastGuardStatus
+    end
+
+    local prevVer = tonumber(entry.lastPlaceVersion) or curVer
+    if not cfg.enabled or curVer == prevVer then
+        entry.lastCheckedAt = os.date("%Y-%m-%d %X")
+        entry.gameName = info.gameName
+        entry.cleanName = info.cleanName
+        UniversalDumper.saveGuardConfig(cfg)
+        lastGuardStatus = {
+            enabled = cfg.enabled,
+            autoDump = cfg.autoDump,
+            placeVersion = curVer,
+            lastPlaceVersion = prevVer,
+            updated = false,
+            pendingAudit = entry.pendingAudit == true,
+            lastDumpDir = entry.lastDumpDir,
+        }
+        return lastGuardStatus
+    end
+
+    local event = {
+        updated = true,
+        placeId = info.placeId,
+        gameName = info.gameName,
+        cleanName = info.cleanName,
+        prevVersion = prevVer,
+        newVersion = curVer,
+        updatedIso = info.updatedIso,
+    }
+
+    if type(opts.onUpdateDetected) == "function" then
+        pcall(opts.onUpdateDetected, event)
+    end
+
+    entry.prevVersion = prevVer
+    entry.lastPlaceVersion = curVer
+    entry.updatedIso = info.updatedIso
+    entry.lastDetectedAt = os.date("%Y-%m-%d %X")
+    entry.pendingAudit = true
+    UniversalDumper.saveGuardConfig(cfg)
+
+    lastGuardStatus = {
+        enabled = cfg.enabled,
+        autoDump = cfg.autoDump,
+        placeVersion = curVer,
+        prevVersion = prevVer,
+        lastPlaceVersion = curVer,
+        updated = true,
+        dumping = cfg.autoDump == true,
+        pendingAudit = true,
+    }
+
+    local function pickWebhook()
+        if type(cfg.globalWebhookUrl) == "string" and #cfg.globalWebhookUrl >= 12 then
+            return cfg.globalWebhookUrl
+        end
+        if type(opts.fallbackWebhookUrl) == "function" then
+            local okWh, resWh = pcall(opts.fallbackWebhookUrl)
+            if okWh and type(resWh) == "string" and #resWh >= 12 then
+                return resWh
+            end
+        elseif type(opts.fallbackWebhookUrl) == "string" and #opts.fallbackWebhookUrl >= 12 then
+            return opts.fallbackWebhookUrl
+        end
+        return ""
+    end
+
+    if cfg.autoDump == true then
+        task.spawn(function()
+            local okDump, outDir, diffSummary = UniversalDumper.runFullDump(opts.onStatus, {
+                versioned = true,
+                prevVersion = prevVer,
+                keepVersions = cfg.keepVersions,
+            })
+            local freshCfg = UniversalDumper.loadGuardConfig()
+            local freshEntry = freshCfg.places[placeKey]
+            if type(freshEntry) == "table" then
+                freshEntry.lastDumpDir = okDump and outDir or nil
+                freshEntry.lastDiffSummary = diffSummary
+                UniversalDumper.saveGuardConfig(freshCfg)
+            end
+            lastGuardStatus.dumping = false
+            lastGuardStatus.lastDumpDir = okDump and outDir or nil
+            lastGuardStatus.lastDiffSummary = diffSummary
+
+            local wh = pickWebhook()
+            if #wh > 0 then
+                local whInfo = {
+                    gameName = info.gameName,
+                    placeId = info.placeId,
+                    prevVersion = prevVer,
+                    newVersion = curVer,
+                    updatedIso = info.updatedIso,
+                }
+                UniversalDumper.sendUpdateWebhook(wh, whInfo, diffSummary, okDump and outDir or "Dump failed: " .. tostring(outDir))
+            end
+            if type(opts.onDumpComplete) == "function" then
+                pcall(opts.onDumpComplete, okDump, outDir, diffSummary)
+            end
+        end)
+    else
+        local wh = pickWebhook()
+        if #wh > 0 then
+            UniversalDumper.sendUpdateWebhook(wh, event, nil, "Auto-dump disabled")
+        end
+    end
+
+    return lastGuardStatus
 end
 
 function UniversalDumper.destroy()

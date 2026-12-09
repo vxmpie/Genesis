@@ -29,6 +29,8 @@ SUFFIX_POW["qi"] = 18
 local State = {
     running = false,
     paused = false,
+    updateGuardPaused = false,
+    updateGuardInfo = nil,
     doing = "Idle",
     activeMode = "Idle",
     currentZone = "None",
@@ -572,6 +574,15 @@ function State.setPaused(val)
     State.paused = val == true
     if State.paused then
         State.doing = "Paused"
+    end
+end
+
+function State.setUpdateGuardPaused(flag, info)
+    State.updateGuardPaused = (flag == true)
+    State.updateGuardInfo = info
+    if State.updateGuardPaused then
+        State.setPaused(true)
+        State.setDoing("Paused: Game Updated", "UpdateGuard")
     end
 end
 

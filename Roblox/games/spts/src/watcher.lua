@@ -187,6 +187,11 @@ function Watcher.dumpNow()
         griefDeaths = State.griefDeaths,
         proxDodgeCount = State.proxDodgeCount,
         evading = State.isEvading,
+        updateGuard = {
+            paused = State.updateGuardPaused == true,
+            placeVersion = tonumber(game.PlaceVersion) or 0,
+            info = State.updateGuardInfo,
+        },
         remoteCount = State.remoteCount,
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),

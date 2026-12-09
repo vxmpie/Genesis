@@ -50,7 +50,7 @@ _G.GenesisUnload = unload
 State.init()
 Watcher.init()
 Registry.ensurePopulated()
-State.setPaused(Config.get("pause_all") == true)
+State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
 PerfService.init()
 TrainService.ensureWarnWatcher()
 
@@ -75,7 +75,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
     return
 end
 
-State.setPaused(Config.get("pause_all") == true)
+State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
 Watcher.recordAction("BOOT", "Genesis Hub SPTS v4 initialized")
 Watcher.dumpNow()
 

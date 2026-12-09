@@ -1,6 +1,8 @@
+import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -474,6 +476,100 @@ def test_dumper_v2() -> None:
     check("Universal Dumper v2 Completeness", len(missing) == 0, ", ".join(missing) or "all 8 v2 markers present")
 
 
+def test_update_guard_v4_5() -> None:
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    utab_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    dumper_v3_tokens = [
+        'DUMP_SCHEMA_VERSION = "v3"',
+        "UPDATE_GUARD_PATH",
+        "getVersionedDumpDir",
+        "extractFallbackConstants",
+        "collectAttributesAndValues",
+        "buildSignature",
+        "computeUpdateDiff",
+        "pruneOldVersionDirs",
+        "checkAndGuardUpdate",
+        "sendUpdateWebhook",
+        "AttributesAndValues.json",
+        "Signature.json",
+        "UpdateDiff.json",
+        "latest_meta.json",
+    ]
+    missing_dumper = [tok for tok in dumper_v3_tokens if tok not in dumper_src]
+    check("Update Guard: Dumper v3 & Blind-Spot Contracts", len(missing_dumper) == 0, ", ".join(missing_dumper) or "all v3 markers present")
+
+    utab_tokens = [
+        "attachUpdateGuardControls",
+        "u_update_guard_enabled",
+        "u_update_guard_autodump",
+        "u_update_guard_webhook",
+        "Test Update Alert",
+        "Dumper.checkAndGuardUpdate",
+    ]
+    missing_utab = [tok for tok in utab_tokens if tok not in utab_src]
+    check("Update Guard: UniversalTab Controls & Hook", len(missing_utab) == 0, ", ".join(missing_utab) or "all controls present")
+
+    check(
+        "Update Guard: SPTS Safe-Mode Auto-Pause & Override",
+        "updateGuardPaused" in state_src
+        and "State.setUpdateGuardPaused" in state_src
+        and "State.updateGuardPaused == true" in init_src
+        and "updateGuard =" in watcher_src
+        and "onUpdateDetected" in ui_src
+        and "Resume Anyway (Override Update Pause)" in ui_src,
+    )
+
+    pull_tool = ROBLOX_DIR / "tools" / "pull_and_audit.py"
+    check("Update Guard: pull_and_audit.py exists", pull_tool.is_file(), str(pull_tool))
+    if pull_tool.is_file():
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            game_dir = tmp_path / "TestGame"
+            v1 = game_dir / "v100"
+            v2 = game_dir / "v101"
+            v1.mkdir(parents=True)
+            v2.mkdir(parents=True)
+
+            (v1 / "MasterDump.json").write_text(json.dumps({"DumpInfo": {"PlaceVersion": 100, "UpdatedIso": "2026-12-01"}}), encoding="utf-8")
+            (v2 / "MasterDump.json").write_text(json.dumps({"DumpInfo": {"PlaceVersion": 101, "UpdatedIso": "2026-12-09"}}), encoding="utf-8")
+            (v1 / "Remotes.json").write_text(json.dumps({"Net": [{"Path": "ReplicatedStorage.Net.Ping", "Type": "RemoteEvent"}]}), encoding="utf-8")
+            (v2 / "Remotes.json").write_text(
+                json.dumps({"Net": [{"Path": "ReplicatedStorage.Net.Ping", "Type": "RemoteEvent"}, {"Path": "ReplicatedStorage.Net.BanCheck", "Type": "RemoteEvent"}]}),
+                encoding="utf-8",
+            )
+            (v1 / "Modules.json").write_text(json.dumps({"Cfg": {"Path": "ReplicatedStorage.Cfg", "Data": {"A": 1}}}), encoding="utf-8")
+            (v2 / "Modules.json").write_text(json.dumps({"Cfg": {"Path": "ReplicatedStorage.Cfg", "Data": {"A": 1, "B": 2}}}), encoding="utf-8")
+            (v1 / "AttributesAndValues.json").write_text(json.dumps({"entries": []}), encoding="utf-8")
+            (v2 / "AttributesAndValues.json").write_text(json.dumps({"entries": [{"path": "LocalPlayer.Flag", "value": True}]}), encoding="utf-8")
+            (v1 / "Decompile.json").write_text(json.dumps({"scripts": [{"path": "PlayerScripts.Main", "ok": True, "source": "local x = 1"}]}), encoding="utf-8")
+            (v2 / "Decompile.json").write_text(
+                json.dumps({"scripts": [{"path": "PlayerScripts.Main", "ok": True, "source": "local x = 1\n-- AntiCheat Kick\nremote:FireServer()"}]}),
+                encoding="utf-8",
+            )
+
+            res = subprocess.run(
+                [sys.executable, str(pull_tool), "--no-pull", "--game", "TestGame", "--out", str(tmp_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            report_file = game_dir / "AUDIT_REPORT.md"
+            report_text = report_file.read_text(encoding="utf-8") if report_file.is_file() else ""
+            check(
+                "Update Guard: pull_and_audit.py --no-pull synthetic diff",
+                res.returncode == 0
+                and report_file.is_file()
+                and "BanCheck" in report_text
+                and "Security & Anti-Cheat Keyword Diffs" in report_text,
+                res.stderr.strip() or f"exit={res.returncode}",
+            )
+
+
 def test_bundle_builds() -> None:
     spts_res = subprocess.run(
         [sys.executable, str(SPTS_DIR / "build.py")],
@@ -510,6 +606,7 @@ def main() -> int:
     test_obsidian_multi_dropdowns()
     test_spts_contracts()
     test_dumper_v2()
+    test_update_guard_v4_5()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

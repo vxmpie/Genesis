@@ -235,7 +235,7 @@ local function buildDashboardTab(ctx)
 
     local ctrlBox = hub:addLeftGroupbox(tab, "Master Control & Emergency", "shield")
     local pauseTog = addToggle(ctrlBox, "pause_all", "Pause All Automation", "Pause all training, combat, quest, and upgrade loops", function(val)
-        State.setPaused(val)
+        State.setPaused(val == true or State.updateGuardPaused == true)
     end)
     if pauseTog and type(pauseTog.AddKeyPicker) == "function" then
         pcall(function()
@@ -277,6 +277,16 @@ local function buildDashboardTab(ctx)
             ctx.miniHudPill:setVisible(val)
         end
     end)
+
+    ctrlBox:AddButton({
+        Text = "Resume Anyway (Override Update Pause)",
+        Func = function()
+            State.setUpdateGuardPaused(false, nil)
+            State.setPaused(Config.get("pause_all") == true)
+            Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
+            hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
+        end,
+    })
 
     hub:addPairedButtons(ctrlBox, {
         Text = "Refresh Discovery",
@@ -1431,6 +1441,32 @@ function UI.init(onUnload)
             dumper = UniversalDumper,
             buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
             onTiming = Watcher.recordTiming,
+            fallbackWebhookUrl = function()
+                return tostring(Config.get("wh_url") or "")
+            end,
+            onUpdateDetected = function(ev)
+                State.setUpdateGuardPaused(true, ev)
+                Watcher.recordAction(
+                    "UPDATE_GUARD",
+                    string.format("PlaceVersion changed v%s -> v%s", tostring(ev and ev.prevVersion or "?"), tostring(ev and ev.newVersion or "?"))
+                )
+                hub:notify(
+                    "UPDATE GUARD",
+                    string.format(
+                        "Game updated v%s -> v%s! Farm paused & auto-dumping...",
+                        tostring(ev and ev.prevVersion or "?"),
+                        tostring(ev and ev.newVersion or "?")
+                    ),
+                    10,
+                    "alert-triangle"
+                )
+            end,
+            onOverrideUpdatePause = function()
+                State.setUpdateGuardPaused(false, nil)
+                State.setPaused(Config.get("pause_all") == true)
+                Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
+                hub:notify("Update Guard", "Update Guard pause overridden.", 4, "play")
+            end,
             getAfkText = function()
                 local s = State.getAllStats()
                 return string.format("GENESIS SPTS AFK\nTP: %s | Tokens: %s | Shards: %s", State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards))

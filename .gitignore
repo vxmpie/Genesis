@@ -99,6 +99,7 @@ DASHBOARD_OPS_SUMMARY.md
 
 # Large Dumps & Local Secrets
 Roblox/games/*/dumps/
+Roblox/tools/.pulled_dumps/
 *_dump.json
 *_spy.json
 *_MasterDump.json

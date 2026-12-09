@@ -964,6 +964,156 @@ local function attachChatSpy(hub, protectTab, state)
     }
 end
 
+-- --- Update Guard UI & Attach Hook ---
+local function resolveFallbackWebhook(opts)
+    local fb = type(opts) == "table" and opts.fallbackWebhookUrl or nil
+    if type(fb) == "function" then
+        local ok, res = pcall(fb)
+        if ok and type(res) == "string" then
+            return res
+        end
+        return ""
+    end
+    return type(fb) == "string" and fb or ""
+end
+
+local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
+    if not inspBox or not Dumper or type(Dumper.checkAndGuardUpdate) ~= "function" then
+        return
+    end
+
+    local cfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or {
+        enabled = true,
+        autoDump = true,
+        globalWebhookUrl = "",
+    }
+    local placeVer = tonumber(game.PlaceVersion) or 0
+
+    if type(inspBox.AddDivider) == "function" then
+        inspBox:AddDivider("Update Guard (Auto-Dump)")
+    end
+
+    local guardStatusLabel = nil
+    local function setGuardLabel(text)
+        if guardStatusLabel and type(guardStatusLabel.SetText) == "function" then
+            pcall(guardStatusLabel.SetText, guardStatusLabel, text)
+        end
+    end
+
+    inspBox:AddToggle("u_update_guard_enabled", {
+        Text = "Auto-Detect Game Updates",
+        Default = cfg.enabled ~= false,
+        Tooltip = "Monitor PlaceVersion changes and trigger Update Guard on boot",
+        Callback = function(val)
+            if Dumper.setGuardSettings then
+                Dumper.setGuardSettings({ enabled = val == true })
+            end
+            setGuardLabel(string.format("PlaceVersion v%d | Guard: %s", placeVer, val == true and "Armed" or "Off"))
+        end,
+    })
+
+    inspBox:AddToggle("u_update_guard_autodump", {
+        Text = "Auto Full Dump on Update",
+        Default = cfg.autoDump ~= false,
+        Tooltip = "Automatically run versioned Dumper v3 and compute UpdateDiff.json when PlaceVersion changes",
+        Callback = function(val)
+            if Dumper.setGuardSettings then
+                Dumper.setGuardSettings({ autoDump = val == true })
+            end
+        end,
+    })
+
+    inspBox:AddInput("u_update_guard_webhook", {
+        Text = "Global Update Webhook URL",
+        Default = tostring(cfg.globalWebhookUrl or ""),
+        Numeric = false,
+        Finished = true,
+        Placeholder = "https://discord.com/api/webhooks/...",
+        Callback = function(val)
+            if Dumper.setGuardSettings then
+                Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
+            end
+        end,
+    })
+
+    guardStatusLabel = inspBox:AddLabel({
+        Text = string.format("PlaceVersion v%d | Guard: %s", placeVer, cfg.enabled ~= false and "Armed" or "Off"),
+        DoesWrap = true,
+    })
+
+    inspBox:AddButton({
+        Text = "Test Update Alert",
+        Func = function()
+            local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
+                and latestCfg.globalWebhookUrl
+                or resolveFallbackWebhook(opts)
+            local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
+                gameName = "Place_" .. tostring(game.PlaceId),
+                placeId = game.PlaceId,
+                placeVersion = placeVer,
+                updatedIso = "",
+            }
+            local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
+                prevVersion = math.max(0, placeVer - 1),
+                remotesAdded = 0,
+                remotesRemoved = 0,
+                modulesAdded = 0,
+                modulesRemoved = 0,
+                modulesChanged = 0,
+                scriptsAdded = 0,
+                scriptsRemoved = 0,
+                scriptsChanged = 0,
+            }, "Test Alert (No Dump)")
+            hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
+        end,
+    })
+
+    if type(opts) == "table" and type(opts.onOverrideUpdatePause) == "function" then
+        inspBox:AddButton({
+            Text = "Resume Anyway (Override Update Pause)",
+            Func = function()
+                pcall(opts.onOverrideUpdatePause)
+                setGuardLabel(string.format("PlaceVersion v%d | Guard: Overridden", placeVer))
+            end,
+        })
+    end
+
+    local okCheck, guardRes = pcall(function()
+        return Dumper.checkAndGuardUpdate({
+            fallbackWebhookUrl = opts and opts.fallbackWebhookUrl or nil,
+            onUpdateDetected = opts and opts.onUpdateDetected or nil,
+            onStatus = function(stepMsg)
+                setGuardLabel(string.format("UPDATE v%d | %s", placeVer, tostring(stepMsg)))
+            end,
+            onDumpComplete = function(okDump, outOrErr)
+                if okDump then
+                    setGuardLabel(string.format("UPDATED v%d | Saved: %s", placeVer, tostring(outOrErr)))
+                    hub:notify("Update Guard", "Auto-Dump v3 complete: " .. tostring(outOrErr), 6, "check")
+                else
+                    setGuardLabel(string.format("UPDATED v%d | Dump failed: %s", placeVer, tostring(outOrErr)))
+                    hub:notify("Update Guard", "Auto-Dump failed: " .. tostring(outOrErr), 6, "alert-triangle")
+                end
+            end,
+        })
+    end)
+
+    if okCheck and type(guardRes) == "table" then
+        if guardRes.updated then
+            setGuardLabel(string.format(
+                "UPDATE DETECTED: v%s -> v%s | %s",
+                tostring(guardRes.prevVersion),
+                tostring(guardRes.placeVersion),
+                guardRes.dumping and "Dumping..." or "Paused"
+            ))
+        elseif not guardRes.enabled then
+            setGuardLabel(string.format("PlaceVersion v%d | Guard: Off", placeVer))
+        else
+            setGuardLabel(string.format("PlaceVersion v%d | Guard: Armed", placeVer))
+        end
+    end
+end
+
 function UniversalTab.attach(hub, opts)
     opts = opts or {}
     if not hub or hub.isFallback then
@@ -2017,14 +2167,18 @@ function UniversalTab.attach(hub, opts)
     local function formatGameInfoText()
         local info = staticGameInfo
         local spy = Dumper and Dumper.getSpyStats() or { enabled = false, seen = 0, logged = 0, unique = 0, c2s = 0, s2c = 0 }
+        local guardStat = (Dumper and Dumper.getGuardStatus) and Dumper.getGuardStatus() or nil
+        local guardText = guardStat and (guardStat.enabled and "Armed" or "Off") or "N/A"
         local shortJob = state.streamerMode
             and "HIDDEN"
             or (#tostring(info.jobId) > 16 and (string.sub(tostring(info.jobId), 1, 16) .. "...") or tostring(info.jobId))
         local rawText = string.format(
-            "Game: %s\nPlaceId: %d | GameId: %d\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (C->S:%d | S->C:%d | Log:%d)\nDump Dir: %s",
+            "Game: %s\nPlaceId: %d | GameId: %d | Ver: v%d (%s)\nJobId: %s | Players: %d\nExecutor: %s\nSpy: %s (C->S:%d | S->C:%d | Log:%d)\nDump Dir: %s",
             tostring(info.gameName),
             info.placeId,
             info.gameId,
+            tonumber(info.placeVersion or game.PlaceVersion) or 0,
+            guardText,
             shortJob,
             #Players:GetPlayers(),
             tostring(info.executor),
@@ -2057,11 +2211,11 @@ function UniversalTab.attach(hub, opts)
                     hub:notify("Universal Dumper", "Dump is already running", 3, "info")
                     return
                 end
-                hub:notify("Universal Dumper", "Starting Root-of-Everything Dump v2...", 3, "database")
+                hub:notify("Universal Dumper", "Starting Root-of-Everything Dump v3...", 3, "database")
                 task.spawn(function()
                     local ok, outOrErr = Dumper.runFullDump(function(stepMsg)
                         if infoLabel and type(infoLabel.SetText) == "function" then
-                            pcall(infoLabel.SetText, infoLabel, "Dumper v2: " .. tostring(stepMsg))
+                            pcall(infoLabel.SetText, infoLabel, "Dumper v3: " .. tostring(stepMsg))
                         end
                     end)
                     if infoLabel and type(infoLabel.SetText) == "function" then
@@ -2069,7 +2223,7 @@ function UniversalTab.attach(hub, opts)
                     end
                     hub:notify(
                         "Universal Dumper",
-                        ok and ("Saved 9 JSON files to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
+                        ok and ("Saved v3 dump to " .. tostring(outOrErr)) or ("Dump failed: " .. tostring(outOrErr)),
                         6,
                         ok and "check" or "alert-triangle"
                     )
@@ -2113,6 +2267,8 @@ function UniversalTab.attach(hub, opts)
             Text = formatGameInfoText(),
             DoesWrap = true,
         })
+
+        attachUpdateGuardControls(hub, inspBox, Dumper, opts)
 
         inspBox:AddButton({
             Text = "Copy PlaceId",
