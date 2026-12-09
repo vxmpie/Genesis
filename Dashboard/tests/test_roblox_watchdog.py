@@ -131,6 +131,95 @@ class TestRobloxWatchdogProbes(unittest.TestCase):
             total = rw.probe_device_net_bytes(adb, serial, "4321 4322")
         self.assertEqual(total, 750000)
 
+    def test_probe_roblox_focus_and_display_multi_display_roblox_focused(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        dumpsys_out = (
+            "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n"
+            "  Display: mDisplayId=0 init=1280x720 240dpi baseSent=true\n"
+            "    mCurrentFocus=null\n"
+            "    mFocusedApp=ActivityRecord{1234 u0 app.lawnchair/.LawnchairLauncher t1}\n"
+            "  Display: mDisplayId=14 init=1280x720 240dpi baseSent=true\n"
+            "    mCurrentFocus=Window{5678 u0 com.roblox.client/com.roblox.client.ActivityNativeMain}\n"
+            "    mFocusedApp=ActivityRecord{9abc u0 com.roblox.client/.ActivityNativeMain t42}\n"
+        )
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=dumpsys_out),
+        ):
+            focused, display_id = rw.probe_roblox_focus_and_display(adb, serial)
+            self.assertTrue(focused)
+            self.assertEqual(display_id, 14)
+            self.assertTrue(rw.probe_roblox_focused(adb, serial))
+
+    def test_probe_roblox_focus_and_display_only_lawnchair_focused(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        dumpsys_out = (
+            "WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n"
+            "  Display: mDisplayId=0 init=1280x720 240dpi baseSent=true\n"
+            "    mCurrentFocus=Window{1111 u0 app.lawnchair/app.lawnchair.LawnchairLauncher}\n"
+            "    mFocusedApp=ActivityRecord{1234 u0 app.lawnchair/.LawnchairLauncher t1}\n"
+        )
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=dumpsys_out),
+        ):
+            focused, display_id = rw.probe_roblox_focus_and_display(adb, serial)
+            self.assertFalse(focused)
+            self.assertIsNone(display_id)
+            self.assertFalse(rw.probe_roblox_focused(adb, serial))
+
+    def test_resolve_surfaceflinger_display_id_and_screencap_targeting(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        sf_out = (
+            "Display 4619827581455741440 (HWC display 0): port=0 pnpId=EMU displayName=\"\"\n"
+            "Display 4619827581455741454 (HWC display 14): port=14 pnpId=EMU displayName=\"\"\n"
+        )
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=sf_out),
+        ):
+            sf_id = rw.resolve_surfaceflinger_display_id(adb, serial, 14)
+        self.assertEqual(sf_id, "4619827581455741454")
+
+        cmds: list[list[str]] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            cmds.append(cmd)
+            if "SurfaceFlinger" in cmd:
+                return MagicMock(returncode=0, stdout=sf_out)
+            if "screencap" in cmd:
+                return MagicMock(returncode=0, stdout=b"\x89PNG" + b"0" * 128)
+            return MagicMock(returncode=0, stdout="Connection Failed (Error Code: 279)")
+
+        with patch.object(rw.subprocess, "run", side_effect=fake_run):
+            hit, code, _ = rw.probe_screen_ocr_error(adb, serial, display_id=14)
+        self.assertTrue(hit)
+        self.assertEqual(code, 279)
+        screencap_cmds = [c for c in cmds if "screencap" in c]
+        self.assertEqual(len(screencap_cmds), 1)
+        self.assertIn("-d", screencap_cmds[0])
+        self.assertIn("4619827581455741454", screencap_cmds[0])
+
+    def test_probe_roblox_logcat_error_passes_pid_flag(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout="I/Roblox: ok\n"),
+        ) as mock_run:
+            hit, code, _ = rw.probe_roblox_logcat_error(adb, serial, pid="4321 4322")
+        self.assertFalse(hit)
+        self.assertIsNone(code)
+        called_cmd = mock_run.call_args.args[0]
+        self.assertIn("--pid=4321", called_cmd)
+
 
 # --- Watchdog Integration & Escalation Tests ---
 class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
@@ -221,7 +310,7 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         mm.CONFIG["mumu"]["ocr_safety_interval_ticks"] = 4
 
         with patch.object(mm, "probe_roblox_pid", return_value="1234"), patch.object(
-            mm, "probe_roblox_focused", return_value=True
+            mm, "probe_roblox_focus_and_display", return_value=(True, 14)
         ), patch.object(mm, "probe_roblox_logcat_error", return_value=(False, None, "")), patch.object(
             mm, "probe_device_net_bytes", return_value=None
         ), patch.object(
@@ -259,6 +348,35 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         self.assertEqual(st.grace_until, 1380.0)
         dedupe_keys = [call.args[0].dedupe_key for call in mock_notify.call_args_list]
         self.assertIn("watchdog_repeated_fail:1", dedupe_keys)
+
+    def test_in_game_presence_guards_logcat_only_recovery(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        mm.CONFIG["mumu"]["instance_usernames"] = {"1": "1_Marple"}
+        mm._instance_live_presence["1"] = {
+            "presence_status": "InGame",
+            "presence_type": 2,
+            "place_id": 2753915549,
+            "last_updated": 995.0,
+        }
+
+        with patch.object(mm, "probe_roblox_pid", return_value="4321"), patch.object(
+            mm, "probe_roblox_focus_and_display", return_value=(True, 14)
+        ), patch.object(
+            mm, "probe_roblox_logcat_error", return_value=(True, 277, "logcat:Error 277")
+        ), patch.object(
+            mm, "probe_device_net_bytes", return_value=100000
+        ), patch.object(
+            mm, "probe_screen_ocr_error", return_value=(False, None, "")
+        ), patch.object(
+            mm, "recover_roblox_instance"
+        ) as mock_rec:
+            res_1 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1000.0)
+            res_2 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1020.0)
+
+        self.assertEqual(res_1, "suspect")
+        self.assertEqual(res_2, "suspect")
+        mock_rec.assert_not_called()
 
 
 if __name__ == "__main__":

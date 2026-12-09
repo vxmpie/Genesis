@@ -22,6 +22,7 @@ from backend.services.roblox_watchdog import (
     mark_recovery_result,
     mark_recovery_started,
     probe_device_net_bytes,
+    probe_roblox_focus_and_display,
     probe_roblox_focused,
     probe_roblox_logcat_error,
     probe_roblox_pid,
@@ -1776,7 +1777,8 @@ def evaluate_watchdog_device_sync(
 
     _mumu_consecutive_idle[serial] = 0
 
-    if not probe_roblox_focused(adb, serial):
+    is_focused, active_display_id = probe_roblox_focus_and_display(adb, serial)
+    if not is_focused:
         unfocused_count = st.consecutive_unfocused + 1
         if unfocused_count >= 2:
             place_id = get_instance_place_id(slot_idx, serial)
@@ -1803,7 +1805,7 @@ def evaluate_watchdog_device_sync(
         now=ts,
     )
 
-    logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(adb, serial)
+    logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(adb, serial, pid=pid_out)
     net_bytes = probe_device_net_bytes(adb, serial, pid_out)
     net_stalled = False
     if net_bytes is not None and st.last_net_bytes is not None:
@@ -1816,7 +1818,7 @@ def evaluate_watchdog_device_sync(
     periodic_ocr_due = (presence_signal == "unavailable") and (st.ticks_since_ocr >= ocr_interval)
 
     if suspect or periodic_ocr_due:
-        ocr_hit, ocr_code, ocr_excerpt = probe_screen_ocr_error(adb, serial)
+        ocr_hit, ocr_code, ocr_excerpt = probe_screen_ocr_error(adb, serial, display_id=active_display_id)
         if ocr_hit:
             err_code = ocr_code if ocr_code is not None else logcat_code
             update_watchdog_state(
@@ -1842,7 +1844,7 @@ def evaluate_watchdog_device_sync(
             )
             return "recovered_modal"
 
-        if logcat_hit and (presence_signal == "not_in_game" or net_stalled or st.consecutive_suspect >= 1):
+        if logcat_hit and presence_signal != "in_game" and (presence_signal == "not_in_game" or net_stalled or st.consecutive_suspect >= 1):
             place_id = get_instance_place_id(slot_idx, serial)
             recover_roblox_instance(
                 serial,

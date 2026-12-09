@@ -40,6 +40,11 @@ _LOGCAT_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_DISPLAY_ID_RE = re.compile(r"^\s*Display:\s*mDisplayId=(\d+)", re.IGNORECASE)
+_SF_DISPLAY_LINE_RE = re.compile(r"Display\s+(\d+)\b", re.IGNORECASE)
+_SF_HWC_RE = re.compile(r"HWC\s+display\s+(\d+)", re.IGNORECASE)
+_SF_PORT_RE = re.compile(r"\bport=(\d+)\b", re.IGNORECASE)
+
 _OCR_CODE_RE = re.compile(r"Error\s*Code\s*[:;]?\s*(\d{3,4})\b", re.IGNORECASE)
 _OCR_PHRASE_RE = re.compile(
     r"(Connection\s+Failed|Failed\s+to\s+connect|No\s+response\s+from\s+server|"
@@ -232,7 +237,7 @@ def probe_roblox_pid(
         return ""
 
 
-def probe_roblox_focused(adb: Path, serial: str) -> bool:
+def probe_roblox_focus_and_display(adb: Path, serial: str) -> tuple[bool, int | None]:
     try:
         res = subprocess.run(
             [str(adb), "-s", serial, "shell", "dumpsys", "window", "displays"],
@@ -244,29 +249,37 @@ def probe_roblox_focused(adb: Path, serial: str) -> bool:
             creationflags=_CREATE_NO_WINDOW,
         )
     except (subprocess.SubprocessError, OSError):
-        return True
+        return (True, None)
 
     if res.returncode != 0 or not res.stdout.strip():
-        return True
+        return (True, None)
 
-    focus_lines = [
-        line
-        for line in res.stdout.splitlines()
-        if "mCurrentFocus" in line or "mFocusedApp" in line
-    ]
-    if focus_lines:
-        joined = "\n".join(focus_lines)
-        if "Lawnchair" in joined or "launcher" in joined.lower():
-            return False
-        if "com.roblox.client" in joined or "ActivityNativeMain" in joined:
-            return True
-        return False
+    current_display_id: int | None = None
+    saw_focus_line = False
+    for line in res.stdout.splitlines():
+        disp_match = _DISPLAY_ID_RE.match(line)
+        if disp_match:
+            current_display_id = int(disp_match.group(1))
+            continue
 
-    if "Lawnchair" in res.stdout:
-        return False
+        if "mCurrentFocus" in line or "mFocusedApp" in line:
+            saw_focus_line = True
+            if "com.roblox.client" in line or "ActivityNativeMain" in line:
+                return (True, current_display_id)
+
+    if saw_focus_line:
+        return (False, None)
+
     if "com.roblox.client" in res.stdout or "ActivityNativeMain" in res.stdout:
-        return True
-    return True
+        return (True, None)
+    if "Lawnchair" in res.stdout:
+        return (False, None)
+    return (True, None)
+
+
+def probe_roblox_focused(adb: Path, serial: str) -> bool:
+    focused, _ = probe_roblox_focus_and_display(adb, serial)
+    return focused
 
 
 # --- Layer 2 Probe: Presence API with Duplicate Guard ---
@@ -308,10 +321,17 @@ def evaluate_presence_signal(
 
 
 # --- Layer 3 Probes: Logcat & Network Stall ---
-def probe_roblox_logcat_error(adb: Path, serial: str) -> tuple[bool, int | None, str]:
+def probe_roblox_logcat_error(adb: Path, serial: str, pid: str = "") -> tuple[bool, int | None, str]:
+    tokens = pid.strip().split()
+    first_pid = tokens[0] if tokens else ""
+    cmd = [str(adb), "-s", serial, "logcat", "-d"]
+    if first_pid.isdigit():
+        cmd.append(f"--pid={first_pid}")
+    cmd.extend(["-t", "120"])
+
     try:
         res = subprocess.run(
-            [str(adb), "-s", serial, "logcat", "-d", "-t", "120"],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -408,18 +428,74 @@ def parse_ocr_disconnect_text(text: str) -> tuple[bool, int | None, str]:
     return (False, None, "")
 
 
-def probe_screen_ocr_error(adb: Path, serial: str) -> tuple[bool, int | None, str]:
+def resolve_surfaceflinger_display_id(
+    adb: Path,
+    serial: str,
+    logical_display_id: int | None,
+) -> str | None:
+    if logical_display_id is None:
+        return None
+
+    try:
+        res = subprocess.run(
+            [str(adb), "-s", serial, "shell", "dumpsys", "SurfaceFlinger", "--display-id"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+    if res.returncode != 0 or not res.stdout.strip():
+        return None
+
+    for line in res.stdout.splitlines():
+        disp_match = _SF_DISPLAY_LINE_RE.search(line)
+        if not disp_match:
+            continue
+        sf_id = disp_match.group(1)
+        hwc_match = _SF_HWC_RE.search(line)
+        port_match = _SF_PORT_RE.search(line)
+        hwc_id = int(hwc_match.group(1)) if hwc_match else None
+        port_id = int(port_match.group(1)) if port_match else None
+        if hwc_id == logical_display_id or port_id == logical_display_id:
+            return sf_id
+
+    return None
+
+
+def probe_screen_ocr_error(
+    adb: Path,
+    serial: str,
+    display_id: int | None = None,
+) -> tuple[bool, int | None, str]:
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp_path = Path(tf.name)
 
-        cap = subprocess.run(
-            [str(adb), "-s", serial, "exec-out", "screencap", "-p"],
-            capture_output=True,
-            timeout=6,
-            creationflags=_CREATE_NO_WINDOW,
-        )
+        sf_id = resolve_surfaceflinger_display_id(adb, serial, display_id) if display_id is not None else None
+        cap = None
+        if sf_id:
+            cap = subprocess.run(
+                [str(adb), "-s", serial, "exec-out", "screencap", "-d", sf_id, "-p"],
+                capture_output=True,
+                timeout=6,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            if cap.returncode != 0 or len(cap.stdout) < 64:
+                cap = None
+
+        if cap is None:
+            cap = subprocess.run(
+                [str(adb), "-s", serial, "exec-out", "screencap", "-p"],
+                capture_output=True,
+                timeout=6,
+                creationflags=_CREATE_NO_WINDOW,
+            )
         if cap.returncode != 0 or len(cap.stdout) < 64:
             return (False, None, "")
 
