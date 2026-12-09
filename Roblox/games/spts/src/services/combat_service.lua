@@ -694,6 +694,20 @@ function CombatService.getStrategySummary()
     if posMode == "Underground Hide" and hasProjectileSelected then
         summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
     end
+    if Config.get("cb_multi_zone_sweep") == true then
+        local primaryZone = nil
+        if Config.get("cb_hunt_index_enabled") == true then
+            if activeHuntZoneId ~= nil then
+                primaryZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
+            end
+        else
+            primaryZone = CombatService.selectTargetZone()
+        end
+        local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
+        if primaryZone and minZone >= primaryZone.id then
+            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") >= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
+        end
+    end
     return summary
 end
 

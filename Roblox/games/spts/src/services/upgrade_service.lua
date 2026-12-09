@@ -5,6 +5,7 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local STAT_CODES = { "FS", "BT", "PP", "MS", "JF" }
+local VALID_STAT_SET = { FS = true, BT = true, PP = true, MS = true, JF = true }
 local PRIORITY_KEYS = { "up_priority_1", "up_priority_2", "up_priority_3", "up_priority_4", "up_priority_5" }
 
 -- --- Module ---
@@ -25,6 +26,20 @@ local function parseNumeric(val)
         return State.parseShorthand(val) or 0
     end
     return 0
+end
+
+local function isOrderedBuyMode(buyMode)
+    return buyMode == "Priority Order" or buyMode == "Match Active Training"
+end
+
+local function appendPriorityStats(allowed, seen)
+    for _, pKey in ipairs(PRIORITY_KEYS) do
+        local code = tostring(Config.get(pKey) or "None")
+        if VALID_STAT_SET[code] and not seen[code] then
+            seen[code] = true
+            table.insert(allowed, code)
+        end
+    end
 end
 
 -- --- Inspection ---
@@ -59,18 +74,30 @@ function UpgradeService.getButtonLabel(statCode)
 end
 
 function UpgradeService.getAllowedStats()
-    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
+    local buyMode = tostring(Config.get("up_buy_mode") or "Match Active Training")
     local allowed = {}
-    if buyMode == "Priority Order" then
+    if buyMode == "Match Active Training" then
         local seen = {}
-        for _, pKey in ipairs(PRIORITY_KEYS) do
-            local code = tostring(Config.get(pKey) or "None")
-            if code ~= "None" and code ~= "" and not seen[code] then
-                seen[code] = true
-                table.insert(allowed, code)
+        local primary = State.activeTrainStat
+        local dual = State.activeTrainDualStat
+        local syncLabel = "Idle->Priority"
+        if VALID_STAT_SET[primary] then
+            seen[primary] = true
+            table.insert(allowed, primary)
+            if VALID_STAT_SET[dual] and not seen[dual] then
+                seen[dual] = true
+                table.insert(allowed, dual)
+                syncLabel = primary .. "+" .. dual
+            else
+                syncLabel = primary
             end
         end
-        return allowed, buyMode
+        appendPriorityStats(allowed, seen)
+        return allowed, buyMode, syncLabel
+    end
+    if buyMode == "Priority Order" then
+        appendPriorityStats(allowed, {})
+        return allowed, buyMode, nil
     end
 
     local enabledMap = Config.get("up_multi_stats")
@@ -87,25 +114,47 @@ function UpgradeService.getAllowedStats()
             Config.set("up_multi_stats", { FS = true, BT = true, PP = true, MS = false, JF = false })
         end
     end
-    return allowed, buyMode
+    return allowed, buyMode, nil
 end
 
 function UpgradeService.getAutoStatusText()
     local enabled = Config.get("up_auto_multi") == true
-    local allowed, buyMode = UpgradeService.getAllowedStats()
+    local allowed, buyMode, syncLabel = UpgradeService.getAllowedStats()
     local tokens = State.getStat("Tokens")
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
     local strict = Config.get("up_strict_priority") == true
-    local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
+    local isSyncMode = buyMode == "Match Active Training"
+    local isOrdered = isOrderedBuyMode(buyMode)
+
+    local prefix
+    if isSyncMode then
+        local syncText = syncLabel or "Idle->Priority"
+        local modeTag
+        if syncText == "Idle->Priority" then
+            modeTag = strict and "Sync: Idle -> Priority | Strict" or "Sync: Idle -> Priority"
+        elseif strict then
+            modeTag = string.format("Sync: %s | Strict", syncText)
+        else
+            modeTag = string.format("Sync: %s -> Priority", syncText)
+        end
+        prefix = string.format("Auto-Buy [%s]:", modeTag)
+    else
+        local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
+        if not enabled then
+            return string.format("Auto-Buy: OFF | Mode: %s | Tokens: %s", modeTag, State.formatNumber(tokens))
+        end
+        prefix = string.format("Auto-Buy: ON (%s) |", modeTag)
+    end
+
     if not enabled then
-        return string.format("Auto-Buy: OFF | Mode: %s | Tokens: %s", modeTag, State.formatNumber(tokens))
+        return string.format("%s OFF | Tokens: %s", prefix, State.formatNumber(tokens))
     end
     if #allowed == 0 then
-        return string.format("Auto-Buy: ON (%s) | No stats enabled", modeTag)
+        return string.format("%s No stats enabled", prefix)
     end
     local nextTarget = nil
     local nextPrice = 0
-    if buyMode == "Priority Order" then
+    if isOrdered then
         for _, code in ipairs(allowed) do
             local p = UpgradeService.getUpgradeInfo(code)
             if p > 0 then
@@ -128,12 +177,12 @@ function UpgradeService.getAutoStatusText()
         end
     end
     if not nextTarget then
-        return string.format("Auto-Buy: ON (%s) | All MAX | Tokens: %s", modeTag, State.formatNumber(tokens))
+        return string.format("%s All MAX | Tokens: %s", prefix, State.formatNumber(tokens))
     end
     local stateStr = (tokens - nextPrice) >= reserve and "Ready" or "Saving"
     return string.format(
-        "Auto-Buy: ON (%s) | Next: %s (%s) | %s (%s Tokens)",
-        modeTag,
+        "%s Next: %s (%s) | %s (%s Tokens)",
+        prefix,
         nextTarget,
         State.formatNumber(nextPrice),
         stateStr,
@@ -175,7 +224,7 @@ function UpgradeService.upgradeAllAffordable()
         end
         local tokens = State.getStat("Tokens")
         local chosenStat = nil
-        if buyMode == "Priority Order" then
+        if isOrderedBuyMode(buyMode) then
             for _, code in ipairs(allowed) do
                 local price = UpgradeService.getUpgradeInfo(code)
                 if price > 0 then
@@ -225,7 +274,7 @@ function UpgradeService.stepAuto()
     local tokens = State.getStat("Tokens")
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
 
-    if buyMode == "Priority Order" then
+    if isOrderedBuyMode(buyMode) then
         local strictPriority = Config.get("up_strict_priority") == true
         for _, code in ipairs(allowed) do
             local price = UpgradeService.getUpgradeInfo(code)

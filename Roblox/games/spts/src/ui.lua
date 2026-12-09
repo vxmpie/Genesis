@@ -665,7 +665,7 @@ local function buildCombatTab(ctx)
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
         addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
-        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone", 1, 20, 0, "")
+        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Down To Min Zone (1 = all lower)", 1, 20, 0, "")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
@@ -921,7 +921,7 @@ local function buildUpgradesShopTab(ctx)
     })
     addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     upBox:AddDropdown("up_buy_mode", {
-        Values = { "Priority Order", "Cheapest First" },
+        Values = { "Match Active Training", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
         Text = "Auto-Buy Mode",
         Callback = function(val)

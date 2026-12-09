@@ -33,6 +33,8 @@ local State = {
     updateGuardInfo = nil,
     doing = "Idle",
     activeMode = "Idle",
+    activeTrainStat = nil,
+    activeTrainDualStat = nil,
     currentZone = "None",
     combatTarget = "None",
     isDead = false,
@@ -702,6 +704,11 @@ function State.setDoing(text, mode)
     end
 end
 
+function State.setActiveTrainStats(primaryStat, dualStat)
+    State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
+    State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
+end
+
 function State.setCurrentZone(label)
     State.currentZone = tostring(label or "None")
 end
@@ -822,6 +829,8 @@ end
 function State.init()
     State.running = true
     State.paused = false
+    State.activeTrainStat = nil
+    State.activeTrainDualStat = nil
     State.isDead = false
     State.isEvading = false
     State.isCombatEngaged = false
@@ -848,6 +857,8 @@ end
 
 function State.destroy()
     State.running = false
+    State.activeTrainStat = nil
+    State.activeTrainDualStat = nil
     State.isCombatEngaged = false
     State.isSoulAttacking = false
     if activeDiedConn then

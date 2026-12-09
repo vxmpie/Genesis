@@ -497,6 +497,22 @@ def test_spts_contracts() -> None:
         and "task.wait(0.35)" in up_src
         and "ctx.upgradeStatusLabel" in ui_src,
     )
+    check(
+        "Contract v4.9: Match Active Training sync in State, TrainService, Config, UpgradeService, & UI",
+        "function State.setActiveTrainStats(" in state_src
+        and "State.activeTrainStat = nil" in state_src
+        and "State.activeTrainDualStat = nil" in state_src
+        and "State.setActiveTrainStats(" in train_src
+        and 'up_buy_mode = "Match Active Training"' in cfg_src
+        and 'buyMode == "Match Active Training"' in up_src
+        and '"Match Active Training"' in ui_src,
+    )
+    check(
+        "Contract v4.9: CombatService Sweep blocked warning, UI min zone label, & cb_manual_skills normalization",
+        "Sweep blocked: Min Zone (" in combat_src
+        and '"Sweep Down To Min Zone (1 = all lower)"' in ui_src
+        and "values.cb_manual_skills" in cfg_src,
+    )
 
 
 def test_dumper_v2() -> None:

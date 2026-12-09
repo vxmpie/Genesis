@@ -118,7 +118,7 @@ local DEFAULTS = {
     q_auto_collection = true,
     q_auto_index = true,
     up_auto_multi = false,
-    up_buy_mode = "Priority Order",
+    up_buy_mode = "Match Active Training",
     up_strict_priority = false,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
@@ -218,6 +218,17 @@ function Config.load()
     dirty = false
     if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
         values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
+    end
+    if type(values.cb_manual_skills) ~= "table" or next(values.cb_manual_skills) == nil then
+        values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
+    elseif #values.cb_manual_skills > 0 then
+        local map = {}
+        for _, skillName in ipairs(values.cb_manual_skills) do
+            if type(skillName) == "string" and #skillName > 0 then
+                map[skillName] = true
+            end
+        end
+        values.cb_manual_skills = next(map) ~= nil and map or deepCopy(DEFAULTS.cb_manual_skills)
     end
     if decoded._v4_multi_migrated ~= true then
         if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then

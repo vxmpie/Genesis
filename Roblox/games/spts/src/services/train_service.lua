@@ -780,6 +780,7 @@ local function trainBT()
     local bestChainIdx = 0
     local bestYield = -1
     local isDeath = false
+    local dualStat = nil
 
     if Config.get("tr_zone_mode") == "Manual" then
         bestArea = findManualArea("BT")
@@ -885,6 +886,7 @@ local function trainBT()
                 if State.lastFarmAnchor then
                     State.lastFarmAnchor.toolName = "Fist Training2"
                 end
+                dualStat = "FS"
             elseif bestChainIdx > 0 then
                 if btFlyManaged then exitRealFly() end
                 State.setDoing(
@@ -911,6 +913,7 @@ local function trainBT()
                 if State.lastFarmAnchor then
                     State.lastFarmAnchor.toolName = "Meditate"
                 end
+                dualStat = "PP"
             else
                 if btFlyManaged then exitRealFly() end
                 State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
@@ -927,6 +930,7 @@ local function trainBT()
             State.setFarmAnchor(hrp.CFrame, "BT", "Push Up", "Open Air (Push Up)")
         end
     end
+    return dualStat
 end
 
 local function trainPP()
@@ -1867,6 +1871,7 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        State.setActiveTrainStats(nil, nil)
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
@@ -1874,6 +1879,7 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
         else
@@ -1885,13 +1891,19 @@ function TrainService.step()
     ensureDesiredLegWeight()
 
     if stat == "FS" then
+        State.setActiveTrainStats("FS", nil)
         trainFS()
     elseif stat == "BT" then
-        trainBT()
+        local dualStat = trainBT()
+        State.setActiveTrainStats("BT", dualStat)
     elseif stat == "PP" then
+        State.setActiveTrainStats("PP", nil)
         trainPP()
     elseif stat == "MS" or stat == "JF" then
+        State.setActiveTrainStats(stat, nil)
         trainMSorJF(stat)
+    else
+        State.setActiveTrainStats(nil, nil)
     end
 end
 
@@ -1925,6 +1937,7 @@ function TrainService.destroy()
     nextInputPingAt = 0
     lastInputPingAt = 0
     lastFlyAttemptAt = 0
+    State.setActiveTrainStats(nil, nil)
 end
 
 return TrainService
