@@ -255,6 +255,25 @@ function Watcher.runSelfTest(services)
         unlockedSkills = skills,
     })
 
+    local ppAreas = Registry.getTrainingAreas("PP")
+    local unverifiedZeroReq = 0
+    for _, area in ipairs(ppAreas) do
+        if area.verified == false and (tonumber(area.reqStat) or 0) == 0 then
+            unverifiedZeroReq = unverifiedZeroReq + 1
+        end
+    end
+    local rejectUnverified = Registry.canUseTrainingArea({
+        verified = false,
+        part = {},
+        reqStat = 0,
+        reqMainQuest = 0,
+    }, "PP") == false
+    record("Registry.VerifiedTrainingAreas", rejectUnverified and unverifiedZeroReq == 0, {
+        rejectUnverified = rejectUnverified,
+        unverifiedZeroReq = unverifiedZeroReq,
+        ppTotal = #ppAreas,
+    })
+
     if svc.Config then
         local upStats = svc.Config.get("up_multi_stats")
         local cbSkills = svc.Config.get("cb_manual_skills")

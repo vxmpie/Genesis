@@ -11,8 +11,11 @@ local Registry = {}
 local LocalPlayer = Players.LocalPlayer
 
 local cachedModules = {}
+local requireRetryAt = {}
+local lastTrainingReqAt = 0
 local cache = {
     training = {},
+    trainingVerified = {},
     legWeights = nil,
     dumbbells = nil,
     chains = nil,
@@ -52,20 +55,25 @@ end
 
 local function safeRequire(key, finderFn)
     if cachedModules[key] ~= nil then
-        return cachedModules[key] or nil
+        return cachedModules[key]
+    end
+    if requireRetryAt[key] and os.clock() < requireRetryAt[key] then
+        return nil
     end
     local ok, inst = pcall(finderFn)
     if not ok or not inst then
+        requireRetryAt[key] = os.clock() + 5
         return nil
     end
     local prevId = getThreadIdentity()
     local okReq, mod = pcall(require, inst)
     restoreThreadIdentity(prevId)
     if okReq and type(mod) == "table" then
+        requireRetryAt[key] = nil
         cachedModules[key] = mod
         return mod
     end
-    cachedModules[key] = false
+    requireRetryAt[key] = os.clock() + 5
     return nil
 end
 
@@ -136,7 +144,9 @@ function Registry.ensurePopulated()
 end
 
 function Registry.refresh()
+    requireRetryAt = {}
     cache.training = {}
+    cache.trainingVerified = {}
     cache.legWeights = nil
     cache.dumbbells = nil
     cache.chains = nil
@@ -322,7 +332,7 @@ local function isNearAnyPosition(pos, positions, radius)
 end
 
 function Registry.getTrainingAreas(statKey)
-    if cache.training[statKey] and #cache.training[statKey] > 0 then
+    if cache.trainingVerified[statKey] == true and cache.training[statKey] and #cache.training[statKey] > 0 then
         return cache.training[statKey]
     end
     local list = {}
@@ -332,6 +342,15 @@ function Registry.getTrainingAreas(statKey)
     local tblKey = statKey .. "_Training"
     local rawTbl = cds and cds[tblKey] or nil
     local friendlyMap = FRIENDLY_AREA_NAMES[statKey] or {}
+    local loadedCdsCount = 0
+
+    if type(rawTbl) ~= "table" or next(rawTbl) == nil then
+        local now = os.clock()
+        if (now - lastTrainingReqAt) >= 3 then
+            lastTrainingReqAt = now
+            State.fireRemote({ "RequestTrainingData" })
+        end
+    end
 
     if type(rawTbl) == "table" then
         for idx, entry in pairs(rawTbl) do
@@ -350,6 +369,7 @@ function Registry.getTrainingAreas(statKey)
                 local numIdx = tonumber(idx) or 0
                 local baseName = tostring(entry.Name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
                 local label = formatAreaLabel(statKey, baseName, statReq, give)
+                loadedCdsCount = loadedCdsCount + 1
                 table.insert(list, {
                     id = numIdx,
                     rawKey = idx,
@@ -359,9 +379,11 @@ function Registry.getTrainingAreas(statKey)
                     part = part,
                     reqStat = statReq,
                     reqMainQuest = mqReq,
+                    reqs = req,
                     give = give,
                     damage = dmg,
                     afk = entry.AFK == true,
+                    verified = true,
                     raw = entry,
                 })
             end
@@ -404,11 +426,13 @@ function Registry.getTrainingAreas(statKey)
                             name = baseName,
                             label = formatAreaLabel(statKey, baseName, 0, 0),
                             part = desc,
-                            reqStat = 0,
+                            reqStat = math.huge,
                             reqMainQuest = 0,
-                            give = #list + 1,
+                            reqs = nil,
+                            give = 0,
                             damage = 0,
                             afk = true,
+                            verified = false,
                             raw = nil,
                         })
                     end
@@ -428,7 +452,40 @@ function Registry.getTrainingAreas(statKey)
     end)
 
     cache.training[statKey] = list
+    if loadedCdsCount > 0 then
+        cache.trainingVerified[statKey] = true
+    end
     return list
+end
+
+function Registry.canUseTrainingArea(area, statKey)
+    if type(area) ~= "table" or area.verified ~= true or not area.part then
+        return false
+    end
+    if State.getStat("MainQuestNo") < (tonumber(area.reqMainQuest) or 0) then
+        return false
+    end
+    if State.getStat(statKey) < (tonumber(area.reqStat) or 0) then
+        return false
+    end
+    if type(area.reqs) == "table" then
+        local clientData = State.getClientData() or (_G and _G.ClientPlrData)
+        for k, v in pairs(area.reqs) do
+            if k ~= "BeInPart" and k ~= "MainQuest" and type(v) == "number" then
+                local statCode = STAT_FIELD_TO_CODE[k]
+                local cur = nil
+                if statCode then
+                    cur = State.getStat(statCode)
+                elseif type(clientData) == "table" then
+                    cur = tonumber(clientData[k])
+                end
+                if (cur or 0) < v then
+                    return false
+                end
+            end
+        end
+    end
+    return true
 end
 
 -- --- Leg Weights, Dumbbells & Body Chains ---

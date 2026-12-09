@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "f6eb9d3",
-    builtAt = "2026-12-09 11:59",
+    commit = "cf5edb4",
+    builtAt = "2026-12-09 12:12",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "cf5edb4", date = "2026-12-09", message = "feat(spts): v4.7 kill 15m rejoin loop, guard intentional teleports, and upgrade chain/dumbbell training" },
         { hash = "f6eb9d3", date = "2026-12-09", message = "feat(spts): implement Genesis Hub v4.6 multi-layer anti-AFK, reconnect hardening, and crowd auto-hop" },
         { hash = "d2ad3b1", date = "2026-12-09", message = "fix(watchdog): filter logcat HTTP/curl noise and require corroboration for recovery" },
         { hash = "60c929f", date = "2026-12-09", message = "fix(roblox): shorten Override Update Pause button label to fit UI box" },
@@ -38,7 +39,6 @@ return {
         { hash = "3da1761", date = "2026-12-09", message = "feat(roblox): add Universal Update Guard v4.5, Dumper v3, SPTS safe-mode pause, and pull_and_audit CLI" },
         { hash = "7094971", date = "2026-12-09", message = "fix(watchdog): add 4-layer Roblox Auto-Rejoin detection, WinRT OCR, and deterministic recovery" },
         { hash = "b97a39f", date = "2026-12-09", message = "feat(spts): v4.4 post-update InputPing, Admin Guard, Quest_INFO & FX hardening" },
-        { hash = "f9de893", date = "2026-12-09", message = "fix(spts): fire TouchGui JumpButton.MouseButton1Down and Space key to trigger real in-game Fly" },
     },
 }
 end
@@ -8019,8 +8019,11 @@ local Registry = {}
 local LocalPlayer = Players.LocalPlayer
 
 local cachedModules = {}
+local requireRetryAt = {}
+local lastTrainingReqAt = 0
 local cache = {
     training = {},
+    trainingVerified = {},
     legWeights = nil,
     dumbbells = nil,
     chains = nil,
@@ -8060,20 +8063,25 @@ end
 
 local function safeRequire(key, finderFn)
     if cachedModules[key] ~= nil then
-        return cachedModules[key] or nil
+        return cachedModules[key]
+    end
+    if requireRetryAt[key] and os.clock() < requireRetryAt[key] then
+        return nil
     end
     local ok, inst = pcall(finderFn)
     if not ok or not inst then
+        requireRetryAt[key] = os.clock() + 5
         return nil
     end
     local prevId = getThreadIdentity()
     local okReq, mod = pcall(require, inst)
     restoreThreadIdentity(prevId)
     if okReq and type(mod) == "table" then
+        requireRetryAt[key] = nil
         cachedModules[key] = mod
         return mod
     end
-    cachedModules[key] = false
+    requireRetryAt[key] = os.clock() + 5
     return nil
 end
 
@@ -8144,7 +8152,9 @@ function Registry.ensurePopulated()
 end
 
 function Registry.refresh()
+    requireRetryAt = {}
     cache.training = {}
+    cache.trainingVerified = {}
     cache.legWeights = nil
     cache.dumbbells = nil
     cache.chains = nil
@@ -8330,7 +8340,7 @@ local function isNearAnyPosition(pos, positions, radius)
 end
 
 function Registry.getTrainingAreas(statKey)
-    if cache.training[statKey] and #cache.training[statKey] > 0 then
+    if cache.trainingVerified[statKey] == true and cache.training[statKey] and #cache.training[statKey] > 0 then
         return cache.training[statKey]
     end
     local list = {}
@@ -8340,6 +8350,15 @@ function Registry.getTrainingAreas(statKey)
     local tblKey = statKey .. "_Training"
     local rawTbl = cds and cds[tblKey] or nil
     local friendlyMap = FRIENDLY_AREA_NAMES[statKey] or {}
+    local loadedCdsCount = 0
+
+    if type(rawTbl) ~= "table" or next(rawTbl) == nil then
+        local now = os.clock()
+        if (now - lastTrainingReqAt) >= 3 then
+            lastTrainingReqAt = now
+            State.fireRemote({ "RequestTrainingData" })
+        end
+    end
 
     if type(rawTbl) == "table" then
         for idx, entry in pairs(rawTbl) do
@@ -8358,6 +8377,7 @@ function Registry.getTrainingAreas(statKey)
                 local numIdx = tonumber(idx) or 0
                 local baseName = tostring(entry.Name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
                 local label = formatAreaLabel(statKey, baseName, statReq, give)
+                loadedCdsCount = loadedCdsCount + 1
                 table.insert(list, {
                     id = numIdx,
                     rawKey = idx,
@@ -8367,9 +8387,11 @@ function Registry.getTrainingAreas(statKey)
                     part = part,
                     reqStat = statReq,
                     reqMainQuest = mqReq,
+                    reqs = req,
                     give = give,
                     damage = dmg,
                     afk = entry.AFK == true,
+                    verified = true,
                     raw = entry,
                 })
             end
@@ -8412,11 +8434,13 @@ function Registry.getTrainingAreas(statKey)
                             name = baseName,
                             label = formatAreaLabel(statKey, baseName, 0, 0),
                             part = desc,
-                            reqStat = 0,
+                            reqStat = math.huge,
                             reqMainQuest = 0,
-                            give = #list + 1,
+                            reqs = nil,
+                            give = 0,
                             damage = 0,
                             afk = true,
+                            verified = false,
                             raw = nil,
                         })
                     end
@@ -8436,7 +8460,40 @@ function Registry.getTrainingAreas(statKey)
     end)
 
     cache.training[statKey] = list
+    if loadedCdsCount > 0 then
+        cache.trainingVerified[statKey] = true
+    end
     return list
+end
+
+function Registry.canUseTrainingArea(area, statKey)
+    if type(area) ~= "table" or area.verified ~= true or not area.part then
+        return false
+    end
+    if State.getStat("MainQuestNo") < (tonumber(area.reqMainQuest) or 0) then
+        return false
+    end
+    if State.getStat(statKey) < (tonumber(area.reqStat) or 0) then
+        return false
+    end
+    if type(area.reqs) == "table" then
+        local clientData = State.getClientData() or (_G and _G.ClientPlrData)
+        for k, v in pairs(area.reqs) do
+            if k ~= "BeInPart" and k ~= "MainQuest" and type(v) == "number" then
+                local statCode = STAT_FIELD_TO_CODE[k]
+                local cur = nil
+                if statCode then
+                    cur = State.getStat(statCode)
+                elseif type(clientData) == "table" then
+                    cur = tonumber(clientData[k])
+                end
+                if (cur or 0) < v then
+                    return false
+                end
+            end
+        end
+    end
+    return true
 end
 
 -- --- Leg Weights, Dumbbells & Body Chains ---
@@ -12578,7 +12635,7 @@ local function trainFS()
         bestArea = findManualArea("FS")
     else
         for _, area in ipairs(areas) do
-            if area.part and fs >= area.reqStat and mq >= area.reqMainQuest then
+            if area.verified == true and Registry.canUseTrainingArea(area, "FS") then
                 if (not bestArea) or (area.give >= bestArea.give) then
                     bestArea = area
                 end
@@ -12646,7 +12703,7 @@ local function trainBT()
         bestChainIdx = (Config.get("tr_auto_chain") ~= true) and (tonumber(Config.get("tr_manual_chain")) or 0) or 0
     else
         for _, area in ipairs(areas) do
-            if area.part and mq >= area.reqMainQuest then
+            if area.verified == true and area.part and mq >= area.reqMainQuest then
                 local safeReq = math.max(area.reqStat, area.damage * safetyMult)
                 local deathReq = (area.damage > 0) and (area.damage / 10) or area.reqStat
                 if bt >= safeReq then
@@ -12670,7 +12727,7 @@ local function trainBT()
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
                 for areaIdx, area in ipairs(areas) do
-                    if area.part and mq >= area.reqMainQuest then
+                    if area.verified == true and area.part and mq >= area.reqMainQuest then
                         local chainReq = (ch.areaStartBT or ch.reqStat or 0) * (2.65 ^ math.max(0, areaIdx - 1))
                         local chainYield = (ch.give or 1) * (2 ^ math.max(0, areaIdx - 1))
                         if chainReq > 0 and bt >= chainReq and chainYield > bestYield then
@@ -12801,9 +12858,12 @@ local function trainPP()
         bestArea = findManualArea("PP")
     else
         for _, area in ipairs(areas) do
-            if area.part and pp >= area.reqStat and mq >= area.reqMainQuest then
-                if (not bestArea) or (area.give >= bestArea.give) then
-                    bestArea = area
+            if area.verified == true and Registry.canUseTrainingArea(area, "PP") then
+                local dmg = tonumber(area.damage) or 0
+                if dmg <= 0 or State.getStat("BT") >= dmg * 2 then
+                    if (not bestArea) or (area.give >= bestArea.give) then
+                        bestArea = area
+                    end
                 end
             end
         end
@@ -16808,6 +16868,25 @@ function Watcher.runSelfTest(services)
     record("Registry.Discovery", counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0, {
         counts = counts,
         unlockedSkills = skills,
+    })
+
+    local ppAreas = Registry.getTrainingAreas("PP")
+    local unverifiedZeroReq = 0
+    for _, area in ipairs(ppAreas) do
+        if area.verified == false and (tonumber(area.reqStat) or 0) == 0 then
+            unverifiedZeroReq = unverifiedZeroReq + 1
+        end
+    end
+    local rejectUnverified = Registry.canUseTrainingArea({
+        verified = false,
+        part = {},
+        reqStat = 0,
+        reqMainQuest = 0,
+    }, "PP") == false
+    record("Registry.VerifiedTrainingAreas", rejectUnverified and unverifiedZeroReq == 0, {
+        rejectUnverified = rejectUnverified,
+        unverifiedZeroReq = unverifiedZeroReq,
+        ppTotal = #ppAreas,
     })
 
     if svc.Config then

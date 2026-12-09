@@ -691,7 +691,7 @@ local function trainFS()
         bestArea = findManualArea("FS")
     else
         for _, area in ipairs(areas) do
-            if area.part and fs >= area.reqStat and mq >= area.reqMainQuest then
+            if area.verified == true and Registry.canUseTrainingArea(area, "FS") then
                 if (not bestArea) or (area.give >= bestArea.give) then
                     bestArea = area
                 end
@@ -759,7 +759,7 @@ local function trainBT()
         bestChainIdx = (Config.get("tr_auto_chain") ~= true) and (tonumber(Config.get("tr_manual_chain")) or 0) or 0
     else
         for _, area in ipairs(areas) do
-            if area.part and mq >= area.reqMainQuest then
+            if area.verified == true and area.part and mq >= area.reqMainQuest then
                 local safeReq = math.max(area.reqStat, area.damage * safetyMult)
                 local deathReq = (area.damage > 0) and (area.damage / 10) or area.reqStat
                 if bt >= safeReq then
@@ -783,7 +783,7 @@ local function trainBT()
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
                 for areaIdx, area in ipairs(areas) do
-                    if area.part and mq >= area.reqMainQuest then
+                    if area.verified == true and area.part and mq >= area.reqMainQuest then
                         local chainReq = (ch.areaStartBT or ch.reqStat or 0) * (2.65 ^ math.max(0, areaIdx - 1))
                         local chainYield = (ch.give or 1) * (2 ^ math.max(0, areaIdx - 1))
                         if chainReq > 0 and bt >= chainReq and chainYield > bestYield then
@@ -914,9 +914,12 @@ local function trainPP()
         bestArea = findManualArea("PP")
     else
         for _, area in ipairs(areas) do
-            if area.part and pp >= area.reqStat and mq >= area.reqMainQuest then
-                if (not bestArea) or (area.give >= bestArea.give) then
-                    bestArea = area
+            if area.verified == true and Registry.canUseTrainingArea(area, "PP") then
+                local dmg = tonumber(area.damage) or 0
+                if dmg <= 0 or State.getStat("BT") >= dmg * 2 then
+                    if (not bestArea) or (area.give >= bestArea.give) then
+                        bestArea = area
+                    end
                 end
             end
         end
