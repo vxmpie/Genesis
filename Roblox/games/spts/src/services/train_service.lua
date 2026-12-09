@@ -26,6 +26,7 @@ local SAFEZONE_EXIT_DEBOUNCE = 2.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
 local WEIGHT_VERIFY_DELAY = 0.55
+local WEIGHT_REFIRE_COOLDOWN = 1.5
 
 -- --- Module ---
 local TrainService = {}
@@ -50,6 +51,7 @@ local activeHopIndex = 0
 local hopInitFailedConn = nil
 local proxDodgeUntil = 0
 local appliedWeightIdx = -1
+local lastWeightFireAt = 0
 local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
 local sessionMaxWeightTier = nil
@@ -296,6 +298,7 @@ local function stepDownWeight(currentTier, reason)
     sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
     weightVerifyPending = nil
     appliedWeightIdx = -1
+    lastWeightFireAt = 0
     TrainService.applyLegWeightNow(steppedDown)
     Watcher.recordAction("WEIGHT", string.format("%s -> stepped down to Tier %d", tostring(reason), steppedDown))
 end
@@ -356,9 +359,14 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
     if appliedWeightIdx == target and liveWeight == target then
         return true
     end
+    local now = os.clock()
+    if target > 0 and liveWeight ~= target and (now - lastWeightFireAt) < WEIGHT_REFIRE_COOLDOWN then
+        return false
+    end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
     if ok then
         appliedWeightIdx = target
+        lastWeightFireAt = now
         if target > 0 and type(verifyOpts) == "table" then
             weightVerifyPending = {
                 tier = target,
@@ -450,6 +458,22 @@ local function pickBestLegWeight()
     return best
 end
 
+local function ensureDesiredLegWeight()
+    local bestWeight = pickBestLegWeight()
+    if bestWeight > 0 then
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = true,
+            needJF = true,
+        })
+    elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
+        local liveWeight = select(1, State.getServerMovementStats())
+        if liveWeight > 0 then
+            TrainService.applyLegWeightNow(0)
+        end
+    end
+    return bestWeight
+end
+
 local function pickBestDumbbell()
     if Config.get("tr_auto_dumbbell") ~= true then
         local manualIdx = tonumber(Config.get("tr_manual_dumbbell")) or 0
@@ -470,6 +494,22 @@ local function pickBestDumbbell()
         end
     end
     return best
+end
+
+local function ensureDesiredLegWeight()
+    local bestWeight = pickBestLegWeight()
+    if bestWeight > 0 then
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = true,
+            needJF = true,
+        })
+    elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
+        local liveWeight = select(1, State.getServerMovementStats())
+        if liveWeight > 0 then
+            TrainService.applyLegWeightNow(0)
+        end
+    end
+    return bestWeight
 end
 
 function TrainService.equipBestDumbbellForCombat()
@@ -1682,6 +1722,7 @@ function TrainService.stepSurvival()
         wasDead = false
         lastRespawnAt = os.clock()
         appliedWeightIdx = -1
+        lastWeightFireAt = 0
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
         weightVerifyPending = nil
@@ -1799,13 +1840,7 @@ function TrainService.stepConcurrentMsJf()
     end
     lastMsJfAt = now
     verifyPendingLegWeight()
-    local bestWeight = pickBestLegWeight()
-    if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight, {
-            needMS = true,
-            needJF = true,
-        })
-    end
+    local bestWeight = ensureDesiredLegWeight()
     State.fireRemote({ "Add_MS_Request" })
     State.fireRemote({ "Add_JF_Request" })
 end
@@ -1830,6 +1865,8 @@ function TrainService.step()
         end
         return
     end
+
+    ensureDesiredLegWeight()
 
     if stat == "FS" then
         trainFS()
@@ -1858,6 +1895,7 @@ function TrainService.destroy()
     activeHopCandidates = nil
     activeHopIndex = 0
     crowdOverSince = 0
+    lastWeightFireAt = 0
     notifier = nil
     toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end
