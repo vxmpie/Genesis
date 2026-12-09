@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "b7c5135",
-    builtAt = "2026-12-09 21:26",
+    commit = "e5f0301",
+    builtAt = "2026-12-09 22:05",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
+        { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
         { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
         { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
         { hash = "50adb8e", date = "2026-12-09", message = "build(spts): rebuild bundle with c657157 commit info" },
         { hash = "c657157", date = "2026-12-09", message = "fix(spts): enforce auto leg weight across all training modes" },
         { hash = "c1c0581", date = "2026-12-09", message = "fix(spts): reject unverified training zones in Auto Best" },
         { hash = "cf5edb4", date = "2026-12-09", message = "feat(spts): v4.7 kill 15m rejoin loop, guard intentional teleports, and upgrade chain/dumbbell training" },
-        { hash = "f6eb9d3", date = "2026-12-09", message = "feat(spts): implement Genesis Hub v4.6 multi-layer anti-AFK, reconnect hardening, and crowd auto-hop" },
-        { hash = "d2ad3b1", date = "2026-12-09", message = "fix(watchdog): filter logcat HTTP/curl noise and require corroboration for recovery" },
     },
 }
 end
@@ -7534,7 +7534,7 @@ local DEFAULTS = {
     q_auto_collection = true,
     q_auto_index = true,
     up_auto_multi = false,
-    up_buy_mode = "Priority Order",
+    up_buy_mode = "Match Active Training",
     up_strict_priority = false,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
@@ -7634,6 +7634,17 @@ function Config.load()
     dirty = false
     if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
         values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
+    end
+    if type(values.cb_manual_skills) ~= "table" or next(values.cb_manual_skills) == nil then
+        values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
+    elseif #values.cb_manual_skills > 0 then
+        local map = {}
+        for _, skillName in ipairs(values.cb_manual_skills) do
+            if type(skillName) == "string" and #skillName > 0 then
+                map[skillName] = true
+            end
+        end
+        values.cb_manual_skills = next(map) ~= nil and map or deepCopy(DEFAULTS.cb_manual_skills)
     end
     if decoded._v4_multi_migrated ~= true then
         if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
@@ -10040,6 +10051,20 @@ function CombatService.getStrategySummary()
     local summary = string.format("<b>Strategy:</b> %s (%s)\n<b>Active:</b> %s", mode, priority, skillList)
     if posMode == "Underground Hide" and hasProjectileSelected then
         summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
+    end
+    if Config.get("cb_multi_zone_sweep") == true then
+        local primaryZone = nil
+        if Config.get("cb_hunt_index_enabled") == true then
+            if activeHuntZoneId ~= nil then
+                primaryZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
+            end
+        else
+            primaryZone = CombatService.selectTargetZone()
+        end
+        local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
+        if primaryZone and minZone >= primaryZone.id then
+            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") >= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
+        end
     end
     return summary
 end
@@ -12967,6 +12992,7 @@ local function trainBT()
     local bestChainIdx = 0
     local bestYield = -1
     local isDeath = false
+    local dualStat = nil
 
     if Config.get("tr_zone_mode") == "Manual" then
         bestArea = findManualArea("BT")
@@ -13072,6 +13098,7 @@ local function trainBT()
                 if State.lastFarmAnchor then
                     State.lastFarmAnchor.toolName = "Fist Training2"
                 end
+                dualStat = "FS"
             elseif bestChainIdx > 0 then
                 if btFlyManaged then exitRealFly() end
                 State.setDoing(
@@ -13098,6 +13125,7 @@ local function trainBT()
                 if State.lastFarmAnchor then
                     State.lastFarmAnchor.toolName = "Meditate"
                 end
+                dualStat = "PP"
             else
                 if btFlyManaged then exitRealFly() end
                 State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
@@ -13114,6 +13142,7 @@ local function trainBT()
             State.setFarmAnchor(hrp.CFrame, "BT", "Push Up", "Open Air (Push Up)")
         end
     end
+    return dualStat
 end
 
 local function trainPP()
@@ -14054,6 +14083,7 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        State.setActiveTrainStats(nil, nil)
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
@@ -14061,6 +14091,7 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
         else
@@ -14072,13 +14103,19 @@ function TrainService.step()
     ensureDesiredLegWeight()
 
     if stat == "FS" then
+        State.setActiveTrainStats("FS", nil)
         trainFS()
     elseif stat == "BT" then
-        trainBT()
+        local dualStat = trainBT()
+        State.setActiveTrainStats("BT", dualStat)
     elseif stat == "PP" then
+        State.setActiveTrainStats("PP", nil)
         trainPP()
     elseif stat == "MS" or stat == "JF" then
+        State.setActiveTrainStats(stat, nil)
         trainMSorJF(stat)
+    else
+        State.setActiveTrainStats(nil, nil)
     end
 end
 
@@ -14112,6 +14149,7 @@ function TrainService.destroy()
     nextInputPingAt = 0
     lastInputPingAt = 0
     lastFlyAttemptAt = 0
+    State.setActiveTrainStats(nil, nil)
 end
 
 return TrainService
@@ -14126,6 +14164,7 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local STAT_CODES = { "FS", "BT", "PP", "MS", "JF" }
+local VALID_STAT_SET = { FS = true, BT = true, PP = true, MS = true, JF = true }
 local PRIORITY_KEYS = { "up_priority_1", "up_priority_2", "up_priority_3", "up_priority_4", "up_priority_5" }
 
 -- --- Module ---
@@ -14146,6 +14185,20 @@ local function parseNumeric(val)
         return State.parseShorthand(val) or 0
     end
     return 0
+end
+
+local function isOrderedBuyMode(buyMode)
+    return buyMode == "Priority Order" or buyMode == "Match Active Training"
+end
+
+local function appendPriorityStats(allowed, seen)
+    for _, pKey in ipairs(PRIORITY_KEYS) do
+        local code = tostring(Config.get(pKey) or "None")
+        if VALID_STAT_SET[code] and not seen[code] then
+            seen[code] = true
+            table.insert(allowed, code)
+        end
+    end
 end
 
 -- --- Inspection ---
@@ -14180,18 +14233,30 @@ function UpgradeService.getButtonLabel(statCode)
 end
 
 function UpgradeService.getAllowedStats()
-    local buyMode = tostring(Config.get("up_buy_mode") or "Priority Order")
+    local buyMode = tostring(Config.get("up_buy_mode") or "Match Active Training")
     local allowed = {}
-    if buyMode == "Priority Order" then
+    if buyMode == "Match Active Training" then
         local seen = {}
-        for _, pKey in ipairs(PRIORITY_KEYS) do
-            local code = tostring(Config.get(pKey) or "None")
-            if code ~= "None" and code ~= "" and not seen[code] then
-                seen[code] = true
-                table.insert(allowed, code)
+        local primary = State.activeTrainStat
+        local dual = State.activeTrainDualStat
+        local syncLabel = "Idle->Priority"
+        if VALID_STAT_SET[primary] then
+            seen[primary] = true
+            table.insert(allowed, primary)
+            if VALID_STAT_SET[dual] and not seen[dual] then
+                seen[dual] = true
+                table.insert(allowed, dual)
+                syncLabel = primary .. "+" .. dual
+            else
+                syncLabel = primary
             end
         end
-        return allowed, buyMode
+        appendPriorityStats(allowed, seen)
+        return allowed, buyMode, syncLabel
+    end
+    if buyMode == "Priority Order" then
+        appendPriorityStats(allowed, {})
+        return allowed, buyMode, nil
     end
 
     local enabledMap = Config.get("up_multi_stats")
@@ -14208,25 +14273,47 @@ function UpgradeService.getAllowedStats()
             Config.set("up_multi_stats", { FS = true, BT = true, PP = true, MS = false, JF = false })
         end
     end
-    return allowed, buyMode
+    return allowed, buyMode, nil
 end
 
 function UpgradeService.getAutoStatusText()
     local enabled = Config.get("up_auto_multi") == true
-    local allowed, buyMode = UpgradeService.getAllowedStats()
+    local allowed, buyMode, syncLabel = UpgradeService.getAllowedStats()
     local tokens = State.getStat("Tokens")
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
     local strict = Config.get("up_strict_priority") == true
-    local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
+    local isSyncMode = buyMode == "Match Active Training"
+    local isOrdered = isOrderedBuyMode(buyMode)
+
+    local prefix
+    if isSyncMode then
+        local syncText = syncLabel or "Idle->Priority"
+        local modeTag
+        if syncText == "Idle->Priority" then
+            modeTag = strict and "Sync: Idle -> Priority | Strict" or "Sync: Idle -> Priority"
+        elseif strict then
+            modeTag = string.format("Sync: %s | Strict", syncText)
+        else
+            modeTag = string.format("Sync: %s -> Priority", syncText)
+        end
+        prefix = string.format("Auto-Buy [%s]:", modeTag)
+    else
+        local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
+        if not enabled then
+            return string.format("Auto-Buy: OFF | Mode: %s | Tokens: %s", modeTag, State.formatNumber(tokens))
+        end
+        prefix = string.format("Auto-Buy: ON (%s) |", modeTag)
+    end
+
     if not enabled then
-        return string.format("Auto-Buy: OFF | Mode: %s | Tokens: %s", modeTag, State.formatNumber(tokens))
+        return string.format("%s OFF | Tokens: %s", prefix, State.formatNumber(tokens))
     end
     if #allowed == 0 then
-        return string.format("Auto-Buy: ON (%s) | No stats enabled", modeTag)
+        return string.format("%s No stats enabled", prefix)
     end
     local nextTarget = nil
     local nextPrice = 0
-    if buyMode == "Priority Order" then
+    if isOrdered then
         for _, code in ipairs(allowed) do
             local p = UpgradeService.getUpgradeInfo(code)
             if p > 0 then
@@ -14249,12 +14336,12 @@ function UpgradeService.getAutoStatusText()
         end
     end
     if not nextTarget then
-        return string.format("Auto-Buy: ON (%s) | All MAX | Tokens: %s", modeTag, State.formatNumber(tokens))
+        return string.format("%s All MAX | Tokens: %s", prefix, State.formatNumber(tokens))
     end
     local stateStr = (tokens - nextPrice) >= reserve and "Ready" or "Saving"
     return string.format(
-        "Auto-Buy: ON (%s) | Next: %s (%s) | %s (%s Tokens)",
-        modeTag,
+        "%s Next: %s (%s) | %s (%s Tokens)",
+        prefix,
         nextTarget,
         State.formatNumber(nextPrice),
         stateStr,
@@ -14296,7 +14383,7 @@ function UpgradeService.upgradeAllAffordable()
         end
         local tokens = State.getStat("Tokens")
         local chosenStat = nil
-        if buyMode == "Priority Order" then
+        if isOrderedBuyMode(buyMode) then
             for _, code in ipairs(allowed) do
                 local price = UpgradeService.getUpgradeInfo(code)
                 if price > 0 then
@@ -14346,7 +14433,7 @@ function UpgradeService.stepAuto()
     local tokens = State.getStat("Tokens")
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
 
-    if buyMode == "Priority Order" then
+    if isOrderedBuyMode(buyMode) then
         local strictPriority = Config.get("up_strict_priority") == true
         for _, code in ipairs(allowed) do
             local price = UpgradeService.getUpgradeInfo(code)
@@ -14577,6 +14664,8 @@ local State = {
     updateGuardInfo = nil,
     doing = "Idle",
     activeMode = "Idle",
+    activeTrainStat = nil,
+    activeTrainDualStat = nil,
     currentZone = "None",
     combatTarget = "None",
     isDead = false,
@@ -15246,6 +15335,11 @@ function State.setDoing(text, mode)
     end
 end
 
+function State.setActiveTrainStats(primaryStat, dualStat)
+    State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
+    State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
+end
+
 function State.setCurrentZone(label)
     State.currentZone = tostring(label or "None")
 end
@@ -15366,6 +15460,8 @@ end
 function State.init()
     State.running = true
     State.paused = false
+    State.activeTrainStat = nil
+    State.activeTrainDualStat = nil
     State.isDead = false
     State.isEvading = false
     State.isCombatEngaged = false
@@ -15392,6 +15488,8 @@ end
 
 function State.destroy()
     State.running = false
+    State.activeTrainStat = nil
+    State.activeTrainDualStat = nil
     State.isCombatEngaged = false
     State.isSoulAttacking = false
     if activeDiedConn then
@@ -16080,7 +16178,7 @@ local function buildCombatTab(ctx)
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
         addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
-        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone", 1, 20, 0, "")
+        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Down To Min Zone (1 = all lower)", 1, 20, 0, "")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
@@ -16336,7 +16434,7 @@ local function buildUpgradesShopTab(ctx)
     })
     addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     upBox:AddDropdown("up_buy_mode", {
-        Values = { "Priority Order", "Cheapest First" },
+        Values = { "Match Active Training", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
         Text = "Auto-Buy Mode",
         Callback = function(val)
