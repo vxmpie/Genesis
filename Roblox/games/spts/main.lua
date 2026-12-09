@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "eb490b5",
-    builtAt = "2026-12-09 23:24",
+    commit = "54e4ec4",
+    builtAt = "2026-12-10 06:16",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "54e4ec4", date = "2026-12-09", message = "chore(spts): rebuild SPTS & Warnetopia main.lua bundles for v4.10" },
         { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
         { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
         { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
@@ -38,7 +39,6 @@ return {
         { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
         { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
         { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
-        { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
     },
 }
 end
@@ -7482,6 +7482,8 @@ local DEFAULTS = {
     surv_block_game_rejoin = true,
     surv_admin_guard = true,
     surv_admin_action = "Pause & Alert",
+    surv_threat_alert_action = "Alert Only",
+    squad_prevent_ally_dmg = true,
 
     -- --- Combat & Mob Farm ---
     cb_enabled = false,
@@ -7521,6 +7523,8 @@ local DEFAULTS = {
     rep_side = "Villain Farm",
     rep_include_innocent = true,
     rep_skip_friends = true,
+    rep_skip_allies = true,
+    rep_prioritize_revenge = true,
     rep_safe_only = true,
     rep_fs_safety_mult = 1.5,
     rep_position_mode = "Stick Behind",
@@ -7530,6 +7534,7 @@ local DEFAULTS = {
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
+    q_auto_tutorial = true,
     q_auto_daily = true,
     q_auto_weekly = true,
     q_auto_collection = true,
@@ -7553,6 +7558,7 @@ local DEFAULTS = {
 
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
+    gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,
     pack_roll_count = 1,
@@ -7739,6 +7745,7 @@ local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
@@ -7762,6 +7769,7 @@ local function unload()
     QuestService.destroy()
     UpgradeService.destroy()
     GearService.destroy()
+    KillLogService.destroy()
     RadarService.destroy()
     PerfService.destroy()
     WebhookService.destroy()
@@ -7781,6 +7789,7 @@ Watcher.init()
 Registry.ensurePopulated()
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
 PerfService.init()
+KillLogService.init()
 TrainService.ensureWarnWatcher()
 
 GearService.setRareDropCallback(function(addedCount)
@@ -7823,6 +7832,7 @@ task.spawn(function()
             profileCall("quest_auto", QuestService.stepAuto)
             profileCall("upgrade_auto", UpgradeService.stepAuto)
             profileCall("gear_auto", GearService.stepAuto)
+            profileCall("killlog_step", KillLogService.step)
             profileCall("webhook_summary", function()
                 WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
             end)
@@ -10638,6 +10648,131 @@ function GearService.equipItem(uid)
     return ok
 end
 
+-- --- Skin Slots (Update 1.24) ---
+local function isSkinEntry(entry, meta)
+    local t = string.lower(tostring((type(meta) == "table" and (meta.Type or meta.Category)) or (type(entry) == "table" and entry.Type) or ""))
+    if string.find(t, "skin", 1, true) then
+        return true
+    end
+    if type(meta) == "table" and (meta.IsSkin == true or meta.SkinSlot ~= nil) then
+        return true
+    end
+    if type(entry) == "table" and (entry.IsSkin == true or entry.SkinSlot ~= nil or entry.SlotName ~= nil) then
+        return true
+    end
+    return false
+end
+
+function GearService.getEquippableSkinItems()
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return {}
+    end
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
+    local inv = type(data.Inventory) == "table" and data.Inventory or {}
+    local out = {}
+
+    for k, entry in pairs(inv) do
+        if type(entry) == "table" then
+            local uid = entry.UID or entry.Uid or entry.Id or k
+            local itemId = entry.ItemId or entry.ItemName or entry.Name or entry.Id
+            local meta = (type(cfgItems) == "table" and itemId) and cfgItems[itemId] or nil
+            if uid ~= nil and isSkinEntry(entry, meta) then
+                local slotName = entry.SkinSlot or entry.SlotName or (type(meta) == "table" and (meta.SkinSlot or meta.SlotName or meta.Type)) or "Skin"
+                table.insert(out, {
+                    uid = uid,
+                    name = tostring(entry.Name or (type(meta) == "table" and meta.Name) or itemId or uid),
+                    slotName = tostring(slotName),
+                    itemId = itemId,
+                    equipped = entry.Equipped == true,
+                })
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        return a.name < b.name
+    end)
+    return out
+end
+
+function GearService.equipSkin(uid)
+    if not uid then
+        return false, "invalid uid"
+    end
+    local ok, err = State.fireRemoteThrottled("equip_skin", 1.0, { "InvRequest", "EquipSkin", { UID = uid } })
+    if ok then
+        Watcher.recordAction("SKIN", "Equipped skin UID " .. tostring(uid))
+    end
+    return ok, err
+end
+
+function GearService.unequipSkin(slotName)
+    if not slotName or tostring(slotName) == "" then
+        return false, "invalid slotName"
+    end
+    local ok, err = State.fireRemoteThrottled("unequip_skin", 1.0, { "InvRequest", "UnequipSkin", { SlotName = tostring(slotName) } })
+    if ok then
+        Watcher.recordAction("SKIN", "Unequipped skin slot " .. tostring(slotName))
+    end
+    return ok, err
+end
+
+function GearService.saveSkinPreset()
+    local data = State.getClientData()
+    local preset = {}
+    if type(data) == "table" then
+        local eqSkins = data.EquippedSkins or data.SkinSlots
+        if type(eqSkins) == "table" then
+            for slotName, val in pairs(eqSkins) do
+                if type(val) == "table" and val.UID then
+                    preset[tostring(slotName)] = val.UID
+                elseif val ~= nil and val ~= false then
+                    preset[tostring(slotName)] = val
+                end
+            end
+        end
+    end
+    if next(preset) == nil then
+        for _, item in ipairs(GearService.getEquippableSkinItems()) do
+            if item.equipped then
+                preset[item.slotName] = item.uid
+            end
+        end
+    end
+    Config.set("gear_skin_preset", preset)
+    Config.save()
+    local count = 0
+    for _ in pairs(preset) do
+        count = count + 1
+    end
+    Watcher.recordAction("SKIN", string.format("Saved skin preset (%d slot(s))", count))
+    return count
+end
+
+function GearService.applySkinPreset()
+    local preset = Config.get("gear_skin_preset")
+    if type(preset) ~= "table" or next(preset) == nil then
+        return 0
+    end
+    local applied = 0
+    for _, uid in pairs(preset) do
+        if uid ~= nil then
+            if applied > 0 then
+                task.wait(0.35)
+            end
+            local ok = State.fireRemote({ "InvRequest", "EquipSkin", { UID = uid } })
+            if ok then
+                applied = applied + 1
+            end
+        end
+    end
+    if applied > 0 then
+        Watcher.recordAction("SKIN", string.format("Applied skin preset (%d slot(s))", applied))
+    end
+    return applied
+end
+
 -- --- Shard Packs & Shop ---
 local function getPackPrice(packId)
     for _, p in ipairs(Registry.getPacks()) do
@@ -10804,6 +10939,408 @@ function GearService.destroy()
 end
 
 return GearService
+end
+
+-- ================= MODULE: services/killlog_service =================
+__modules["services/killlog_service"] = function(require)
+-- --- Services ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- --- Dependencies ---
+local Config = require("config")
+local State = require("state")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
+local ACTION_COOLDOWN_SEC = 1.0
+local AUTO_REFRESH_SEC = 10.0
+
+-- --- Module ---
+local KillLogService = {}
+
+local remoteConn = nil
+local boundRemote = nil
+local marksByUid = {}
+local squadRelByUid = {}
+local defeatLogData = {}
+local blackListData = {}
+local blackListByUid = {}
+local dataStatusText = ""
+local relStatusText = ""
+local actionCooldowns = {}
+local lastAutoRefreshAt = 0
+
+-- --- Helpers ---
+local function getKillLogRemote()
+    local rem = ReplicatedStorage:FindFirstChild("KillLogRemote")
+    if rem and rem:IsA("RemoteEvent") then
+        return rem
+    end
+    return nil
+end
+
+local function getPlayerUid(plr)
+    if typeof(plr) == "Instance" and plr:IsA("Player") then
+        return plr.UserId
+    end
+    local num = tonumber(plr)
+    return num
+end
+
+local function lookupByUid(tbl, uid)
+    if type(tbl) ~= "table" or not uid then
+        return nil
+    end
+    return tbl[uid] or tbl[tostring(uid)]
+end
+
+local function parseSquadRelation(val)
+    if type(val) == "string" then
+        return string.lower(val)
+    elseif type(val) == "table" then
+        local r = val.Relation or val.Type or val.Status or val.Kind
+        if type(r) == "string" then
+            return string.lower(r)
+        end
+    end
+    return ""
+end
+
+local function rebuildBlackListIndex()
+    blackListByUid = {}
+    if type(blackListData) ~= "table" then
+        return
+    end
+    for k, v in pairs(blackListData) do
+        if type(v) == "table" then
+            local uid = tonumber(v.UserId or v.UID or v.Id or k)
+            if uid then
+                blackListByUid[uid] = true
+            end
+        elseif v == true then
+            local uid = tonumber(k)
+            if uid then
+                blackListByUid[uid] = true
+            end
+        elseif tonumber(v) then
+            blackListByUid[tonumber(v)] = true
+        end
+    end
+end
+
+local function fireKillLogAction(actionName, uidArg)
+    local remote = getKillLogRemote()
+    if not remote then
+        return false, "KillLogRemote not found"
+    end
+    local key = tostring(actionName)
+    local now = os.clock()
+    if (now - (actionCooldowns[key] or 0)) < ACTION_COOLDOWN_SEC then
+        return false, "throttled"
+    end
+    actionCooldowns[key] = now
+    local ok, err = pcall(function()
+        remote:FireServer(actionName, uidArg)
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+    end
+    return ok, err
+end
+
+local function bindRemoteEvents()
+    local remote = getKillLogRemote()
+    if not remote then
+        return false
+    end
+    if boundRemote == remote and remoteConn then
+        return true
+    end
+    if remoteConn then
+        pcall(function()
+            remoteConn:Disconnect()
+        end)
+        remoteConn = nil
+    end
+    boundRemote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(function(kind, arg1, arg2)
+            if kind == "Marks" then
+                marksByUid = type(arg1) == "table" and arg1 or {}
+                squadRelByUid = type(arg2) == "table" and arg2 or {}
+            elseif kind == "Data" then
+                if type(arg1) == "table" then
+                    defeatLogData = arg1.DefeatLog or arg1.KillLog or arg1.Log or arg1.Logs or arg1
+                    blackListData = arg1.BlackList or arg1.Blacklist or {}
+                else
+                    defeatLogData = {}
+                    blackListData = {}
+                end
+                dataStatusText = type(arg2) == "string" and arg2 or ""
+                rebuildBlackListIndex()
+            elseif kind == "Rel" then
+                relStatusText = type(arg1) == "string" and arg1 or tostring(arg1 or "")
+            end
+        end)
+    end)
+    if ok and conn then
+        remoteConn = conn
+        return true
+    end
+    return false
+end
+
+local function syncAllyFriendlyFire()
+    if Config.get("squad_prevent_ally_dmg") ~= true then
+        return
+    end
+    local data = State.getClientData()
+    local settings = type(data) == "table" and data.Settings or nil
+    if type(settings) == "table" and settings.AllyFriendlyFire == true then
+        return
+    end
+    State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true })
+end
+
+-- --- Public Actions ---
+function KillLogService.isAvailable()
+    return getKillLogRemote() ~= nil
+end
+
+function KillLogService.refresh()
+    bindRemoteEvents()
+    return fireKillLogAction("Get", nil)
+end
+
+function KillLogService.saveToBlackList(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Save", numUid)
+end
+
+function KillLogService.removeFromBlackList(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Remove", numUid)
+end
+
+function KillLogService.warpToRevenge(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Warp", numUid)
+end
+
+function KillLogService.toggleTag(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Tag", numUid)
+end
+
+-- --- Queries ---
+function KillLogService.getMarkForPlayer(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return nil
+    end
+    local mark = lookupByUid(marksByUid, uid)
+    if type(mark) == "string" and #mark > 0 then
+        return mark
+    end
+    return nil
+end
+
+function KillLogService.isRevengeTarget(plr)
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if not mark then
+        return false
+    end
+    return string.find(string.lower(mark), "revenge", 1, true) ~= nil
+end
+
+function KillLogService.isBlackListed(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    if blackListByUid[uid] == true then
+        return true
+    end
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if mark and string.find(string.lower(mark), "blacklist", 1, true) ~= nil then
+        return true
+    end
+    return false
+end
+
+function KillLogService.isAllySquadMember(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if mark and string.find(string.lower(mark), "ally", 1, true) ~= nil then
+        return true
+    end
+    local rel = parseSquadRelation(lookupByUid(squadRelByUid, uid))
+    return rel == "ally" or string.find(rel, "ally", 1, true) ~= nil
+end
+
+function KillLogService.isEnemySquadMember(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if mark and string.find(string.lower(mark), "enemy", 1, true) ~= nil then
+        return true
+    end
+    local rel = parseSquadRelation(lookupByUid(squadRelByUid, uid))
+    return rel == "enemy" or string.find(rel, "enemy", 1, true) ~= nil
+end
+
+function KillLogService.getDefeatLogEntries()
+    local out = {}
+    if type(defeatLogData) ~= "table" then
+        return out
+    end
+    for k, v in pairs(defeatLogData) do
+        if type(v) == "table" and (v.UserId or v.UID or v.Name or v.PlayerName or v.Killer) then
+            table.insert(out, v)
+        elseif type(k) == "number" and type(v) == "table" then
+            table.insert(out, v)
+        end
+    end
+    return out
+end
+
+function KillLogService.getBlackListEntries()
+    local out = {}
+    if type(blackListData) ~= "table" then
+        return out
+    end
+    for k, v in pairs(blackListData) do
+        if type(v) == "table" then
+            table.insert(out, v)
+        elseif v == true or tonumber(v) then
+            table.insert(out, { UserId = tonumber(v) or tonumber(k) })
+        end
+    end
+    return out
+end
+
+function KillLogService.getThreatSummary()
+    local revengePlayers = {}
+    local blackListPlayers = {}
+    local allyPlayers = {}
+    local enemyPlayers = {}
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if KillLogService.isRevengeTarget(plr) then
+                table.insert(revengePlayers, plr)
+            end
+            if KillLogService.isBlackListed(plr) then
+                table.insert(blackListPlayers, plr)
+            end
+            if KillLogService.isAllySquadMember(plr) then
+                table.insert(allyPlayers, plr)
+            end
+            if KillLogService.isEnemySquadMember(plr) then
+                table.insert(enemyPlayers, plr)
+            end
+        end
+    end
+
+    return {
+        revengeCount = #revengePlayers,
+        blackListCount = #blackListPlayers,
+        allyCount = #allyPlayers,
+        enemyCount = #enemyPlayers,
+        revengePlayers = revengePlayers,
+        blackListPlayers = blackListPlayers,
+        allyPlayers = allyPlayers,
+        enemyPlayers = enemyPlayers,
+        dataStatus = dataStatusText,
+        relStatus = relStatusText,
+    }
+end
+
+function KillLogService.getSummaryText()
+    if not KillLogService.isAvailable() then
+        return "KillLogRemote: Not found"
+    end
+    local summary = KillLogService.getThreatSummary()
+    local logCount = #KillLogService.getDefeatLogEntries()
+    local blTotal = #KillLogService.getBlackListEntries()
+    local lines = {
+        string.format(
+            "Server Marks: Revenge=%d | BlackList=%d | Ally=%d | Enemy=%d",
+            summary.revengeCount,
+            summary.blackListCount,
+            summary.allyCount,
+            summary.enemyCount
+        ),
+        string.format("Defeat Log: %d | Saved BlackList: %d", logCount, blTotal),
+    }
+    if #relStatusText > 0 then
+        table.insert(lines, "Squad Relation: " .. relStatusText)
+    elseif #dataStatusText > 0 then
+        table.insert(lines, "Status: " .. dataStatusText)
+    end
+    return table.concat(lines, "\n")
+end
+
+-- --- Lifecycle ---
+function KillLogService.init()
+    marksByUid = {}
+    squadRelByUid = {}
+    defeatLogData = {}
+    blackListData = {}
+    blackListByUid = {}
+    dataStatusText = ""
+    relStatusText = ""
+    actionCooldowns = {}
+    lastAutoRefreshAt = 0
+    bindRemoteEvents()
+    pcall(KillLogService.refresh)
+end
+
+function KillLogService.step()
+    bindRemoteEvents()
+    syncAllyFriendlyFire()
+    local now = os.clock()
+    if (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+    end
+end
+
+function KillLogService.destroy()
+    if remoteConn then
+        pcall(function()
+            remoteConn:Disconnect()
+        end)
+        remoteConn = nil
+    end
+    boundRemote = nil
+    marksByUid = {}
+    squadRelByUid = {}
+    defeatLogData = {}
+    blackListData = {}
+    blackListByUid = {}
+    actionCooldowns = {}
+end
+
+return KillLogService
 end
 
 -- ================= MODULE: services/perf_service =================
@@ -11245,6 +11782,7 @@ __modules["services/quest_service"] = function(require)
 -- --- Services ---
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local VirtualInputManager = nil
 pcall(function()
@@ -11270,6 +11808,7 @@ local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
+local lastTutorialAttemptAt = 0
 local periodicCooldowns = {}
 
 -- --- Main Quest Inspection ---
@@ -11282,6 +11821,18 @@ local function getNextMainQuest()
 end
 
 local function isMainQuestReady(q)
+    if q == nil then
+        return false
+    end
+    if State.getStat("MainQuestNo") == 0 then
+        return true
+    end
+    local data = State.getClientData()
+    local qd = type(data) == "table" and data.QuestData or nil
+    local mq = type(qd) == "table" and qd.MainQuest or nil
+    if type(mq) == "table" and mq.Done == true then
+        return true
+    end
     local reqs = Registry.parseMainQuestReqs(q)
     if #reqs == 0 then
         return false
@@ -11304,6 +11855,9 @@ function QuestService.getMainQuestSummary()
     if not q then
         return string.format("Main Quest #%d (Complete / Loading)", State.getStat("MainQuestNo"))
     end
+    if State.getStat("MainQuestNo") == 0 then
+        return "Quest #1: Talk to Sath (Intro) [READY]"
+    end
     local reqs = Registry.parseMainQuestReqs(q)
     local parts = {}
     for _, r in ipairs(reqs) do
@@ -11319,6 +11873,9 @@ function QuestService.getDetailedMainQuestText()
     local nextNo, q = getNextMainQuest()
     if not q then
         return string.format('<font color="#4ADE80"><b>Sath Main Quest #%d</b></font>\nAll Main Quests Completed (or loading data).', curNo)
+    end
+    if curNo == 0 then
+        return '<font color="#4ADE80"><b>Sath Main Quest #1 [READY TO CLAIM]</b></font>\nTalk to Sath (Intro) [READY]'
     end
     local reqs = Registry.parseMainQuestReqs(q)
     local ready = isMainQuestReady(q)
@@ -11713,6 +12270,9 @@ function QuestService.claimCollectionsNow()
                         local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
                         local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
                         if not alreadyUnlocked and not sentGroup[groupKey] then
+                            if claimed > 0 then
+                                task.wait(0.15)
+                            end
                             sentGroup[groupKey] = true
                             if isWingGroup then
                                 State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
@@ -11720,6 +12280,9 @@ function QuestService.claimCollectionsNow()
                                 State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
                             end
                             claimed = claimed + 1
+                            if claimed >= 3 then
+                                break
+                            end
                         end
                     end
                 end
@@ -11757,9 +12320,15 @@ function QuestService.claimIndexSetsNow()
                     end
                 end
                 if count > 0 and allOwned then
+                    if claimed > 0 then
+                        task.wait(0.15)
+                    end
                     local payloadSetId = tonumber(setId) or setId
                     State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
                     claimed = claimed + 1
+                    if claimed >= 3 then
+                        break
+                    end
                 end
             end
         end
@@ -11768,6 +12337,56 @@ function QuestService.claimIndexSetsNow()
         Watcher.recordAction("INDEX", string.format("Claimed %d Hunt Index set(s)", claimed))
     end
     return claimed
+end
+
+function QuestService.stepTutorial()
+    if Config.get("q_auto_tutorial") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if (now - lastTutorialAttemptAt) < 15.0 then
+        return false
+    end
+    lastTutorialAttemptAt = now
+
+    local tutRemote = ReplicatedStorage:FindFirstChild("TutorialRemote")
+    if not tutRemote or not tutRemote:IsA("RemoteFunction") then
+        return false
+    end
+
+    local okGet, tutData = pcall(function()
+        return tutRemote:InvokeServer("get")
+    end)
+    if not okGet or type(tutData) ~= "table" then
+        return false
+    end
+
+    local stepsTbl = type(tutData.Steps) == "table" and tutData.Steps or tutData
+    for k, v in pairs(stepsTbl) do
+        local stepId = nil
+        local isDone = true
+        if type(v) == "boolean" then
+            isDone = v
+            stepId = k
+        elseif type(v) == "table" then
+            isDone = (v.Done == true or v.Completed == true or v.done == true or v.completed == true)
+            stepId = v.Id or v.id or v.StepId or v.stepId or v.Name or k
+        end
+        if not isDone and stepId ~= nil then
+            local lowId = string.lower(tostring(stepId))
+            if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
+                local okDone = pcall(function()
+                    return tutRemote:InvokeServer("done", stepId)
+                end)
+                if okDone then
+                    State.remoteCount = State.remoteCount + 1
+                    Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
+                end
+                return okDone
+            end
+        end
+    end
+    return false
 end
 
 -- --- Auto Step ---
@@ -11779,6 +12398,9 @@ function QuestService.stepAuto()
             lastMainAttemptAt = now
             QuestService.claimMainNow(false)
         end
+    end
+    if Config.get("q_auto_tutorial") == true then
+        QuestService.stepTutorial()
     end
     if (now - lastDailyAttemptAt) >= 8.0 then
         lastDailyAttemptAt = now
@@ -11815,6 +12437,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
@@ -11836,7 +12459,21 @@ function RadarService.getPlayerList()
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or 99999
             local distStr = (dist < 99999) and (tostring(dist) .. "m") or "?"
-            local label = string.format("%s (%s)", plr.Name, distStr)
+            local tags = {}
+            if KillLogService.isRevengeTarget(plr) then
+                table.insert(tags, "[REVENGE]")
+            end
+            if KillLogService.isBlackListed(plr) then
+                table.insert(tags, "[BLACKLIST]")
+            end
+            if KillLogService.isAllySquadMember(plr) then
+                table.insert(tags, "[ALLY]")
+            end
+            if KillLogService.isEnemySquadMember(plr) then
+                table.insert(tags, "[ENEMY]")
+            end
+            local tagSuffix = (#tags > 0) and (" " .. table.concat(tags, " ")) or ""
+            local label = string.format("%s (%s)%s", plr.Name, distStr, tagSuffix)
             table.insert(list, {
                 player = plr,
                 name = plr.Name,
@@ -11859,7 +12496,8 @@ function RadarService.findPlayerByName(name)
     if not name or #name == 0 then
         return nil
     end
-    local clean = string.match(tostring(name), "^([^%s]+)") or tostring(name)
+    local stripped = string.gsub(tostring(name), "^%b[]%s*", "")
+    local clean = string.match(stripped, "^([^%s]+)") or stripped
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and (plr.Name == clean or plr.DisplayName == clean) then
             return plr
@@ -12045,6 +12683,7 @@ local Players = game:GetService("Players")
 
 -- --- Modules ---
 local Config = require("config")
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
@@ -12261,13 +12900,17 @@ local function selectBestTarget(unlocked)
     local myHrp = State.getHRP()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local prioritizeRevenge = Config.get("rep_prioritize_revenge") == true
     local bestPlr = nil
     local bestScore = math.huge
+    local bestIsRevenge = false
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) then
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -12276,7 +12919,9 @@ local function selectBestTarget(unlocked)
                     if hum and hrp and isSafeToEngage(hum, unlocked) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                         local score = hum.MaxHealth + (dist * 0.25)
-                        if score < bestScore then
+                        local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
+                        if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
+                            bestIsRevenge = isRev
                             bestScore = score
                             bestPlr = plr
                         end
@@ -12555,6 +13200,7 @@ end)
 
 -- --- Modules ---
 local Config = require("config")
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
@@ -12587,6 +13233,9 @@ local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
+local lastThreatAlertAt = 0
+local lastThreatEvadeAt = 0
+local lastThreatHopAt = 0
 local lastIntroSkipAt = 0
 local lastRestartClaimAt = 0
 local lastHopAt = 0
@@ -13078,8 +13727,12 @@ end
 
 -- --- Target Stat Resolver ---
 local function resolveMainQuestStat()
+    local curNo = State.getStat("MainQuestNo")
+    if curNo == 0 and Config.get("q_auto_main") == true then
+        return nil, "quest_ready"
+    end
     local qInfo = Registry.getQuestInfo()
-    local nextNo = State.getStat("MainQuestNo") + 1
+    local nextNo = curNo + 1
     local q = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
     if type(q) ~= "table" then
         return tostring(Config.get("tr_fallback_stat") or "PP"), "fallback"
@@ -14227,6 +14880,54 @@ local function stepSptsTimerReset()
     end
 end
 
+local function checkKillLogThreat()
+    local summary = KillLogService.getThreatSummary()
+    local totalThreats = (summary.blackListCount or 0) + (summary.enemyCount or 0) + (summary.revengeCount or 0)
+    if totalThreats <= 0 then
+        return false
+    end
+
+    local action = tostring(Config.get("surv_threat_alert_action") or "Alert Only")
+    local now = os.clock()
+    local detail = string.format(
+        "BL=%d Enemy=%d Revenge=%d",
+        summary.blackListCount or 0,
+        summary.enemyCount or 0,
+        summary.revengeCount or 0
+    )
+
+    if action == "Server Hop" then
+        if (now - lastThreatHopAt) >= 15.0 then
+            lastThreatHopAt = now
+            Watcher.recordAction("THREAT", "KillLog threat hop: " .. detail)
+            notify("Threat Alert", "Server hopping (" .. detail .. ")", 4)
+            TrainService.triggerServerHop("KillLog Threat")
+            return true
+        end
+    elseif action == "Evade" then
+        if not State.isEvading and (now - lastThreatEvadeAt) >= 12.0 then
+            lastThreatEvadeAt = now
+            State.isEvading = true
+            if Config.get("surv_evade_dest") == "SafeZone" then
+                Movement.tpToSafeZone()
+            else
+                Movement.tpToHighSky()
+            end
+            State.setDoing("Evading KillLog Threat", "Evade")
+            Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
+            notify("Threat Alert", "Evading (" .. detail .. ")", 4)
+            return true
+        end
+    else
+        if (now - lastThreatAlertAt) >= 20.0 then
+            lastThreatAlertAt = now
+            Watcher.recordAction("THREAT", "KillLog threat in server: " .. detail)
+            notify("Threat Alert", detail, 4)
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -14333,6 +15034,10 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if checkKillLogThreat() then
+        return true
+    end
+
     if stepCrowdAutoHop() then
         return true
     end
@@ -14430,6 +15135,8 @@ function TrainService.step()
         State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
+        elseif reason == "quest_ready" then
+            State.setDoing("Quest #1 Ready (Talk to Sath)", "Quest")
         else
             State.setDoing("Target Queue Complete", "Idle")
         end
@@ -15026,6 +15733,7 @@ local connections = {}
 local activeDiedConn = nil
 local deathTimestamps = {}
 local cachedRemote = nil
+local remoteCooldowns = {}
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
@@ -15641,6 +16349,18 @@ function State.fireRemote(payload)
     return ok, err
 end
 
+function State.fireRemoteThrottled(key, minIntervalSec, payload)
+    local throttleKey = tostring(key or "default")
+    local interval = tonumber(minIntervalSec) or 1.0
+    local now = os.clock()
+    local lastAt = remoteCooldowns[throttleKey] or 0
+    if (now - lastAt) < interval then
+        return false, "throttled"
+    end
+    remoteCooldowns[throttleKey] = now
+    return State.fireRemote(payload)
+end
+
 function State.requestDataRefresh()
     State.fireRemote({ "RequestTrainingData" })
     State.fireRemote({ "RequestQuestInfo" })
@@ -15811,6 +16531,7 @@ function State.init()
     State.proxDodgeCount = 0
     State.loadVisitedServers()
     deathTimestamps = {}
+    remoteCooldowns = {}
     State.captureBaseline()
 
     if LocalPlayer then
@@ -15843,6 +16564,7 @@ function State.destroy()
         end)
     end
     connections = {}
+    remoteCooldowns = {}
 end
 
 return State
@@ -15858,6 +16580,7 @@ local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
@@ -16410,6 +17133,73 @@ local function buildWeightsGearTab(ctx)
             hub:notify("Gear", "Unequipped all equipment", 2, "trash-2")
         end,
     })
+
+    local skinBox = hub:addRightGroupbox(tab, "Skin Slots (1.24)", "sparkles")
+    local function buildSkinOpts()
+        local opts = {}
+        for _, item in ipairs(GearService.getEquippableSkinItems()) do
+            table.insert(opts, string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName))
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Skins Found)")
+        end
+        return opts
+    end
+    local skinOpts = buildSkinOpts()
+    local selectedSkinOpt = skinOpts[1]
+    local skinDd = skinBox:AddDropdown("gear_skin_select_dd", {
+        Values = skinOpts,
+        Default = skinOpts[1],
+        Text = "Select Skin Item",
+        Callback = function(val)
+            selectedSkinOpt = tostring(val)
+        end,
+    })
+    hub:addPairedButtons(skinBox, {
+        Text = "Equip Skin",
+        Func = function()
+            local uid = string.match(tostring(selectedSkinOpt), "^([^|%s]+)")
+            if uid and uid ~= "(No" then
+                local ok = GearService.equipSkin(uid)
+                hub:notify("Skins", ok and ("Equipped skin " .. uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Unequip Slot",
+        Func = function()
+            local slotName = string.match(tostring(selectedSkinOpt), "%[(.-)%]$")
+            if slotName and #slotName > 0 then
+                local ok = GearService.unequipSkin(slotName)
+                hub:notify("Skins", ok and ("Unequipped slot " .. slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(skinBox, {
+        Text = "Save Preset",
+        Func = function()
+            local count = GearService.saveSkinPreset()
+            hub:notify("Skins", string.format("Saved %d skin slot(s)", count), 2, "save")
+        end,
+    }, {
+        Text = "Apply Preset",
+        Func = function()
+            task.spawn(function()
+                local count = GearService.applySkinPreset()
+                hub:notify("Skins", string.format("Applied %d skin slot(s)", count), 2, "check")
+            end)
+        end,
+    })
+    skinBox:AddButton({
+        Text = "Refresh Skins List",
+        Func = function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end,
+    })
 end
 
 -- --- Tab 5: Combat & Mobs ---
@@ -16592,6 +17382,8 @@ local function buildCombatTab(ctx)
         })
         addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
         addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+        addToggle(repBox, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
+        addToggle(repBox, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
         addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
         addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
         repBox:AddDropdown("rep_position_mode", {
@@ -16722,6 +17514,7 @@ local function buildQuestsRanksTab(ctx)
         DoesWrap = true,
     }))
     addToggle(qBox, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
+    addToggle(qBox, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     addToggle(qBox, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
     addToggle(qBox, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
     addToggle(qBox, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
@@ -16957,6 +17750,65 @@ local function buildRadarTravelTab(ctx)
         end,
     })
 
+    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
+    ctx.killLogLabel = enableRichText(klBox:AddLabel({
+        Text = KillLogService.getSummaryText(),
+        DoesWrap = true,
+    }))
+    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    klBox:AddDropdown("surv_threat_alert_action", {
+        Values = { "Alert Only", "Evade", "Server Hop" },
+        Default = Config.get("surv_threat_alert_action"),
+        Text = "KillLog Threat Action",
+        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
+        Callback = function(val)
+            Config.set("surv_threat_alert_action", tostring(val))
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Refresh KillLog",
+        Func = function()
+            KillLogService.refresh()
+            if ctx.killLogLabel then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
+            end
+        end,
+    }, {
+        Text = "Warp Revenge",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Save BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Remove BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    klBox:AddButton({
+        Text = "Toggle Player Tag",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
+            end
+        end,
+    })
+
     ctx.radarLabel = enableRichText(radarBox:AddLabel({
         Text = "Loading player info...",
         DoesWrap = true,
@@ -17002,6 +17854,65 @@ local function buildRadarTravelTab(ctx)
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
             if ctx.radarLabel then
                 ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end,
+    })
+
+    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
+    ctx.killLogLabel = enableRichText(klBox:AddLabel({
+        Text = KillLogService.getSummaryText(),
+        DoesWrap = true,
+    }))
+    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    klBox:AddDropdown("surv_threat_alert_action", {
+        Values = { "Alert Only", "Evade", "Server Hop" },
+        Default = Config.get("surv_threat_alert_action"),
+        Text = "KillLog Threat Action",
+        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
+        Callback = function(val)
+            Config.set("surv_threat_alert_action", tostring(val))
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Refresh KillLog",
+        Func = function()
+            KillLogService.refresh()
+            if ctx.killLogLabel then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
+            end
+        end,
+    }, {
+        Text = "Warp Revenge",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Save BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Remove BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    klBox:AddButton({
+        Text = "Toggle Player Tag",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
             end
         end,
     })
@@ -17202,6 +18113,7 @@ local function buildSettingsTab(ctx, onUnload)
                         QuestService = QuestService,
                         UpgradeService = UpgradeService,
                         GearService = GearService,
+                        KillLogService = KillLogService,
                         RadarService = RadarService,
                         PerfService = PerfService,
                     })
@@ -17250,6 +18162,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.radarLabel) then
                     ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+                end
+                if isLabelVisible(ctx.killLogLabel) then
+                    ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
                 end
                 if isLabelVisible(ctx.repLabel) then
                     ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())
@@ -17493,6 +18408,7 @@ local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local KillLogService = require("services/killlog_service")
 local Registry = require("registry")
 local State = require("state")
 local okBi, BuildInfo = pcall(require, "build_info")
@@ -17652,6 +18568,7 @@ function Watcher.dumpNow()
         nextQuestSummary = string.format("#%d: %s", nextNo, #parts > 0 and table.concat(parts, ", ") or "None")
     end
 
+    local klSummary = KillLogService.getThreatSummary()
     local payload = {
         app = "SPTS",
         version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
@@ -17681,6 +18598,17 @@ function Watcher.dumpNow()
             info = State.updateGuardInfo,
         },
         remoteCount = State.remoteCount,
+        killLogSummary = {
+            available = KillLogService.isAvailable(),
+            revengeCount = klSummary.revengeCount or 0,
+            blackListCount = klSummary.blackListCount or 0,
+            allyCount = klSummary.allyCount or 0,
+            enemyCount = klSummary.enemyCount or 0,
+            defeatLogCount = #KillLogService.getDefeatLogEntries(),
+            savedBlackListCount = #KillLogService.getBlackListEntries(),
+            dataStatus = klSummary.dataStatus or "",
+            relStatus = klSummary.relStatus or "",
+        },
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
@@ -17808,6 +18736,25 @@ function Watcher.runSelfTest(services)
         record("QuestService.Main", true, {
             summary = svc.QuestService.getMainQuestSummary(),
             special = type(svc.QuestService.getSpecialQuestText) == "function" and svc.QuestService.getSpecialQuestText() or "N/A",
+        })
+    end
+
+    if svc.QuestService and type(svc.QuestService.isMainQuestReady) == "function" then
+        local curNo = State.getStat("MainQuestNo")
+        local ready = svc.QuestService.isMainQuestReady()
+        local okQ1 = (curNo ~= 0) or (ready == true)
+        record("QuestService.Quest1Ready", okQ1, {
+            mainQuestNo = curNo,
+            isReady = ready,
+        })
+    end
+
+    local klSvc = svc.KillLogService or KillLogService
+    if klSvc and type(klSvc.isAvailable) == "function" then
+        local avail = klSvc.isAvailable()
+        record("KillLogService.RemoteAvailable", avail, {
+            available = avail,
+            relStatus = type(klSvc.getThreatSummary) == "function" and klSvc.getThreatSummary().relStatus or "",
         })
     end
 

@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
@@ -24,7 +25,21 @@ function RadarService.getPlayerList()
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or 99999
             local distStr = (dist < 99999) and (tostring(dist) .. "m") or "?"
-            local label = string.format("%s (%s)", plr.Name, distStr)
+            local tags = {}
+            if KillLogService.isRevengeTarget(plr) then
+                table.insert(tags, "[REVENGE]")
+            end
+            if KillLogService.isBlackListed(plr) then
+                table.insert(tags, "[BLACKLIST]")
+            end
+            if KillLogService.isAllySquadMember(plr) then
+                table.insert(tags, "[ALLY]")
+            end
+            if KillLogService.isEnemySquadMember(plr) then
+                table.insert(tags, "[ENEMY]")
+            end
+            local tagSuffix = (#tags > 0) and (" " .. table.concat(tags, " ")) or ""
+            local label = string.format("%s (%s)%s", plr.Name, distStr, tagSuffix)
             table.insert(list, {
                 player = plr,
                 name = plr.Name,
@@ -47,7 +62,8 @@ function RadarService.findPlayerByName(name)
     if not name or #name == 0 then
         return nil
     end
-    local clean = string.match(tostring(name), "^([^%s]+)") or tostring(name)
+    local stripped = string.gsub(tostring(name), "^%b[]%s*", "")
+    local clean = string.match(stripped, "^([^%s]+)") or stripped
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and (plr.Name == clean or plr.DisplayName == clean) then
             return plr

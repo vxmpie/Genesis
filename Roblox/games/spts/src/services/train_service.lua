@@ -11,6 +11,7 @@ end)
 
 -- --- Modules ---
 local Config = require("config")
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
@@ -43,6 +44,9 @@ local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
 local lastRespawnFireAt = 0
+local lastThreatAlertAt = 0
+local lastThreatEvadeAt = 0
+local lastThreatHopAt = 0
 local lastIntroSkipAt = 0
 local lastRestartClaimAt = 0
 local lastHopAt = 0
@@ -534,8 +538,12 @@ end
 
 -- --- Target Stat Resolver ---
 local function resolveMainQuestStat()
+    local curNo = State.getStat("MainQuestNo")
+    if curNo == 0 and Config.get("q_auto_main") == true then
+        return nil, "quest_ready"
+    end
     local qInfo = Registry.getQuestInfo()
-    local nextNo = State.getStat("MainQuestNo") + 1
+    local nextNo = curNo + 1
     local q = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
     if type(q) ~= "table" then
         return tostring(Config.get("tr_fallback_stat") or "PP"), "fallback"
@@ -1683,6 +1691,54 @@ local function stepSptsTimerReset()
     end
 end
 
+local function checkKillLogThreat()
+    local summary = KillLogService.getThreatSummary()
+    local totalThreats = (summary.blackListCount or 0) + (summary.enemyCount or 0) + (summary.revengeCount or 0)
+    if totalThreats <= 0 then
+        return false
+    end
+
+    local action = tostring(Config.get("surv_threat_alert_action") or "Alert Only")
+    local now = os.clock()
+    local detail = string.format(
+        "BL=%d Enemy=%d Revenge=%d",
+        summary.blackListCount or 0,
+        summary.enemyCount or 0,
+        summary.revengeCount or 0
+    )
+
+    if action == "Server Hop" then
+        if (now - lastThreatHopAt) >= 15.0 then
+            lastThreatHopAt = now
+            Watcher.recordAction("THREAT", "KillLog threat hop: " .. detail)
+            notify("Threat Alert", "Server hopping (" .. detail .. ")", 4)
+            TrainService.triggerServerHop("KillLog Threat")
+            return true
+        end
+    elseif action == "Evade" then
+        if not State.isEvading and (now - lastThreatEvadeAt) >= 12.0 then
+            lastThreatEvadeAt = now
+            State.isEvading = true
+            if Config.get("surv_evade_dest") == "SafeZone" then
+                Movement.tpToSafeZone()
+            else
+                Movement.tpToHighSky()
+            end
+            State.setDoing("Evading KillLog Threat", "Evade")
+            Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
+            notify("Threat Alert", "Evading (" .. detail .. ")", 4)
+            return true
+        end
+    else
+        if (now - lastThreatAlertAt) >= 20.0 then
+            lastThreatAlertAt = now
+            Watcher.recordAction("THREAT", "KillLog threat in server: " .. detail)
+            notify("Threat Alert", detail, 4)
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -1789,6 +1845,10 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if checkKillLogThreat() then
+        return true
+    end
+
     if stepCrowdAutoHop() then
         return true
     end
@@ -1886,6 +1946,8 @@ function TrainService.step()
         State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
+        elseif reason == "quest_ready" then
+            State.setDoing("Quest #1 Ready (Talk to Sath)", "Quest")
         else
             State.setDoing("Target Queue Complete", "Idle")
         end

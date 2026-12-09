@@ -1,6 +1,7 @@
 -- --- Services ---
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local VirtualInputManager = nil
 pcall(function()
@@ -26,6 +27,7 @@ local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
+local lastTutorialAttemptAt = 0
 local periodicCooldowns = {}
 
 -- --- Main Quest Inspection ---
@@ -38,6 +40,18 @@ local function getNextMainQuest()
 end
 
 local function isMainQuestReady(q)
+    if q == nil then
+        return false
+    end
+    if State.getStat("MainQuestNo") == 0 then
+        return true
+    end
+    local data = State.getClientData()
+    local qd = type(data) == "table" and data.QuestData or nil
+    local mq = type(qd) == "table" and qd.MainQuest or nil
+    if type(mq) == "table" and mq.Done == true then
+        return true
+    end
     local reqs = Registry.parseMainQuestReqs(q)
     if #reqs == 0 then
         return false
@@ -60,6 +74,9 @@ function QuestService.getMainQuestSummary()
     if not q then
         return string.format("Main Quest #%d (Complete / Loading)", State.getStat("MainQuestNo"))
     end
+    if State.getStat("MainQuestNo") == 0 then
+        return "Quest #1: Talk to Sath (Intro) [READY]"
+    end
     local reqs = Registry.parseMainQuestReqs(q)
     local parts = {}
     for _, r in ipairs(reqs) do
@@ -75,6 +92,9 @@ function QuestService.getDetailedMainQuestText()
     local nextNo, q = getNextMainQuest()
     if not q then
         return string.format('<font color="#4ADE80"><b>Sath Main Quest #%d</b></font>\nAll Main Quests Completed (or loading data).', curNo)
+    end
+    if curNo == 0 then
+        return '<font color="#4ADE80"><b>Sath Main Quest #1 [READY TO CLAIM]</b></font>\nTalk to Sath (Intro) [READY]'
     end
     local reqs = Registry.parseMainQuestReqs(q)
     local ready = isMainQuestReady(q)
@@ -469,6 +489,9 @@ function QuestService.claimCollectionsNow()
                         local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
                         local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
                         if not alreadyUnlocked and not sentGroup[groupKey] then
+                            if claimed > 0 then
+                                task.wait(0.15)
+                            end
                             sentGroup[groupKey] = true
                             if isWingGroup then
                                 State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
@@ -476,6 +499,9 @@ function QuestService.claimCollectionsNow()
                                 State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
                             end
                             claimed = claimed + 1
+                            if claimed >= 3 then
+                                break
+                            end
                         end
                     end
                 end
@@ -513,9 +539,15 @@ function QuestService.claimIndexSetsNow()
                     end
                 end
                 if count > 0 and allOwned then
+                    if claimed > 0 then
+                        task.wait(0.15)
+                    end
                     local payloadSetId = tonumber(setId) or setId
                     State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
                     claimed = claimed + 1
+                    if claimed >= 3 then
+                        break
+                    end
                 end
             end
         end
@@ -524,6 +556,56 @@ function QuestService.claimIndexSetsNow()
         Watcher.recordAction("INDEX", string.format("Claimed %d Hunt Index set(s)", claimed))
     end
     return claimed
+end
+
+function QuestService.stepTutorial()
+    if Config.get("q_auto_tutorial") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if (now - lastTutorialAttemptAt) < 15.0 then
+        return false
+    end
+    lastTutorialAttemptAt = now
+
+    local tutRemote = ReplicatedStorage:FindFirstChild("TutorialRemote")
+    if not tutRemote or not tutRemote:IsA("RemoteFunction") then
+        return false
+    end
+
+    local okGet, tutData = pcall(function()
+        return tutRemote:InvokeServer("get")
+    end)
+    if not okGet or type(tutData) ~= "table" then
+        return false
+    end
+
+    local stepsTbl = type(tutData.Steps) == "table" and tutData.Steps or tutData
+    for k, v in pairs(stepsTbl) do
+        local stepId = nil
+        local isDone = true
+        if type(v) == "boolean" then
+            isDone = v
+            stepId = k
+        elseif type(v) == "table" then
+            isDone = (v.Done == true or v.Completed == true or v.done == true or v.completed == true)
+            stepId = v.Id or v.id or v.StepId or v.stepId or v.Name or k
+        end
+        if not isDone and stepId ~= nil then
+            local lowId = string.lower(tostring(stepId))
+            if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
+                local okDone = pcall(function()
+                    return tutRemote:InvokeServer("done", stepId)
+                end)
+                if okDone then
+                    State.remoteCount = State.remoteCount + 1
+                    Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
+                end
+                return okDone
+            end
+        end
+    end
+    return false
 end
 
 -- --- Auto Step ---
@@ -535,6 +617,9 @@ function QuestService.stepAuto()
             lastMainAttemptAt = now
             QuestService.claimMainNow(false)
         end
+    end
+    if Config.get("q_auto_tutorial") == true then
+        QuestService.stepTutorial()
     end
     if (now - lastDailyAttemptAt) >= 8.0 then
         lastDailyAttemptAt = now

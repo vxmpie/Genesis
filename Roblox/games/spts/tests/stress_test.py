@@ -543,6 +543,42 @@ def test_spts_contracts() -> None:
         and "IconSize = 34" in ui_hub_src,
     )
 
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v1460: Quest #1 Ready, TutorialRemote, & Claim Burst Caps",
+        'State.getStat("MainQuestNo") == 0' in quest_src
+        and "Talk to Sath (Intro) [READY]" in quest_src
+        and "TutorialRemote" in quest_src
+        and "claimed >= 3" in quest_src
+        and "task.wait(0.15)" in quest_src
+        and 'return nil, "quest_ready"' in train_src
+        and "function State.fireRemoteThrottled(" in state_src,
+    )
+    check(
+        "Contract v1460: KillLogService, Ally/Revenge Rep & Radar, & No Auto-Buy",
+        "KillLogRemote" in killlog_src
+        and "AllyFriendlyFire" in killlog_src
+        and '"Buy"' not in killlog_src
+        and "KillLogService.isAllySquadMember" in rep_src
+        and "KillLogService.isRevengeTarget" in rep_src
+        and "[REVENGE]" in radar_src
+        and "[BLACKLIST]" in radar_src
+        and "[ALLY]" in radar_src
+        and "[ENEMY]" in radar_src
+        and "checkKillLogThreat" in train_src,
+    )
+    check(
+        "Contract v1460: Skin Slots (EquipSkin/UnequipSkin/Presets) & Watcher Diagnostics",
+        '"EquipSkin"' in gear_src
+        and '"UnequipSkin"' in gear_src
+        and "function GearService.saveSkinPreset()" in gear_src
+        and "function GearService.applySkinPreset()" in gear_src
+        and "QuestService.Quest1Ready" in watcher_src
+        and "KillLogService.RemoteAvailable" in watcher_src
+        and "killLogSummary =" in watcher_src,
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
@@ -664,6 +700,7 @@ def test_bundle_builds() -> None:
     check("Bundle Build: SPTS build.py exits 0", spts_res.returncode == 0, spts_res.stderr.strip() or spts_res.stdout.strip())
     main_lua = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
     expected_mods = [
+        '__modules["services/killlog_service"]',
         '__modules["services/rep_service"]',
         '__modules["universal_dumper"]',
         '__modules["universal_tab"]',

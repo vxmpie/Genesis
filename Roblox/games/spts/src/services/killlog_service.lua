@@ -1,0 +1,398 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+-- --- Dependencies ---
+local Config = require("config")
+local State = require("state")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
+local ACTION_COOLDOWN_SEC = 1.0
+local AUTO_REFRESH_SEC = 10.0
+
+-- --- Module ---
+local KillLogService = {}
+
+local remoteConn = nil
+local boundRemote = nil
+local marksByUid = {}
+local squadRelByUid = {}
+local defeatLogData = {}
+local blackListData = {}
+local blackListByUid = {}
+local dataStatusText = ""
+local relStatusText = ""
+local actionCooldowns = {}
+local lastAutoRefreshAt = 0
+
+-- --- Helpers ---
+local function getKillLogRemote()
+    local rem = ReplicatedStorage:FindFirstChild("KillLogRemote")
+    if rem and rem:IsA("RemoteEvent") then
+        return rem
+    end
+    return nil
+end
+
+local function getPlayerUid(plr)
+    if typeof(plr) == "Instance" and plr:IsA("Player") then
+        return plr.UserId
+    end
+    local num = tonumber(plr)
+    return num
+end
+
+local function lookupByUid(tbl, uid)
+    if type(tbl) ~= "table" or not uid then
+        return nil
+    end
+    return tbl[uid] or tbl[tostring(uid)]
+end
+
+local function parseSquadRelation(val)
+    if type(val) == "string" then
+        return string.lower(val)
+    elseif type(val) == "table" then
+        local r = val.Relation or val.Type or val.Status or val.Kind
+        if type(r) == "string" then
+            return string.lower(r)
+        end
+    end
+    return ""
+end
+
+local function rebuildBlackListIndex()
+    blackListByUid = {}
+    if type(blackListData) ~= "table" then
+        return
+    end
+    for k, v in pairs(blackListData) do
+        if type(v) == "table" then
+            local uid = tonumber(v.UserId or v.UID or v.Id or k)
+            if uid then
+                blackListByUid[uid] = true
+            end
+        elseif v == true then
+            local uid = tonumber(k)
+            if uid then
+                blackListByUid[uid] = true
+            end
+        elseif tonumber(v) then
+            blackListByUid[tonumber(v)] = true
+        end
+    end
+end
+
+local function fireKillLogAction(actionName, uidArg)
+    local remote = getKillLogRemote()
+    if not remote then
+        return false, "KillLogRemote not found"
+    end
+    local key = tostring(actionName)
+    local now = os.clock()
+    if (now - (actionCooldowns[key] or 0)) < ACTION_COOLDOWN_SEC then
+        return false, "throttled"
+    end
+    actionCooldowns[key] = now
+    local ok, err = pcall(function()
+        remote:FireServer(actionName, uidArg)
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+    end
+    return ok, err
+end
+
+local function bindRemoteEvents()
+    local remote = getKillLogRemote()
+    if not remote then
+        return false
+    end
+    if boundRemote == remote and remoteConn then
+        return true
+    end
+    if remoteConn then
+        pcall(function()
+            remoteConn:Disconnect()
+        end)
+        remoteConn = nil
+    end
+    boundRemote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(function(kind, arg1, arg2)
+            if kind == "Marks" then
+                marksByUid = type(arg1) == "table" and arg1 or {}
+                squadRelByUid = type(arg2) == "table" and arg2 or {}
+            elseif kind == "Data" then
+                if type(arg1) == "table" then
+                    defeatLogData = arg1.DefeatLog or arg1.KillLog or arg1.Log or arg1.Logs or arg1
+                    blackListData = arg1.BlackList or arg1.Blacklist or {}
+                else
+                    defeatLogData = {}
+                    blackListData = {}
+                end
+                dataStatusText = type(arg2) == "string" and arg2 or ""
+                rebuildBlackListIndex()
+            elseif kind == "Rel" then
+                relStatusText = type(arg1) == "string" and arg1 or tostring(arg1 or "")
+            end
+        end)
+    end)
+    if ok and conn then
+        remoteConn = conn
+        return true
+    end
+    return false
+end
+
+local function syncAllyFriendlyFire()
+    if Config.get("squad_prevent_ally_dmg") ~= true then
+        return
+    end
+    local data = State.getClientData()
+    local settings = type(data) == "table" and data.Settings or nil
+    if type(settings) == "table" and settings.AllyFriendlyFire == true then
+        return
+    end
+    State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true })
+end
+
+-- --- Public Actions ---
+function KillLogService.isAvailable()
+    return getKillLogRemote() ~= nil
+end
+
+function KillLogService.refresh()
+    bindRemoteEvents()
+    return fireKillLogAction("Get", nil)
+end
+
+function KillLogService.saveToBlackList(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Save", numUid)
+end
+
+function KillLogService.removeFromBlackList(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Remove", numUid)
+end
+
+function KillLogService.warpToRevenge(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Warp", numUid)
+end
+
+function KillLogService.toggleTag(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    return fireKillLogAction("Tag", numUid)
+end
+
+-- --- Queries ---
+function KillLogService.getMarkForPlayer(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return nil
+    end
+    local mark = lookupByUid(marksByUid, uid)
+    if type(mark) == "string" and #mark > 0 then
+        return mark
+    end
+    return nil
+end
+
+function KillLogService.isRevengeTarget(plr)
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if not mark then
+        return false
+    end
+    return string.find(string.lower(mark), "revenge", 1, true) ~= nil
+end
+
+function KillLogService.isBlackListed(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    if blackListByUid[uid] == true then
+        return true
+    end
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if mark and string.find(string.lower(mark), "blacklist", 1, true) ~= nil then
+        return true
+    end
+    return false
+end
+
+function KillLogService.isAllySquadMember(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if mark and string.find(string.lower(mark), "ally", 1, true) ~= nil then
+        return true
+    end
+    local rel = parseSquadRelation(lookupByUid(squadRelByUid, uid))
+    return rel == "ally" or string.find(rel, "ally", 1, true) ~= nil
+end
+
+function KillLogService.isEnemySquadMember(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    local mark = KillLogService.getMarkForPlayer(plr)
+    if mark and string.find(string.lower(mark), "enemy", 1, true) ~= nil then
+        return true
+    end
+    local rel = parseSquadRelation(lookupByUid(squadRelByUid, uid))
+    return rel == "enemy" or string.find(rel, "enemy", 1, true) ~= nil
+end
+
+function KillLogService.getDefeatLogEntries()
+    local out = {}
+    if type(defeatLogData) ~= "table" then
+        return out
+    end
+    for k, v in pairs(defeatLogData) do
+        if type(v) == "table" and (v.UserId or v.UID or v.Name or v.PlayerName or v.Killer) then
+            table.insert(out, v)
+        elseif type(k) == "number" and type(v) == "table" then
+            table.insert(out, v)
+        end
+    end
+    return out
+end
+
+function KillLogService.getBlackListEntries()
+    local out = {}
+    if type(blackListData) ~= "table" then
+        return out
+    end
+    for k, v in pairs(blackListData) do
+        if type(v) == "table" then
+            table.insert(out, v)
+        elseif v == true or tonumber(v) then
+            table.insert(out, { UserId = tonumber(v) or tonumber(k) })
+        end
+    end
+    return out
+end
+
+function KillLogService.getThreatSummary()
+    local revengePlayers = {}
+    local blackListPlayers = {}
+    local allyPlayers = {}
+    local enemyPlayers = {}
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            if KillLogService.isRevengeTarget(plr) then
+                table.insert(revengePlayers, plr)
+            end
+            if KillLogService.isBlackListed(plr) then
+                table.insert(blackListPlayers, plr)
+            end
+            if KillLogService.isAllySquadMember(plr) then
+                table.insert(allyPlayers, plr)
+            end
+            if KillLogService.isEnemySquadMember(plr) then
+                table.insert(enemyPlayers, plr)
+            end
+        end
+    end
+
+    return {
+        revengeCount = #revengePlayers,
+        blackListCount = #blackListPlayers,
+        allyCount = #allyPlayers,
+        enemyCount = #enemyPlayers,
+        revengePlayers = revengePlayers,
+        blackListPlayers = blackListPlayers,
+        allyPlayers = allyPlayers,
+        enemyPlayers = enemyPlayers,
+        dataStatus = dataStatusText,
+        relStatus = relStatusText,
+    }
+end
+
+function KillLogService.getSummaryText()
+    if not KillLogService.isAvailable() then
+        return "KillLogRemote: Not found"
+    end
+    local summary = KillLogService.getThreatSummary()
+    local logCount = #KillLogService.getDefeatLogEntries()
+    local blTotal = #KillLogService.getBlackListEntries()
+    local lines = {
+        string.format(
+            "Server Marks: Revenge=%d | BlackList=%d | Ally=%d | Enemy=%d",
+            summary.revengeCount,
+            summary.blackListCount,
+            summary.allyCount,
+            summary.enemyCount
+        ),
+        string.format("Defeat Log: %d | Saved BlackList: %d", logCount, blTotal),
+    }
+    if #relStatusText > 0 then
+        table.insert(lines, "Squad Relation: " .. relStatusText)
+    elseif #dataStatusText > 0 then
+        table.insert(lines, "Status: " .. dataStatusText)
+    end
+    return table.concat(lines, "\n")
+end
+
+-- --- Lifecycle ---
+function KillLogService.init()
+    marksByUid = {}
+    squadRelByUid = {}
+    defeatLogData = {}
+    blackListData = {}
+    blackListByUid = {}
+    dataStatusText = ""
+    relStatusText = ""
+    actionCooldowns = {}
+    lastAutoRefreshAt = 0
+    bindRemoteEvents()
+    pcall(KillLogService.refresh)
+end
+
+function KillLogService.step()
+    bindRemoteEvents()
+    syncAllyFriendlyFire()
+    local now = os.clock()
+    if (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+    end
+end
+
+function KillLogService.destroy()
+    if remoteConn then
+        pcall(function()
+            remoteConn:Disconnect()
+        end)
+        remoteConn = nil
+    end
+    boundRemote = nil
+    marksByUid = {}
+    squadRelByUid = {}
+    defeatLogData = {}
+    blackListData = {}
+    blackListByUid = {}
+    actionCooldowns = {}
+end
+
+return KillLogService

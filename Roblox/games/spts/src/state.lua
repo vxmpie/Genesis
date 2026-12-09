@@ -59,6 +59,7 @@ local connections = {}
 local activeDiedConn = nil
 local deathTimestamps = {}
 local cachedRemote = nil
+local remoteCooldowns = {}
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
@@ -674,6 +675,18 @@ function State.fireRemote(payload)
     return ok, err
 end
 
+function State.fireRemoteThrottled(key, minIntervalSec, payload)
+    local throttleKey = tostring(key or "default")
+    local interval = tonumber(minIntervalSec) or 1.0
+    local now = os.clock()
+    local lastAt = remoteCooldowns[throttleKey] or 0
+    if (now - lastAt) < interval then
+        return false, "throttled"
+    end
+    remoteCooldowns[throttleKey] = now
+    return State.fireRemote(payload)
+end
+
 function State.requestDataRefresh()
     State.fireRemote({ "RequestTrainingData" })
     State.fireRemote({ "RequestQuestInfo" })
@@ -844,6 +857,7 @@ function State.init()
     State.proxDodgeCount = 0
     State.loadVisitedServers()
     deathTimestamps = {}
+    remoteCooldowns = {}
     State.captureBaseline()
 
     if LocalPlayer then
@@ -876,6 +890,7 @@ function State.destroy()
         end)
     end
     connections = {}
+    remoteCooldowns = {}
 end
 
 return State

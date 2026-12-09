@@ -3,6 +3,7 @@ local Players = game:GetService("Players")
 
 -- --- Modules ---
 local Config = require("config")
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
@@ -219,13 +220,17 @@ local function selectBestTarget(unlocked)
     local myHrp = State.getHRP()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local prioritizeRevenge = Config.get("rep_prioritize_revenge") == true
     local bestPlr = nil
     local bestScore = math.huge
+    local bestIsRevenge = false
 
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) then
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -234,7 +239,9 @@ local function selectBestTarget(unlocked)
                     if hum and hrp and isSafeToEngage(hum, unlocked) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                         local score = hum.MaxHealth + (dist * 0.25)
-                        if score < bestScore then
+                        local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
+                        if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
+                            bestIsRevenge = isRev
                             bestScore = score
                             bestPlr = plr
                         end

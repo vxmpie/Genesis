@@ -6,6 +6,7 @@ local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
@@ -558,6 +559,73 @@ local function buildWeightsGearTab(ctx)
             hub:notify("Gear", "Unequipped all equipment", 2, "trash-2")
         end,
     })
+
+    local skinBox = hub:addRightGroupbox(tab, "Skin Slots (1.24)", "sparkles")
+    local function buildSkinOpts()
+        local opts = {}
+        for _, item in ipairs(GearService.getEquippableSkinItems()) do
+            table.insert(opts, string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName))
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Skins Found)")
+        end
+        return opts
+    end
+    local skinOpts = buildSkinOpts()
+    local selectedSkinOpt = skinOpts[1]
+    local skinDd = skinBox:AddDropdown("gear_skin_select_dd", {
+        Values = skinOpts,
+        Default = skinOpts[1],
+        Text = "Select Skin Item",
+        Callback = function(val)
+            selectedSkinOpt = tostring(val)
+        end,
+    })
+    hub:addPairedButtons(skinBox, {
+        Text = "Equip Skin",
+        Func = function()
+            local uid = string.match(tostring(selectedSkinOpt), "^([^|%s]+)")
+            if uid and uid ~= "(No" then
+                local ok = GearService.equipSkin(uid)
+                hub:notify("Skins", ok and ("Equipped skin " .. uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Unequip Slot",
+        Func = function()
+            local slotName = string.match(tostring(selectedSkinOpt), "%[(.-)%]$")
+            if slotName and #slotName > 0 then
+                local ok = GearService.unequipSkin(slotName)
+                hub:notify("Skins", ok and ("Unequipped slot " .. slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(skinBox, {
+        Text = "Save Preset",
+        Func = function()
+            local count = GearService.saveSkinPreset()
+            hub:notify("Skins", string.format("Saved %d skin slot(s)", count), 2, "save")
+        end,
+    }, {
+        Text = "Apply Preset",
+        Func = function()
+            task.spawn(function()
+                local count = GearService.applySkinPreset()
+                hub:notify("Skins", string.format("Applied %d skin slot(s)", count), 2, "check")
+            end)
+        end,
+    })
+    skinBox:AddButton({
+        Text = "Refresh Skins List",
+        Func = function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end,
+    })
 end
 
 -- --- Tab 5: Combat & Mobs ---
@@ -740,6 +808,8 @@ local function buildCombatTab(ctx)
         })
         addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
         addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+        addToggle(repBox, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
+        addToggle(repBox, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
         addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
         addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
         repBox:AddDropdown("rep_position_mode", {
@@ -870,6 +940,7 @@ local function buildQuestsRanksTab(ctx)
         DoesWrap = true,
     }))
     addToggle(qBox, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
+    addToggle(qBox, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     addToggle(qBox, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
     addToggle(qBox, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
     addToggle(qBox, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
@@ -1105,6 +1176,65 @@ local function buildRadarTravelTab(ctx)
         end,
     })
 
+    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
+    ctx.killLogLabel = enableRichText(klBox:AddLabel({
+        Text = KillLogService.getSummaryText(),
+        DoesWrap = true,
+    }))
+    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    klBox:AddDropdown("surv_threat_alert_action", {
+        Values = { "Alert Only", "Evade", "Server Hop" },
+        Default = Config.get("surv_threat_alert_action"),
+        Text = "KillLog Threat Action",
+        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
+        Callback = function(val)
+            Config.set("surv_threat_alert_action", tostring(val))
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Refresh KillLog",
+        Func = function()
+            KillLogService.refresh()
+            if ctx.killLogLabel then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
+            end
+        end,
+    }, {
+        Text = "Warp Revenge",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Save BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Remove BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    klBox:AddButton({
+        Text = "Toggle Player Tag",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
+            end
+        end,
+    })
+
     ctx.radarLabel = enableRichText(radarBox:AddLabel({
         Text = "Loading player info...",
         DoesWrap = true,
@@ -1150,6 +1280,65 @@ local function buildRadarTravelTab(ctx)
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
             if ctx.radarLabel then
                 ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end,
+    })
+
+    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
+    ctx.killLogLabel = enableRichText(klBox:AddLabel({
+        Text = KillLogService.getSummaryText(),
+        DoesWrap = true,
+    }))
+    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    klBox:AddDropdown("surv_threat_alert_action", {
+        Values = { "Alert Only", "Evade", "Server Hop" },
+        Default = Config.get("surv_threat_alert_action"),
+        Text = "KillLog Threat Action",
+        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
+        Callback = function(val)
+            Config.set("surv_threat_alert_action", tostring(val))
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Refresh KillLog",
+        Func = function()
+            KillLogService.refresh()
+            if ctx.killLogLabel then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
+            end
+        end,
+    }, {
+        Text = "Warp Revenge",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(klBox, {
+        Text = "Save BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Remove BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    klBox:AddButton({
+        Text = "Toggle Player Tag",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
             end
         end,
     })
@@ -1350,6 +1539,7 @@ local function buildSettingsTab(ctx, onUnload)
                         QuestService = QuestService,
                         UpgradeService = UpgradeService,
                         GearService = GearService,
+                        KillLogService = KillLogService,
                         RadarService = RadarService,
                         PerfService = PerfService,
                     })
@@ -1398,6 +1588,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.radarLabel) then
                     ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+                end
+                if isLabelVisible(ctx.killLogLabel) then
+                    ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
                 end
                 if isLabelVisible(ctx.repLabel) then
                     ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())

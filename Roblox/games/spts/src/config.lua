@@ -66,6 +66,8 @@ local DEFAULTS = {
     surv_block_game_rejoin = true,
     surv_admin_guard = true,
     surv_admin_action = "Pause & Alert",
+    surv_threat_alert_action = "Alert Only",
+    squad_prevent_ally_dmg = true,
 
     -- --- Combat & Mob Farm ---
     cb_enabled = false,
@@ -105,6 +107,8 @@ local DEFAULTS = {
     rep_side = "Villain Farm",
     rep_include_innocent = true,
     rep_skip_friends = true,
+    rep_skip_allies = true,
+    rep_prioritize_revenge = true,
     rep_safe_only = true,
     rep_fs_safety_mult = 1.5,
     rep_position_mode = "Stick Behind",
@@ -114,6 +118,7 @@ local DEFAULTS = {
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
+    q_auto_tutorial = true,
     q_auto_daily = true,
     q_auto_weekly = true,
     q_auto_collection = true,
@@ -137,6 +142,7 @@ local DEFAULTS = {
 
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
+    gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,
     pack_roll_count = 1,

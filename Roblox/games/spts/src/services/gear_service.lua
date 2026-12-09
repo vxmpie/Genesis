@@ -213,6 +213,131 @@ function GearService.equipItem(uid)
     return ok
 end
 
+-- --- Skin Slots (Update 1.24) ---
+local function isSkinEntry(entry, meta)
+    local t = string.lower(tostring((type(meta) == "table" and (meta.Type or meta.Category)) or (type(entry) == "table" and entry.Type) or ""))
+    if string.find(t, "skin", 1, true) then
+        return true
+    end
+    if type(meta) == "table" and (meta.IsSkin == true or meta.SkinSlot ~= nil) then
+        return true
+    end
+    if type(entry) == "table" and (entry.IsSkin == true or entry.SkinSlot ~= nil or entry.SlotName ~= nil) then
+        return true
+    end
+    return false
+end
+
+function GearService.getEquippableSkinItems()
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return {}
+    end
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
+    local inv = type(data.Inventory) == "table" and data.Inventory or {}
+    local out = {}
+
+    for k, entry in pairs(inv) do
+        if type(entry) == "table" then
+            local uid = entry.UID or entry.Uid or entry.Id or k
+            local itemId = entry.ItemId or entry.ItemName or entry.Name or entry.Id
+            local meta = (type(cfgItems) == "table" and itemId) and cfgItems[itemId] or nil
+            if uid ~= nil and isSkinEntry(entry, meta) then
+                local slotName = entry.SkinSlot or entry.SlotName or (type(meta) == "table" and (meta.SkinSlot or meta.SlotName or meta.Type)) or "Skin"
+                table.insert(out, {
+                    uid = uid,
+                    name = tostring(entry.Name or (type(meta) == "table" and meta.Name) or itemId or uid),
+                    slotName = tostring(slotName),
+                    itemId = itemId,
+                    equipped = entry.Equipped == true,
+                })
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        return a.name < b.name
+    end)
+    return out
+end
+
+function GearService.equipSkin(uid)
+    if not uid then
+        return false, "invalid uid"
+    end
+    local ok, err = State.fireRemoteThrottled("equip_skin", 1.0, { "InvRequest", "EquipSkin", { UID = uid } })
+    if ok then
+        Watcher.recordAction("SKIN", "Equipped skin UID " .. tostring(uid))
+    end
+    return ok, err
+end
+
+function GearService.unequipSkin(slotName)
+    if not slotName or tostring(slotName) == "" then
+        return false, "invalid slotName"
+    end
+    local ok, err = State.fireRemoteThrottled("unequip_skin", 1.0, { "InvRequest", "UnequipSkin", { SlotName = tostring(slotName) } })
+    if ok then
+        Watcher.recordAction("SKIN", "Unequipped skin slot " .. tostring(slotName))
+    end
+    return ok, err
+end
+
+function GearService.saveSkinPreset()
+    local data = State.getClientData()
+    local preset = {}
+    if type(data) == "table" then
+        local eqSkins = data.EquippedSkins or data.SkinSlots
+        if type(eqSkins) == "table" then
+            for slotName, val in pairs(eqSkins) do
+                if type(val) == "table" and val.UID then
+                    preset[tostring(slotName)] = val.UID
+                elseif val ~= nil and val ~= false then
+                    preset[tostring(slotName)] = val
+                end
+            end
+        end
+    end
+    if next(preset) == nil then
+        for _, item in ipairs(GearService.getEquippableSkinItems()) do
+            if item.equipped then
+                preset[item.slotName] = item.uid
+            end
+        end
+    end
+    Config.set("gear_skin_preset", preset)
+    Config.save()
+    local count = 0
+    for _ in pairs(preset) do
+        count = count + 1
+    end
+    Watcher.recordAction("SKIN", string.format("Saved skin preset (%d slot(s))", count))
+    return count
+end
+
+function GearService.applySkinPreset()
+    local preset = Config.get("gear_skin_preset")
+    if type(preset) ~= "table" or next(preset) == nil then
+        return 0
+    end
+    local applied = 0
+    for _, uid in pairs(preset) do
+        if uid ~= nil then
+            if applied > 0 then
+                task.wait(0.35)
+            end
+            local ok = State.fireRemote({ "InvRequest", "EquipSkin", { UID = uid } })
+            if ok then
+                applied = applied + 1
+            end
+        end
+    end
+    if applied > 0 then
+        Watcher.recordAction("SKIN", string.format("Applied skin preset (%d slot(s))", applied))
+    end
+    return applied
+end
+
 -- --- Shard Packs & Shop ---
 local function getPackPrice(packId)
     for _, p in ipairs(Registry.getPacks()) do

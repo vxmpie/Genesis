@@ -5,6 +5,7 @@ local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local KillLogService = require("services/killlog_service")
 local Registry = require("registry")
 local State = require("state")
 local okBi, BuildInfo = pcall(require, "build_info")
@@ -164,6 +165,7 @@ function Watcher.dumpNow()
         nextQuestSummary = string.format("#%d: %s", nextNo, #parts > 0 and table.concat(parts, ", ") or "None")
     end
 
+    local klSummary = KillLogService.getThreatSummary()
     local payload = {
         app = "SPTS",
         version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
@@ -193,6 +195,17 @@ function Watcher.dumpNow()
             info = State.updateGuardInfo,
         },
         remoteCount = State.remoteCount,
+        killLogSummary = {
+            available = KillLogService.isAvailable(),
+            revengeCount = klSummary.revengeCount or 0,
+            blackListCount = klSummary.blackListCount or 0,
+            allyCount = klSummary.allyCount or 0,
+            enemyCount = klSummary.enemyCount or 0,
+            defeatLogCount = #KillLogService.getDefeatLogEntries(),
+            savedBlackListCount = #KillLogService.getBlackListEntries(),
+            dataStatus = klSummary.dataStatus or "",
+            relStatus = klSummary.relStatus or "",
+        },
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
@@ -320,6 +333,25 @@ function Watcher.runSelfTest(services)
         record("QuestService.Main", true, {
             summary = svc.QuestService.getMainQuestSummary(),
             special = type(svc.QuestService.getSpecialQuestText) == "function" and svc.QuestService.getSpecialQuestText() or "N/A",
+        })
+    end
+
+    if svc.QuestService and type(svc.QuestService.isMainQuestReady) == "function" then
+        local curNo = State.getStat("MainQuestNo")
+        local ready = svc.QuestService.isMainQuestReady()
+        local okQ1 = (curNo ~= 0) or (ready == true)
+        record("QuestService.Quest1Ready", okQ1, {
+            mainQuestNo = curNo,
+            isReady = ready,
+        })
+    end
+
+    local klSvc = svc.KillLogService or KillLogService
+    if klSvc and type(klSvc.isAvailable) == "function" then
+        local avail = klSvc.isAvailable()
+        record("KillLogService.RemoteAvailable", avail, {
+            available = avail,
+            relStatus = type(klSvc.getThreatSummary) == "function" and klSvc.getThreatSummary().relStatus or "",
         })
     end
 
