@@ -792,6 +792,21 @@ local function trainBT()
 
     if Config.get("tr_zone_mode") == "Manual" then
         bestArea = findManualArea("BT")
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
+            local bestChainGive = -1
+            for _, ch in ipairs(chains) do
+                local reqBt = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                if bt >= reqBt then
+                    local chGive = tonumber(ch.give) or 0
+                    if chGive > bestChainGive or (chGive == bestChainGive and ch.id > bestChainIdx) then
+                        bestChainGive = chGive
+                        bestChainIdx = ch.id
+                    end
+                end
+            end
+        elseif Config.get("tr_auto_chain") ~= true then
+            bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
+        end
     else
         for _, area in ipairs(areas) do
             if area.verified == true and area.part and mq >= area.reqMainQuest then
@@ -801,37 +816,42 @@ local function trainBT()
                     if area.give > bestYield then
                         bestYield = area.give
                         bestArea = area
+                        bestChainIdx = 0
                         isDeath = false
                     end
                 elseif btMode == "Death-Train" and bt >= deathReq then
                     if area.give > bestYield then
                         bestYield = area.give
                         bestArea = area
+                        bestChainIdx = 0
                         isDeath = true
                     end
                 end
             end
         end
-    end
 
-    if Config.get("tr_auto_chain") == true then
-        if #chains > 0 and findTool("BTWeight") ~= nil then
-            local btMulti = State.getMultiplier("BT")
-            local bestChainGive = -1
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
+            local useRetreat = Config.get("tr_bt_hp_retreat") == true
             for _, ch in ipairs(chains) do
-                local reqBt = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
-                local reqMulti = tonumber(ch.reqMulti) or 0
-                if bt >= reqBt and (reqMulti <= 0 or btMulti >= reqMulti) then
-                    local chGive = tonumber(ch.give) or 0
-                    if chGive > bestChainGive or (chGive == bestChainGive and ch.id > bestChainIdx) then
-                        bestChainGive = chGive
-                        bestChainIdx = ch.id
+                local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                for areaIdx, area in ipairs(areas) do
+                    if area.verified == true and area.part and mq >= area.reqMainQuest then
+                        local chainReq = baseReq * (2.65 ^ math.max(0, areaIdx - 1))
+                        local areaSafeReq = useRetreat and area.reqStat or math.max(area.reqStat, area.damage * safetyMult)
+                        local chGive = math.max(1, tonumber(ch.give) or 1)
+                        local chainYield = math.max(area.give * chGive, chGive * (2 ^ math.max(0, areaIdx - 1)))
+                        if bt >= chainReq and bt >= areaSafeReq and (chainYield > bestYield or (chainYield == bestYield and ch.id > bestChainIdx)) then
+                            bestYield = chainYield
+                            bestArea = area
+                            bestChainIdx = ch.id
+                            isDeath = false
+                        end
                     end
                 end
             end
+        elseif Config.get("tr_auto_chain") ~= true then
+            bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
-    else
-        bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
     end
 
     currentDeathTrainActive = isDeath

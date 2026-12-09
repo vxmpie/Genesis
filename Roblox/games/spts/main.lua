@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "fdef891",
-    builtAt = "2026-12-10 06:25",
+    commit = "efa5dc1",
+    builtAt = "2026-12-10 06:29",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "efa5dc1", date = "2026-12-10", message = "fix(spts): fix auto body chain tier 1 selection and unequip chain during BT HP retreat" },
         { hash = "fdef891", date = "2026-12-10", message = "feat(spts): fix quest #1 deadlock, add v1460 killlog, skin slots, and rate hardening" },
         { hash = "54e4ec4", date = "2026-12-09", message = "chore(spts): rebuild SPTS & Warnetopia main.lua bundles for v4.10" },
         { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
@@ -38,7 +39,6 @@ return {
         { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
         { hash = "86fd286", date = "2026-12-09", message = "build(spts): rebuild v4.9 bundle" },
         { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
-        { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
     },
 }
 end
@@ -13981,6 +13981,21 @@ local function trainBT()
 
     if Config.get("tr_zone_mode") == "Manual" then
         bestArea = findManualArea("BT")
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
+            local bestChainGive = -1
+            for _, ch in ipairs(chains) do
+                local reqBt = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                if bt >= reqBt then
+                    local chGive = tonumber(ch.give) or 0
+                    if chGive > bestChainGive or (chGive == bestChainGive and ch.id > bestChainIdx) then
+                        bestChainGive = chGive
+                        bestChainIdx = ch.id
+                    end
+                end
+            end
+        elseif Config.get("tr_auto_chain") ~= true then
+            bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
+        end
     else
         for _, area in ipairs(areas) do
             if area.verified == true and area.part and mq >= area.reqMainQuest then
@@ -13990,37 +14005,42 @@ local function trainBT()
                     if area.give > bestYield then
                         bestYield = area.give
                         bestArea = area
+                        bestChainIdx = 0
                         isDeath = false
                     end
                 elseif btMode == "Death-Train" and bt >= deathReq then
                     if area.give > bestYield then
                         bestYield = area.give
                         bestArea = area
+                        bestChainIdx = 0
                         isDeath = true
                     end
                 end
             end
         end
-    end
 
-    if Config.get("tr_auto_chain") == true then
-        if #chains > 0 and findTool("BTWeight") ~= nil then
-            local btMulti = State.getMultiplier("BT")
-            local bestChainGive = -1
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
+            local useRetreat = Config.get("tr_bt_hp_retreat") == true
             for _, ch in ipairs(chains) do
-                local reqBt = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
-                local reqMulti = tonumber(ch.reqMulti) or 0
-                if bt >= reqBt and (reqMulti <= 0 or btMulti >= reqMulti) then
-                    local chGive = tonumber(ch.give) or 0
-                    if chGive > bestChainGive or (chGive == bestChainGive and ch.id > bestChainIdx) then
-                        bestChainGive = chGive
-                        bestChainIdx = ch.id
+                local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                for areaIdx, area in ipairs(areas) do
+                    if area.verified == true and area.part and mq >= area.reqMainQuest then
+                        local chainReq = baseReq * (2.65 ^ math.max(0, areaIdx - 1))
+                        local areaSafeReq = useRetreat and area.reqStat or math.max(area.reqStat, area.damage * safetyMult)
+                        local chGive = math.max(1, tonumber(ch.give) or 1)
+                        local chainYield = math.max(area.give * chGive, chGive * (2 ^ math.max(0, areaIdx - 1)))
+                        if bt >= chainReq and bt >= areaSafeReq and (chainYield > bestYield or (chainYield == bestYield and ch.id > bestChainIdx)) then
+                            bestYield = chainYield
+                            bestArea = area
+                            bestChainIdx = ch.id
+                            isDeath = false
+                        end
                     end
                 end
             end
+        elseif Config.get("tr_auto_chain") ~= true then
+            bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
-    else
-        bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
     end
 
     currentDeathTrainActive = isDeath
