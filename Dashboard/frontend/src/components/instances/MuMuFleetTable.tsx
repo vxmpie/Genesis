@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useDashboardStore } from '../../store/useDashboard';
 import { formatPercent } from '../../lib/format';
-import type { GovernorAction, MuMuDevice } from '../../types/dashboard';
+import type { GovernorAction, MuMuDevice, WatchdogStatus } from '../../types/dashboard';
 import {
   CardHeader,
   ConfirmButton,
@@ -39,6 +39,51 @@ function getPresenceTone(status: string): SemanticTone {
       return 'accent';
     default:
       return 'muted';
+  }
+}
+
+function renderWatchdogBadge(ws?: WatchdogStatus): React.ReactNode {
+  if (!ws) return null;
+  switch (ws.state) {
+    case 'grace_period':
+      return (
+        <StatusBadge tone="info" title={ws.reason || undefined}>
+          {`Loading ${ws.grace_remaining_s ?? 0}s`}
+        </StatusBadge>
+      );
+    case 'stuck_modal':
+      return (
+        <StatusBadge tone="danger" title={ws.reason || undefined}>
+          {ws.error_code ? `Error ${ws.error_code}` : 'Disconnect Modal'}
+        </StatusBadge>
+      );
+    case 'recovering':
+      return (
+        <StatusBadge tone="warn" title={ws.reason || undefined}>
+          Recovering
+        </StatusBadge>
+      );
+    case 'process_dead':
+    case 'unfocused':
+      return (
+        <StatusBadge tone="warn" title={ws.reason || undefined}>
+          App Inactive
+        </StatusBadge>
+      );
+    case 'cooldown_alert':
+      return (
+        <StatusBadge tone="danger" title={ws.reason || undefined}>
+          3x Fail Backoff
+        </StatusBadge>
+      );
+    case 'suspect':
+      return (
+        <StatusBadge tone="warn" title={ws.reason || undefined}>
+          Checking...
+        </StatusBadge>
+      );
+    default:
+      return null;
   }
 }
 
@@ -102,6 +147,7 @@ export const MuMuFleetTable: React.FC<MuMuFleetTableProps> = ({
               <StatusBadge tone={tone} dot>
                 {dev.presence_status || 'Unknown'}
               </StatusBadge>
+              {!rejoinOff && renderWatchdogBadge(dev.watchdog_status)}
               {rejoinOff && <StatusBadge tone="muted">Rejoin off</StatusBadge>}
             </div>
             <div className="flex items-center flex-wrap gap-2 text-[10px] font-mono text-ops-muted mt-0.5">

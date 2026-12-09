@@ -110,6 +110,26 @@ export interface GamePreset {
   name: string;
 }
 
+export interface WatchdogStatus {
+  state:
+    | 'healthy'
+    | 'grace_period'
+    | 'suspect'
+    | 'stuck_modal'
+    | 'process_dead'
+    | 'unfocused'
+    | 'recovering'
+    | 'disabled'
+    | 'cooldown_alert'
+    | string;
+  reason: string;
+  error_code?: number | null;
+  grace_remaining_s?: number;
+  consecutive_failures?: number;
+  last_recovery_reason?: string;
+  last_recovery_at?: number;
+}
+
 export interface MuMuDevice {
   pid: number;
   name: string;
@@ -123,6 +143,7 @@ export interface MuMuDevice {
   instance_index: number;
   adb_port?: number;
   auto_rejoin?: boolean;
+  watchdog_status?: WatchdogStatus;
   type: 'Emulator' | 'Launcher' | string;
   username: string;
   active_game: string;
@@ -308,6 +329,57 @@ export interface DeepCleanPreviewItem {
   source?: DeepCleanSource;
   enabled?: boolean;
   max_age_days?: number | null;
+  skipped?: boolean;
+  skip_reason?: string | null;
+}
+
+export interface ComponentCleanupPreview {
+  name: string;
+  category: string;
+  description: string;
+  size_mb: number | null;
+  size_known: boolean;
+  manual_only: boolean;
+  running?: boolean;
+  skip_reason: string | null;
+}
+
+export interface ComponentCleanupResult {
+  name: string;
+  trigger: string;
+  timestamp?: string;
+  ok: boolean;
+  skipped: boolean;
+  started?: boolean;
+  skip_reason?: string;
+  error?: string;
+  return_code?: number;
+  output_tail?: string[];
+}
+
+export interface ShadowCleanupPreview {
+  name: string;
+  category: string;
+  description: string;
+  used_mb: number;
+  used_gb: number;
+  shadow_count: number;
+  manual_only: boolean;
+  running?: boolean;
+  skip_reason: string | null;
+}
+
+export interface ShadowCleanupResult {
+  name: string;
+  trigger: string;
+  timestamp?: string;
+  ok: boolean;
+  skipped: boolean;
+  skip_reason?: string;
+  error?: string;
+  freed_mb?: number;
+  deleted_count?: number;
+  return_code?: number;
 }
 
 export interface DeepCleanExecuteResult {
@@ -320,6 +392,8 @@ export interface DeepCleanExecuteResult {
     deleted: number;
     freed_mb: number;
     source?: DeepCleanSource;
+    skipped?: boolean;
+    skip_reason?: string;
   }>;
 }
 

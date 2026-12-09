@@ -1,0 +1,459 @@
+import copy
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+# --- Constants & Regexes ---
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_PRESENCE_STALE_SECONDS = 60.0
+_NET_STALL_DELTA_BYTES = 4096
+
+_KNOWN_DISCONNECT_CODES = {
+    267,
+    268,
+    271,
+    272,
+    273,
+    274,
+    275,
+    277,
+    278,
+    279,
+    291,
+    292,
+    529,
+}
+
+_LOGCAT_CODE_RE = re.compile(
+    r"(?:Error\s*Code\s*[:=]\s*|errorCode[\"']?\s*[:=]\s*)(\d{3,4})\b",
+    re.IGNORECASE,
+)
+_LOGCAT_PHRASE_RE = re.compile(
+    r"(Connection\s+failed|Failed\s+to\s+connect|Lost\s+connection|"
+    r"Disconnected|Same\s+account\s+launched|ID_CONNECTION_LOST|ErrorPrompt)",
+    re.IGNORECASE,
+)
+
+_OCR_CODE_RE = re.compile(r"Error\s*Code\s*[:;]?\s*(\d{3,4})\b", re.IGNORECASE)
+_OCR_PHRASE_RE = re.compile(
+    r"(Connection\s+Failed|Failed\s+to\s+connect|No\s+response\s+from\s+server|"
+    r"Disconnected|Same\s+account\s+launched|You\s+were\s+kicked|Lost\s+connection)",
+    re.IGNORECASE,
+)
+
+_WINRT_OCR_SCRIPT = (
+    "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
+    "$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]; "
+    "$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]; "
+    "$null = [Windows.Media.Ocr.OcrEngine, Windows.Media.Ocr, ContentType=WindowsRuntime]; "
+    "$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]; "
+    "$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { "
+    "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
+    "$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]; "
+    "function Await($WinRtTask, $ResultType) { "
+    "$asTask = $asTaskGeneric.MakeGenericMethod($ResultType); "
+    "$netTask = $asTask.Invoke($null, @($WinRtTask)); "
+    "$netTask.Wait(-1) | Out-Null; "
+    "$netTask.Result }; "
+    "$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($env:AGY_OCR_IMG)) "
+    "([Windows.Storage.StorageFile]); "
+    "$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) "
+    "([Windows.Storage.Streams.IRandomAccessStream]); "
+    "$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) "
+    "([Windows.Graphics.Imaging.BitmapDecoder]); "
+    "$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) "
+    "([Windows.Graphics.Imaging.SoftwareBitmap]); "
+    "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages(); "
+    "if ($null -eq $engine) { "
+    "$lang = [Windows.Globalization.Language]::new('en-US'); "
+    "$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang) }; "
+    "if ($null -ne $engine) { "
+    "$res = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]); "
+    "Write-Output $res.Text }"
+)
+
+
+# --- State Model & Store ---
+@dataclass
+class WatchdogInstanceState:
+    state: str = "healthy"
+    reason: str = ""
+    error_code: int | None = None
+    grace_until: float = 0.0
+    consecutive_failures: int = 0
+    consecutive_suspect: int = 0
+    consecutive_unfocused: int = 0
+    consecutive_net_stall: int = 0
+    last_net_bytes: int | None = None
+    last_checked: float = 0.0
+    last_recovery_at: float = 0.0
+    last_recovery_reason: str = ""
+    ticks_since_ocr: int = 0
+    ocr_excerpt: str = ""
+
+
+_watchdog_states: dict[str, WatchdogInstanceState] = {}
+_watchdog_lock = threading.RLock()
+
+
+def get_watchdog_state(serial: str) -> WatchdogInstanceState:
+    with _watchdog_lock:
+        st = _watchdog_states.get(serial)
+        if st is None:
+            return WatchdogInstanceState()
+        return copy.copy(st)
+
+
+def update_watchdog_state(serial: str, **updates: object) -> WatchdogInstanceState:
+    with _watchdog_lock:
+        st = _watchdog_states.get(serial)
+        if st is None:
+            st = WatchdogInstanceState()
+            _watchdog_states[serial] = st
+        for key, value in updates.items():
+            if hasattr(st, key):
+                setattr(st, key, value)
+        return copy.copy(st)
+
+
+def get_watchdog_status_for_slot(
+    slot_idx: int,
+    serial: str,
+    now: float | None = None,
+) -> dict:
+    ts = now if now is not None else time.time()
+    with _watchdog_lock:
+        st = _watchdog_states.get(serial)
+        if st is None:
+            return {
+                "state": "healthy",
+                "reason": "",
+                "error_code": None,
+                "grace_remaining_s": 0,
+                "consecutive_failures": 0,
+                "last_recovery_reason": "",
+                "last_recovery_at": 0.0,
+            }
+        grace_rem = max(0, int(round(st.grace_until - ts))) if st.grace_until > ts else 0
+        return {
+            "state": st.state,
+            "reason": st.reason,
+            "error_code": st.error_code,
+            "grace_remaining_s": grace_rem,
+            "consecutive_failures": st.consecutive_failures,
+            "last_recovery_reason": st.last_recovery_reason,
+            "last_recovery_at": st.last_recovery_at,
+        }
+
+
+def mark_recovery_started(
+    serial: str,
+    reason: str = "watchdog",
+    error_code: int | None = None,
+    now: float | None = None,
+) -> None:
+    ts = now if now is not None else time.time()
+    with _watchdog_lock:
+        st = _watchdog_states.setdefault(serial, WatchdogInstanceState())
+        st.state = "recovering"
+        st.reason = reason
+        st.error_code = error_code
+        st.last_checked = ts
+
+
+def mark_recovery_result(
+    serial: str,
+    success: bool,
+    reason: str = "watchdog",
+    error_code: int | None = None,
+    grace_seconds: float = 90.0,
+    max_failures: int = 3,
+    backoff_seconds: float = 180.0,
+    now: float | None = None,
+) -> tuple[int, bool]:
+    ts = now if now is not None else time.time()
+    with _watchdog_lock:
+        st = _watchdog_states.setdefault(serial, WatchdogInstanceState())
+        st.consecutive_failures += 1
+        st.consecutive_suspect = 0
+        st.consecutive_unfocused = 0
+        st.consecutive_net_stall = 0
+        st.ticks_since_ocr = 0
+        st.last_net_bytes = None
+        st.last_checked = ts
+        st.last_recovery_at = ts
+        st.last_recovery_reason = reason
+        st.error_code = error_code
+
+        escalated = st.consecutive_failures >= max(1, int(max_failures))
+        if escalated:
+            st.grace_until = ts + max(float(grace_seconds), float(backoff_seconds))
+            st.state = "cooldown_alert"
+            st.reason = f"{reason} (streak {st.consecutive_failures})"
+        else:
+            st.grace_until = ts + float(grace_seconds)
+            st.state = "grace_period" if success else "suspect"
+            st.reason = reason
+
+        return st.consecutive_failures, escalated
+
+
+def clear_watchdog_state(serial: str | None = None) -> None:
+    with _watchdog_lock:
+        if serial is None:
+            _watchdog_states.clear()
+        else:
+            _watchdog_states.pop(serial, None)
+
+
+# --- Layer 1 Probes: Process & Focus ---
+def probe_roblox_pid(
+    adb: Path,
+    serial: str,
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> str:
+    exec_fn = runner or subprocess.run
+    try:
+        res = exec_fn(
+            [str(adb), "-s", serial, "shell", "pidof", "com.roblox.client"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except (subprocess.SubprocessError, OSError):
+        return ""
+
+
+def probe_roblox_focused(adb: Path, serial: str) -> bool:
+    try:
+        res = subprocess.run(
+            [str(adb), "-s", serial, "shell", "dumpsys", "window", "displays"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return True
+
+    if res.returncode != 0 or not res.stdout.strip():
+        return True
+
+    focus_lines = [
+        line
+        for line in res.stdout.splitlines()
+        if "mCurrentFocus" in line or "mFocusedApp" in line
+    ]
+    if focus_lines:
+        joined = "\n".join(focus_lines)
+        if "Lawnchair" in joined or "launcher" in joined.lower():
+            return False
+        if "com.roblox.client" in joined or "ActivityNativeMain" in joined:
+            return True
+        return False
+
+    if "Lawnchair" in res.stdout:
+        return False
+    if "com.roblox.client" in res.stdout or "ActivityNativeMain" in res.stdout:
+        return True
+    return True
+
+
+# --- Layer 2 Probe: Presence API with Duplicate Guard ---
+def evaluate_presence_signal(
+    slot_idx: int,
+    instance_usernames: dict,
+    live_presence: dict,
+    now: float | None = None,
+) -> tuple[str, str]:
+    ts = now if now is not None else time.time()
+    slot_key = str(slot_idx)
+    username = str(instance_usernames.get(slot_key, "") or "").strip()
+    if not username:
+        return ("unavailable", "no_username")
+
+    uname_lower = username.lower()
+    dup_count = sum(
+        1
+        for val in instance_usernames.values()
+        if str(val or "").strip().lower() == uname_lower
+    )
+    if dup_count > 1:
+        return ("unavailable", "duplicate_username")
+
+    pres = live_presence.get(slot_key)
+    if not isinstance(pres, dict) or not pres:
+        return ("unavailable", "no_presence_data")
+
+    last_updated = float(pres.get("last_updated", 0) or 0)
+    if last_updated <= 0 or (ts - last_updated) > _PRESENCE_STALE_SECONDS:
+        return ("unavailable", "stale_presence")
+
+    status = str(pres.get("presence_status", "") or "").strip()
+    ptype = pres.get("presence_type")
+    if status == "InGame" or ptype == 2:
+        return ("in_game", f"InGame:{pres.get('place_id') or ''}")
+
+    return ("not_in_game", status or "Offline")
+
+
+# --- Layer 3 Probes: Logcat & Network Stall ---
+def probe_roblox_logcat_error(adb: Path, serial: str) -> tuple[bool, int | None, str]:
+    try:
+        res = subprocess.run(
+            [str(adb), "-s", serial, "logcat", "-d", "-t", "120"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return (False, None, "")
+
+    if res.returncode != 0 or not res.stdout:
+        return (False, None, "")
+
+    text = res.stdout
+    code_match = _LOGCAT_CODE_RE.search(text)
+    matched_code: int | None = None
+    if code_match:
+        parsed = int(code_match.group(1))
+        if parsed in _KNOWN_DISCONNECT_CODES:
+            matched_code = parsed
+
+    phrase_match = _LOGCAT_PHRASE_RE.search(text)
+    if matched_code is not None or phrase_match:
+        detail = (
+            f"logcat:Error {matched_code}"
+            if matched_code is not None
+            else f"logcat:{phrase_match.group(1)}"
+        )
+        return (True, matched_code, detail)
+
+    return (False, None, "")
+
+
+def probe_device_net_bytes(adb: Path, serial: str, pid: str) -> int | None:
+    tokens = pid.strip().split()
+    first_pid = tokens[0] if tokens else ""
+    if not first_pid.isdigit():
+        return None
+
+    try:
+        res = subprocess.run(
+            [str(adb), "-s", serial, "shell", "cat", f"/proc/{first_pid}/net/dev"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=4,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+    if res.returncode != 0 or not res.stdout:
+        return None
+
+    total_bytes = 0
+    found_iface = False
+    for line in res.stdout.splitlines():
+        if ":" not in line:
+            continue
+        iface, stats = line.split(":", 1)
+        if iface.strip() == "lo":
+            continue
+        cols = stats.split()
+        if len(cols) < 9:
+            continue
+        try:
+            rx_bytes = int(cols[0])
+            tx_bytes = int(cols[8])
+        except ValueError:
+            continue
+        total_bytes += rx_bytes + tx_bytes
+        found_iface = True
+
+    return total_bytes if found_iface else None
+
+
+# --- Layer 4 Probe: On-Demand Windows WinRT OCR ---
+def parse_ocr_disconnect_text(text: str) -> tuple[bool, int | None, str]:
+    if not text or not text.strip():
+        return (False, None, "")
+
+    code_match = _OCR_CODE_RE.search(text)
+    matched_code = int(code_match.group(1)) if code_match else None
+    phrase_match = _OCR_PHRASE_RE.search(text)
+
+    lower = text.lower()
+    button_combo = "reconnect" in lower and ("leave" in lower or "retry" in lower)
+
+    if matched_code is not None or phrase_match or button_combo:
+        excerpt = " ".join(text.split())[:140]
+        return (True, matched_code, excerpt)
+
+    return (False, None, "")
+
+
+def probe_screen_ocr_error(adb: Path, serial: str) -> tuple[bool, int | None, str]:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+            tmp_path = Path(tf.name)
+
+        cap = subprocess.run(
+            [str(adb), "-s", serial, "exec-out", "screencap", "-p"],
+            capture_output=True,
+            timeout=6,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if cap.returncode != 0 or len(cap.stdout) < 64:
+            return (False, None, "")
+
+        tmp_path.write_bytes(cap.stdout)
+
+        env = os.environ.copy()
+        env["AGY_OCR_IMG"] = str(tmp_path)
+        ocr_res = subprocess.run(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                _WINRT_OCR_SCRIPT,
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            env=env,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if ocr_res.returncode != 0 or not ocr_res.stdout:
+            return (False, None, "")
+
+        return parse_ocr_disconnect_text(ocr_res.stdout)
+    except (subprocess.SubprocessError, OSError):
+        return (False, None, "")
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass

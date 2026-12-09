@@ -89,6 +89,10 @@ DEFAULT_CONFIG: dict = {
         "game_presets": [],
         "instance_places": {},
         "instance_usernames": {},
+        "recovery_grace_seconds": 90,
+        "ocr_safety_interval_ticks": 4,
+        "max_consecutive_failures": 3,
+        "repeated_failure_backoff_seconds": 180,
     },
     "metrics": {"update_interval_ms": 1000, "history_length": 60},
     "maintenance": {

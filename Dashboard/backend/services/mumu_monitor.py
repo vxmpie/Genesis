@@ -14,6 +14,20 @@ import psutil
 from backend.core.config import CONFIG, CONFIG_LOCK, save_config
 from backend.core.events import add_event
 from backend.services.discord_notifier import NotificationEvent, notifier
+from backend.services.roblox_watchdog import (
+    clear_watchdog_state,
+    evaluate_presence_signal,
+    get_watchdog_state,
+    get_watchdog_status_for_slot,
+    mark_recovery_result,
+    mark_recovery_started,
+    probe_device_net_bytes,
+    probe_roblox_focused,
+    probe_roblox_logcat_error,
+    probe_roblox_pid,
+    probe_screen_ocr_error,
+    update_watchdog_state,
+)
 from backend.services.telemetry import increment_watchdog_recovery, set_cached_top_processes
 from backend.services.win32_ops import disable_ecoqos_for_mumu, get_protected_names
 
@@ -369,17 +383,25 @@ def set_auto_rejoin(instance_idx: int | None, enabled: bool) -> dict:
         now = time.time()
         if idx is None:
             _mumu_consecutive_idle.clear()
+            clear_watchdog_state()
             for hb in _bot_heartbeats.values():
                 hb["last_seen"] = now
         else:
             target_serial = f"127.0.0.1:{get_adb_port_for_instance(idx)}"
             _mumu_consecutive_idle.pop(target_serial, None)
+            clear_watchdog_state(target_serial)
             for key in list(_mumu_consecutive_idle.keys()):
                 if resolve_instance_index_from_serial(key, -1) == idx:
                     _mumu_consecutive_idle.pop(key, None)
+                    clear_watchdog_state(key)
             for key, hb in _bot_heartbeats.items():
                 if key == target_serial or resolve_instance_index_from_serial(key, -1) == idx:
                     hb["last_seen"] = now
+    else:
+        if idx is None:
+            clear_watchdog_state()
+        else:
+            clear_watchdog_state(f"127.0.0.1:{get_adb_port_for_instance(idx)}")
 
     with _process_sampler_lock:
         _cached_mumu_health["auto_rejoin_global"] = global_enabled
@@ -621,6 +643,10 @@ def _sample_all_processes_sync() -> None:
             if is_device:
                 entry["adb_port"] = adb_port
                 entry["auto_rejoin"] = auto_rejoin_val
+                entry["watchdog_status"] = get_watchdog_status_for_slot(
+                    device_idx,
+                    f"127.0.0.1:{adb_port}",
+                )
             mumu_instances.append(entry)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
@@ -1514,6 +1540,9 @@ def recover_roblox_instance(
     serial: str,
     place_id: int | None = None,
     instance_idx: int | str = 1,
+    reason: str = "watchdog",
+    error_code: int | None = None,
+    now: float | None = None,
 ) -> bool:
     adb = find_mumu_adb()
     if not adb:
@@ -1528,62 +1557,75 @@ def recover_roblox_instance(
         return False
 
     game_name = get_game_name_for_place_id(place_id)
+    with CONFIG_LOCK:
+        mumu_cfg = CONFIG.get("mumu", {})
+        grace_s = float(mumu_cfg.get("recovery_grace_seconds", 90))
+        max_fail = int(mumu_cfg.get("max_consecutive_failures", 3))
+        backoff_s = float(mumu_cfg.get("repeated_failure_backoff_seconds", 180))
+
+    mark_recovery_started(serial, reason=reason, error_code=error_code, now=now)
 
     try:
-        r_wm = subprocess.run(
-            [str(adb), "-s", serial, "shell", "wm", "size"],
-            capture_output=True,
-            text=True,
-            timeout=4,
-            creationflags=_CREATE_NO_WINDOW,
-        )
-        w, h = 1600, 900
-        if "Physical size:" in r_wm.stdout:
-            dim_str = r_wm.stdout.split("Physical size:")[1].strip().split("x")
-            if len(dim_str) == 2:
-                dim_a, dim_b = int(dim_str[0]), int(dim_str[1])
-                w, h = max(dim_a, dim_b), min(dim_a, dim_b)
-
-        tap_x = int(w * 0.575)
-        tap_y = int(h * 0.622)
-
         subprocess.run(
-            [str(adb), "-s", serial, "shell", "input", "tap", str(tap_x), str(tap_y)],
+            [str(adb), "-s", serial, "shell", "am", "force-stop", "com.roblox.client"],
             capture_output=True,
-            timeout=4,
+            timeout=5,
             creationflags=_CREATE_NO_WINDOW,
         )
-        time.sleep(3)
-
-        r_win = subprocess.run(
-            [str(adb), "-s", serial, "shell", "dumpsys", "window", "displays"],
+        time.sleep(1.0)
+        deep_link = f"roblox://placeId={place_id}"
+        r_start = subprocess.run(
+            [
+                str(adb),
+                "-s",
+                serial,
+                "shell",
+                "am",
+                "start",
+                "-a",
+                "android.intent.action.VIEW",
+                "-d",
+                deep_link,
+            ],
             capture_output=True,
             text=True,
             timeout=5,
             creationflags=_CREATE_NO_WINDOW,
         )
-        is_roblox_focused = "ActivityNativeMain" in r_win.stdout and "Lawnchair" not in r_win.stdout
+        if r_start.returncode != 0:
+            mark_recovery_result(
+                serial,
+                success=False,
+                reason=f"{reason} (am start failed)",
+                error_code=error_code,
+                grace_seconds=grace_s,
+                max_failures=max_fail,
+                backoff_seconds=backoff_s,
+                now=now,
+            )
+            add_event(
+                "warning",
+                f"MuMu Watchdog: Recovery relaunch failed on Instance {instance_idx} ({serial})",
+            )
+            return False
 
-        if not is_roblox_focused:
-            subprocess.run(
-                [str(adb), "-s", serial, "shell", "am", "force-stop", "com.roblox.client"],
-                capture_output=True,
-                timeout=5,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            time.sleep(0.5)
-            deep_link = f"roblox://placeId={place_id}"
-            subprocess.run(
-                [str(adb), "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", deep_link],
-                capture_output=True,
-                timeout=5,
-                creationflags=_CREATE_NO_WINDOW,
-            )
+        failures, escalated = mark_recovery_result(
+            serial,
+            success=True,
+            reason=reason,
+            error_code=error_code,
+            grace_seconds=grace_s,
+            max_failures=max_fail,
+            backoff_seconds=backoff_s,
+            now=now,
+        )
+        _mumu_consecutive_idle[serial] = 0
+        reason_text = f"{reason} (Error Code: {error_code})" if error_code else reason
 
         increment_watchdog_recovery()
         add_event(
             "system",
-            f"MuMu Watchdog: Auto-recovered Roblox on Instance {instance_idx} ({serial}) -> {game_name}",
+            f"MuMu Watchdog: Auto-recovered Roblox on Instance {instance_idx} ({serial}) -> {game_name} [{reason_text}]",
         )
         notifier.notify_sync(
             NotificationEvent(
@@ -1591,19 +1633,51 @@ def recover_roblox_instance(
                 severity="recovery",
                 title="Roblox Game Auto-Recovered",
                 description=(
-                    f"MuMu Autonomous Watchdog detected disconnect/freeze on Instance {instance_idx} ({serial}).\n"
+                    f"MuMu Autonomous Watchdog detected {reason_text} on Instance {instance_idx} ({serial}).\n"
                     f"Roblox rejoined into {game_name} ({place_id})."
                 ),
                 dedupe_key=f"watchdog_recovery:{instance_idx}",
                 fields=[
                     {"name": "Instance", "value": f"Instance {instance_idx} ({serial})", "inline": True},
                     {"name": "Target Game", "value": f"{game_name} ({place_id})", "inline": True},
-                    {"name": "Status", "value": "Rejoined", "inline": True},
+                    {"name": "Reason", "value": reason_text, "inline": True},
                 ],
             )
         )
+        if escalated:
+            add_event(
+                "warning",
+                f"MuMu Watchdog: Instance {instance_idx} ({serial}) hit {failures} consecutive failures; applying {int(backoff_s)}s backoff",
+            )
+            notifier.notify_sync(
+                NotificationEvent(
+                    event_type="watchdog_repeated_fail",
+                    severity="warning",
+                    title="Roblox Watchdog Repeated Failure",
+                    description=(
+                        f"Instance {instance_idx} ({serial}) required {failures} consecutive recoveries ({reason_text}).\n"
+                        f"Extended {int(backoff_s)}s backoff applied."
+                    ),
+                    dedupe_key=f"watchdog_repeated_fail:{instance_idx}",
+                    fields=[
+                        {"name": "Instance", "value": f"Instance {instance_idx} ({serial})", "inline": True},
+                        {"name": "Failures", "value": str(failures), "inline": True},
+                        {"name": "Reason", "value": reason_text, "inline": True},
+                    ],
+                )
+            )
         return True
     except Exception as exc:
+        mark_recovery_result(
+            serial,
+            success=False,
+            reason=f"{reason} (exception)",
+            error_code=error_code,
+            grace_seconds=grace_s,
+            max_failures=max_fail,
+            backoff_seconds=backoff_s,
+            now=now,
+        )
         print(f"[MUMU RECOVERY ERROR] {exc}")
         return False
 
@@ -1665,6 +1739,7 @@ def evaluate_watchdog_device_sync(
     slot_idx = resolve_instance_index_from_serial(serial, enum_idx)
     if not is_auto_rejoin_enabled(slot_idx, serial):
         _mumu_consecutive_idle[serial] = 0
+        clear_watchdog_state(serial)
         return "skipped_disabled"
 
     hb = _bot_heartbeats.get(serial)
@@ -1672,29 +1747,163 @@ def evaluate_watchdog_device_sync(
         last_seen = hb.get("last_seen", 0)
         if ts - last_seen > 45:
             place_id = get_instance_place_id(slot_idx, serial)
-            recover_roblox_instance(serial, place_id, slot_idx)
+            recover_roblox_instance(serial, place_id, slot_idx, reason="stale_heartbeat", now=ts)
             hb["last_seen"] = ts
             return "recovered_stale_hb"
         return "ok"
 
-    r_pid = subprocess.run(
-        [str(adb), "-s", serial, "shell", "pidof", "com.roblox.client"],
-        capture_output=True,
-        text=True,
-        timeout=5,
-        creationflags=_CREATE_NO_WINDOW,
-    )
-    pid_out = r_pid.stdout.strip() if r_pid.returncode == 0 else ""
+    st = get_watchdog_state(serial)
+    if st.grace_until > ts:
+        update_watchdog_state(serial, last_checked=ts)
+        return "grace_period"
+
+    pid_out = probe_roblox_pid(adb, serial, runner=subprocess.run)
     if not pid_out:
         _mumu_consecutive_idle[serial] = _mumu_consecutive_idle.get(serial, 0) + 1
-        if _mumu_consecutive_idle[serial] >= 3:
+        idle_count = _mumu_consecutive_idle[serial]
+        update_watchdog_state(
+            serial,
+            state="process_dead",
+            reason=f"pid_missing ({idle_count}/3)",
+            last_checked=ts,
+        )
+        if idle_count >= 3:
             place_id = get_instance_place_id(slot_idx, serial)
-            recover_roblox_instance(serial, place_id, slot_idx)
+            recover_roblox_instance(serial, place_id, slot_idx, reason="process_dead", now=ts)
             _mumu_consecutive_idle[serial] = 0
             return "recovered_idle"
         return "idle_incremented"
 
     _mumu_consecutive_idle[serial] = 0
+
+    if not probe_roblox_focused(adb, serial):
+        unfocused_count = st.consecutive_unfocused + 1
+        if unfocused_count >= 2:
+            place_id = get_instance_place_id(slot_idx, serial)
+            recover_roblox_instance(serial, place_id, slot_idx, reason="unfocused", now=ts)
+            return "recovered_unfocused"
+        update_watchdog_state(
+            serial,
+            state="unfocused",
+            reason="Roblox not focused",
+            consecutive_unfocused=unfocused_count,
+            last_checked=ts,
+        )
+        return "suspect"
+
+    with CONFIG_LOCK:
+        mumu_cfg = CONFIG.get("mumu", {})
+        instance_usernames = dict(mumu_cfg.get("instance_usernames", {}))
+        ocr_interval = max(1, int(mumu_cfg.get("ocr_safety_interval_ticks", 4)))
+
+    presence_signal, presence_detail = evaluate_presence_signal(
+        slot_idx,
+        instance_usernames,
+        _instance_live_presence,
+        now=ts,
+    )
+
+    logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(adb, serial)
+    net_bytes = probe_device_net_bytes(adb, serial, pid_out)
+    net_stalled = False
+    if net_bytes is not None and st.last_net_bytes is not None:
+        delta = net_bytes - st.last_net_bytes
+        if 0 <= delta < 4096:
+            net_stalled = True
+    net_stall_count = (st.consecutive_net_stall + 1) if net_stalled else 0
+
+    suspect = logcat_hit or (presence_signal == "not_in_game") or net_stalled
+    periodic_ocr_due = (presence_signal == "unavailable") and (st.ticks_since_ocr >= ocr_interval)
+
+    if suspect or periodic_ocr_due:
+        ocr_hit, ocr_code, ocr_excerpt = probe_screen_ocr_error(adb, serial)
+        if ocr_hit:
+            err_code = ocr_code if ocr_code is not None else logcat_code
+            update_watchdog_state(
+                serial,
+                state="stuck_modal",
+                reason=ocr_excerpt or "Disconnect modal detected",
+                error_code=err_code,
+                ocr_excerpt=ocr_excerpt,
+                ticks_since_ocr=0,
+                consecutive_unfocused=0,
+                consecutive_net_stall=net_stall_count,
+                last_net_bytes=net_bytes,
+                last_checked=ts,
+            )
+            place_id = get_instance_place_id(slot_idx, serial)
+            recover_roblox_instance(
+                serial,
+                place_id,
+                slot_idx,
+                reason="disconnect_modal",
+                error_code=err_code,
+                now=ts,
+            )
+            return "recovered_modal"
+
+        if logcat_hit and (presence_signal == "not_in_game" or net_stalled or st.consecutive_suspect >= 1):
+            place_id = get_instance_place_id(slot_idx, serial)
+            recover_roblox_instance(
+                serial,
+                place_id,
+                slot_idx,
+                reason="logcat_error",
+                error_code=logcat_code,
+                now=ts,
+            )
+            return "recovered_modal"
+
+        if presence_signal == "not_in_game" and net_stall_count >= 3:
+            place_id = get_instance_place_id(slot_idx, serial)
+            recover_roblox_instance(serial, place_id, slot_idx, reason="net_stall", now=ts)
+            return "recovered_stall"
+
+        if suspect:
+            suspect_reason = logcat_detail or (f"presence:{presence_detail}" if presence_signal == "not_in_game" else "net_stall")
+            update_watchdog_state(
+                serial,
+                state="suspect",
+                reason=suspect_reason,
+                error_code=logcat_code,
+                consecutive_suspect=st.consecutive_suspect + 1,
+                consecutive_unfocused=0,
+                consecutive_net_stall=net_stall_count,
+                last_net_bytes=net_bytes,
+                ticks_since_ocr=0,
+                last_checked=ts,
+            )
+            return "suspect"
+
+        update_watchdog_state(
+            serial,
+            state="healthy",
+            reason="",
+            error_code=None,
+            consecutive_failures=0,
+            consecutive_suspect=0,
+            consecutive_unfocused=0,
+            consecutive_net_stall=net_stall_count,
+            last_net_bytes=net_bytes,
+            ticks_since_ocr=0,
+            last_checked=ts,
+        )
+        return "ok"
+
+    next_ocr_ticks = (st.ticks_since_ocr + 1) if presence_signal == "unavailable" else 0
+    update_watchdog_state(
+        serial,
+        state="healthy",
+        reason="",
+        error_code=None,
+        consecutive_failures=0,
+        consecutive_suspect=0,
+        consecutive_unfocused=0,
+        consecutive_net_stall=net_stall_count,
+        last_net_bytes=net_bytes,
+        ticks_since_ocr=next_ocr_ticks,
+        last_checked=ts,
+    )
     return "ok"
 
 
@@ -1712,6 +1921,7 @@ async def mumu_game_watchdog_loop() -> None:
                         await asyncio.to_thread(evaluate_watchdog_device_sync, adb, serial, enum_idx)
             else:
                 _mumu_consecutive_idle.clear()
+                clear_watchdog_state()
             interval = int(mumu_cfg.get("check_interval_seconds", 20))
             await asyncio.sleep(max(15, interval))
         except asyncio.CancelledError:

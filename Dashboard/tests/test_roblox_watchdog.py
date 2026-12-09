@@ -1,0 +1,265 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+DASHBOARD_DIR = Path(__file__).resolve().parents[1]
+if str(DASHBOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(DASHBOARD_DIR))
+
+from backend.services import mumu_monitor as mm
+from backend.services import roblox_watchdog as rw
+
+
+# --- Watchdog Probe & State Tests ---
+class TestRobloxWatchdogProbes(unittest.TestCase):
+    def setUp(self) -> None:
+        rw.clear_watchdog_state()
+
+    def tearDown(self) -> None:
+        rw.clear_watchdog_state()
+
+    def test_parse_ocr_disconnect_text_variants(self) -> None:
+        hit_279, code_279, _ = rw.parse_ocr_disconnect_text(
+            "Connection Failed\nFailed to connect to the Game. (Error Code: 279)\nRetry  Cancel"
+        )
+        self.assertTrue(hit_279)
+        self.assertEqual(code_279, 279)
+
+        hit_277, code_277, _ = rw.parse_ocr_disconnect_text(
+            "Disconnected\nPlease check your internet connection. (Error Code: 277)\nReconnect  Leave"
+        )
+        self.assertTrue(hit_277)
+        self.assertEqual(code_277, 277)
+
+        hit_267, code_267, _ = rw.parse_ocr_disconnect_text(
+            "You were kicked from this experience (Error Code: 267)"
+        )
+        self.assertTrue(hit_267)
+        self.assertEqual(code_267, 267)
+
+        hit_273, code_273, _ = rw.parse_ocr_disconnect_text(
+            "Same account launched experience from different device (Error Code: 273)"
+        )
+        self.assertTrue(hit_273)
+        self.assertEqual(code_273, 273)
+
+        hit_clean, code_clean, excerpt_clean = rw.parse_ocr_disconnect_text(
+            "Level 42  Coins: 12,450  Inventory  Shop  Settings"
+        )
+        self.assertFalse(hit_clean)
+        self.assertIsNone(code_clean)
+        self.assertEqual(excerpt_clean, "")
+
+    def test_probe_roblox_logcat_error_matches_and_ignores_benign(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="I/Roblox: Connection failed (Error Code: 279)\n",
+            ),
+        ):
+            hit, code, detail = rw.probe_roblox_logcat_error(adb, serial)
+            self.assertTrue(hit)
+            self.assertEqual(code, 279)
+            self.assertIn("279", detail)
+
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="I/Roblox: ID_CONNECTION_LOST from server\n",
+            ),
+        ):
+            hit_lost, code_lost, _ = rw.probe_roblox_logcat_error(adb, serial)
+            self.assertTrue(hit_lost)
+            self.assertIsNone(code_lost)
+
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(
+                returncode=0,
+                stdout="I/Roblox: Frame rendered in 16.2ms\nD/Audio: Stream ok\n",
+            ),
+        ):
+            hit_ok, code_ok, _ = rw.probe_roblox_logcat_error(adb, serial)
+            self.assertFalse(hit_ok)
+            self.assertIsNone(code_ok)
+
+    def test_evaluate_presence_signal_duplicate_and_staleness_guards(self) -> None:
+        usernames_dup = {"1": "1_Marple", "2": "1_Marple"}
+        live = {
+            "1": {"presence_status": "InGame", "presence_type": 2, "place_id": 123, "last_updated": 100.0},
+            "2": {"presence_status": "Online", "presence_type": 1, "place_id": None, "last_updated": 100.0},
+        }
+        sig1, reason1 = rw.evaluate_presence_signal(1, usernames_dup, live, now=110.0)
+        self.assertEqual(sig1, "unavailable")
+        self.assertEqual(reason1, "duplicate_username")
+
+        usernames_unique = {"1": "1_Marple", "2": "2_Marple"}
+        sig_stale, reason_stale = rw.evaluate_presence_signal(1, usernames_unique, live, now=200.0)
+        self.assertEqual(sig_stale, "unavailable")
+        self.assertEqual(reason_stale, "stale_presence")
+
+        sig_in, _ = rw.evaluate_presence_signal(1, usernames_unique, live, now=120.0)
+        self.assertEqual(sig_in, "in_game")
+
+        sig_out, detail_out = rw.evaluate_presence_signal(2, usernames_unique, live, now=120.0)
+        self.assertEqual(sig_out, "not_in_game")
+        self.assertEqual(detail_out, "Online")
+
+    def test_probe_device_net_bytes_skips_loopback(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        sample_proc_net = (
+            "Inter-|   Receive                                                |  Transmit\n"
+            " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets\n"
+            "    lo:   10000      10    0    0    0     0          0         0    10000      10\n"
+            "  eth0:  500000     500    0    0    0     0          0         0   250000     300\n"
+        )
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=sample_proc_net),
+        ):
+            total = rw.probe_device_net_bytes(adb, serial, "4321 4322")
+        self.assertEqual(total, 750000)
+
+
+# --- Watchdog Integration & Escalation Tests ---
+class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
+    def setUp(self) -> None:
+        rw.clear_watchdog_state()
+        mm._mumu_consecutive_idle.clear()
+        mm._bot_heartbeats.clear()
+        mm._instance_live_presence.clear()
+        self._orig_cfg = {
+            "auto_reconnect": mm.CONFIG["mumu"].get("auto_reconnect", True),
+            "instance_auto_rejoin": dict(mm.CONFIG["mumu"].get("instance_auto_rejoin", {})),
+            "instance_places": dict(mm.CONFIG["mumu"].get("instance_places", {})),
+            "instance_usernames": dict(mm.CONFIG["mumu"].get("instance_usernames", {})),
+        }
+        mm.CONFIG["mumu"]["auto_reconnect"] = True
+        mm.CONFIG["mumu"]["instance_auto_rejoin"] = {}
+        mm.CONFIG["mumu"]["instance_places"] = {"1": 2753915549}
+        mm.CONFIG["mumu"]["instance_usernames"] = {}
+
+    def tearDown(self) -> None:
+        rw.clear_watchdog_state()
+        mm._mumu_consecutive_idle.clear()
+        mm._bot_heartbeats.clear()
+        mm._instance_live_presence.clear()
+        mm.CONFIG["mumu"]["auto_reconnect"] = self._orig_cfg["auto_reconnect"]
+        mm.CONFIG["mumu"]["instance_auto_rejoin"] = self._orig_cfg["instance_auto_rejoin"]
+        mm.CONFIG["mumu"]["instance_places"] = self._orig_cfg["instance_places"]
+        mm.CONFIG["mumu"]["instance_usernames"] = self._orig_cfg["instance_usernames"]
+
+    def test_recover_roblox_instance_uses_force_stop_and_deeplink_unconditionally(self) -> None:
+        serial = "127.0.0.1:16384"
+        adb = Path("adb.exe")
+        cmds: list[list[str]] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="")
+
+        with patch.object(mm, "find_mumu_adb", return_value=adb), patch.object(
+            mm.subprocess, "run", side_effect=fake_run
+        ), patch.object(mm.time, "sleep"), patch.object(mm, "add_event"), patch.object(
+            mm, "increment_watchdog_recovery"
+        ), patch.object(mm.notifier, "notify_sync") as mock_notify:
+            ok = mm.recover_roblox_instance(
+                serial,
+                place_id=2753915549,
+                instance_idx=1,
+                reason="disconnect_modal",
+                error_code=279,
+                now=1000.0,
+            )
+
+        self.assertTrue(ok)
+        self.assertEqual(len(cmds), 2)
+        self.assertEqual(cmds[0][-3:], ["am", "force-stop", "com.roblox.client"])
+        self.assertEqual(
+            cmds[1][-6:],
+            ["am", "start", "-a", "android.intent.action.VIEW", "-d", "roblox://placeId=2753915549"],
+        )
+        for cmd in cmds:
+            self.assertNotIn("tap", cmd)
+            self.assertNotIn("dumpsys", cmd)
+        mock_notify.assert_called_once()
+        st = rw.get_watchdog_state(serial)
+        self.assertEqual(st.state, "grace_period")
+        self.assertEqual(st.grace_until, 1090.0)
+        self.assertEqual(st.consecutive_failures, 1)
+
+    def test_grace_period_skips_recovery_while_loading(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        rw.mark_recovery_result(
+            serial,
+            success=True,
+            reason="disconnect_modal",
+            error_code=279,
+            grace_seconds=90.0,
+            now=1000.0,
+        )
+        with patch.object(mm, "recover_roblox_instance") as mock_rec:
+            status = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1045.0)
+        self.assertEqual(status, "grace_period")
+        mock_rec.assert_not_called()
+
+    def test_periodic_ocr_triggers_every_4_ticks_when_presence_unavailable(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+        mm.CONFIG["mumu"]["ocr_safety_interval_ticks"] = 4
+
+        with patch.object(mm, "probe_roblox_pid", return_value="1234"), patch.object(
+            mm, "probe_roblox_focused", return_value=True
+        ), patch.object(mm, "probe_roblox_logcat_error", return_value=(False, None, "")), patch.object(
+            mm, "probe_device_net_bytes", return_value=None
+        ), patch.object(
+            mm, "probe_screen_ocr_error", return_value=(False, None, "")
+        ) as mock_ocr:
+            for tick in range(4):
+                res = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1000.0 + tick * 20)
+                self.assertEqual(res, "ok")
+            self.assertEqual(mock_ocr.call_count, 0)
+
+            with patch.object(mm, "recover_roblox_instance", return_value=True) as mock_rec:
+                mock_ocr.return_value = (True, 279, "Connection Failed (Error Code: 279)")
+                res_5 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1080.0)
+                self.assertEqual(res_5, "recovered_modal")
+                self.assertEqual(mock_ocr.call_count, 1)
+                mock_rec.assert_called_once()
+                self.assertEqual(mock_rec.call_args.kwargs.get("error_code"), 279)
+
+    def test_three_consecutive_failures_trigger_backoff_and_discord_warning(self) -> None:
+        serial = "127.0.0.1:16384"
+        adb = Path("adb.exe")
+
+        with patch.object(mm, "find_mumu_adb", return_value=adb), patch.object(
+            mm.subprocess, "run", return_value=MagicMock(returncode=0, stdout="")
+        ), patch.object(mm.time, "sleep"), patch.object(mm, "add_event"), patch.object(
+            mm, "increment_watchdog_recovery"
+        ), patch.object(mm.notifier, "notify_sync") as mock_notify:
+            mm.recover_roblox_instance(serial, place_id=2753915549, instance_idx=1, reason="modal", error_code=279, now=1000.0)
+            mm.recover_roblox_instance(serial, place_id=2753915549, instance_idx=1, reason="modal", error_code=279, now=1100.0)
+            mm.recover_roblox_instance(serial, place_id=2753915549, instance_idx=1, reason="modal", error_code=279, now=1200.0)
+
+        st = rw.get_watchdog_state(serial)
+        self.assertEqual(st.state, "cooldown_alert")
+        self.assertEqual(st.consecutive_failures, 3)
+        self.assertEqual(st.grace_until, 1380.0)
+        dedupe_keys = [call.args[0].dedupe_key for call in mock_notify.call_args_list]
+        self.assertIn("watchdog_repeated_fail:1", dedupe_keys)
+
+
+if __name__ == "__main__":
+    unittest.main()
