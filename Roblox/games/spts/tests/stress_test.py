@@ -510,7 +510,7 @@ def test_spts_contracts() -> None:
     check(
         "Contract v4.9: CombatService Sweep blocked warning, UI min zone label, & cb_manual_skills normalization",
         "Sweep blocked: Min Zone (" in combat_src
-        and '"Sweep Down To Min Zone (1 = all lower)"' in ui_src
+        and '"Sweep Min Zone (1=All)"' in ui_src
         and "values.cb_manual_skills" in cfg_src,
     )
 

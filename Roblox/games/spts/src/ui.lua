@@ -122,7 +122,7 @@ local function addToggle(box, idx, text, tooltip, onChange)
     })
 end
 
-local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onChange)
+local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onChange, tooltip)
     if not box then
         return nil
     end
@@ -135,6 +135,7 @@ local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onCha
         Rounding = rounding or 0,
         Suffix = suffix or "",
         Compact = false,
+        Tooltip = tooltip,
         Callback = function(val)
             local num = tonumber(val) or minVal
             Config.set(idx, num)
@@ -665,7 +666,7 @@ local function buildCombatTab(ctx)
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
         addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
-        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Down To Min Zone (1 = all lower)", 1, 20, 0, "")
+        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
