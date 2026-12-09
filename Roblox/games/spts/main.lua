@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "d2ad3b1",
-    builtAt = "2026-12-09 09:27",
+    commit = "f6eb9d3",
+    builtAt = "2026-12-09 11:59",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f6eb9d3", date = "2026-12-09", message = "feat(spts): implement Genesis Hub v4.6 multi-layer anti-AFK, reconnect hardening, and crowd auto-hop" },
         { hash = "d2ad3b1", date = "2026-12-09", message = "fix(watchdog): filter logcat HTTP/curl noise and require corroboration for recovery" },
         { hash = "60c929f", date = "2026-12-09", message = "fix(roblox): shorten Override Update Pause button label to fit UI box" },
         { hash = "040a343", date = "2026-12-09", message = "fix(watchdog): support MuMu multi-display focus, SurfaceFlinger OCR targeting, and PID-scoped logcat" },
@@ -38,7 +39,6 @@ return {
         { hash = "7094971", date = "2026-12-09", message = "fix(watchdog): add 4-layer Roblox Auto-Rejoin detection, WinRT OCR, and deterministic recovery" },
         { hash = "b97a39f", date = "2026-12-09", message = "feat(spts): v4.4 post-update InputPing, Admin Guard, Quest_INFO & FX hardening" },
         { hash = "f9de893", date = "2026-12-09", message = "fix(spts): fire TouchGui JumpButton.MouseButton1Down and Space key to trigger real in-game Fly" },
-        { hash = "4a6cd24", date = "2026-12-09", message = "fix(spts): use getrenv()._G.Flying and Freefall state to trigger real in-game Fly" },
     },
 }
 end
@@ -3640,6 +3640,10 @@ local SoundService = game:GetService("SoundService")
 local Stats = game:GetService("Stats")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 local VirtualUser = game:GetService("VirtualUser")
 local Workspace = game:GetService("Workspace")
 
@@ -3756,6 +3760,10 @@ local function extractErrorPromptReason(prompt)
     return prompt.Name
 end
 
+local function isIntentionalTeleportWindow()
+    return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
+end
+
 local function performAntiAfkPulse(nudgeCamera)
     pcall(function()
         VirtualUser:CaptureController()
@@ -3770,6 +3778,26 @@ local function performAntiAfkPulse(nudgeCamera)
             cam.CFrame = origCf
         end
     end)
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+        end)
+    end
+    if type(getconnections) == "function" then
+        pcall(function()
+            for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+                local fn = conn and conn.Function
+                if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
+                    local okName, fnName = pcall(debug.info, fn, "n")
+                    if okName and fnName == "resetTimer" then
+                        pcall(fn)
+                    end
+                end
+            end
+        end)
+    end
 end
 
 local function disableCoreIdledConnections(keepConn)
@@ -4528,6 +4556,7 @@ local function attachSmartHop(hub, serverTab, state)
             if #candidates == 0 then
                 hopping = false
                 hub:notify("Server Hop", "No unvisited servers found, teleporting randomly", 3, "alert-triangle")
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -4556,6 +4585,7 @@ local function attachSmartHop(hub, serverTab, state)
                 3,
                 "server"
             )
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
             end)
@@ -6703,6 +6733,7 @@ function UniversalTab.attach(hub, opts)
                     return
                 end
                 hub:notify("Server", "Joining instance...", 3, "server")
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, jid, LocalPlayer)
                 end)
@@ -6801,7 +6832,7 @@ function UniversalTab.attach(hub, opts)
 
         pro.antiAfkHeartbeat = task.spawn(function()
             while state.running do
-                local waitSec = math.random(540, 720)
+                local waitSec = math.random(60, 95)
                 local elapsed = 0
                 while state.running and elapsed < waitSec do
                     task.wait(5)
@@ -6936,6 +6967,7 @@ function UniversalTab.attach(hub, opts)
         task.spawn(function()
             task.wait(1.5)
             for attempt = 1, 4 do
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -6971,6 +7003,9 @@ function UniversalTab.attach(hub, opts)
             if type(errMsg) ~= "string" or #errMsg == 0 then
                 return
             end
+            if string.find(errMsg, "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
+                return
+            end
             triggerAutoRejoin("GuiService Error: " .. errMsg)
         end)
     end)
@@ -6986,7 +7021,13 @@ function UniversalTab.attach(hub, opts)
         end
         return promptOverlay.ChildAdded:Connect(function(child)
             if child and child.Name == "ErrorPrompt" then
+                if isIntentionalTeleportWindow() then
+                    return
+                end
                 task.wait(0.25)
+                if isIntentionalTeleportWindow() then
+                    return
+                end
                 local detail = extractErrorPromptReason(child)
                 triggerAutoRejoin("Roblox ErrorPrompt: " .. detail)
             end
@@ -7438,6 +7479,7 @@ local DEFAULTS = {
     surv_grief_deaths = 3,
     surv_grief_window = 120,
     surv_human_input_ping = true,
+    surv_block_game_rejoin = true,
     surv_admin_guard = true,
     surv_admin_action = "Pause & Alert",
 
@@ -9906,6 +9948,7 @@ function CombatService.step()
     TrainService.unequipChainIfNeeded()
     if Config.get("cb_hold_dumbbell") == true then
         TrainService.equipBestDumbbellForCombat()
+        TrainService.pulseDumbbellLift()
     end
 
     local clusterPos = nil
@@ -11848,6 +11891,10 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 
 -- --- Modules ---
 local Config = require("config")
@@ -11902,6 +11949,9 @@ local warnConn = nil
 local friendCache = {}
 local friendPending = {}
 local lastFlyAttemptAt = 0
+local lastDumbbellLiftAt = 0
+local lastSptsTimerResetAt = 0
+local lastRejoinBlockLogAt = 0
 local btFlyManaged = false
 local nextInputPingAt = 0
 local lastInputPingAt = 0
@@ -12287,17 +12337,6 @@ local function pickBestLegWeight()
     return best
 end
 
-function TrainService.equipBestDumbbellForCombat()
-    if findTool("Fist Training2") == nil then
-        return false
-    end
-    local db = pickBestDumbbell()
-    if db then
-        TrainService.applyDumbbellNow(db.id)
-    end
-    return TrainService.equipToolNow("Fist Training2")
-end
-
 local function pickBestDumbbell()
     if Config.get("tr_auto_dumbbell") ~= true then
         local manualIdx = tonumber(Config.get("tr_manual_dumbbell")) or 0
@@ -12329,6 +12368,28 @@ function TrainService.equipBestDumbbellForCombat()
         TrainService.applyDumbbellNow(db.id)
     end
     return TrainService.equipToolNow("Fist Training2")
+end
+
+function TrainService.pulseDumbbellLift()
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    local db = pickBestDumbbell()
+    if db then
+        TrainService.applyDumbbellNow(db.id)
+    end
+    local char = LocalPlayer and LocalPlayer.Character
+    local tool = char and char:FindFirstChild("Fist Training2")
+    if not tool then
+        TrainService.equipToolNow("Fist Training2")
+        tool = char and char:FindFirstChild("Fist Training2")
+    end
+    local now = os.clock()
+    if tool and (now - lastDumbbellLiftAt) >= 1.05 then
+        lastDumbbellLiftAt = now
+        pcall(tool.Activate, tool)
+    end
+    return tool ~= nil
 end
 
 -- --- Target Stat Resolver ---
@@ -12539,6 +12600,7 @@ local function trainFS()
     if useDumbbell and bestDumbbell then
         TrainService.applyDumbbellNow(bestDumbbell.id)
         TrainService.equipToolNow("Fist Training2")
+        TrainService.pulseDumbbellLift()
         State.setCurrentZone(bestDumbbell.label)
         State.setDoing("Training FS (" .. bestDumbbell.label .. ")", "Train FS")
         local hrp = State.getHRP()
@@ -12671,17 +12733,24 @@ local function trainBT()
             end
         else
             ensureInsideArea(bestArea, "BT")
-            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
+            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
                 if btFlyManaged then exitRealFly() end
                 local db = pickBestDumbbell()
                 if db then
                     TrainService.applyDumbbellNow(db.id)
                 end
                 TrainService.equipToolNow("Fist Training2")
+                TrainService.pulseDumbbellLift()
                 State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
                 if State.lastFarmAnchor then
                     State.lastFarmAnchor.toolName = "Fist Training2"
                 end
+            elseif bestChainIdx > 0 then
+                if btFlyManaged then exitRealFly() end
+                State.setDoing(
+                    string.format("Training BT (%s + Chain #%s)", bestArea.label, tostring(bestChainIdx)),
+                    "Train BT"
+                )
             elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
                 local skills = Registry.getUnlockedSkills()
                 if skills.Fly == true then
@@ -12704,10 +12773,7 @@ local function trainBT()
                 end
             else
                 if btFlyManaged then exitRealFly() end
-                State.setDoing(
-                    string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
-                    "Train BT"
-                )
+                State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
             end
         end
     else
@@ -12926,6 +12992,7 @@ local function ensureHopInitFailedListener()
                 local nextSrv = activeHopCandidates[activeHopIndex]
                 if nextSrv and nextSrv.id then
                     State.markServerVisited(nextSrv.id)
+                    _G.GenesisIntentionalTeleportAt = os.clock()
                     pcall(function()
                         TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSrv.id, LocalPlayer)
                     end)
@@ -13046,6 +13113,7 @@ function TrainService.triggerServerHop(reason, opts)
         activeHopCandidates = selectedList
         activeHopIndex = 1
         ensureHopInitFailedListener()
+        _G.GenesisIntentionalTeleportAt = os.clock()
         local okTp = pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
         end)
@@ -13060,6 +13128,7 @@ function TrainService.triggerServerHop(reason, opts)
             targetPlaying = 0,
             currentPlaying = currentPlayerCount,
         })
+        _G.GenesisIntentionalTeleportAt = os.clock()
         local okTp = pcall(function()
             TeleportService:Teleport(game.PlaceId, LocalPlayer)
         end)
@@ -13401,7 +13470,64 @@ local function stepCrowdAutoHop()
     return false
 end
 
+local function ensureRejoinBlocker()
+    if _G.GenesisSptsRejoinHookInstalled then
+        return
+    end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" or type(checkcaller) ~= "function" then
+        return
+    end
+    _G.GenesisSptsRejoinHookInstalled = true
+    pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            if not checkcaller() and getnamecallmethod() == "FireServer" and Config.get("surv_block_game_rejoin") == true then
+                local arg1 = ...
+                if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
+                    local now = os.clock()
+                    if (now - lastRejoinBlockLogAt) >= 30 then
+                        lastRejoinBlockLogAt = now
+                        Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+                    end
+                    return nil
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+end
+
+local function stepSptsTimerReset()
+    local now = os.clock()
+    if (now - lastSptsTimerResetAt) < 60 then
+        return
+    end
+    lastSptsTimerResetAt = now
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+        end)
+    end
+    if type(getconnections) == "function" then
+        pcall(function()
+            for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+                local fn = conn and conn.Function
+                if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
+                    local okName, fnName = pcall(debug.info, fn, "n")
+                    if okName and fnName == "resetTimer" then
+                        pcall(fn)
+                    end
+                end
+            end
+        end)
+    end
+end
+
 function TrainService.stepSurvival()
+    ensureRejoinBlocker()
+    stepSptsTimerReset()
     verifyPendingLegWeight()
     if checkAdminGuard() then
         return true
@@ -15587,6 +15713,7 @@ local function buildSurvivalTab(ctx)
     })
     addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
     addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
+    addToggle(survBox, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
@@ -15627,7 +15754,19 @@ local function buildSurvivalTab(ctx)
         end,
     })
     addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
-    addSlider(proxBox, "surv_hop_max_players", "Low-Pop Max Players", 2, 18, 0, " plrs")
+    proxBox:AddSlider("surv_hop_max_players", {
+        Text = "Low-Pop Max Players",
+        Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
+        Min = 1,
+        Max = 18,
+        Rounding = 0,
+        Suffix = " plrs",
+        Compact = false,
+        Tooltip = "Max players including yourself (e.g. 2 hops at 3+ players, 1 seeks solo)",
+        Callback = function(val)
+            Config.set("surv_hop_max_players", tonumber(val) or 10)
+        end,
+    })
     addToggle(proxBox, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
     addSlider(proxBox, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
     proxBox:AddDropdown("surv_crowd_hop_fallback", {

@@ -4,6 +4,10 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 
 -- --- Modules ---
 local Config = require("config")
@@ -58,6 +62,9 @@ local warnConn = nil
 local friendCache = {}
 local friendPending = {}
 local lastFlyAttemptAt = 0
+local lastDumbbellLiftAt = 0
+local lastSptsTimerResetAt = 0
+local lastRejoinBlockLogAt = 0
 local btFlyManaged = false
 local nextInputPingAt = 0
 local lastInputPingAt = 0
@@ -443,17 +450,6 @@ local function pickBestLegWeight()
     return best
 end
 
-function TrainService.equipBestDumbbellForCombat()
-    if findTool("Fist Training2") == nil then
-        return false
-    end
-    local db = pickBestDumbbell()
-    if db then
-        TrainService.applyDumbbellNow(db.id)
-    end
-    return TrainService.equipToolNow("Fist Training2")
-end
-
 local function pickBestDumbbell()
     if Config.get("tr_auto_dumbbell") ~= true then
         local manualIdx = tonumber(Config.get("tr_manual_dumbbell")) or 0
@@ -485,6 +481,28 @@ function TrainService.equipBestDumbbellForCombat()
         TrainService.applyDumbbellNow(db.id)
     end
     return TrainService.equipToolNow("Fist Training2")
+end
+
+function TrainService.pulseDumbbellLift()
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    local db = pickBestDumbbell()
+    if db then
+        TrainService.applyDumbbellNow(db.id)
+    end
+    local char = LocalPlayer and LocalPlayer.Character
+    local tool = char and char:FindFirstChild("Fist Training2")
+    if not tool then
+        TrainService.equipToolNow("Fist Training2")
+        tool = char and char:FindFirstChild("Fist Training2")
+    end
+    local now = os.clock()
+    if tool and (now - lastDumbbellLiftAt) >= 1.05 then
+        lastDumbbellLiftAt = now
+        pcall(tool.Activate, tool)
+    end
+    return tool ~= nil
 end
 
 -- --- Target Stat Resolver ---
@@ -695,6 +713,7 @@ local function trainFS()
     if useDumbbell and bestDumbbell then
         TrainService.applyDumbbellNow(bestDumbbell.id)
         TrainService.equipToolNow("Fist Training2")
+        TrainService.pulseDumbbellLift()
         State.setCurrentZone(bestDumbbell.label)
         State.setDoing("Training FS (" .. bestDumbbell.label .. ")", "Train FS")
         local hrp = State.getHRP()
@@ -827,17 +846,24 @@ local function trainBT()
             end
         else
             ensureInsideArea(bestArea, "BT")
-            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") then
+            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
                 if btFlyManaged then exitRealFly() end
                 local db = pickBestDumbbell()
                 if db then
                     TrainService.applyDumbbellNow(db.id)
                 end
                 TrainService.equipToolNow("Fist Training2")
+                TrainService.pulseDumbbellLift()
                 State.setDoing("Dual-Train BT+FS (" .. bestArea.label .. ")", "Train BT+FS")
                 if State.lastFarmAnchor then
                     State.lastFarmAnchor.toolName = "Fist Training2"
                 end
+            elseif bestChainIdx > 0 then
+                if btFlyManaged then exitRealFly() end
+                State.setDoing(
+                    string.format("Training BT (%s + Chain #%s)", bestArea.label, tostring(bestChainIdx)),
+                    "Train BT"
+                )
             elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
                 local skills = Registry.getUnlockedSkills()
                 if skills.Fly == true then
@@ -860,10 +886,7 @@ local function trainBT()
                 end
             else
                 if btFlyManaged then exitRealFly() end
-                State.setDoing(
-                    string.format("Training BT (%s%s)", bestArea.label, bestChainIdx > 0 and (" + Chain #" .. tostring(bestChainIdx)) or ""),
-                    "Train BT"
-                )
+                State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
             end
         end
     else
@@ -1082,6 +1105,7 @@ local function ensureHopInitFailedListener()
                 local nextSrv = activeHopCandidates[activeHopIndex]
                 if nextSrv and nextSrv.id then
                     State.markServerVisited(nextSrv.id)
+                    _G.GenesisIntentionalTeleportAt = os.clock()
                     pcall(function()
                         TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSrv.id, LocalPlayer)
                     end)
@@ -1202,6 +1226,7 @@ function TrainService.triggerServerHop(reason, opts)
         activeHopCandidates = selectedList
         activeHopIndex = 1
         ensureHopInitFailedListener()
+        _G.GenesisIntentionalTeleportAt = os.clock()
         local okTp = pcall(function()
             TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
         end)
@@ -1216,6 +1241,7 @@ function TrainService.triggerServerHop(reason, opts)
             targetPlaying = 0,
             currentPlaying = currentPlayerCount,
         })
+        _G.GenesisIntentionalTeleportAt = os.clock()
         local okTp = pcall(function()
             TeleportService:Teleport(game.PlaceId, LocalPlayer)
         end)
@@ -1557,7 +1583,64 @@ local function stepCrowdAutoHop()
     return false
 end
 
+local function ensureRejoinBlocker()
+    if _G.GenesisSptsRejoinHookInstalled then
+        return
+    end
+    if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" or type(checkcaller) ~= "function" then
+        return
+    end
+    _G.GenesisSptsRejoinHookInstalled = true
+    pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            if not checkcaller() and getnamecallmethod() == "FireServer" and Config.get("surv_block_game_rejoin") == true then
+                local arg1 = ...
+                if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
+                    local now = os.clock()
+                    if (now - lastRejoinBlockLogAt) >= 30 then
+                        lastRejoinBlockLogAt = now
+                        Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+                    end
+                    return nil
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+end
+
+local function stepSptsTimerReset()
+    local now = os.clock()
+    if (now - lastSptsTimerResetAt) < 60 then
+        return
+    end
+    lastSptsTimerResetAt = now
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+        end)
+    end
+    if type(getconnections) == "function" then
+        pcall(function()
+            for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+                local fn = conn and conn.Function
+                if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
+                    local okName, fnName = pcall(debug.info, fn, "n")
+                    if okName and fnName == "resetTimer" then
+                        pcall(fn)
+                    end
+                end
+            end
+        end)
+    end
+end
+
 function TrainService.stepSurvival()
+    ensureRejoinBlocker()
+    stepSptsTimerReset()
     verifyPendingLegWeight()
     if checkAdminGuard() then
         return true

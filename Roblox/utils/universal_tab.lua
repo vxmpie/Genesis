@@ -11,6 +11,10 @@ local SoundService = game:GetService("SoundService")
 local Stats = game:GetService("Stats")
 local TeleportService = game:GetService("TeleportService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 local VirtualUser = game:GetService("VirtualUser")
 local Workspace = game:GetService("Workspace")
 
@@ -127,6 +131,10 @@ local function extractErrorPromptReason(prompt)
     return prompt.Name
 end
 
+local function isIntentionalTeleportWindow()
+    return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
+end
+
 local function performAntiAfkPulse(nudgeCamera)
     pcall(function()
         VirtualUser:CaptureController()
@@ -141,6 +149,26 @@ local function performAntiAfkPulse(nudgeCamera)
             cam.CFrame = origCf
         end
     end)
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+        end)
+    end
+    if type(getconnections) == "function" then
+        pcall(function()
+            for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+                local fn = conn and conn.Function
+                if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
+                    local okName, fnName = pcall(debug.info, fn, "n")
+                    if okName and fnName == "resetTimer" then
+                        pcall(fn)
+                    end
+                end
+            end
+        end)
+    end
 end
 
 local function disableCoreIdledConnections(keepConn)
@@ -899,6 +927,7 @@ local function attachSmartHop(hub, serverTab, state)
             if #candidates == 0 then
                 hopping = false
                 hub:notify("Server Hop", "No unvisited servers found, teleporting randomly", 3, "alert-triangle")
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -927,6 +956,7 @@ local function attachSmartHop(hub, serverTab, state)
                 3,
                 "server"
             )
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
             end)
@@ -3074,6 +3104,7 @@ function UniversalTab.attach(hub, opts)
                     return
                 end
                 hub:notify("Server", "Joining instance...", 3, "server")
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, jid, LocalPlayer)
                 end)
@@ -3172,7 +3203,7 @@ function UniversalTab.attach(hub, opts)
 
         pro.antiAfkHeartbeat = task.spawn(function()
             while state.running do
-                local waitSec = math.random(540, 720)
+                local waitSec = math.random(60, 95)
                 local elapsed = 0
                 while state.running and elapsed < waitSec do
                     task.wait(5)
@@ -3307,6 +3338,7 @@ function UniversalTab.attach(hub, opts)
         task.spawn(function()
             task.wait(1.5)
             for attempt = 1, 4 do
+                _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -3342,6 +3374,9 @@ function UniversalTab.attach(hub, opts)
             if type(errMsg) ~= "string" or #errMsg == 0 then
                 return
             end
+            if string.find(errMsg, "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
+                return
+            end
             triggerAutoRejoin("GuiService Error: " .. errMsg)
         end)
     end)
@@ -3357,7 +3392,13 @@ function UniversalTab.attach(hub, opts)
         end
         return promptOverlay.ChildAdded:Connect(function(child)
             if child and child.Name == "ErrorPrompt" then
+                if isIntentionalTeleportWindow() then
+                    return
+                end
                 task.wait(0.25)
+                if isIntentionalTeleportWindow() then
+                    return
+                end
                 local detail = extractErrorPromptReason(child)
                 triggerAutoRejoin("Roblox ErrorPrompt: " .. detail)
             end

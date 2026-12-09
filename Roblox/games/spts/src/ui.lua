@@ -772,6 +772,7 @@ local function buildSurvivalTab(ctx)
     })
     addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
     addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
+    addToggle(survBox, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
@@ -812,7 +813,19 @@ local function buildSurvivalTab(ctx)
         end,
     })
     addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
-    addSlider(proxBox, "surv_hop_max_players", "Low-Pop Max Players", 2, 18, 0, " plrs")
+    proxBox:AddSlider("surv_hop_max_players", {
+        Text = "Low-Pop Max Players",
+        Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
+        Min = 1,
+        Max = 18,
+        Rounding = 0,
+        Suffix = " plrs",
+        Compact = false,
+        Tooltip = "Max players including yourself (e.g. 2 hops at 3+ players, 1 seeks solo)",
+        Callback = function(val)
+            Config.set("surv_hop_max_players", tonumber(val) or 10)
+        end,
+    })
     addToggle(proxBox, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
     addSlider(proxBox, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
     proxBox:AddDropdown("surv_crowd_hop_fallback", {

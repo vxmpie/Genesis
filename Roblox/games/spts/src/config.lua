@@ -63,6 +63,7 @@ local DEFAULTS = {
     surv_grief_deaths = 3,
     surv_grief_window = 120,
     surv_human_input_ping = true,
+    surv_block_game_rejoin = true,
     surv_admin_guard = true,
     surv_admin_action = "Pause & Alert",
 

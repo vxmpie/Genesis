@@ -244,6 +244,10 @@ local function queueScriptOnTeleport()
     end)
 end
 
+local function isIntentionalTeleportWindow()
+    return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
+end
+
 local function executeRejoin(reason)
     if _G.GenesisIntentionalLeave == true or _G.GenesisRejoining == true or isReconnecting then
         return
@@ -289,6 +293,7 @@ local function executeRejoin(reason)
         local anySuccess = false
         for attempt = 1, 6 do
             warn("[GENESIS AUTO-RECONNECT] Teleport attempt " .. attempt .. "/6...")
+            _G.GenesisIntentionalTeleportAt = os.clock()
             local success = pcall(function()
                 if jobId and #jobId > 0 and #Players:GetPlayers() <= 1 then
                     TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
@@ -346,6 +351,9 @@ function Reconnect.Start()
     pcall(function()
         GuiService.ErrorMessageChanged:Connect(function(errorMessage)
             if errorMessage and #errorMessage > 0 then
+                if string.find(tostring(errorMessage), "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
+                    return
+                end
                 pcall(function()
                     GuiService:ClearError()
                 end)
@@ -362,7 +370,13 @@ function Reconnect.Start()
                 if promptOverlay then
                     promptOverlay.ChildAdded:Connect(function(child)
                         if child and child.Name == "ErrorPrompt" then
+                            if isIntentionalTeleportWindow() then
+                                return
+                            end
                             task.wait(0.25)
+                            if isIntentionalTeleportWindow() then
+                                return
+                            end
                             local detail = extractErrorPromptReason(child)
                             executeRejoin("Roblox ErrorPrompt: " .. detail)
                         end

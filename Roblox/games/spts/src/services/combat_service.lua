@@ -737,6 +737,7 @@ function CombatService.step()
     TrainService.unequipChainIfNeeded()
     if Config.get("cb_hold_dumbbell") == true then
         TrainService.equipBestDumbbellForCombat()
+        TrainService.pulseDumbbellLift()
     end
 
     local clusterPos = nil
