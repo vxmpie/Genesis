@@ -35,9 +35,18 @@ _LOGCAT_CODE_RE = re.compile(
     re.IGNORECASE,
 )
 _LOGCAT_PHRASE_RE = re.compile(
-    r"(Connection\s+failed|Failed\s+to\s+connect|Lost\s+connection|"
-    r"Disconnected|Same\s+account\s+launched|ID_CONNECTION_LOST|ErrorPrompt)",
+    r"(Failed\s+to\s+connect\s+to\s+the\s+(?:Game|experience)|"
+    r"Lost\s+connection\s+to\s+the\s+game|Same\s+account\s+launched|"
+    r"You\s+(?:were|have\s+been)\s+kicked|ID_CONNECTION_LOST|"
+    r"ID_DISCONNECTION_NOTIFICATION|ErrorPrompt)",
     re.IGNORECASE,
+)
+_LOGCAT_NOISE_SUBSTRINGS = (
+    "httptraceerror",
+    "curlopt_errorbuffer",
+    "httperror",
+    "httpservice",
+    "curl",
 )
 
 _DISPLAY_ID_RE = re.compile(r"^\s*Display:\s*mDisplayId=(\d+)", re.IGNORECASE)
@@ -345,7 +354,14 @@ def probe_roblox_logcat_error(adb: Path, serial: str, pid: str = "") -> tuple[bo
     if res.returncode != 0 or not res.stdout:
         return (False, None, "")
 
-    text = res.stdout
+    filtered_lines = [
+        line
+        for line in res.stdout.splitlines()
+        if not any(noise in line.lower() for noise in _LOGCAT_NOISE_SUBSTRINGS)
+    ]
+    text = "\n".join(filtered_lines)
+    if not text:
+        return (False, None, "")
     code_match = _LOGCAT_CODE_RE.search(text)
     matched_code: int | None = None
     if code_match:

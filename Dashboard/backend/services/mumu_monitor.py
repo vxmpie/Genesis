@@ -1844,7 +1844,7 @@ def evaluate_watchdog_device_sync(
             )
             return "recovered_modal"
 
-        if logcat_hit and presence_signal != "in_game" and (presence_signal == "not_in_game" or net_stalled or st.consecutive_suspect >= 1):
+        if logcat_hit and presence_signal != "in_game" and (presence_signal == "not_in_game" or net_stalled):
             place_id = get_instance_place_id(slot_idx, serial)
             recover_roblox_instance(
                 serial,

@@ -92,6 +92,42 @@ class TestRobloxWatchdogProbes(unittest.TestCase):
             self.assertFalse(hit_ok)
             self.assertIsNone(code_ok)
 
+    def test_probe_roblox_logcat_error_filters_http_curl_noise_and_detects_real_disconnects(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+
+        curl_noise = (
+            "[DFLog::HttpTraceError] CURLOPT_ERRORBUFFER: Failed to connect to 10.0.2.2 port 7700 after 0 ms: Error\n"
+            "[DFLog::HttpError] curl error 7\n"
+            "I/Roblox: HttpService: Request failed\n"
+        )
+        with patch.object(
+            rw.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=curl_noise),
+        ):
+            hit, code, detail = rw.probe_roblox_logcat_error(adb, serial)
+            self.assertFalse(hit)
+            self.assertIsNone(code)
+            self.assertEqual(detail, "")
+
+        genuine_samples = [
+            ("I/Roblox: ID_CONNECTION_LOST", None),
+            ("I/Roblox: ErrorPrompt shown to user", None),
+            ("I/Roblox: Disconnect Error Code: 279", 279),
+            ("I/Roblox: Failed to connect to the experience", None),
+        ]
+        for sample_line, expected_code in genuine_samples:
+            with patch.object(
+                rw.subprocess,
+                "run",
+                return_value=MagicMock(returncode=0, stdout=sample_line + "\n"),
+            ):
+                hit, code, detail = rw.probe_roblox_logcat_error(adb, serial)
+                self.assertTrue(hit, msg=f"Expected hit for: {sample_line}")
+                self.assertEqual(code, expected_code)
+                self.assertTrue(detail.startswith("logcat:"))
+
     def test_evaluate_presence_signal_duplicate_and_staleness_guards(self) -> None:
         usernames_dup = {"1": "1_Marple", "2": "1_Marple"}
         live = {
@@ -377,6 +413,79 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         self.assertEqual(res_1, "suspect")
         self.assertEqual(res_2, "suspect")
         mock_rec.assert_not_called()
+
+    def test_uncorroborated_logcat_does_not_recover_across_multiple_ticks(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+
+        with patch.object(mm, "probe_roblox_pid", return_value="4321"), patch.object(
+            mm, "probe_roblox_focus_and_display", return_value=(True, 14)
+        ), patch.object(
+            mm, "probe_roblox_logcat_error", return_value=(True, None, "logcat:ErrorPrompt")
+        ), patch.object(
+            mm, "probe_device_net_bytes", side_effect=[100000, 150000, 200000]
+        ), patch.object(
+            mm, "probe_screen_ocr_error", return_value=(False, None, "")
+        ), patch.object(
+            mm, "recover_roblox_instance"
+        ) as mock_rec:
+            res_1 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1000.0)
+            res_2 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1020.0)
+            res_3 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1040.0)
+
+        self.assertEqual(res_1, "suspect")
+        self.assertEqual(res_2, "suspect")
+        self.assertEqual(res_3, "suspect")
+        mock_rec.assert_not_called()
+
+    def test_logcat_recovers_when_corroborated_by_net_stall_or_not_in_game(self) -> None:
+        adb = Path("adb.exe")
+        serial_stall = "127.0.0.1:16384"
+
+        with patch.object(mm, "probe_roblox_pid", return_value="4321"), patch.object(
+            mm, "probe_roblox_focus_and_display", return_value=(True, 14)
+        ), patch.object(
+            mm, "probe_roblox_logcat_error", return_value=(True, 277, "logcat:Error 277")
+        ), patch.object(
+            mm, "probe_device_net_bytes", side_effect=[100000, 100500]
+        ), patch.object(
+            mm, "probe_screen_ocr_error", return_value=(False, None, "")
+        ), patch.object(
+            mm, "recover_roblox_instance", return_value=True
+        ) as mock_rec_stall:
+            res_1 = mm.evaluate_watchdog_device_sync(adb, serial_stall, enum_idx=1, now=1000.0)
+            res_2 = mm.evaluate_watchdog_device_sync(adb, serial_stall, enum_idx=1, now=1020.0)
+
+        self.assertEqual(res_1, "suspect")
+        self.assertEqual(res_2, "recovered_modal")
+        mock_rec_stall.assert_called_once()
+        self.assertEqual(mock_rec_stall.call_args.kwargs.get("reason"), "logcat_error")
+
+        serial_presence = "127.0.0.1:16416"
+        mm.CONFIG["mumu"]["instance_usernames"] = {"2": "2_Marple"}
+        mm._instance_live_presence["2"] = {
+            "presence_status": "Online",
+            "presence_type": 1,
+            "place_id": None,
+            "last_updated": 995.0,
+        }
+
+        with patch.object(mm, "probe_roblox_pid", return_value="5678"), patch.object(
+            mm, "probe_roblox_focus_and_display", return_value=(True, 14)
+        ), patch.object(
+            mm, "probe_roblox_logcat_error", return_value=(True, 279, "logcat:Error 279")
+        ), patch.object(
+            mm, "probe_device_net_bytes", return_value=200000
+        ), patch.object(
+            mm, "probe_screen_ocr_error", return_value=(False, None, "")
+        ), patch.object(
+            mm, "recover_roblox_instance", return_value=True
+        ) as mock_rec_pres:
+            res_pres = mm.evaluate_watchdog_device_sync(adb, serial_presence, enum_idx=2, now=1000.0)
+
+        self.assertEqual(res_pres, "recovered_modal")
+        mock_rec_pres.assert_called_once()
+        self.assertEqual(mock_rec_pres.call_args.kwargs.get("reason"), "logcat_error")
 
 
 if __name__ == "__main__":
