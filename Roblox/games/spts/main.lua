@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e5f0301",
-    builtAt = "2026-12-09 22:05",
+    commit = "f8e575e",
+    builtAt = "2026-12-09 22:16",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
+        { hash = "86fd286", date = "2026-12-09", message = "build(spts): rebuild v4.9 bundle" },
         { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
         { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
         { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
         { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
         { hash = "50adb8e", date = "2026-12-09", message = "build(spts): rebuild bundle with c657157 commit info" },
         { hash = "c657157", date = "2026-12-09", message = "fix(spts): enforce auto leg weight across all training modes" },
-        { hash = "c1c0581", date = "2026-12-09", message = "fix(spts): reject unverified training zones in Auto Best" },
-        { hash = "cf5edb4", date = "2026-12-09", message = "feat(spts): v4.7 kill 15m rejoin loop, guard intentional teleports, and upgrade chain/dumbbell training" },
     },
 }
 end
@@ -15635,7 +15635,7 @@ local function addToggle(box, idx, text, tooltip, onChange)
     })
 end
 
-local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onChange)
+local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onChange, tooltip)
     if not box then
         return nil
     end
@@ -15648,6 +15648,7 @@ local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onCha
         Rounding = rounding or 0,
         Suffix = suffix or "",
         Compact = false,
+        Tooltip = tooltip,
         Callback = function(val)
             local num = tonumber(val) or minVal
             Config.set(idx, num)
@@ -16178,7 +16179,7 @@ local function buildCombatTab(ctx)
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
         addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
-        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Down To Min Zone (1 = all lower)", 1, 20, 0, "")
+        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
