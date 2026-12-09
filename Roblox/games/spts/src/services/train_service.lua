@@ -792,7 +792,6 @@ local function trainBT()
 
     if Config.get("tr_zone_mode") == "Manual" then
         bestArea = findManualArea("BT")
-        bestChainIdx = (Config.get("tr_auto_chain") ~= true) and (tonumber(Config.get("tr_manual_chain")) or 0) or 0
     else
         for _, area in ipairs(areas) do
             if area.verified == true and area.part and mq >= area.reqMainQuest then
@@ -802,47 +801,40 @@ local function trainBT()
                     if area.give > bestYield then
                         bestYield = area.give
                         bestArea = area
-                        bestChainIdx = 0
                         isDeath = false
                     end
                 elseif btMode == "Death-Train" and bt >= deathReq then
                     if area.give > bestYield then
                         bestYield = area.give
                         bestArea = area
-                        bestChainIdx = 0
                         isDeath = true
                     end
                 end
             end
         end
+    end
 
-        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
+    if Config.get("tr_auto_chain") == true then
+        if #chains > 0 and findTool("BTWeight") ~= nil then
+            local btMulti = State.getMultiplier("BT")
+            local bestChainGive = -1
             for _, ch in ipairs(chains) do
-                for areaIdx, area in ipairs(areas) do
-                    if area.verified == true and area.part and mq >= area.reqMainQuest then
-                        local chainReq = (ch.areaStartBT or ch.reqStat or 0) * (2.65 ^ math.max(0, areaIdx - 1))
-                        local chainYield = (ch.give or 1) * (2 ^ math.max(0, areaIdx - 1))
-                        if chainReq > 0 and bt >= chainReq and chainYield > bestYield then
-                            bestYield = chainYield
-                            bestArea = area
-                            bestChainIdx = ch.id
-                            isDeath = false
-                        end
+                local reqBt = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                local reqMulti = tonumber(ch.reqMulti) or 0
+                if bt >= reqBt and (reqMulti <= 0 or btMulti >= reqMulti) then
+                    local chGive = tonumber(ch.give) or 0
+                    if chGive > bestChainGive or (chGive == bestChainGive and ch.id > bestChainIdx) then
+                        bestChainGive = chGive
+                        bestChainIdx = ch.id
                     end
                 end
             end
-        elseif Config.get("tr_auto_chain") ~= true then
-            bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
+    else
+        bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
     end
 
     currentDeathTrainActive = isDeath
-
-    if bestChainIdx > 0 then
-        TrainService.applyBodyChainNow(bestChainIdx)
-    elseif appliedChainIdx > 0 and Config.get("tr_auto_chain") == true then
-        TrainService.applyBodyChainNow(0)
-    end
 
     if bestArea then
         if Config.get("tr_bt_hp_retreat") == true then
@@ -865,6 +857,7 @@ local function trainBT()
 
         if btRetreatActive then
             if btFlyManaged then exitRealFly() end
+            TrainService.unequipChainIfNeeded()
             local prevArea = nil
             for _, area in ipairs(areas) do
                 if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
@@ -882,6 +875,11 @@ local function trainBT()
             end
         else
             ensureInsideArea(bestArea, "BT")
+            if bestChainIdx > 0 then
+                TrainService.applyBodyChainNow(bestChainIdx)
+            elseif appliedChainIdx > 0 and Config.get("tr_auto_chain") == true then
+                TrainService.applyBodyChainNow(0)
+            end
             if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
                 if btFlyManaged then exitRealFly() end
                 local db = pickBestDumbbell()
