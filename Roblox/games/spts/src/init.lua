@@ -119,7 +119,9 @@ task.spawn(function()
                     handledRep = okRep and resRep == true
                 end
                 if not handledRep then
-                    if CombatService.hasActiveWork() then
+                    if State.isQuestTalking == true then
+                        State.setDoing("Quest: Talking to Sath", "Quest")
+                    elseif CombatService.hasActiveWork() then
                         local okCb, handledCb = profileCall("combat", CombatService.step)
                         if Config.get("tr_enabled") == true
                             and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
@@ -131,7 +133,9 @@ task.spawn(function()
                     else
                         State.setDoing("Idle", "Idle")
                     end
-                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                    if State.isQuestTalking ~= true then
+                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                    end
                 end
             end
         end

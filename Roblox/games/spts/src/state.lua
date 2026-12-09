@@ -41,6 +41,7 @@ local State = {
     isEvading = false,
     isCombatEngaged = false,
     isSoulAttacking = false,
+    isQuestTalking = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     remoteCount = 0,
@@ -835,6 +836,7 @@ function State.init()
     State.isEvading = false
     State.isCombatEngaged = false
     State.isSoulAttacking = false
+    State.isQuestTalking = false
     State.mobKills = 0
     State.repKills = 0
     State.deaths = 0
@@ -861,6 +863,7 @@ function State.destroy()
     State.activeTrainDualStat = nil
     State.isCombatEngaged = false
     State.isSoulAttacking = false
+    State.isQuestTalking = false
     if activeDiedConn then
         pcall(function()
             activeDiedConn:Disconnect()

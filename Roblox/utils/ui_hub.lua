@@ -12,8 +12,8 @@ local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
 local LOGO_DIR = "GenesisHub/assets"
-local LOGO_PATH = "GenesisHub/assets/genesis_logo.png"
-local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png"
+local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
+local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
 local GENESIS_GOLD_HEX = {
@@ -1309,7 +1309,7 @@ function UIHub.create(opts)
     if type(Library.AddDraggableImageButton) == "function" then
         floatingToggle = safeCall(Library.AddDraggableImageButton, Library, {
             Icon = floatingAsset,
-            IconSize = 26,
+            IconSize = 34,
             ExcludeScaling = true,
             Callback = function()
                 if type(Library.Toggle) == "function" then

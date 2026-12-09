@@ -24,7 +24,7 @@ local AURA_COOLDOWN = 2.5
 local AURA_BACKOFF_STEPS = { 3.5, 7.0, 15.0 }
 local AURA_HIDDEN_RESET_SEC = 10.0
 local SAFEZONE_EXIT_DEBOUNCE = 2.0
-local REMOTE_MS_JF_COOLDOWN = 0.35
+local REMOTE_MS_JF_COOLDOWN = 2.05
 local PROX_DODGE_HOLD_SEC = 5.0
 local WEIGHT_VERIFY_DELAY = 0.55
 local WEIGHT_REFIRE_COOLDOWN = 1.5
@@ -1011,7 +1011,7 @@ local function trainMSorJF(statKey)
     end
 
     local now = os.clock()
-    if (now - lastMsJfAt) >= REMOTE_MS_JF_COOLDOWN then
+    if State.getStat("MainQuestNo") >= 2 and (now - lastMsJfAt) >= REMOTE_MS_JF_COOLDOWN then
         lastMsJfAt = now
         if statKey == "MS" then
             State.fireRemote({ "Add_MS_Request" })
@@ -1835,6 +1835,7 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_keep_outside_safezone") == true
+        and (not State.isQuestTalking)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then
@@ -1849,6 +1850,9 @@ end
 -- --- Concurrent MS/JF Tick ---
 function TrainService.stepConcurrentMsJf()
     if Config.get("tr_concurrent_ms_jf") ~= true then
+        return
+    end
+    if State.getStat("MainQuestNo") < 2 then
         return
     end
     if Movement.isInSafeZone() then

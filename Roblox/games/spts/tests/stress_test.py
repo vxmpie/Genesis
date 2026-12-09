@@ -514,6 +514,35 @@ def test_spts_contracts() -> None:
         and "values.cb_manual_skills" in cfg_src,
     )
 
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.10: Combat Pop-Up Cast, FS 1-Shot Guard, & ForceField/Range SoulAttack checks",
+        "cb_fs_oneshot_guard = true" in cfg_src
+        and '"cb_fs_oneshot_guard"' in ui_src
+        and "canUseUndergroundSkillInZone" in combat_src
+        and "fireFSProjectileWithPopUp" in combat_src
+        and "pendingFsOneShot" in combat_src
+        and 'FindFirstChildOfClass("ForceField")' in combat_src
+        and "function CombatService.setNotifier(fn)" in combat_src
+        and "CombatService.setNotifier(" in ui_src,
+    )
+    check(
+        "Contract v4.10: Natural Sath Quest Walk, State.isQuestTalking, & MS/JF 2.05s + MainQuestNo >= 2 guards",
+        "REMOTE_MS_JF_COOLDOWN = 2.05" in train_src
+        and 'State.getStat("MainQuestNo")' in train_src
+        and "isQuestTalking" in state_src
+        and "State.isQuestTalking" in init_src
+        and "QuestTalkStart" not in quest_src
+        and "QuestTalkEnd" not in quest_src
+        and "QuestTalkBtn" in quest_src
+        and "QuestMsgFrame" in quest_src,
+    )
+    check(
+        "Contract v4.10: Full-bleed genesis_logo_v2.png & IconSize = 34 in ui_hub.lua",
+        "genesis_logo_v2.png" in ui_hub_src
+        and "IconSize = 34" in ui_hub_src,
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")

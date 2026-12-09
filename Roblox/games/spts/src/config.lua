@@ -98,6 +98,7 @@ local DEFAULTS = {
     cb_pause_train_when_mob = true,
     cb_bring_mobs = false,
     cb_hold_dumbbell = false,
+    cb_fs_oneshot_guard = true,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,

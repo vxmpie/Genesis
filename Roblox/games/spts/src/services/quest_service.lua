@@ -1,5 +1,11 @@
 -- --- Services ---
+local PathfindingService = game:GetService("PathfindingService")
+local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+local VirtualInputManager = nil
+pcall(function()
+    VirtualInputManager = game:GetService("VirtualInputManager")
+end)
 
 -- --- Modules ---
 local Config = require("config")
@@ -7,6 +13,9 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
 
 -- --- Module ---
 local QuestService = {}
@@ -132,15 +141,147 @@ function QuestService.getSpecialQuestText()
     return table.concat(lines, "\n")
 end
 
+-- --- Natural Sath Dialog Helpers ---
+local function getQuestScreenGui()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    return pg and pg:FindFirstChild("ScreenGui") or nil
+end
+
+local function getSathTalkButton()
+    local sg = getQuestScreenGui()
+    local btn = sg and sg:FindFirstChild("QuestTalkBtn") or nil
+    if btn and btn.Visible == true then
+        local npcVal = btn:FindFirstChild("Npc")
+        if npcVal and tostring(npcVal.Value) == "Sath" then
+            return btn
+        end
+    end
+    return nil
+end
+
+local function getQuestMsgFrame()
+    local sg = getQuestScreenGui()
+    local frame = sg and sg:FindFirstChild("QuestMsgFrame") or nil
+    if frame and frame.Visible == true then
+        return frame
+    end
+    return nil
+end
+
+local function clickGuiButton(btn)
+    if not btn then
+        return false
+    end
+    local clicked = false
+    if type(firesignal) == "function" then
+        local ok = pcall(firesignal, btn.Activated)
+        if ok then
+            clicked = true
+        end
+    end
+    if not clicked and VirtualInputManager then
+        pcall(function()
+            local pos = btn.AbsolutePosition
+            local size = btn.AbsoluteSize
+            local cx = pos.X + (size.X * 0.5)
+            local cy = pos.Y + (size.Y * 0.5) + 36
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+            clicked = true
+        end)
+    end
+    return clicked
+end
+
+local function walkToSathNatural(sathPos)
+    local walkDeadline = os.clock() + 10.0
+    local nudged = false
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not (hrp and hum) then
+        return getSathTalkButton() ~= nil
+    end
+
+    local path = PathfindingService:CreatePath({
+        AgentRadius = 2,
+        AgentHeight = 5,
+        AgentCanJump = true,
+    })
+    local okPath = pcall(function()
+        path:ComputeAsync(hrp.Position, sathPos)
+    end)
+
+    if okPath and path.Status == Enum.PathStatus.Success then
+        local waypoints = path:GetWaypoints()
+        for idx, wp in ipairs(waypoints) do
+            if not State.running or os.clock() >= walkDeadline then
+                break
+            end
+            if getSathTalkButton() then
+                break
+            end
+            if idx > 1 or (wp.Position - hrp.Position).Magnitude > 2.5 then
+                if wp.Action == Enum.PathWaypointAction.Jump then
+                    hum.Jump = true
+                end
+                hum:MoveTo(wp.Position)
+                while os.clock() < walkDeadline and State.running do
+                    if getSathTalkButton() then
+                        break
+                    end
+                    local curHrp = State.getHRP()
+                    if not curHrp or (curHrp.Position - wp.Position).Magnitude <= 4.0 then
+                        break
+                    end
+                    task.wait(0.12)
+                end
+            end
+        end
+    end
+
+    while os.clock() < walkDeadline and State.running do
+        if getSathTalkButton() then
+            break
+        end
+        local curHrp = State.getHRP()
+        local curHum = State.getHumanoid()
+        if not (curHrp and curHum) then
+            break
+        end
+        local dist = (curHrp.Position - sathPos).Magnitude
+        if dist <= 5.0 and not nudged then
+            nudged = true
+            curHum:MoveTo(sathPos + Vector3.new(2, 0, 0))
+            task.wait(0.24)
+            curHum:MoveTo(sathPos)
+        else
+            curHum:MoveTo(sathPos)
+        end
+        task.wait(0.12)
+    end
+
+    local stopHrp = State.getHRP()
+    local stopHum = State.getHumanoid()
+    if stopHrp and stopHum then
+        stopHum:MoveTo(stopHrp.Position)
+    end
+    return getSathTalkButton() ~= nil
+end
+
 -- --- Manual & Auto Claimers ---
 function QuestService.claimMainNow(force)
+    if State.isQuestTalking then
+        return false
+    end
     local nextNo, q = getNextMainQuest()
     if (not force) and (not isMainQuestReady(q)) then
         return false
     end
-    local beforeNo = State.getStat("MainQuestNo")
-    local hrp = State.getHRP()
-    local prevCf = hrp and hrp.CFrame or nil
+    if (not force) and State.isCombatEngaged == true then
+        return false
+    end
+
     local sathNpc = nil
     for _, npc in ipairs(Registry.getNPCs()) do
         if string.find(string.lower(npc.name), "sath", 1, true) then
@@ -148,40 +289,81 @@ function QuestService.claimMainNow(force)
             break
         end
     end
-
-    local didTeleport = false
-    if sathNpc and hrp and (hrp.Position - sathNpc.position).Magnitude > 16 then
-        if (not force) and State.isCombatEngaged == true then
-            return false
-        end
-        Movement.tpTo(CFrame.new(sathNpc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
-        didTeleport = true
-        task.wait(0.25)
+    if not sathNpc then
+        return false
     end
 
-    State.fireRemote({ "QuestTalkStart" })
-    task.wait(0.25)
-    State.fireRemote({ "QuestTalkEnd", "Sath" })
-
+    local beforeNo = State.getStat("MainQuestNo")
     local succeeded = false
-    local deadline = os.clock() + 1.5
-    while os.clock() < deadline do
-        if State.getStat("MainQuestNo") > beforeNo then
-            succeeded = true
-            break
-        end
-        task.wait(0.15)
-    end
 
-    pcall(function()
-        local cam = Workspace.CurrentCamera
-        if cam and cam.CameraType ~= Enum.CameraType.Custom then
-            cam.CameraType = Enum.CameraType.Custom
+    State.isQuestTalking = true
+    local okRun, runErr = pcall(function()
+        Movement.setNoclip(false)
+        Movement.hideSkyPad()
+
+        local char = State.getCharacter()
+        if char and (char:FindFirstChild("Meditate") or char:FindFirstChild("Meditating")) then
+            State.fireRemote({ "Meditation_Request", false })
+        end
+        local hum = State.getHumanoid()
+        if hum then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+        end
+
+        Movement.tpToSafeZone()
+        task.wait(0.25)
+
+        if walkToSathNatural(sathNpc.position) then
+            task.wait(0.25 + (math.random() * 0.20))
+            local talkBtn = getSathTalkButton()
+            if talkBtn then
+                clickGuiButton(talkBtn)
+            end
+
+            local msgDeadline = os.clock() + 2.5
+            local msgFrame = nil
+            while os.clock() < msgDeadline and State.running do
+                msgFrame = getQuestMsgFrame()
+                if msgFrame then
+                    break
+                end
+                task.wait(0.12)
+            end
+
+            if msgFrame then
+                local clickDeadline = os.clock() + 14.0
+                for _ = 1, 15 do
+                    if not State.running or os.clock() >= clickDeadline then
+                        break
+                    end
+                    if State.getStat("MainQuestNo") > beforeNo then
+                        succeeded = true
+                        break
+                    end
+                    local liveFrame = getQuestMsgFrame()
+                    if not liveFrame then
+                        break
+                    end
+                    local nextBtn = liveFrame:FindFirstChild("Btn")
+                    if nextBtn then
+                        clickGuiButton(nextBtn)
+                    end
+                    task.wait(0.45 + (math.random() * 0.35))
+                end
+            end
+
+            task.wait(0.35)
+            if State.getStat("MainQuestNo") > beforeNo then
+                succeeded = true
+            end
         end
     end)
+    State.isQuestTalking = false
 
-    if didTeleport and prevCf then
-        Movement.tpTo(prevCf, { skyPlatform = true })
+    if not okRun then
+        Watcher.recordAction("QUEST_ERR", tostring(runErr))
     end
 
     if succeeded then

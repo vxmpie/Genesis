@@ -12,11 +12,16 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local ZONE_SWITCH_COOLDOWN = 0.45
+local POPUP_PRE_FIRE_WAIT = 0.06
+local POPUP_POST_FIRE_WAIT = 0.08
+local FS_ONESHOT_CHECK_SEC = 1.25
 
 -- --- Module ---
 local CombatService = {}
 
 local LocalPlayer = Players.LocalPlayer
+local notifier = nil
+local pendingFsOneShot = nil
 local activeMob = nil
 local activeHuntZoneId = nil
 local currentZoneId = nil
@@ -75,6 +80,10 @@ function CombatService.setToggleSync(fn)
     toggleSyncFn = fn
 end
 
+function CombatService.setNotifier(fn)
+    notifier = fn
+end
+
 local function setConfigAndSync(key, val)
     Config.set(key, val)
     if type(toggleSyncFn) == "function" then
@@ -101,6 +110,7 @@ local function markZoneSwitched(newZoneId)
     zoneSwitchJitter = 0.05 + (math.random() * 0.10)
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         endSoulAttack()
+        pendingFsOneShot = nil
         activeMob = nil
     end
     currentZoneId = newZoneId
@@ -179,8 +189,13 @@ function CombatService.isZoneSafe(zone)
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local unlocked = Registry.getUnlockedSkills()
+    local posMode = tostring(Config.get("cb_position_mode") or "Underground Hide")
     local safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
-    local safeFS = (zone.bt > 0) and (fs >= zone.bt)
+    local hasUsableFS = unlocked.SlamHammer
+        or unlocked.SpherePunch
+        or unlocked.BulletPunch
+        or (posMode == "Melee Dip" and unlocked.Punch)
+    local safeFS = (zone.bt > 0) and (fs >= zone.bt) and hasUsableFS
     return safePP or safeFS
 end
 
@@ -436,11 +451,54 @@ local function isSkillAllowed(skillName, unlocked)
     return true
 end
 
+local function canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+    if type(zone) ~= "table" or type(unlocked) ~= "table" then
+        return false
+    end
+    if isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
+        return true
+    end
+    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 100)) then
+        return true
+    end
+    if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zone.bt > 0 and fs >= zone.bt * 100)) then
+        return true
+    end
+    if isSkillAllowed("DragonBreath", unlocked)
+        or isSkillAllowed("QuickSlash", unlocked)
+        or isSkillAllowed("PoisonBubble", unlocked)
+        or isSkillAllowed("SpecialSkills", unlocked)
+    then
+        return true
+    end
+    return false
+end
+
+local function canUseFSProjectileInZone(zone, unlocked, isManual, fs)
+    if type(zone) ~= "table" or type(unlocked) ~= "table" then
+        return false
+    end
+    local hasProj = isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked)
+    if not hasProj then
+        return false
+    end
+    return isManual or (zone.bt > 0 and fs >= zone.bt * 0.5)
+end
+
 local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     if not (isSkillAllowed("SoulAttack", unlocked) and isSkillReady("SoulAttack")) then
         return false
     end
     if not (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
+        return false
+    end
+    local char = State.getCharacter()
+    if char and char:FindFirstChildOfClass("ForceField") then
+        return false
+    end
+    local hrp = State.getHRP()
+    local maxRange = math.min(500, pp / 10000)
+    if hrp and mob and mob.hrp and (hrp.Position - mob.hrp.Position).Magnitude > maxRange then
         return false
     end
     if soulAttacking and soulTargetModel == mob.model and (os.clock() - lastSoulRefreshAt) < 4.0 then
@@ -455,23 +513,63 @@ local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     return true
 end
 
-local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked)
+local function fireFSProjectileWithPopUp(skillName, targetPos, mob, zone, isUnderground, armOneShotGuard)
+    if isUnderground then
+        local hoverHeight = tonumber(Config.get("cb_hover_height")) or 26
+        local popHeight = math.max(16, math.min(24, hoverHeight))
+        local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
+        local popPos = targetPos + Vector3.new(0, popHeight, 0)
+        local flatLook = Vector3.new(targetPos.X, popPos.Y, targetPos.Z)
+        local popCf = (flatLook - popPos).Magnitude > 0.1 and CFrame.lookAt(popPos, flatLook) or CFrame.new(popPos)
+        Movement.setNoclip(false)
+        Movement.tpTo(popCf, { skyPlatform = true })
+        task.wait(POPUP_PRE_FIRE_WAIT)
+        pcall(function()
+            if skillName == "SpherePunch" then
+                State.fireRemote({ "Skill_SpherePunch", targetPos })
+            else
+                punchHand = (punchHand == "Left") and "Right" or "Left"
+                State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
+            end
+        end)
+        task.wait(POPUP_POST_FIRE_WAIT)
+        Movement.undergroundBelow(targetPos, underDepth)
+    else
+        if skillName == "SpherePunch" then
+            State.fireRemote({ "Skill_SpherePunch", targetPos })
+        else
+            punchHand = (punchHand == "Left") and "Right" or "Left"
+            State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
+        end
+    end
+    markSkillUsed(skillName)
+    if armOneShotGuard and Config.get("cb_fs_oneshot_guard") == true and mob and mob.model then
+        pendingFsOneShot = {
+            mobModel = mob.model,
+            humanoid = mob.humanoid,
+            zoneId = zone and zone.id or nil,
+            zoneLabel = zone and zone.label or "",
+            mobName = mob.displayName or "Mob",
+            firedAt = os.clock(),
+            checkAt = os.clock() + FS_ONESHOT_CHECK_SEC,
+        }
+    end
+end
+
+local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground)
     if skipBlocked then
         return false
     end
     if isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
-        State.fireRemote({ "Skill_SpherePunch", targetPos })
-        markSkillUsed("SpherePunch")
+        fireFSProjectileWithPopUp("SpherePunch", targetPos, mob, zone, isUnderground, isUnderground)
         return true
     end
     if isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
-        punchHand = (punchHand == "Left") and "Right" or "Left"
-        State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
-        markSkillUsed("BulletPunch")
+        fireFSProjectileWithPopUp("BulletPunch", targetPos, mob, zone, isUnderground, isUnderground)
         return true
     end
     return false
@@ -512,19 +610,17 @@ local function attackMob(mob, zone, clusterPos)
         endSoulAttack()
     end
     local bringActive = Config.get("cb_bring_mobs") == true
-    local hasAoEOrBeam = unlocked.SoulAttack or unlocked.SwordRain or unlocked.SlamHammer
-        or unlocked.DragonBreath or unlocked.QuickSlash or unlocked.PoisonBubble
-        or (type(unlocked.SpecialSkills) == "table" and #unlocked.SpecialSkills > 0)
-    local skipBlocked = (not isManual) and isUnderground and hasAoEOrBeam
+    local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+    local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
 
-    if bringActive and (not isUnderground)
+    if bringActive
+        and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
-        State.fireRemote({ "Skill_SpherePunch", targetPos })
-        markSkillUsed("SpherePunch")
+        fireFSProjectileWithPopUp("SpherePunch", targetPos, mob, zone, isUnderground, isUnderground)
         return
     end
 
@@ -575,7 +671,7 @@ local function attackMob(mob, zone, clusterPos)
     end
 
     if favorFS then
-        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked) then
+        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground) then
             return
         end
         if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
@@ -585,7 +681,7 @@ local function attackMob(mob, zone, clusterPos)
         if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
             return
         end
-        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked) then
+        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground) then
             return
         end
     end
@@ -670,18 +766,31 @@ function CombatService.getStrategySummary()
         end
     end
 
+    local targetZone = nil
+    if Config.get("cb_hunt_index_enabled") == true and activeHuntZoneId ~= nil then
+        targetZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
+    else
+        targetZone = CombatService.selectTargetZone()
+    end
+    local hasUG = targetZone and canUseUndergroundSkillInZone(targetZone, unlocked, mode == "Manual", fs, pp) or false
+    local usePopUp = (posMode == "Underground Hide") and (not hasUG) and canUseFSProjectileInZone(targetZone, unlocked, mode == "Manual", fs)
+
     local activeNames = {}
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch" }
-    local hasProjectileSelected = false
+    local hasBlockedProjectile = false
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
-            if mode ~= "Manual" and posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
-                table.insert(activeNames, name .. "(Skip:UG)")
+            if posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
+                if usePopUp then
+                    table.insert(activeNames, name .. "(PopUp)")
+                elseif hasUG then
+                    table.insert(activeNames, name .. "(Skip:UG)")
+                else
+                    table.insert(activeNames, name .. "(Skip:UG)")
+                    hasBlockedProjectile = true
+                end
             else
                 table.insert(activeNames, name)
-                if name == "SpherePunch" or name == "BulletPunch" then
-                    hasProjectileSelected = true
-                end
             end
         end
     end
@@ -691,7 +800,7 @@ function CombatService.getStrategySummary()
 
     local skillList = #activeNames > 0 and table.concat(activeNames, ", ") or "Punch only (quest-locked)"
     local summary = string.format("<b>Strategy:</b> %s (%s)\n<b>Active:</b> %s", mode, priority, skillList)
-    if posMode == "Underground Hide" and hasProjectileSelected then
+    if posMode == "Underground Hide" and hasBlockedProjectile then
         summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
     end
     if Config.get("cb_multi_zone_sweep") == true then
@@ -717,6 +826,7 @@ function CombatService.step()
         endSoulAttack()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
+        pendingFsOneShot = nil
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
@@ -729,6 +839,7 @@ function CombatService.step()
         endSoulAttack()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
+        pendingFsOneShot = nil
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
@@ -743,6 +854,7 @@ function CombatService.step()
         endSoulAttack()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
+        pendingFsOneShot = nil
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
@@ -840,6 +952,37 @@ function CombatService.step()
         end
     end
 
+    if pendingFsOneShot then
+        local pModel = pendingFsOneShot.mobModel
+        local pHum = pendingFsOneShot.humanoid
+        if (not pModel) or (not pModel.Parent) or (not pHum) or pHum.Health <= 0 then
+            pendingFsOneShot = nil
+        elseif os.clock() < pendingFsOneShot.checkAt then
+            local waitPos = (activeMob and activeMob.hrp and activeMob.hrp.Parent and activeMob.hrp.Position)
+                or (zone and zone.position)
+            if waitPos then
+                positionNearTarget(waitPos)
+            end
+            return true
+        else
+            local failMobName = tostring(pendingFsOneShot.mobName or "Mob")
+            pendingFsOneShot = nil
+            endSoulAttack()
+            Movement.setNoclip(false)
+            State.isCombatEngaged = false
+            activeMob = nil
+            setConfigAndSync("cb_enabled", false)
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            setConfigAndSync("tr_enabled", true)
+            Watcher.recordAction("SAFETY", "FS 1-shot failed on " .. failMobName .. " -> Switched to Auto-Train")
+            State.setDoing("Safety: FS 1-shot failed -> Switched to Auto-Train", "Train")
+            if type(notifier) == "function" then
+                pcall(notifier, "SPTS Safety Guard", "FS 1-shot failed on " .. failMobName .. " -> Switched to Auto-Train", 5, "shield-alert")
+            end
+            return true
+        end
+    end
+
     if not activeMob then
         mobs = mobs or Registry.getLiveMonsters(zone.id)
         local hrp = State.getHRP()
@@ -903,11 +1046,13 @@ function CombatService.destroy()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.isSoulAttacking = false
+    pendingFsOneShot = nil
     activeMob = nil
     activeHuntZoneId = nil
     currentZoneId = nil
     sweepZoneId = nil
     toggleSyncFn = nil
+    notifier = nil
 end
 
 return CombatService

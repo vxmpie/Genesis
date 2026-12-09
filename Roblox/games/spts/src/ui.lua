@@ -702,6 +702,7 @@ local function buildCombatTab(ctx)
         addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
         addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
+        addToggle(posBox, "cb_fs_oneshot_guard", "FS 1-Shot Safety Guard", "If first FS Pop-Up hit does not kill the mob, stop farming and switch to Auto-Train")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()
@@ -1463,6 +1464,7 @@ function UI.init(onUnload)
     end
     TrainService.setNotifier(notifyFn)
     PerfService.setNotifier(notifyFn)
+    CombatService.setNotifier(notifyFn)
 
     if hub.isFallback then
         hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
@@ -1608,6 +1610,7 @@ function UI.destroy()
     UI.running = false
     TrainService.setNotifier(nil)
     PerfService.setNotifier(nil)
+    CombatService.setNotifier(nil)
     PerfService.setUniversalController(nil)
     PerfService.setToggleSync(nil)
     CombatService.setToggleSync(nil)
