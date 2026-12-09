@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "cf5edb4",
-    builtAt = "2026-12-09 12:12",
+    commit = "c657157",
+    builtAt = "2026-12-09 12:25",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c657157", date = "2026-12-09", message = "fix(spts): enforce auto leg weight across all training modes" },
+        { hash = "c1c0581", date = "2026-12-09", message = "fix(spts): reject unverified training zones in Auto Best" },
         { hash = "cf5edb4", date = "2026-12-09", message = "feat(spts): v4.7 kill 15m rejoin loop, guard intentional teleports, and upgrade chain/dumbbell training" },
         { hash = "f6eb9d3", date = "2026-12-09", message = "feat(spts): implement Genesis Hub v4.6 multi-layer anti-AFK, reconnect hardening, and crowd auto-hop" },
         { hash = "d2ad3b1", date = "2026-12-09", message = "fix(watchdog): filter logcat HTTP/curl noise and require corroboration for recovery" },
         { hash = "60c929f", date = "2026-12-09", message = "fix(roblox): shorten Override Update Pause button label to fit UI box" },
         { hash = "040a343", date = "2026-12-09", message = "fix(watchdog): support MuMu multi-display focus, SurfaceFlinger OCR targeting, and PID-scoped logcat" },
         { hash = "3da1761", date = "2026-12-09", message = "feat(roblox): add Universal Update Guard v4.5, Dumper v3, SPTS safe-mode pause, and pull_and_audit CLI" },
-        { hash = "7094971", date = "2026-12-09", message = "fix(watchdog): add 4-layer Roblox Auto-Rejoin detection, WinRT OCR, and deterministic recovery" },
-        { hash = "b97a39f", date = "2026-12-09", message = "feat(spts): v4.4 post-update InputPing, Admin Guard, Quest_INFO & FX hardening" },
     },
 }
 end
@@ -11970,6 +11970,7 @@ local SAFEZONE_EXIT_DEBOUNCE = 2.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
 local WEIGHT_VERIFY_DELAY = 0.55
+local WEIGHT_REFIRE_COOLDOWN = 1.5
 
 -- --- Module ---
 local TrainService = {}
@@ -11994,6 +11995,7 @@ local activeHopIndex = 0
 local hopInitFailedConn = nil
 local proxDodgeUntil = 0
 local appliedWeightIdx = -1
+local lastWeightFireAt = 0
 local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
 local sessionMaxWeightTier = nil
@@ -12240,6 +12242,7 @@ local function stepDownWeight(currentTier, reason)
     sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
     weightVerifyPending = nil
     appliedWeightIdx = -1
+    lastWeightFireAt = 0
     TrainService.applyLegWeightNow(steppedDown)
     Watcher.recordAction("WEIGHT", string.format("%s -> stepped down to Tier %d", tostring(reason), steppedDown))
 end
@@ -12300,9 +12303,14 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
     if appliedWeightIdx == target and liveWeight == target then
         return true
     end
+    local now = os.clock()
+    if target > 0 and liveWeight ~= target and (now - lastWeightFireAt) < WEIGHT_REFIRE_COOLDOWN then
+        return false
+    end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
     if ok then
         appliedWeightIdx = target
+        lastWeightFireAt = now
         if target > 0 and type(verifyOpts) == "table" then
             weightVerifyPending = {
                 tier = target,
@@ -12394,6 +12402,22 @@ local function pickBestLegWeight()
     return best
 end
 
+local function ensureDesiredLegWeight()
+    local bestWeight = pickBestLegWeight()
+    if bestWeight > 0 then
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = true,
+            needJF = true,
+        })
+    elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
+        local liveWeight = select(1, State.getServerMovementStats())
+        if liveWeight > 0 then
+            TrainService.applyLegWeightNow(0)
+        end
+    end
+    return bestWeight
+end
+
 local function pickBestDumbbell()
     if Config.get("tr_auto_dumbbell") ~= true then
         local manualIdx = tonumber(Config.get("tr_manual_dumbbell")) or 0
@@ -12414,6 +12438,22 @@ local function pickBestDumbbell()
         end
     end
     return best
+end
+
+local function ensureDesiredLegWeight()
+    local bestWeight = pickBestLegWeight()
+    if bestWeight > 0 then
+        TrainService.applyLegWeightNow(bestWeight, {
+            needMS = true,
+            needJF = true,
+        })
+    elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
+        local liveWeight = select(1, State.getServerMovementStats())
+        if liveWeight > 0 then
+            TrainService.applyLegWeightNow(0)
+        end
+    end
+    return bestWeight
 end
 
 function TrainService.equipBestDumbbellForCombat()
@@ -13626,6 +13666,7 @@ function TrainService.stepSurvival()
         wasDead = false
         lastRespawnAt = os.clock()
         appliedWeightIdx = -1
+        lastWeightFireAt = 0
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
         weightVerifyPending = nil
@@ -13743,13 +13784,7 @@ function TrainService.stepConcurrentMsJf()
     end
     lastMsJfAt = now
     verifyPendingLegWeight()
-    local bestWeight = pickBestLegWeight()
-    if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight, {
-            needMS = true,
-            needJF = true,
-        })
-    end
+    local bestWeight = ensureDesiredLegWeight()
     State.fireRemote({ "Add_MS_Request" })
     State.fireRemote({ "Add_JF_Request" })
 end
@@ -13774,6 +13809,8 @@ function TrainService.step()
         end
         return
     end
+
+    ensureDesiredLegWeight()
 
     if stat == "FS" then
         trainFS()
@@ -13802,6 +13839,7 @@ function TrainService.destroy()
     activeHopCandidates = nil
     activeHopIndex = 0
     crowdOverSince = 0
+    lastWeightFireAt = 0
     notifier = nil
     toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end
