@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "50adb8e",
-    builtAt = "2026-12-09 17:35",
+    commit = "b7c5135",
+    builtAt = "2026-12-09 21:26",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
+        { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
         { hash = "50adb8e", date = "2026-12-09", message = "build(spts): rebuild bundle with c657157 commit info" },
         { hash = "c657157", date = "2026-12-09", message = "fix(spts): enforce auto leg weight across all training modes" },
         { hash = "c1c0581", date = "2026-12-09", message = "fix(spts): reject unverified training zones in Auto Best" },
         { hash = "cf5edb4", date = "2026-12-09", message = "feat(spts): v4.7 kill 15m rejoin loop, guard intentional teleports, and upgrade chain/dumbbell training" },
         { hash = "f6eb9d3", date = "2026-12-09", message = "feat(spts): implement Genesis Hub v4.6 multi-layer anti-AFK, reconnect hardening, and crowd auto-hop" },
         { hash = "d2ad3b1", date = "2026-12-09", message = "fix(watchdog): filter logcat HTTP/curl noise and require corroboration for recovery" },
-        { hash = "60c929f", date = "2026-12-09", message = "fix(roblox): shorten Override Update Pause button label to fit UI box" },
-        { hash = "040a343", date = "2026-12-09", message = "fix(watchdog): support MuMu multi-display focus, SurfaceFlinger OCR targeting, and PID-scoped logcat" },
     },
 }
 end
@@ -7462,7 +7462,7 @@ local DEFAULTS = {
     surv_auto_respawn = true,
     surv_return_spot = true,
     surv_auto_invis = true,
-    surv_auto_conceal_aura = false,
+    surv_auto_conceal_aura = true,
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
     surv_evade_dest = "High Sky",
@@ -7491,9 +7491,11 @@ local DEFAULTS = {
     cb_hunt_index_enabled = false,
     cb_hunt_index_target = "Auto Lowest",
     cb_hunt_index_after = "Continue Next Index",
-    cb_position_mode = "Hover Above",
+    cb_position_mode = "Underground Hide",
     cb_hover_height = 26,
     cb_underground_depth = 16,
+    cb_multi_zone_sweep = true,
+    cb_sweep_min_zone = 1,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {
@@ -7502,6 +7504,7 @@ local DEFAULTS = {
         DragonBreath = true,
         QuickSlash = true,
         PoisonBubble = true,
+        SpecialSkills = true,
         SoulAttack = true,
         SpherePunch = true,
         BulletPunch = true,
@@ -7532,7 +7535,7 @@ local DEFAULTS = {
     q_auto_index = true,
     up_auto_multi = false,
     up_buy_mode = "Priority Order",
-    up_strict_priority = true,
+    up_strict_priority = false,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
     up_priority_3 = "FS",
@@ -7629,6 +7632,9 @@ function Config.load()
         end
     end
     dirty = false
+    if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
+        values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
+    end
     if decoded._v4_multi_migrated ~= true then
         if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
             values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
@@ -7854,6 +7860,7 @@ end
 -- ================= MODULE: movement =================
 __modules["movement"] = function(require)
 -- --- Services ---
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
@@ -7867,6 +7874,58 @@ local SKY_PAD_SIZE = Vector3.new(14, 1, 14)
 -- --- Module ---
 local Movement = {}
 local skyPad = nil
+local noclipEnabled = false
+local noclipConn = nil
+local noclipOriginalCollide = {}
+
+-- --- Noclip Management ---
+function Movement.setNoclip(enabled)
+    local want = enabled == true
+    if want then
+        if noclipEnabled and noclipConn then
+            return
+        end
+        noclipEnabled = true
+        if not noclipConn then
+            noclipConn = RunService.Stepped:Connect(function()
+                if not noclipEnabled then
+                    return
+                end
+                local char = State.getCharacter()
+                if not char then
+                    return
+                end
+                for _, inst in ipairs(char:GetDescendants()) do
+                    if inst:IsA("BasePart") then
+                        if noclipOriginalCollide[inst] == nil then
+                            noclipOriginalCollide[inst] = inst.CanCollide
+                        end
+                        if inst.CanCollide then
+                            inst.CanCollide = false
+                        end
+                    end
+                end
+            end)
+        end
+        return
+    end
+
+    noclipEnabled = false
+    if noclipConn then
+        pcall(function()
+            noclipConn:Disconnect()
+        end)
+        noclipConn = nil
+    end
+    for part, wasCollide in pairs(noclipOriginalCollide) do
+        if part and part.Parent and part:IsA("BasePart") then
+            pcall(function()
+                part.CanCollide = wasCollide
+            end)
+        end
+    end
+    noclipOriginalCollide = {}
+end
 
 -- --- Sky Platform Management ---
 local function ensureSkyPad()
@@ -7927,6 +7986,7 @@ function Movement.hoverAbove(pos, height)
     if typeof(pos) ~= "Vector3" then
         return false
     end
+    Movement.setNoclip(false)
     local h = tonumber(height) or 26
     local hoverPos = pos + Vector3.new(0, h, 0)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
@@ -7938,10 +7998,16 @@ function Movement.undergroundBelow(pos, depth)
     end
     local d = math.max(6, tonumber(depth) or 16)
     local underPos = pos - Vector3.new(0, d, 0)
+    local minSafeY = (tonumber(Workspace.FallenPartsDestroyHeight) or -500) + 25
+    if underPos.Y < minSafeY then
+        underPos = Vector3.new(underPos.X, minSafeY, underPos.Z)
+    end
+    Movement.setNoclip(true)
     return Movement.tpTo(CFrame.new(underPos), { skyPlatform = true })
 end
 
 function Movement.tpToHighSky()
+    Movement.setNoclip(false)
     local hrp = State.getHRP()
     local x = hrp and hrp.Position.X or 0
     local z = hrp and hrp.Position.Z or 0
@@ -7949,6 +8015,7 @@ function Movement.tpToHighSky()
 end
 
 function Movement.tpToSafeZone()
+    Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
         return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
@@ -7957,6 +8024,7 @@ function Movement.tpToSafeZone()
 end
 
 function Movement.tpToOutsideSafeZone()
+    Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
         local offsetX = (sz.Size.X * 0.5) + 18
@@ -7993,6 +8061,7 @@ function Movement.isInSafeZone()
 end
 
 function Movement.cleanup()
+    Movement.setNoclip(false)
     if skyPad then
         pcall(function()
             skyPad:Destroy()
@@ -8000,6 +8069,8 @@ function Movement.cleanup()
         skyPad = nil
     end
 end
+
+Movement.destroy = Movement.cleanup
 
 return Movement
 end
@@ -8817,6 +8888,7 @@ function Registry.getUnlockedSkills()
     local jf = State.getStat("JF")
     local sCfg = Registry.getSpecialSkillConfig()
     local seenInInfo = {}
+    local exactMatched = {}
 
     local EXACT_SKILL_MAP = {
         auratoggle = "AuraToggle",
@@ -8853,7 +8925,8 @@ function Registry.getUnlockedSkills()
                     local isMet = okMq and okFs and okBt and okPp and okMs and okJf
 
                     local lname = string.lower(tostring(name))
-                    local targetKey = EXACT_SKILL_MAP[lname]
+                    local exactKey = EXACT_SKILL_MAP[lname]
+                    local targetKey = exactKey
                     if not targetKey and lname ~= "hideaura" then
                         if string.find(lname, "sphere", 1, true) then
                             targetKey = "SpherePunch"
@@ -8885,8 +8958,14 @@ function Registry.getUnlockedSkills()
                     end
 
                     if targetKey then
-                        seenInInfo[targetKey] = true
-                        unlocked[targetKey] = isMet
+                        if exactKey then
+                            exactMatched[targetKey] = true
+                            seenInInfo[targetKey] = true
+                            unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
+                        elseif not exactMatched[targetKey] then
+                            seenInInfo[targetKey] = true
+                            unlocked[targetKey] = (unlocked[targetKey] == true) or isMet
+                        end
                     end
                 end
             end
@@ -9278,12 +9357,19 @@ local State = require("state")
 local TrainService = require("services/train_service")
 local Watcher = require("watcher")
 
+-- --- Constants ---
+local ZONE_SWITCH_COOLDOWN = 0.45
+
 -- --- Module ---
 local CombatService = {}
 
 local LocalPlayer = Players.LocalPlayer
 local activeMob = nil
 local activeHuntZoneId = nil
+local currentZoneId = nil
+local sweepZoneId = nil
+local lastZoneSwitchAt = 0
+local zoneSwitchJitter = 0
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -9344,6 +9430,7 @@ local function setConfigAndSync(key, val)
 end
 
 local function endSoulAttack()
+    State.isSoulAttacking = false
     if soulAttacking then
         soulAttacking = false
         soulTargetModel = nil
@@ -9352,12 +9439,27 @@ local function endSoulAttack()
     end
 end
 
+local function canSwitchZone()
+    return (os.clock() - lastZoneSwitchAt) >= (ZONE_SWITCH_COOLDOWN + zoneSwitchJitter)
+end
+
+local function markZoneSwitched(newZoneId)
+    lastZoneSwitchAt = os.clock()
+    zoneSwitchJitter = 0.05 + (math.random() * 0.10)
+    if currentZoneId ~= nil and currentZoneId ~= newZoneId then
+        endSoulAttack()
+        activeMob = nil
+    end
+    currentZoneId = newZoneId
+end
+
 local function positionNearTarget(pos)
-    local mode = tostring(Config.get("cb_position_mode") or "Hover Above")
+    local mode = tostring(Config.get("cb_position_mode") or "Underground Hide")
     if mode == "Underground Hide" then
         local depth = tonumber(Config.get("cb_underground_depth")) or 16
         return Movement.undergroundBelow(pos, depth), CFrame.new(pos - Vector3.new(0, depth, 0))
     elseif mode == "Melee Dip" then
+        Movement.setNoclip(false)
         local cf = CFrame.new(pos + Vector3.new(0, 3, 4))
         return Movement.tpTo(cf, { skyPlatform = true }), cf
     end
@@ -9667,7 +9769,11 @@ end
 
 -- --- Skill Execution ---
 local function isSkillAllowed(skillName, unlocked)
-    if not unlocked[skillName] then
+    if skillName == "SpecialSkills" then
+        if type(unlocked.SpecialSkills) ~= "table" or #unlocked.SpecialSkills == 0 then
+            return false
+        end
+    elseif not unlocked[skillName] then
         return false
     end
     if Config.get("cb_skill_mode") == "Manual" then
@@ -9689,6 +9795,7 @@ local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     end
     State.fireRemote({ "Skill_SoulAttack_NPC", mob.hrp })
     soulAttacking = true
+    State.isSoulAttacking = true
     soulTargetModel = mob.model
     lastSoulRefreshAt = os.clock()
     markSkillUsed("SoulAttack")
@@ -9746,7 +9853,11 @@ local function attackMob(mob, zone, clusterPos)
     local targetPart = mob.hrp
     local targetPos = clusterPos or targetPart.Position
     local isManual = Config.get("cb_skill_mode") == "Manual"
-    local isUnderground = tostring(Config.get("cb_position_mode") or "Hover Above") == "Underground Hide"
+    local posMode = tostring(Config.get("cb_position_mode") or "Underground Hide")
+    local isUnderground = posMode == "Underground Hide"
+    if isManual and soulAttacking and not isSkillAllowed("SoulAttack", unlocked) then
+        endSoulAttack()
+    end
     local bringActive = Config.get("cb_bring_mobs") == true
     local hasAoEOrBeam = unlocked.SoulAttack or unlocked.SwordRain or unlocked.SlamHammer
         or unlocked.DragonBreath or unlocked.QuickSlash or unlocked.PoisonBubble
@@ -9798,7 +9909,7 @@ local function attackMob(mob, zone, clusterPos)
         return
     end
 
-    if type(unlocked.SpecialSkills) == "table" then
+    if isSkillAllowed("SpecialSkills", unlocked) then
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             local cdKey = "Special_" .. tostring(skillId)
             local last = lastSkillAt[cdKey] or 0
@@ -9826,7 +9937,12 @@ local function attackMob(mob, zone, clusterPos)
         end
     end
 
-    if Config.get("cb_use_punch_fallback") == true and isSkillAllowed("Punch", unlocked) and isSkillReady("Punch") then
+    if posMode == "Melee Dip"
+        and (not soulAttacking)
+        and Config.get("cb_use_punch_fallback") == true
+        and isSkillAllowed("Punch", unlocked)
+        and isSkillReady("Punch")
+    then
         local hrp = State.getHRP()
         if hrp then
             Movement.tpTo(CFrame.new(targetPos + Vector3.new(0, 4, 3)), { skyPlatform = true })
@@ -9903,28 +10019,40 @@ function CombatService.getStrategySummary()
 
     local activeNames = {}
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch" }
+    local hasProjectileSelected = false
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
             if mode ~= "Manual" and posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
                 table.insert(activeNames, name .. "(Skip:UG)")
             else
                 table.insert(activeNames, name)
+                if name == "SpherePunch" or name == "BulletPunch" then
+                    hasProjectileSelected = true
+                end
             end
         end
     end
-    if type(unlocked.SpecialSkills) == "table" and #unlocked.SpecialSkills > 0 then
+    if isSkillAllowed("SpecialSkills", unlocked) then
         table.insert(activeNames, string.format("Special(%d)", #unlocked.SpecialSkills))
     end
 
     local skillList = #activeNames > 0 and table.concat(activeNames, ", ") or "Punch only (quest-locked)"
-    return string.format("<b>Strategy:</b> %s (%s)\n<b>Active:</b> %s", mode, priority, skillList)
+    local summary = string.format("<b>Strategy:</b> %s (%s)\n<b>Active:</b> %s", mode, priority, skillList)
+    if posMode == "Underground Hide" and hasProjectileSelected then
+        summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
+    end
+    return summary
 end
 
 -- --- Main Step ---
 function CombatService.step()
     if not CombatService.hasActiveWork() then
         endSoulAttack()
+        Movement.setNoclip(false)
+        State.isCombatEngaged = false
         activeMob = nil
+        currentZoneId = nil
+        sweepZoneId = nil
         State.setCombatTarget("None")
         return false
     end
@@ -9932,7 +10060,11 @@ function CombatService.step()
     local zone, reason = CombatService.selectTargetZone()
     if reason == "index_train_wait" and zone then
         endSoulAttack()
+        Movement.setNoclip(false)
+        State.isCombatEngaged = false
         activeMob = nil
+        currentZoneId = nil
+        sweepZoneId = nil
         local zName = tostring(zone.monsterName or zone.name or ("Zone " .. tostring(zone.id)))
         State.setCombatTarget("Training for " .. zName)
         State.setDoing("Hunt Index: Training for " .. zName .. " (Zone " .. tostring(zone.id) .. ")", "Train")
@@ -9942,7 +10074,11 @@ function CombatService.step()
 
     if not zone then
         endSoulAttack()
+        Movement.setNoclip(false)
+        State.isCombatEngaged = false
         activeMob = nil
+        currentZoneId = nil
+        sweepZoneId = nil
         State.setCombatTarget("None")
         if reason == "low_stats" then
             State.setDoing("Combat: Stats too low for Zone 1", "Combat")
@@ -9963,6 +10099,71 @@ function CombatService.step()
     end
 
     local mobs = nil
+    local primaryMobs = nil
+    if Config.get("cb_multi_zone_sweep") == true and reason ~= "quest" and reason ~= "index_farm" then
+        local zones = Registry.getMonsterZones()
+        primaryMobs = Registry.getLiveMonsters(zone.id)
+        if #primaryMobs > 0 then
+            if sweepZoneId ~= nil then
+                if canSwitchZone() then
+                    sweepZoneId = nil
+                    markZoneSwitched(zone.id)
+                    mobs = primaryMobs
+                else
+                    local heldZone = findZoneById(zones, sweepZoneId)
+                    if heldZone then
+                        zone = heldZone
+                    end
+                end
+            end
+        else
+            local minZone = math.max(1, tonumber(Config.get("cb_sweep_min_zone")) or 1)
+            local keepSweep = false
+            if sweepZoneId ~= nil then
+                local sweepMobs = Registry.getLiveMonsters(sweepZoneId)
+                if #sweepMobs > 0 then
+                    local sz = findZoneById(zones, sweepZoneId)
+                    if sz then
+                        zone = sz
+                        mobs = sweepMobs
+                        keepSweep = true
+                    end
+                end
+            end
+            if not keepSweep then
+                local bestSweep = nil
+                local bestSweepMobs = nil
+                for i = #zones, 1, -1 do
+                    local z = zones[i]
+                    if z.id < zone.id and z.id >= minZone and CombatService.isZoneSafe(z) then
+                        local zm = Registry.getLiveMonsters(z.id)
+                        if #zm > 0 then
+                            bestSweep = z
+                            bestSweepMobs = zm
+                            break
+                        end
+                    end
+                end
+                if bestSweep and canSwitchZone() then
+                    sweepZoneId = bestSweep.id
+                    markZoneSwitched(bestSweep.id)
+                    zone = bestSweep
+                    mobs = bestSweepMobs
+                elseif not bestSweep then
+                    sweepZoneId = nil
+                end
+            end
+        end
+    else
+        sweepZoneId = nil
+    end
+
+    if currentZoneId ~= nil and currentZoneId ~= zone.id then
+        endSoulAttack()
+        activeMob = nil
+    end
+    currentZoneId = zone.id
+
     if activeMob then
         if (not activeMob.model) or (not activeMob.model.Parent) or (not activeMob.humanoid) or activeMob.humanoid.Health <= 0 then
             State.recordKill()
@@ -9973,7 +10174,7 @@ function CombatService.step()
     end
 
     if not activeMob then
-        mobs = Registry.getLiveMonsters(zone.id)
+        mobs = mobs or Registry.getLiveMonsters(zone.id)
         local hrp = State.getHRP()
         local bestMob = nil
         local bestDist = math.huge
@@ -9989,7 +10190,9 @@ function CombatService.step()
 
     if not activeMob then
         endSoulAttack()
+        State.isCombatEngaged = false
         if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
+            Movement.setNoclip(false)
             State.setCombatTarget("Respawning (Training)")
             TrainService.step()
             return true
@@ -10001,6 +10204,7 @@ function CombatService.step()
         return true
     end
 
+    State.isCombatEngaged = true
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
     if Config.get("cb_hold_dumbbell") == true then
@@ -10014,8 +10218,10 @@ function CombatService.step()
     end
     local aimPos = clusterPos or activeMob.hrp.Position
     local _, anchorCf = positionNearTarget(aimPos)
+    local liveHp = (activeMob.humanoid and activeMob.humanoid.Health) or activeMob.health or 0
+    local liveMaxHp = (activeMob.humanoid and activeMob.humanoid.MaxHealth) or activeMob.maxHealth or 0
     State.setCurrentZone(zone.label)
-    State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(activeMob.health), State.formatNumber(activeMob.maxHealth)))
+    State.setCombatTarget(string.format("%s (%s/%s)", activeMob.displayName, State.formatNumber(liveHp), State.formatNumber(liveMaxHp)))
     State.setDoing("Farming " .. activeMob.displayName .. " (" .. zone.label .. ")", "Combat")
     if anchorCf then
         State.setFarmAnchor(anchorCf, "Combat", nil, zone.label)
@@ -10027,8 +10233,13 @@ end
 
 function CombatService.destroy()
     endSoulAttack()
+    Movement.setNoclip(false)
+    State.isCombatEngaged = false
+    State.isSoulAttacking = false
     activeMob = nil
     activeHuntZoneId = nil
+    currentZoneId = nil
+    sweepZoneId = nil
     toggleSyncFn = nil
 end
 
@@ -10284,6 +10495,8 @@ function GearService.rollPack(packId, count, opts)
     local hrp = State.getHRP()
     local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
     local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
+    local isForceRoll = type(opts) == "table" and opts.force == true
+    local deferNpcTp = (not isForceRoll) and State.isCombatEngaged == true
 
     local function fireNearNpc()
         if not npcPos or not hrp then
@@ -10301,6 +10514,9 @@ function GearService.rollPack(packId, count, opts)
 
     local afterShards = beforeShards
     if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
+        if deferNpcTp then
+            return false
+        end
         afterShards = fireNearNpc()
     else
         local ok = State.fireRemote({ "Craft_Request", payload })
@@ -10309,7 +10525,7 @@ function GearService.rollPack(packId, count, opts)
         end
         task.wait(0.55)
         afterShards = State.getStat("Shards")
-        if allowProximity and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+        if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
             afterShards = fireNearNpc()
             if afterShards < beforeShards then
                 needShardNpcProximity = true
@@ -11004,6 +11220,9 @@ function QuestService.claimMainNow(force)
 
     local didTeleport = false
     if sathNpc and hrp and (hrp.Position - sathNpc.position).Magnitude > 16 then
+        if (not force) and State.isCombatEngaged == true then
+            return false
+        end
         Movement.tpTo(CFrame.new(sathNpc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
         didTeleport = true
         task.wait(0.25)
@@ -11989,7 +12208,8 @@ local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
 local AURA_COOLDOWN = 2.5
-local MAX_AURA_ATTEMPTS_PER_LIFE = 3
+local AURA_BACKOFF_STEPS = { 3.5, 7.0, 15.0 }
+local AURA_HIDDEN_RESET_SEC = 10.0
 local SAFEZONE_EXIT_DEBOUNCE = 2.0
 local REMOTE_MS_JF_COOLDOWN = 0.35
 local PROX_DODGE_HOLD_SEC = 5.0
@@ -12004,6 +12224,8 @@ local toggleSyncFn = nil
 local lastInvisAt = 0
 local lastAuraAt = 0
 local auraConcealAttempts = 0
+local auraBackoffUntil = 0
+local auraHiddenSince = 0
 local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
@@ -12462,22 +12684,6 @@ local function pickBestDumbbell()
         end
     end
     return best
-end
-
-local function ensureDesiredLegWeight()
-    local bestWeight = pickBestLegWeight()
-    if bestWeight > 0 then
-        TrainService.applyLegWeightNow(bestWeight, {
-            needMS = true,
-            needJF = true,
-        })
-    elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
-        local liveWeight = select(1, State.getServerMovementStats())
-        if liveWeight > 0 then
-            TrainService.applyLegWeightNow(0)
-        end
-    end
-    return bestWeight
 end
 
 function TrainService.equipBestDumbbellForCombat()
@@ -13595,6 +13801,18 @@ local function stepCrowdAutoHop()
 end
 
 local function ensureRejoinBlocker()
+    _G.GenesisSptsRejoinGuard = {
+        shouldBlock = function()
+            return State.running and Config.get("surv_block_game_rejoin") == true
+        end,
+        onBlocked = function()
+            local now = os.clock()
+            if (now - lastRejoinBlockLogAt) >= 30 then
+                lastRejoinBlockLogAt = now
+                Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+            end
+        end,
+    }
     if _G.GenesisSptsRejoinHookInstalled then
         return
     end
@@ -13605,13 +13823,12 @@ local function ensureRejoinBlocker()
     pcall(function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-            if not checkcaller() and getnamecallmethod() == "FireServer" and Config.get("surv_block_game_rejoin") == true then
+            local guard = _G.GenesisSptsRejoinGuard
+            if not checkcaller() and getnamecallmethod() == "FireServer" and type(guard) == "table" and type(guard.shouldBlock) == "function" and guard.shouldBlock() then
                 local arg1 = ...
                 if type(arg1) == "table" and arg1[1] == "Rejoin_Request" then
-                    local now = os.clock()
-                    if (now - lastRejoinBlockLogAt) >= 30 then
-                        lastRejoinBlockLogAt = now
-                        Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+                    if type(guard.onBlocked) == "function" then
+                        guard.onBlocked()
                     end
                     return nil
                 end
@@ -13695,6 +13912,8 @@ function TrainService.stepSurvival()
         appliedDumbbellIdx = -1
         weightVerifyPending = nil
         auraConcealAttempts = 0
+        auraBackoffUntil = 0
+        auraHiddenSince = 0
         lastAuraAt = 0
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
@@ -13709,6 +13928,8 @@ function TrainService.stepSurvival()
         if curChar and curChar ~= lastAuraChar then
             lastAuraChar = curChar
             auraConcealAttempts = 0
+            auraBackoffUntil = 0
+            auraHiddenSince = 0
             lastAuraAt = 0
         end
     end
@@ -13758,7 +13979,10 @@ function TrainService.stepSurvival()
     enforceBloxyStealthGuard()
 
     local skills = Registry.getUnlockedSkills()
-    if Config.get("surv_auto_invis") == true then
+    if Config.get("surv_auto_invis") == true
+        and State.isSoulAttacking ~= true
+        and State.isCombatEngaged ~= true
+    then
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
             local head = char and char:FindFirstChild("Head")
@@ -13770,15 +13994,26 @@ function TrainService.stepSurvival()
     end
 
     if Config.get("surv_auto_conceal_aura") == true then
-        if skills.AuraToggle
-            and auraConcealAttempts < MAX_AURA_ATTEMPTS_PER_LIFE
-            and (os.clock() - lastAuraAt) >= AURA_COOLDOWN
-            and isAuraCurrentlyVisible()
-        then
-            lastAuraAt = os.clock()
-            auraConcealAttempts = auraConcealAttempts + 1
-            State.fireRemote({ "ConcealRevealAura" })
-            Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (attempt %d/%d)", auraConcealAttempts, MAX_AURA_ATTEMPTS_PER_LIFE))
+        local nowAura = os.clock()
+        if isAuraCurrentlyVisible() then
+            auraHiddenSince = 0
+            if skills.AuraToggle and nowAura >= auraBackoffUntil and (nowAura - lastAuraAt) >= AURA_COOLDOWN then
+                lastAuraAt = nowAura
+                auraConcealAttempts = auraConcealAttempts + 1
+                local stepIdx = math.min(auraConcealAttempts, #AURA_BACKOFF_STEPS)
+                local delaySec = AURA_BACKOFF_STEPS[stepIdx]
+                auraBackoffUntil = nowAura + delaySec
+                State.fireRemote({ "ConcealRevealAura" })
+                Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (backoff %.1fs)", delaySec))
+            end
+        elseif auraConcealAttempts > 0 then
+            if auraHiddenSince == 0 then
+                auraHiddenSince = nowAura
+            elseif (nowAura - auraHiddenSince) >= AURA_HIDDEN_RESET_SEC then
+                auraConcealAttempts = 0
+                auraBackoffUntil = 0
+                auraHiddenSince = 0
+            end
         end
     end
 
@@ -13898,6 +14133,21 @@ local UpgradeService = {}
 
 local lastUpgradeAt = 0
 
+-- --- Helpers ---
+local function parseNumeric(val)
+    if type(val) == "number" then
+        return val
+    end
+    if type(val) == "string" then
+        local direct = tonumber(val)
+        if direct then
+            return direct
+        end
+        return State.parseShorthand(val) or 0
+    end
+    return 0
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -13906,8 +14156,16 @@ function UpgradeService.getUpgradeInfo(statCode)
     end
     local priceKey = "Next_" .. statCode .. "Multiplier_Price"
     local multiKey = "Next_" .. statCode .. "Multiplier_Multi"
-    local price = tonumber(data[priceKey]) or 0
-    local nextMulti = tonumber(data[multiKey]) or 0
+    local price = parseNumeric(data[priceKey])
+    local nextMulti = parseNumeric(data[multiKey])
+    if (price <= 0 or nextMulti <= 0) and type(data.Inventory) == "table" then
+        if price <= 0 then
+            price = parseNumeric(data.Inventory[priceKey])
+        end
+        if nextMulti <= 0 then
+            nextMulti = parseNumeric(data.Inventory[multiKey])
+        end
+    end
     return price, nextMulti
 end
 
@@ -13937,29 +14195,94 @@ function UpgradeService.getAllowedStats()
     end
 
     local enabledMap = Config.get("up_multi_stats")
-    if type(enabledMap) ~= "table" then
-        return allowed, buyMode
+    if type(enabledMap) == "table" then
+        for _, code in ipairs(STAT_CODES) do
+            if enabledMap[code] == true then
+                table.insert(allowed, code)
+            end
+        end
     end
-    for _, code in ipairs(STAT_CODES) do
-        if enabledMap[code] == true then
-            table.insert(allowed, code)
+    if #allowed == 0 then
+        allowed = { "FS", "BT", "PP" }
+        if type(enabledMap) == "table" and next(enabledMap) == nil then
+            Config.set("up_multi_stats", { FS = true, BT = true, PP = true, MS = false, JF = false })
         end
     end
     return allowed, buyMode
 end
 
+function UpgradeService.getAutoStatusText()
+    local enabled = Config.get("up_auto_multi") == true
+    local allowed, buyMode = UpgradeService.getAllowedStats()
+    local tokens = State.getStat("Tokens")
+    local reserve = tonumber(Config.get("up_token_reserve")) or 0
+    local strict = Config.get("up_strict_priority") == true
+    local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
+    if not enabled then
+        return string.format("Auto-Buy: OFF | Mode: %s | Tokens: %s", modeTag, State.formatNumber(tokens))
+    end
+    if #allowed == 0 then
+        return string.format("Auto-Buy: ON (%s) | No stats enabled", modeTag)
+    end
+    local nextTarget = nil
+    local nextPrice = 0
+    if buyMode == "Priority Order" then
+        for _, code in ipairs(allowed) do
+            local p = UpgradeService.getUpgradeInfo(code)
+            if p > 0 then
+                nextTarget = code
+                nextPrice = p
+                if (tokens - p) >= reserve or strict then
+                    break
+                end
+            end
+        end
+    else
+        local bestP = math.huge
+        for _, code in ipairs(allowed) do
+            local p = UpgradeService.getUpgradeInfo(code)
+            if p > 0 and p < bestP then
+                bestP = p
+                nextTarget = code
+                nextPrice = p
+            end
+        end
+    end
+    if not nextTarget then
+        return string.format("Auto-Buy: ON (%s) | All MAX | Tokens: %s", modeTag, State.formatNumber(tokens))
+    end
+    local stateStr = (tokens - nextPrice) >= reserve and "Ready" or "Saving"
+    return string.format(
+        "Auto-Buy: ON (%s) | Next: %s (%s) | %s (%s Tokens)",
+        modeTag,
+        nextTarget,
+        State.formatNumber(nextPrice),
+        stateStr,
+        State.formatNumber(tokens)
+    )
+end
+
 -- --- Manual & Auto Execution ---
 function UpgradeService.upgradeStat(statCode)
-    local price = UpgradeService.getUpgradeInfo(statCode)
+    local price, beforeMulti = UpgradeService.getUpgradeInfo(statCode)
     local tokens = State.getStat("Tokens")
     if price <= 0 or tokens < price then
         return false, "Insufficient tokens"
     end
     local ok = State.fireRemote({ "StatMultiplier", statCode })
-    if ok then
-        Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
+    if not ok then
+        return false, "Remote failed"
     end
-    return ok
+    task.wait(0.15)
+    local afterTokens = State.getStat("Tokens")
+    local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
+    local verified = (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti)
+    if verified then
+        Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
+    else
+        Watcher.recordAction("UPGRADE", string.format("Upgrade %s unconfirmed (Tokens/Multi unchanged)", statCode))
+    end
+    return verified
 end
 
 function UpgradeService.upgradeAllAffordable()
@@ -14000,7 +14323,7 @@ function UpgradeService.upgradeAllAffordable()
         end
         if UpgradeService.upgradeStat(chosenStat) then
             bought = bought + 1
-            task.wait(0.12)
+            task.wait(0.35)
         else
             break
         end
@@ -14258,6 +14581,8 @@ local State = {
     combatTarget = "None",
     isDead = false,
     isEvading = false,
+    isCombatEngaged = false,
+    isSoulAttacking = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     remoteCount = 0,
@@ -14272,6 +14597,7 @@ local State = {
 }
 
 local connections = {}
+local activeDiedConn = nil
 local deathTimestamps = {}
 local cachedRemote = nil
 local cachedRankInfo = nil
@@ -14784,7 +15110,12 @@ function State.getStat(key)
                 + (tonumber(data.MovementSpeed) or 0)
                 + (tonumber(data.JumpForce) or 0)
         elseif key == "Tokens" then
-            return tonumber(data.Token or data.Tokens) or 0
+            local tok = tonumber(data.Token or data.Tokens) or 0
+            if tok > 0 then
+                return tok
+            end
+            local fb = readGuiFallback()
+            return tonumber(fb.Tokens) or 0
         elseif key == "Shards" then
             local items = data.Items
             if type(items) == "table" then
@@ -15007,16 +15338,27 @@ local function bindCharacter(char)
     if not char then
         return
     end
+    if activeDiedConn then
+        pcall(function()
+            activeDiedConn:Disconnect()
+        end)
+        activeDiedConn = nil
+    end
     State.isDead = false
     task.spawn(function()
         local hum = char:WaitForChild("Humanoid", 8)
-        if not hum or not State.running then
+        if not hum or not State.running or (LocalPlayer and LocalPlayer.Character ~= char) then
             return
         end
-        local diedConn = hum.Died:Connect(function()
+        if activeDiedConn then
+            pcall(function()
+                activeDiedConn:Disconnect()
+            end)
+            activeDiedConn = nil
+        end
+        activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
         end)
-        table.insert(connections, diedConn)
     end)
 end
 
@@ -15026,6 +15368,8 @@ function State.init()
     State.paused = false
     State.isDead = false
     State.isEvading = false
+    State.isCombatEngaged = false
+    State.isSoulAttacking = false
     State.mobKills = 0
     State.repKills = 0
     State.deaths = 0
@@ -15048,6 +15392,14 @@ end
 
 function State.destroy()
     State.running = false
+    State.isCombatEngaged = false
+    State.isSoulAttacking = false
+    if activeDiedConn then
+        pcall(function()
+            activeDiedConn:Disconnect()
+        end)
+        activeDiedConn = nil
+    end
     for _, conn in ipairs(connections) do
         pcall(function()
             conn:Disconnect()
@@ -15727,6 +16079,8 @@ local function buildCombatTab(ctx)
         })
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
+        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
+        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone", 1, 20, 0, "")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
@@ -15750,7 +16104,7 @@ local function buildCombatTab(ctx)
             end,
         })
         posBox:AddDropdown("cb_manual_skills", {
-            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
             Default = multiMapToArray(Config.get("cb_manual_skills")),
             Multi = true,
             Text = "Manual Skills",
@@ -15759,6 +16113,7 @@ local function buildCombatTab(ctx)
             end,
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+        addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
         addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
@@ -15975,6 +16330,10 @@ local function buildUpgradesShopTab(ctx)
 
     local upBox = hub:addLeftGroupbox(tab, "Stat Multiplier Upgrades", "trending-up")
     addToggle(upBox, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    ctx.upgradeStatusLabel = upBox:AddLabel({
+        Text = UpgradeService.getAutoStatusText(),
+        DoesWrap = true,
+    })
     addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     upBox:AddDropdown("up_buy_mode", {
         Values = { "Priority Order", "Cheapest First" },
@@ -16461,6 +16820,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.combatStrategyLabel) then
                     ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary())
+                end
+                if isLabelVisible(ctx.upgradeStatusLabel) then
+                    ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText())
                 end
                 if ctx.hub and ctx.hub.Toggles then
                     for _, syncKey in ipairs({ "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
