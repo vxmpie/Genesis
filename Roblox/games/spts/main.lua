@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "c657157",
-    builtAt = "2026-12-09 12:25",
+    commit = "50adb8e",
+    builtAt = "2026-12-09 17:35",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "50adb8e", date = "2026-12-09", message = "build(spts): rebuild bundle with c657157 commit info" },
         { hash = "c657157", date = "2026-12-09", message = "fix(spts): enforce auto leg weight across all training modes" },
         { hash = "c1c0581", date = "2026-12-09", message = "fix(spts): reject unverified training zones in Auto Best" },
         { hash = "cf5edb4", date = "2026-12-09", message = "feat(spts): v4.7 kill 15m rejoin loop, guard intentional teleports, and upgrade chain/dumbbell training" },
@@ -38,7 +39,6 @@ return {
         { hash = "d2ad3b1", date = "2026-12-09", message = "fix(watchdog): filter logcat HTTP/curl noise and require corroboration for recovery" },
         { hash = "60c929f", date = "2026-12-09", message = "fix(roblox): shorten Override Update Pause button label to fit UI box" },
         { hash = "040a343", date = "2026-12-09", message = "fix(watchdog): support MuMu multi-display focus, SurfaceFlinger OCR targeting, and PID-scoped logcat" },
-        { hash = "3da1761", date = "2026-12-09", message = "feat(roblox): add Universal Update Guard v4.5, Dumper v3, SPTS safe-mode pause, and pull_and_audit CLI" },
     },
 }
 end
@@ -9131,13 +9131,13 @@ function Registry.getPackItems(packId)
         if type(v) == "string" then
             collectKey(v)
         elseif type(v) == "table" then
-            local cand = v.Item or v.ItemName or v.Name or v.ID or v[1]
+            local cand = v.itemName or v.ItemName or v.Item or v.Name or v.ID or v[1]
             if type(cand) == "string" then
                 collectKey(cand)
-            elseif type(k) == "string" then
+            elseif type(k) == "string" and not tonumber(k) then
                 collectKey(k)
             end
-        elseif type(k) == "string" then
+        elseif type(k) == "string" and not tonumber(k) then
             collectKey(k)
         end
     end
@@ -10183,12 +10183,33 @@ function GearService.isPackOwned(packId)
     local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
 
     local ownedGroups = {}
+    local function markOwned(k)
+        ownedGroups[k] = true
+        local meta = type(cfgItems) == "table" and cfgItems[k] or nil
+        if type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "" then
+            ownedGroups[tostring(meta.ItemGroup)] = true
+        end
+    end
+
     for k, qty in pairs(owned) do
         if (tonumber(qty) or 0) > 0 then
-            ownedGroups[k] = true
-            local meta = type(cfgItems) == "table" and cfgItems[k] or nil
-            if type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "" then
-                ownedGroups[tostring(meta.ItemGroup)] = true
+            markOwned(k)
+        end
+    end
+
+    local unlocksLog = type(data) == "table" and type(data.UnlocksLog) == "table" and data.UnlocksLog or nil
+    if unlocksLog then
+        local itemIndex = type(unlocksLog.ItemIndex) == "table" and unlocksLog.ItemIndex or nil
+        if itemIndex then
+            for k, unlocked in pairs(itemIndex) do
+                if unlocked == true then
+                    markOwned(k)
+                end
+            end
+        end
+        for k, unlocked in pairs(unlocksLog) do
+            if k ~= "ItemIndex" and unlocked == true then
+                markOwned(k)
             end
         end
     end
@@ -10342,17 +10363,20 @@ function GearService.stepAuto()
 
     if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
-        if Config.get("pack_stop_when_owned") == true and GearService.isPackOwned(packId) then
-            if Config.get("pack_auto_advance") == true then
+        local wantStop = Config.get("pack_stop_when_owned") == true
+        local wantAdvance = Config.get("pack_auto_advance") == true
+        if (wantStop or wantAdvance) and GearService.isPackOwned(packId) then
+            if wantAdvance then
                 local nextUnowned = nil
-                for _, p in ipairs(Registry.getPacks()) do
+                local packs = Registry.getPacks()
+                for _, p in ipairs(packs) do
                     if p.id > packId and not GearService.isPackOwned(p.id) then
                         nextUnowned = p.id
                         break
                     end
                 end
                 if not nextUnowned then
-                    for _, p in ipairs(Registry.getPacks()) do
+                    for _, p in ipairs(packs) do
                         if not GearService.isPackOwned(p.id) then
                             nextUnowned = p.id
                             break
@@ -16025,6 +16049,7 @@ local function buildUpgradesShopTab(ctx)
     if #packOpts == 0 then
         table.insert(packOpts, "#1 Default Pack")
     end
+    ctx.packOpts = packOpts
     packBox:AddDropdown("pack_select_dd", {
         Values = packOpts,
         Default = findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
@@ -16444,6 +16469,13 @@ local function startLiveRefreshLoop(ctx)
                         if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
                             pcall(tog.SetValue, tog, cfgVal)
                         end
+                    end
+                end
+                if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then
+                    local dd = ctx.hub.Options.pack_select_dd
+                    local targetOpt = findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
+                    if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
+                        pcall(dd.SetValue, dd, targetOpt)
                     end
                 end
                 if type(ctx.upgradeBtns) == "table" then
@@ -16988,6 +17020,19 @@ function Watcher.runSelfTest(services)
         record("GearService.CraftAndNpc", true, {
             pack1CraftMeta = craftMeta,
             shardCollectorDist = dist and (math.floor(dist * 10) / 10) or nil,
+        })
+    end
+
+    if svc.GearService and type(svc.GearService.isPackOwned) == "function" then
+        local packs = Registry.getPacks()
+        local pack1Items = Registry.getPackItems(1)
+        local owned, ownedCount, totalCount = svc.GearService.isPackOwned(1)
+        local okPack = (#packs == 0) or (#pack1Items > 0)
+        record("GearService.PackOwnership", okPack, {
+            pack1ItemCount = #pack1Items,
+            pack1Owned = owned,
+            pack1OwnedCount = ownedCount,
+            pack1TotalCount = totalCount,
         })
     end
 

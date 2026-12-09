@@ -144,12 +144,33 @@ function GearService.isPackOwned(packId)
     local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
 
     local ownedGroups = {}
+    local function markOwned(k)
+        ownedGroups[k] = true
+        local meta = type(cfgItems) == "table" and cfgItems[k] or nil
+        if type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "" then
+            ownedGroups[tostring(meta.ItemGroup)] = true
+        end
+    end
+
     for k, qty in pairs(owned) do
         if (tonumber(qty) or 0) > 0 then
-            ownedGroups[k] = true
-            local meta = type(cfgItems) == "table" and cfgItems[k] or nil
-            if type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "" then
-                ownedGroups[tostring(meta.ItemGroup)] = true
+            markOwned(k)
+        end
+    end
+
+    local unlocksLog = type(data) == "table" and type(data.UnlocksLog) == "table" and data.UnlocksLog or nil
+    if unlocksLog then
+        local itemIndex = type(unlocksLog.ItemIndex) == "table" and unlocksLog.ItemIndex or nil
+        if itemIndex then
+            for k, unlocked in pairs(itemIndex) do
+                if unlocked == true then
+                    markOwned(k)
+                end
+            end
+        end
+        for k, unlocked in pairs(unlocksLog) do
+            if k ~= "ItemIndex" and unlocked == true then
+                markOwned(k)
             end
         end
     end
@@ -303,17 +324,20 @@ function GearService.stepAuto()
 
     if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
-        if Config.get("pack_stop_when_owned") == true and GearService.isPackOwned(packId) then
-            if Config.get("pack_auto_advance") == true then
+        local wantStop = Config.get("pack_stop_when_owned") == true
+        local wantAdvance = Config.get("pack_auto_advance") == true
+        if (wantStop or wantAdvance) and GearService.isPackOwned(packId) then
+            if wantAdvance then
                 local nextUnowned = nil
-                for _, p in ipairs(Registry.getPacks()) do
+                local packs = Registry.getPacks()
+                for _, p in ipairs(packs) do
                     if p.id > packId and not GearService.isPackOwned(p.id) then
                         nextUnowned = p.id
                         break
                     end
                 end
                 if not nextUnowned then
-                    for _, p in ipairs(Registry.getPacks()) do
+                    for _, p in ipairs(packs) do
                         if not GearService.isPackOwned(p.id) then
                             nextUnowned = p.id
                             break

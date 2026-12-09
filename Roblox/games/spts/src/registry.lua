@@ -1123,13 +1123,13 @@ function Registry.getPackItems(packId)
         if type(v) == "string" then
             collectKey(v)
         elseif type(v) == "table" then
-            local cand = v.Item or v.ItemName or v.Name or v.ID or v[1]
+            local cand = v.itemName or v.ItemName or v.Item or v.Name or v.ID or v[1]
             if type(cand) == "string" then
                 collectKey(cand)
-            elseif type(k) == "string" then
+            elseif type(k) == "string" and not tonumber(k) then
                 collectKey(k)
             end
-        elseif type(k) == "string" then
+        elseif type(k) == "string" and not tonumber(k) then
             collectKey(k)
         end
     end

@@ -338,6 +338,19 @@ function Watcher.runSelfTest(services)
         })
     end
 
+    if svc.GearService and type(svc.GearService.isPackOwned) == "function" then
+        local packs = Registry.getPacks()
+        local pack1Items = Registry.getPackItems(1)
+        local owned, ownedCount, totalCount = svc.GearService.isPackOwned(1)
+        local okPack = (#packs == 0) or (#pack1Items > 0)
+        record("GearService.PackOwnership", okPack, {
+            pack1ItemCount = #pack1Items,
+            pack1Owned = owned,
+            pack1OwnedCount = ownedCount,
+            pack1TotalCount = totalCount,
+        })
+    end
+
     if svc.RadarService and type(svc.RadarService.getPlayerList) == "function" then
         record("RadarService.Players", true, {
             otherPlayers = #svc.RadarService.getPlayerList(),

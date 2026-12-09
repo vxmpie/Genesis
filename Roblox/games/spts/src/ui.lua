@@ -986,6 +986,7 @@ local function buildUpgradesShopTab(ctx)
     if #packOpts == 0 then
         table.insert(packOpts, "#1 Default Pack")
     end
+    ctx.packOpts = packOpts
     packBox:AddDropdown("pack_select_dd", {
         Values = packOpts,
         Default = findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
@@ -1405,6 +1406,13 @@ local function startLiveRefreshLoop(ctx)
                         if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
                             pcall(tog.SetValue, tog, cfgVal)
                         end
+                    end
+                end
+                if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then
+                    local dd = ctx.hub.Options.pack_select_dd
+                    local targetOpt = findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
+                    if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
+                        pcall(dd.SetValue, dd, targetOpt)
                     end
                 end
                 if type(ctx.upgradeBtns) == "table" then
