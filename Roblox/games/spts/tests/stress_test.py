@@ -521,7 +521,7 @@ def test_update_guard_v4_5() -> None:
         and "State.updateGuardPaused == true" in init_src
         and "updateGuard =" in watcher_src
         and "onUpdateDetected" in ui_src
-        and "Resume Anyway (Override Update Pause)" in ui_src,
+        and "Override Update Pause" in ui_src,
     )
 
     pull_tool = ROBLOX_DIR / "tools" / "pull_and_audit.py"

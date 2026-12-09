@@ -279,7 +279,7 @@ local function buildDashboardTab(ctx)
     end)
 
     ctrlBox:AddButton({
-        Text = "Resume Anyway (Override Update Pause)",
+        Text = "Override Update Pause",
         Func = function()
             State.setUpdateGuardPaused(false, nil)
             State.setPaused(Config.get("pause_all") == true)

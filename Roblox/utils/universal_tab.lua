@@ -1071,7 +1071,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
 
     if type(opts) == "table" and type(opts.onOverrideUpdatePause) == "function" then
         inspBox:AddButton({
-            Text = "Resume Anyway (Override Update Pause)",
+            Text = "Override Update Pause",
             Func = function()
                 pcall(opts.onOverrideUpdatePause)
                 setGuardLabel(string.format("PlaceVersion v%d | Guard: Overridden", placeVer))

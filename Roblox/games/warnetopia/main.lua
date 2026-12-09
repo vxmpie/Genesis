@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "7094971",
-    builtAt = "2026-12-09 07:49",
+    commit = "040a343",
+    builtAt = "2026-12-09 08:04",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "040a343", date = "2026-12-09", message = "fix(watchdog): support MuMu multi-display focus, SurfaceFlinger OCR targeting, and PID-scoped logcat" },
+        { hash = "3da1761", date = "2026-12-09", message = "feat(roblox): add Universal Update Guard v4.5, Dumper v3, SPTS safe-mode pause, and pull_and_audit CLI" },
         { hash = "7094971", date = "2026-12-09", message = "fix(watchdog): add 4-layer Roblox Auto-Rejoin detection, WinRT OCR, and deterministic recovery" },
         { hash = "b97a39f", date = "2026-12-09", message = "feat(spts): v4.4 post-update InputPing, Admin Guard, Quest_INFO & FX hardening" },
         { hash = "f9de893", date = "2026-12-09", message = "fix(spts): fire TouchGui JumpButton.MouseButton1Down and Space key to trigger real in-game Fly" },
         { hash = "4a6cd24", date = "2026-12-09", message = "fix(spts): use getrenv()._G.Flying and Freefall state to trigger real in-game Fly" },
         { hash = "6ce6215", date = "2026-12-09", message = "fix(spts): trigger real in-game Fly via JumpRequest before meditating in BT+Fly mode" },
         { hash = "330e346", date = "2026-12-09", message = "fix(spts): lift and hover mid-air inside BT zone before meditating in Fly x10 mode" },
-        { hash = "f43d27f", date = "2026-12-08", message = "feat(spts): add BT low-HP step-down retreat and fix Radar tab UI_ERR" },
-        { hash = "824c736", date = "2026-12-08", message = "feat(spts): implement v4.3 radar threat clarity, hunt index fix, mob bring + dumbbell AoE, and BT+fly meditate" },
     },
 }
 end
@@ -4700,7 +4700,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
 
     if type(opts) == "table" and type(opts.onOverrideUpdatePause) == "function" then
         inspBox:AddButton({
-            Text = "Resume Anyway (Override Update Pause)",
+            Text = "Override Update Pause",
             Func = function()
                 pcall(opts.onOverrideUpdatePause)
                 setGuardLabel(string.format("PlaceVersion v%d | Guard: Overridden", placeVer))
