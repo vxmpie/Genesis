@@ -155,15 +155,24 @@ function UpgradeService.getAutoStatusText()
     local nextTarget = nil
     local nextPrice = 0
     if isOrdered then
+        local firstTarget, firstPrice = nil, 0
         for _, code in ipairs(allowed) do
             local p = UpgradeService.getUpgradeInfo(code)
             if p > 0 then
-                nextTarget = code
-                nextPrice = p
+                if not firstTarget then
+                    firstTarget = code
+                    firstPrice = p
+                end
                 if (tokens - p) >= reserve or strict then
+                    nextTarget = code
+                    nextPrice = p
                     break
                 end
             end
+        end
+        if not nextTarget then
+            nextTarget = firstTarget
+            nextPrice = firstPrice
         end
     else
         local bestP = math.huge

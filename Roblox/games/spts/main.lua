@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "7c00087",
-    builtAt = "2026-12-10 08:09",
+    commit = "e83cb8c",
+    builtAt = "2026-12-10 08:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e83cb8c", date = "2026-12-10", message = "fix(spts): stop manual flight before training and add live chain/dumbbell watch" },
         { hash = "7c00087", date = "2026-12-10", message = "build(spts): rebuild main.lua bundle for v4.12" },
         { hash = "c7a6f70", date = "2026-12-10", message = "feat(spts): v4.12 body chain ladder, dumbbell safety, and natural cluster combat" },
         { hash = "0327347", date = "2026-12-10", message = "fix(spts): restore area+chain yield selection and drop blocking reqMulti check" },
@@ -38,7 +39,6 @@ return {
         { hash = "fdef891", date = "2026-12-10", message = "feat(spts): fix quest #1 deadlock, add v1460 killlog, skin slots, and rate hardening" },
         { hash = "54e4ec4", date = "2026-12-09", message = "chore(spts): rebuild SPTS & Warnetopia main.lua bundles for v4.10" },
         { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
-        { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
     },
 }
 end
@@ -15657,15 +15657,24 @@ function UpgradeService.getAutoStatusText()
     local nextTarget = nil
     local nextPrice = 0
     if isOrdered then
+        local firstTarget, firstPrice = nil, 0
         for _, code in ipairs(allowed) do
             local p = UpgradeService.getUpgradeInfo(code)
             if p > 0 then
-                nextTarget = code
-                nextPrice = p
+                if not firstTarget then
+                    firstTarget = code
+                    firstPrice = p
+                end
                 if (tokens - p) >= reserve or strict then
+                    nextTarget = code
+                    nextPrice = p
                     break
                 end
             end
+        end
+        if not nextTarget then
+            nextTarget = firstTarget
+            nextPrice = firstPrice
         end
     else
         local bestP = math.huge
