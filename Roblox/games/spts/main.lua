@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "efa5dc1",
-    builtAt = "2026-12-10 06:29",
+    commit = "c7a6f70",
+    builtAt = "2026-12-10 07:30",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c7a6f70", date = "2026-12-10", message = "feat(spts): v4.12 body chain ladder, dumbbell safety, and natural cluster combat" },
+        { hash = "0327347", date = "2026-12-10", message = "fix(spts): restore area+chain yield selection and drop blocking reqMulti check" },
         { hash = "efa5dc1", date = "2026-12-10", message = "fix(spts): fix auto body chain tier 1 selection and unequip chain during BT HP retreat" },
         { hash = "fdef891", date = "2026-12-10", message = "feat(spts): fix quest #1 deadlock, add v1460 killlog, skin slots, and rate hardening" },
         { hash = "54e4ec4", date = "2026-12-09", message = "chore(spts): rebuild SPTS & Warnetopia main.lua bundles for v4.10" },
         { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
         { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
         { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
-        { hash = "86fd286", date = "2026-12-09", message = "build(spts): rebuild v4.9 bundle" },
-        { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
     },
 }
 end
@@ -8693,6 +8693,7 @@ local function readWeightTable(cdsKey, frameName, prefix)
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
                 local reqMulti = tonumber(entry.ReqMulti) or 0
                 local areaStartBT = tonumber(entry.AreaStartBT) or req
+                local reqMainQuest = (type(entry.Req) == "table" and tonumber(entry.Req.MainQuest)) or 0
                 local label = tostring(entry.Name or labelMap[numIdx] or (prefix .. " #" .. tostring(numIdx)))
                 table.insert(list, {
                     id = numIdx,
@@ -8700,6 +8701,7 @@ local function readWeightTable(cdsKey, frameName, prefix)
                     reqStat = req,
                     reqMulti = reqMulti,
                     areaStartBT = areaStartBT,
+                    reqMainQuest = reqMainQuest,
                     give = give,
                     raw = entry,
                 })
@@ -9948,6 +9950,38 @@ local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, ski
     return false
 end
 
+local function pickBestClusterPos(mobs, radius)
+    if type(mobs) ~= "table" or #mobs == 0 then
+        return nil
+    end
+    local r = tonumber(radius) or 20
+    local bestCount = 0
+    local bestSum = nil
+    for _, m in ipairs(mobs) do
+        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
+            local p = m.hrp.Position
+            local count = 0
+            local sum = Vector3.zero
+            for _, other in ipairs(mobs) do
+                if other.hrp and other.hrp.Parent and other.humanoid and other.humanoid.Health > 0 then
+                    if (other.hrp.Position - p).Magnitude <= r then
+                        count = count + 1
+                        sum = sum + other.hrp.Position
+                    end
+                end
+            end
+            if count > bestCount then
+                bestCount = count
+                bestSum = sum
+            end
+        end
+    end
+    if bestCount > 0 and bestSum then
+        return bestSum / bestCount
+    end
+    return nil
+end
+
 local function bringZoneMobs(zone, mobs)
     if Config.get("cb_bring_mobs") ~= true or type(mobs) ~= "table" or #mobs == 0 then
         return nil
@@ -9986,8 +10020,13 @@ local function attackMob(mob, zone, clusterPos)
     local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
     local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
+    if isUnderground and favorFS and zone.bt > 0 and fs >= zone.bt * 0.5
+        and (isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked))
+    then
+        skipBlocked = false
+    end
 
-    if bringActive
+    if (bringActive or clusterPos ~= nil)
         and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
@@ -10395,9 +10434,12 @@ function CombatService.step()
         TrainService.pulseDumbbellLift()
     end
 
+    local liveMobs = mobs or Registry.getLiveMonsters(zone.id)
     local clusterPos = nil
     if Config.get("cb_bring_mobs") == true then
-        clusterPos = bringZoneMobs(zone, mobs or Registry.getLiveMonsters(zone.id))
+        clusterPos = bringZoneMobs(zone, liveMobs)
+    else
+        clusterPos = pickBestClusterPos(liveMobs, 20)
     end
     local aimPos = clusterPos or activeMob.hrp.Position
     local _, anchorCf = positionNearTarget(aimPos)
@@ -13255,6 +13297,7 @@ local sessionCapStatLevel = 0
 local weightVerifyPending = nil
 local currentDeathTrainActive = false
 local btRetreatActive = false
+local btEmergencyRetreat = false
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
@@ -13578,52 +13621,175 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
     return ok
 end
 
-function TrainService.applyDumbbellNow(idx)
-    local target = tonumber(idx) or 0
-    if appliedDumbbellIdx == target then
-        return true
+local function isCharAlive()
+    local char = State.getCharacter()
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if (not char) or (not hrp) or (not hum) or hum.Health <= 0 then
+        return false, nil, nil, nil
     end
-    if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
-        return false
+    local okState, state = pcall(hum.GetState, hum)
+    if okState and state == Enum.HumanoidStateType.Dead then
+        return false, nil, nil, nil
     end
-    local ok = State.fireRemote({ "FistWeight_Request", target })
-    if ok then
-        appliedDumbbellIdx = target
-        State.lastSwapAt = os.clock()
-        Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
-    end
-    return ok
+    return true, char, hrp, hum
 end
 
-function TrainService.applyBodyChainNow(idx)
-    local target = tonumber(idx) or 0
-    if target > 0 and findTool("BTWeight") == nil then
-        return false
+local function hideWeightFrame(frameName)
+    pcall(function()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local sg = pg and pg:FindFirstChild("ScreenGui")
+        local frame = sg and sg:FindFirstChild(frameName)
+        if frame and frame:IsA("GuiObject") then
+            frame.Visible = false
+        end
+    end)
+end
+
+local function getLiveBTChainTier()
+    local char = State.getCharacter()
+    if (not char) or char:FindFirstChild("BTWeight") == nil then
+        return 0
     end
-    if appliedChainIdx == target then
+    local attr = LocalPlayer and LocalPlayer:GetAttribute("SPTS_BT_Weight")
+    if attr == nil then
+        attr = char:GetAttribute("SPTS_BT_Weight")
+    end
+    if attr ~= nil then
+        return tonumber(attr) or 0
+    end
+    local data = State.getClientData()
+    return type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+end
+
+local function getLiveDumbbellTier()
+    local char = State.getCharacter()
+    if (not char) or char:FindFirstChild("Fist Training2") == nil then
+        return 0
+    end
+    local attr = LocalPlayer and LocalPlayer:GetAttribute("SPTS_Dumbell_Weight")
+    if attr == nil then
+        attr = char:GetAttribute("SPTS_Dumbell_Weight")
+    end
+    if attr ~= nil then
+        return tonumber(attr) or 0
+    end
+    local data = State.getClientData()
+    return type(data) == "table" and (tonumber(data.EquippedFSWeight or data.FSWeight) or 0) or 0
+end
+
+function TrainService.applyDumbbellNow(idx)
+    local target = tonumber(idx) or 0
+    local alive, char, _, hum = isCharAlive()
+    if target > 0 then
+        if (not alive) or findTool("Fist Training2") == nil then
+            return false
+        end
+        if getLiveDumbbellTier() == target and appliedDumbbellIdx == target then
+            hideWeightFrame("FistUpgradeFrame")
+            return true
+        end
+        if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
+            return false
+        end
+        if char:FindFirstChild("Fist Training2") == nil then
+            TrainService.equipToolNow("Fist Training2")
+            task.wait(0.08)
+            char = State.getCharacter()
+            if (not char) or char:FindFirstChild("Fist Training2") == nil then
+                return false
+            end
+        end
+        if getLiveDumbbellTier() ~= target then
+            local ok = State.fireRemote({ "FistWeight_Request", target })
+            if not ok then
+                return false
+            end
+            State.lastSwapAt = os.clock()
+            Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
+        end
+        appliedDumbbellIdx = target
+        hideWeightFrame("FistUpgradeFrame")
         return true
     end
+
     if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
         return false
     end
-    local ok = State.fireRemote({ "BTWeight_Request", target })
-    if ok then
-        appliedChainIdx = target
-        State.lastSwapAt = os.clock()
-        Watcher.recordAction("CHAIN", target > 0 and ("Equipped Body Chain tier " .. tostring(target)) or "Unequipped Body Chain")
+    if getLiveDumbbellTier() > 0 or appliedDumbbellIdx > 0 then
+        local ok = State.fireRemote({ "FistWeight_Request", 0 })
+        if ok then
+            State.lastSwapAt = os.clock()
+            Watcher.recordAction("DUMBBELL", "Unequipped Dumbbell")
+        end
     end
-    return ok
+    if char and hum and char:FindFirstChild("Fist Training2") ~= nil then
+        pcall(hum.UnequipTools, hum)
+    end
+    appliedDumbbellIdx = 0
+    hideWeightFrame("FistUpgradeFrame")
+    return true
+end
+
+function TrainService.applyBodyChainNow(idx, force)
+    local target = tonumber(idx) or 0
+    local alive, char, _, hum = isCharAlive()
+    if target > 0 then
+        if (not alive) or findTool("BTWeight") == nil then
+            return false
+        end
+        if getLiveBTChainTier() == target and appliedChainIdx == target then
+            hideWeightFrame("BTWeightFrame")
+            return true
+        end
+        if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
+            return false
+        end
+        if char:FindFirstChild("BTWeight") == nil then
+            TrainService.equipToolNow("BTWeight")
+            task.wait(0.08)
+            char = State.getCharacter()
+            if (not char) or char:FindFirstChild("BTWeight") == nil then
+                return false
+            end
+        end
+        if getLiveBTChainTier() ~= target then
+            local ok = State.fireRemote({ "BTWeight_Request", target })
+            if not ok then
+                return false
+            end
+            State.lastSwapAt = os.clock()
+            Watcher.recordAction("CHAIN", "Equipped Body Chain tier " .. tostring(target))
+        end
+        appliedChainIdx = target
+        hideWeightFrame("BTWeightFrame")
+        return true
+    end
+
+    local minWait = force and 0.50 or SWAP_COOLDOWN
+    if (os.clock() - State.lastSwapAt) < minWait then
+        return false
+    end
+    if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
+        local ok = State.fireRemote({ "BTWeight_Request", 0 })
+        if ok then
+            State.lastSwapAt = os.clock()
+            Watcher.recordAction("CHAIN", "Unequipped Body Chain")
+        end
+    end
+    if char and hum and char:FindFirstChild("BTWeight") ~= nil then
+        pcall(hum.UnequipTools, hum)
+    end
+    appliedChainIdx = 0
+    hideWeightFrame("BTWeightFrame")
+    return true
 end
 
 function TrainService.unequipChainIfNeeded()
-    local data = State.getClientData()
-    local liveChain = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
-    if appliedChainIdx > 0 or liveChain > 0 then
-        if appliedChainIdx <= 0 and liveChain > 0 then
-            appliedChainIdx = liveChain
-        end
-        TrainService.applyBodyChainNow(0)
+    if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
+        return TrainService.applyBodyChainNow(0, true)
     end
+    return true
 end
 
 local function pickBestLegWeight()
@@ -13681,9 +13847,10 @@ local function pickBestDumbbell()
         return nil
     end
     local fs = State.getStat("FS")
+    local mq = State.getStat("MainQuestNo")
     local best = nil
     for _, d in ipairs(Registry.getDumbbells()) do
-        if fs >= d.reqStat then
+        if fs >= d.reqStat and mq >= (tonumber(d.reqMainQuest) or 0) then
             if (not best) or (d.give >= best.give) then
                 best = d
             end
@@ -13698,7 +13865,7 @@ function TrainService.equipBestDumbbellForCombat()
     end
     local db = pickBestDumbbell()
     if db then
-        TrainService.applyDumbbellNow(db.id)
+        return TrainService.applyDumbbellNow(db.id)
     end
     return TrainService.equipToolNow("Fist Training2")
 end
@@ -13935,14 +14102,28 @@ local function trainFS()
     end
 
     if useDumbbell and bestDumbbell then
+        if bestArea then
+            ensureInsideArea(bestArea, "FS")
+        elseif Movement.isInSafeZone() then
+            if bestArea then
+                ensureInsideArea(bestArea, "FS")
+            else
+                State.setDoing("FS Paused (SafeZone Dumbbell Block)", "Train FS")
+                return
+            end
+        end
+        if Movement.isInSafeZone() then
+            State.setDoing("FS Paused (SafeZone Dumbbell Block)", "Train FS")
+            return
+        end
         TrainService.applyDumbbellNow(bestDumbbell.id)
-        TrainService.equipToolNow("Fist Training2")
         TrainService.pulseDumbbellLift()
-        State.setCurrentZone(bestDumbbell.label)
-        State.setDoing("Training FS (" .. bestDumbbell.label .. ")", "Train FS")
+        local zoneDesc = bestArea and (bestDumbbell.label .. " @ " .. bestArea.label) or bestDumbbell.label
+        State.setCurrentZone(zoneDesc)
+        State.setDoing("Training FS (" .. zoneDesc .. ")", "Train FS")
         local hrp = State.getHRP()
         if hrp then
-            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", bestDumbbell.label)
+            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", zoneDesc)
         end
         return
     end
@@ -13975,9 +14156,22 @@ local function trainBT()
 
     local bestArea = nil
     local bestChainIdx = 0
-    local bestYield = -1
     local isDeath = false
     local dualStat = nil
+    local ladder = {}
+    local bestStepIdx = 0
+
+    local function ensureChainUnequippedBeforeWarp(targetArea)
+        if not targetArea or not targetArea.part then
+            return
+        end
+        local hrp = State.getHRP()
+        local inside = hrp and Movement.isInsideBox(hrp.Position, targetArea.part, -0.5)
+        if (not inside) and (getLiveBTChainTier() > 0 or appliedChainIdx > 0) then
+            TrainService.applyBodyChainNow(0, true)
+            task.wait(0.10)
+        end
+    end
 
     if Config.get("tr_zone_mode") == "Manual" then
         bestArea = findManualArea("BT")
@@ -13997,48 +14191,65 @@ local function trainBT()
             bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
     else
-        for _, area in ipairs(areas) do
+        for i, area in ipairs(areas) do
             if area.verified == true and area.part and mq >= area.reqMainQuest then
                 local safeReq = math.max(area.reqStat, area.damage * safetyMult)
                 local deathReq = (area.damage > 0) and (area.damage / 10) or area.reqStat
-                if bt >= safeReq then
-                    if area.give > bestYield then
-                        bestYield = area.give
-                        bestArea = area
-                        bestChainIdx = 0
-                        isDeath = false
-                    end
-                elseif btMode == "Death-Train" and bt >= deathReq then
-                    if area.give > bestYield then
-                        bestYield = area.give
-                        bestArea = area
-                        bestChainIdx = 0
-                        isDeath = true
+                local useDeath = (btMode == "Death-Train") and (bt < safeReq)
+                table.insert(ladder, {
+                    chainIdx = 0,
+                    areaIdx = i,
+                    area = area,
+                    reqBT = useDeath and deathReq or safeReq,
+                    give = tonumber(area.give) or 0,
+                    isDeath = useDeath,
+                })
+            end
+        end
+
+        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
+            for _, ch in ipairs(chains) do
+                local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                local chGive = math.max(1, tonumber(ch.give) or 1)
+                for areaIdx, area in ipairs(areas) do
+                    if area.verified == true and area.part and mq >= area.reqMainQuest then
+                        table.insert(ladder, {
+                            chainIdx = ch.id,
+                            areaIdx = areaIdx,
+                            area = area,
+                            reqBT = baseReq * (2.65 ^ math.max(0, areaIdx - 1)),
+                            give = chGive * (2 ^ math.max(0, areaIdx - 1)),
+                            isDeath = false,
+                        })
                     end
                 end
             end
         end
 
-        if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
-            local useRetreat = Config.get("tr_bt_hp_retreat") == true
-            for _, ch in ipairs(chains) do
-                local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
-                for areaIdx, area in ipairs(areas) do
-                    if area.verified == true and area.part and mq >= area.reqMainQuest then
-                        local chainReq = baseReq * (2.65 ^ math.max(0, areaIdx - 1))
-                        local areaSafeReq = useRetreat and area.reqStat or math.max(area.reqStat, area.damage * safetyMult)
-                        local chGive = math.max(1, tonumber(ch.give) or 1)
-                        local chainYield = math.max(area.give * chGive, chGive * (2 ^ math.max(0, areaIdx - 1)))
-                        if bt >= chainReq and bt >= areaSafeReq and (chainYield > bestYield or (chainYield == bestYield and ch.id > bestChainIdx)) then
-                            bestYield = chainYield
-                            bestArea = area
-                            bestChainIdx = ch.id
-                            isDeath = false
-                        end
-                    end
-                end
+        table.sort(ladder, function(a, b)
+            if a.give ~= b.give then
+                return a.give < b.give
             end
-        elseif Config.get("tr_auto_chain") ~= true then
+            if a.chainIdx ~= b.chainIdx then
+                return a.chainIdx < b.chainIdx
+            end
+            return a.areaIdx < b.areaIdx
+        end)
+
+        for idx, step in ipairs(ladder) do
+            if bt >= step.reqBT then
+                bestStepIdx = idx
+            end
+        end
+
+        if bestStepIdx > 0 then
+            local bestStep = ladder[bestStepIdx]
+            bestArea = bestStep.area
+            bestChainIdx = bestStep.chainIdx
+            isDeath = bestStep.isDeath == true
+        end
+
+        if Config.get("tr_auto_chain") ~= true then
             bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
     end
@@ -14050,6 +14261,7 @@ local function trainBT()
             local hum = State.getHumanoid()
             if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
                 btRetreatActive = false
+                btEmergencyRetreat = false
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
@@ -14058,36 +14270,65 @@ local function trainBT()
                     btRetreatActive = true
                 elseif btRetreatActive and hpPct >= returnPct then
                     btRetreatActive = false
+                    btEmergencyRetreat = false
                 end
             end
         else
             btRetreatActive = false
+            btEmergencyRetreat = false
         end
 
         if btRetreatActive then
             if btFlyManaged then exitRealFly() end
-            TrainService.unequipChainIfNeeded()
-            local prevArea = nil
-            for _, area in ipairs(areas) do
-                if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
-                    if (not prevArea) or (area.give > prevArea.give) or (area.give == prevArea.give and area.reqStat > prevArea.reqStat) then
-                        prevArea = area
+            local hum = State.getHumanoid()
+            local hpPct = (hum and hum.MaxHealth > 0) and ((hum.Health / hum.MaxHealth) * 100) or 100
+            if hpPct <= 20 or btEmergencyRetreat then
+                btEmergencyRetreat = true
+                TrainService.applyBodyChainNow(0, true)
+                task.wait(0.10)
+                Movement.tpToSafeZone()
+                State.setDoing("BT Emergency Retreat (SafeZone)", "Train BT")
+            else
+                local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
+                if retreatStep and retreatStep.area then
+                    ensureChainUnequippedBeforeWarp(retreatStep.area)
+                    ensureInsideArea(retreatStep.area, "BT")
+                    if retreatStep.chainIdx > 0 then
+                        TrainService.applyBodyChainNow(retreatStep.chainIdx)
+                    else
+                        TrainService.applyBodyChainNow(0, true)
+                    end
+                    State.setDoing(
+                        string.format("BT Step-Down (%s + Chain #%s)", retreatStep.area.label, tostring(retreatStep.chainIdx)),
+                        "Train BT"
+                    )
+                else
+                    local prevArea = nil
+                    for _, area in ipairs(areas) do
+                        if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
+                            if (not prevArea) or (area.give > prevArea.give) or (area.give == prevArea.give and area.reqStat > prevArea.reqStat) then
+                                prevArea = area
+                            end
+                        end
+                    end
+                    TrainService.applyBodyChainNow(0, true)
+                    task.wait(0.10)
+                    if prevArea then
+                        ensureInsideArea(prevArea, "BT")
+                        State.setDoing("BT Regen Step-Down (" .. prevArea.label .. ")", "Train BT")
+                    else
+                        Movement.tpToSafeZone()
+                        State.setDoing("BT Regen Step-Down (SafeZone)", "Train BT")
                     end
                 end
             end
-            if prevArea then
-                ensureInsideArea(prevArea, "BT")
-                State.setDoing("BT Regen Step-Down (" .. prevArea.label .. ")", "Train BT")
-            else
-                Movement.tpToSafeZone()
-                State.setDoing("BT Regen Step-Down (SafeZone)", "Train BT")
-            end
         else
+            ensureChainUnequippedBeforeWarp(bestArea)
             ensureInsideArea(bestArea, "BT")
             if bestChainIdx > 0 then
                 TrainService.applyBodyChainNow(bestChainIdx)
-            elseif appliedChainIdx > 0 and Config.get("tr_auto_chain") == true then
-                TrainService.applyBodyChainNow(0)
+            elseif (getLiveBTChainTier() > 0 or appliedChainIdx > 0) and Config.get("tr_auto_chain") == true then
+                TrainService.applyBodyChainNow(0, true)
             end
             if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
                 if btFlyManaged then exitRealFly() end
@@ -16698,6 +16939,23 @@ local function copyText(str)
     return pcall(fn, tostring(str or ""))
 end
 
+local toggleSyncGuard = false
+
+local function syncMutuallyExclusiveToggles(hub, activeKey, conflictKeys)
+    if toggleSyncGuard then
+        return
+    end
+    toggleSyncGuard = true
+    for _, k in ipairs(conflictKeys) do
+        Config.set(k, false)
+        local t = hub and hub.Toggles and hub.Toggles[k]
+        if t and type(t.SetValue) == "function" then
+            pcall(t.SetValue, t, false)
+        end
+    end
+    toggleSyncGuard = false
+end
+
 local function addToggle(box, idx, text, tooltip, onChange)
     if not box then
         return nil
@@ -16998,8 +17256,18 @@ local function buildTrainingTab(ctx)
     addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Retreat to previous BT zone when HP drops below threshold and return when healed")
     addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
     addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
-    addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool")
-    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT")
+    addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
+        if val then
+            syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
+    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT (auto-disables Body Chain)", function(val)
+        if val then
+            syncMutuallyExclusiveToggles(hub, "tr_dual_bt_pp_fly", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     autoBox:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
@@ -17117,7 +17385,11 @@ local function buildWeightsGearTab(ctx)
         end,
     })
 
-    addToggle(wBox, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically")
+    addToggle(wBox, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically (auto-disables Dual-Train modes)", function(val)
+        if val then
+            syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
+        end
+    end)
     local chOpts = { "0 - None" }
     for _, c in ipairs(Registry.getBodyChains()) do
         table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
@@ -17360,7 +17632,7 @@ local function buildCombatTab(ctx)
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
         addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
-        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
+        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
         addToggle(posBox, "cb_fs_oneshot_guard", "FS 1-Shot Safety Guard", "If first FS Pop-Up hit does not kill the mob, stop farming and switch to Auto-Train")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
