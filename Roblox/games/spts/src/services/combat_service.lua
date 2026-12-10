@@ -709,14 +709,24 @@ function CombatService.selectTargetZone(readOnly)
             blitzZoneClearedAt[currentZoneId] = now
         end
         local hrp = State.getHRP()
+        local bestReady = nil
+        local bestClearedAt = math.huge
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
             local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+            local clearedAt = blitzZoneClearedAt[z.id]
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
-                and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= zoneCd)
+                and (clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
-                return z, "shard_blitz"
+                local ts = clearedAt or 0
+                if ts < bestClearedAt then
+                    bestClearedAt = ts
+                    bestReady = z
+                end
             end
+        end
+        if bestReady then
+            return bestReady, "shard_blitz"
         end
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
             for i = #zones, 1, -1 do

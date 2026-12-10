@@ -805,6 +805,7 @@ def test_spts_contracts() -> None:
         and "local zoneClearedAt = {}" in combat_src
         and "distToZone > 140" in combat_src
         and "isZoneConfirmedCooling" in combat_src
+        and "bestClearedAt" in combat_src
         and "isBodyChainActive" in train_src
         and "function TrainService.resetWeightSessionCap()" in train_src
         and "gearState.chainEquipAt" in train_src

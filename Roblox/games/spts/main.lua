@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "2db5629",
-    builtAt = "2026-12-10 14:12",
+    commit = "d6032ba",
+    builtAt = "2026-12-10 14:24",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d6032ba", date = "2026-12-10", message = "fix(spts): v4.14.3 streaming-aware combat probe, body-chain leg weight guard, and non-blocking equip" },
         { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
         { hash = "122c74a", date = "2026-12-10", message = "fix(spts): v4.14.1 wave 1 hotfix for UI dodge, dumbbell spam, speed-first combat, and survival perf" },
         { hash = "295dfd1", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for v4.14 (8bf7e9a)" },
@@ -38,7 +39,6 @@ return {
         { hash = "a031cd0", date = "2026-12-10", message = "fix(spts): invoke conn.Function directly before conn:Fire for Sath dialogue" },
         { hash = "043187d", date = "2026-12-10", message = "fix(spts): use getconnections for Sath dialogue advance and restore camera on abort" },
         { hash = "2f1df0e", date = "2026-12-10", message = "fix(spts): fix Sath dialogue cut-off and SafeZone talk lock" },
-        { hash = "65650a2", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Shard Blitz rotation" },
     },
 }
 end
@@ -10235,14 +10235,24 @@ function CombatService.selectTargetZone(readOnly)
             blitzZoneClearedAt[currentZoneId] = now
         end
         local hrp = State.getHRP()
+        local bestReady = nil
+        local bestClearedAt = math.huge
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
             local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+            local clearedAt = blitzZoneClearedAt[z.id]
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
-                and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= zoneCd)
+                and (clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
-                return z, "shard_blitz"
+                local ts = clearedAt or 0
+                if ts < bestClearedAt then
+                    bestClearedAt = ts
+                    bestReady = z
+                end
             end
+        end
+        if bestReady then
+            return bestReady, "shard_blitz"
         end
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
             for i = #zones, 1, -1 do
