@@ -534,6 +534,11 @@ local function buildWeightsGearTab(ctx)
         wBox:AddDivider()
     end
 
+    ctx.chainDbStatusLabel = wBox:AddLabel({
+        Text = TrainService.getChainDumbbellStatus(),
+        DoesWrap = true,
+    })
+
     addToggle(wBox, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
     local dbOpts = { "0 - None" }
     for _, d in ipairs(Registry.getDumbbells()) do
@@ -1610,6 +1615,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.weightCapLabel) then
                     ctx.setLabelIfChanged("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus())
+                end
+                if isLabelVisible(ctx.chainDbStatusLabel) then
+                    ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus())
                 end
                 if isLabelVisible(ctx.questLabel) then
                     ctx.setLabelIfChanged("quest", ctx.questLabel, QuestService.getDetailedMainQuestText())

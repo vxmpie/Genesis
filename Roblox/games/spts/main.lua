@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "c7a6f70",
-    builtAt = "2026-12-10 07:30",
+    commit = "7c00087",
+    builtAt = "2026-12-10 08:09",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "7c00087", date = "2026-12-10", message = "build(spts): rebuild main.lua bundle for v4.12" },
         { hash = "c7a6f70", date = "2026-12-10", message = "feat(spts): v4.12 body chain ladder, dumbbell safety, and natural cluster combat" },
         { hash = "0327347", date = "2026-12-10", message = "fix(spts): restore area+chain yield selection and drop blocking reqMulti check" },
         { hash = "efa5dc1", date = "2026-12-10", message = "fix(spts): fix auto body chain tier 1 selection and unequip chain during BT HP retreat" },
@@ -38,7 +39,6 @@ return {
         { hash = "54e4ec4", date = "2026-12-09", message = "chore(spts): rebuild SPTS & Warnetopia main.lua bundles for v4.10" },
         { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
         { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
-        { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
     },
 }
 end
@@ -13303,6 +13303,7 @@ local warnConn = nil
 local friendCache = {}
 local friendPending = {}
 local lastFlyAttemptAt = 0
+local lastFlyExitAt = 0
 local lastDumbbellLiftAt = 0
 local lastSptsTimerResetAt = 0
 local lastRejoinBlockLogAt = 0
@@ -13354,7 +13355,7 @@ local function fireJumpRequest()
     return false
 end
 
-local function exitRealFly()
+local function exitRealFly(force)
     local hrp = State.getHRP()
     if hrp then
         local bp = hrp:FindFirstChild("GenesisBTFlyHover")
@@ -13362,17 +13363,22 @@ local function exitRealFly()
             bp:Destroy()
         end
     end
-    if btFlyManaged and isGameFlying() then
-        local char = State.getCharacter()
-        local hum = State.getHumanoid()
-        if char and hum then
-            if char:FindFirstChild("Meditate") then
-                pcall(function()
-                    hum:UnequipTools()
-                end)
-                task.wait(0.08)
+    if (force == true or btFlyManaged) and isGameFlying() then
+        local now = os.clock()
+        if (now - lastFlyExitAt) >= 0.50 then
+            lastFlyExitAt = now
+            local char = State.getCharacter()
+            local hum = State.getHumanoid()
+            if char and hum then
+                if char:FindFirstChild("Meditate") then
+                    pcall(function()
+                        hum:UnequipTools()
+                    end)
+                    task.wait(0.08)
+                end
+                fireJumpRequest()
+                task.wait(0.10)
             end
-            fireJumpRequest()
         end
     end
     btFlyManaged = false
@@ -13676,6 +13682,35 @@ local function getLiveDumbbellTier()
     end
     local data = State.getClientData()
     return type(data) == "table" and (tonumber(data.EquippedFSWeight or data.FSWeight) or 0) or 0
+end
+
+local function formatGearTier(tier, items)
+    if tier <= 0 then
+        return "None"
+    end
+    for _, item in ipairs(items) do
+        if item.id == tier and item.label and item.label ~= "" then
+            return string.format("#%d (%s)", tier, tostring(item.label))
+        end
+    end
+    return "#" .. tostring(tier)
+end
+
+function TrainService.getChainDumbbellStatus()
+    local char = State.getCharacter()
+    local chainTier = getLiveBTChainTier()
+    if chainTier <= 0 and char and char:FindFirstChild("BTWeight") ~= nil and appliedChainIdx > 0 then
+        chainTier = appliedChainIdx
+    end
+    local dbTier = getLiveDumbbellTier()
+    if dbTier <= 0 and char and char:FindFirstChild("Fist Training2") ~= nil and appliedDumbbellIdx > 0 then
+        dbTier = appliedDumbbellIdx
+    end
+    return string.format(
+        "Live Chain: %s | Dumbbell: %s",
+        formatGearTier(chainTier, Registry.getBodyChains()),
+        formatGearTier(dbTier, Registry.getDumbbells())
+    )
 end
 
 function TrainService.applyDumbbellNow(idx)
@@ -14070,7 +14105,7 @@ function TrainService.warpToTrainingArea(statKey, label)
 end
 
 local function trainFS()
-    if btFlyManaged then exitRealFly() end
+    exitRealFly(true)
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
     local fs = State.getStat("FS")
@@ -14278,8 +14313,18 @@ local function trainBT()
             btEmergencyRetreat = false
         end
 
+        local wantDualFlyBT = (not btRetreatActive)
+            and (bestArea ~= nil)
+            and (bestChainIdx == 0)
+            and not (Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil)
+            and (Config.get("tr_dual_bt_pp_fly") == true)
+            and (findTool("Meditate") ~= nil)
+            and (Registry.getUnlockedSkills().Fly == true)
+        if not wantDualFlyBT then
+            exitRealFly(true)
+        end
+
         if btRetreatActive then
-            if btFlyManaged then exitRealFly() end
             local hum = State.getHumanoid()
             local hpPct = (hum and hum.MaxHealth > 0) and ((hum.Health / hum.MaxHealth) * 100) or 100
             if hpPct <= 20 or btEmergencyRetreat then
@@ -14331,7 +14376,6 @@ local function trainBT()
                 TrainService.applyBodyChainNow(0, true)
             end
             if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
-                if btFlyManaged then exitRealFly() end
                 local db = pickBestDumbbell()
                 if db then
                     TrainService.applyDumbbellNow(db.id)
@@ -14344,7 +14388,6 @@ local function trainBT()
                 end
                 dualStat = "FS"
             elseif bestChainIdx > 0 then
-                if btFlyManaged then exitRealFly() end
                 State.setDoing(
                     string.format("Training BT (%s + Chain #%s)", bestArea.label, tostring(bestChainIdx)),
                     "Train BT"
@@ -14357,9 +14400,6 @@ local function trainBT()
                         TrainService.equipToolNow("Meditate")
                     end
                 else
-                    if btFlyManaged then
-                        exitRealFly()
-                    end
                     TrainService.equipToolNow("Meditate")
                 end
                 State.setDoing(
@@ -14371,12 +14411,11 @@ local function trainBT()
                 end
                 dualStat = "PP"
             else
-                if btFlyManaged then exitRealFly() end
                 State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
             end
         end
     else
-        if btFlyManaged then exitRealFly() end
+        exitRealFly(true)
         btRetreatActive = false
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
@@ -14413,7 +14452,7 @@ local function trainPP()
     end
 
     if bestArea then
-        if btFlyManaged then exitRealFly() end
+        exitRealFly(true)
         ensureInsideArea(bestArea, "PP")
         TrainService.equipToolNow("Meditate")
         State.setDoing("Training PP (" .. bestArea.label .. ")", "Train PP")
@@ -14440,6 +14479,7 @@ local function trainPP()
 end
 
 local function trainMSorJF(statKey)
+    exitRealFly(true)
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
     verifyPendingLegWeight()
@@ -15451,6 +15491,7 @@ function TrainService.destroy()
     nextInputPingAt = 0
     lastInputPingAt = 0
     lastFlyAttemptAt = 0
+    lastFlyExitAt = 0
     State.setActiveTrainStats(nil, nil)
 end
 
@@ -17367,6 +17408,11 @@ local function buildWeightsGearTab(ctx)
         wBox:AddDivider()
     end
 
+    ctx.chainDbStatusLabel = wBox:AddLabel({
+        Text = TrainService.getChainDumbbellStatus(),
+        DoesWrap = true,
+    })
+
     addToggle(wBox, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
     local dbOpts = { "0 - None" }
     for _, d in ipairs(Registry.getDumbbells()) do
@@ -18443,6 +18489,9 @@ local function startLiveRefreshLoop(ctx)
                 end
                 if isLabelVisible(ctx.weightCapLabel) then
                     ctx.setLabelIfChanged("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus())
+                end
+                if isLabelVisible(ctx.chainDbStatusLabel) then
+                    ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus())
                 end
                 if isLabelVisible(ctx.questLabel) then
                     ctx.setLabelIfChanged("quest", ctx.questLabel, QuestService.getDetailedMainQuestText())
