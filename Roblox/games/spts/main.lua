@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "7991cee",
-    builtAt = "2026-12-10 14:28",
+    commit = "a7086ca",
+    builtAt = "2026-12-10 14:35",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a7086ca", date = "2026-12-10", message = "fix(spts): prevent streaming-range Zone 5/4 hijack in Shard Blitz rotation" },
         { hash = "7991cee", date = "2026-12-10", message = "fix(spts): rotate Shard Blitz least-recently-cleared across all safe zones" },
         { hash = "d6032ba", date = "2026-12-10", message = "fix(spts): v4.14.3 streaming-aware combat probe, body-chain leg weight guard, and non-blocking equip" },
         { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
@@ -38,7 +39,6 @@ return {
         { hash = "295dfd1", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for v4.14 (8bf7e9a)" },
         { hash = "8bf7e9a", date = "2026-12-10", message = "feat(spts): implement v4.14 dumbbell mob sync, UI v2, combat v2.5, and pvp auto-counter" },
         { hash = "a031cd0", date = "2026-12-10", message = "fix(spts): invoke conn.Function directly before conn:Fire for Sath dialogue" },
-        { hash = "043187d", date = "2026-12-10", message = "fix(spts): use getconnections for Sath dialogue advance and restore camera on abort" },
     },
 }
 end
@@ -9565,6 +9565,7 @@ local sweepZoneId = nil
 local lastZoneSwitchAt = 0
 local zoneSwitchJitter = 0
 local blitzZoneClearedAt = {}
+local blitzLastVisitedAt = {}
 local blitzZoneEnteredAt = 0
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
@@ -9718,6 +9719,9 @@ local function markZoneSwitched(newZoneId)
     end
     if currentZoneId ~= newZoneId then
         blitzZoneEnteredAt = os.clock()
+        if newZoneId ~= nil then
+            blitzLastVisitedAt[newZoneId] = os.clock()
+        end
     end
     zoneArrivedAt = 0
     currentZoneId = newZoneId
@@ -10231,6 +10235,7 @@ function CombatService.selectTargetZone(readOnly)
         end
         if currentSafeZone and not readOnly and zoneArrivedAt > 0 and (now - zoneArrivedAt) >= streamGrace and blitzZoneClearedAt[currentZoneId] == nil then
             blitzZoneClearedAt[currentZoneId] = now
+            blitzLastVisitedAt[currentZoneId] = now
         end
         local hrp = State.getHRP()
         local bestReady = nil
@@ -10243,7 +10248,7 @@ function CombatService.selectTargetZone(readOnly)
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
                 and (hasLive or clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
-                local ts = clearedAt or 0
+                local ts = blitzLastVisitedAt[z.id] or 0
                 if ts < bestClearedAt then
                     bestClearedAt = ts
                     bestReady = z
@@ -11027,6 +11032,7 @@ function CombatService.step()
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneClearedAt = {}
+        blitzLastVisitedAt = {}
         blitzZoneEnteredAt = 0
         zoneArrivedAt = 0
         zoneClearedAt = {}
@@ -11109,6 +11115,7 @@ function CombatService.step()
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneClearedAt = {}
+        blitzLastVisitedAt = {}
         blitzZoneEnteredAt = 0
         zoneArrivedAt = 0
         zoneClearedAt = {}
@@ -11333,6 +11340,7 @@ function CombatService.step()
             zoneClearedAt[zone.id] = now
             if isBlitzMode then
                 blitzZoneClearedAt[zone.id] = now
+                blitzLastVisitedAt[zone.id] = now
             end
             zoneArrivedAt = 0
             if isBlitzMode then
@@ -11418,6 +11426,7 @@ function CombatService.destroy()
     currentZoneId = nil
     sweepZoneId = nil
     blitzZoneClearedAt = {}
+    blitzLastVisitedAt = {}
     blitzZoneEnteredAt = 0
     zoneArrivedAt = 0
     zoneClearedAt = {}

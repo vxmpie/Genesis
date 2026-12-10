@@ -39,6 +39,7 @@ local sweepZoneId = nil
 local lastZoneSwitchAt = 0
 local zoneSwitchJitter = 0
 local blitzZoneClearedAt = {}
+local blitzLastVisitedAt = {}
 local blitzZoneEnteredAt = 0
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
@@ -192,6 +193,9 @@ local function markZoneSwitched(newZoneId)
     end
     if currentZoneId ~= newZoneId then
         blitzZoneEnteredAt = os.clock()
+        if newZoneId ~= nil then
+            blitzLastVisitedAt[newZoneId] = os.clock()
+        end
     end
     zoneArrivedAt = 0
     currentZoneId = newZoneId
@@ -705,6 +709,7 @@ function CombatService.selectTargetZone(readOnly)
         end
         if currentSafeZone and not readOnly and zoneArrivedAt > 0 and (now - zoneArrivedAt) >= streamGrace and blitzZoneClearedAt[currentZoneId] == nil then
             blitzZoneClearedAt[currentZoneId] = now
+            blitzLastVisitedAt[currentZoneId] = now
         end
         local hrp = State.getHRP()
         local bestReady = nil
@@ -717,7 +722,7 @@ function CombatService.selectTargetZone(readOnly)
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
                 and (hasLive or clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
-                local ts = clearedAt or 0
+                local ts = blitzLastVisitedAt[z.id] or 0
                 if ts < bestClearedAt then
                     bestClearedAt = ts
                     bestReady = z
@@ -1501,6 +1506,7 @@ function CombatService.step()
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneClearedAt = {}
+        blitzLastVisitedAt = {}
         blitzZoneEnteredAt = 0
         zoneArrivedAt = 0
         zoneClearedAt = {}
@@ -1583,6 +1589,7 @@ function CombatService.step()
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneClearedAt = {}
+        blitzLastVisitedAt = {}
         blitzZoneEnteredAt = 0
         zoneArrivedAt = 0
         zoneClearedAt = {}
@@ -1807,6 +1814,7 @@ function CombatService.step()
             zoneClearedAt[zone.id] = now
             if isBlitzMode then
                 blitzZoneClearedAt[zone.id] = now
+                blitzLastVisitedAt[zone.id] = now
             end
             zoneArrivedAt = 0
             if isBlitzMode then
@@ -1892,6 +1900,7 @@ function CombatService.destroy()
     currentZoneId = nil
     sweepZoneId = nil
     blitzZoneClearedAt = {}
+    blitzLastVisitedAt = {}
     blitzZoneEnteredAt = 0
     zoneArrivedAt = 0
     zoneClearedAt = {}

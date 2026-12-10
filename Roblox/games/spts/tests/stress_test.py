@@ -427,7 +427,9 @@ def test_spts_contracts() -> None:
         "Contract: CombatService Shard Blitz uses streaming-aware round-robin rotation",
         "BLITZ_RESPAWN_COOLDOWN" in combat_src
         and "BLITZ_STREAM_GRACE" in combat_src
-        and "blitzZoneClearedAt" in combat_src,
+        and "blitzZoneClearedAt" in combat_src
+        and "local blitzLastVisitedAt = {}" in combat_src
+        and "blitzLastVisitedAt[z.id] or 0" in combat_src,
     )
     check(
         "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & async isFriendCached",
