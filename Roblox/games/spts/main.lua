@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "8b8c289",
-    builtAt = "2026-12-10 22:45",
+    commit = "e36e3a5",
+    builtAt = "2026-12-10 22:59",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e36e3a5", date = "2026-12-10", message = "feat(spts): implement 1.25 Wave 2 QoL, perf, and inventory upgrades" },
+        { hash = "e7a85e9", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Update 1.25 Wave 1" },
         { hash = "8b8c289", date = "2026-12-10", message = "fix(spts): implement Update 1.25 Wave 1 world-edge, combat, and rep safety fixes" },
         { hash = "0820f03", date = "2026-12-10", message = "fix(spts): use blitzLastVisitedAt true round-robin in Shard Blitz" },
         { hash = "a7086ca", date = "2026-12-10", message = "fix(spts): prevent streaming-range Zone 5/4 hijack in Shard Blitz rotation" },
         { hash = "7991cee", date = "2026-12-10", message = "fix(spts): rotate Shard Blitz least-recently-cleared across all safe zones" },
         { hash = "d6032ba", date = "2026-12-10", message = "fix(spts): v4.14.3 streaming-aware combat probe, body-chain leg weight guard, and non-blocking equip" },
         { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
-        { hash = "122c74a", date = "2026-12-10", message = "fix(spts): v4.14.1 wave 1 hotfix for UI dodge, dumbbell spam, speed-first combat, and survival perf" },
-        { hash = "295dfd1", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for v4.14 (8bf7e9a)" },
     },
 }
 end
@@ -7572,6 +7572,7 @@ local DEFAULTS = {
 
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
+    gear_auto_best_on_stat_switch = true,
     gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,
@@ -12204,6 +12205,9 @@ local lastRollAt = 0
 local lastHiddenRollAt = 0
 local rollBackoffUntil = 0
 local lastEquipBestAt = 0
+local lastSeenTrainStat = nil
+local trainStatChangedAt = 0
+local lastPresenceSyncStat = nil
 local needShardNpcProximity = false
 local rareDropCallback = nil
 
@@ -12471,6 +12475,14 @@ function GearService.unequipSkin(slotName)
     return ok, err
 end
 
+function GearService.unequipAllSkinsNow()
+    local ok, err = State.fireRemoteThrottled("unequip_all_skins", 1.0, { "InvRequest", "UnequipAllSkins_Request" })
+    if ok then
+        Watcher.recordAction("SKIN", "Unequipped all skins")
+    end
+    return ok, err
+end
+
 function GearService.saveSkinPreset()
     local data = State.getClientData()
     local preset = {}
@@ -12648,6 +12660,18 @@ function GearService.stepAuto()
     end
     lastInvCount = curInvCount
 
+    if Config.get("gear_auto_best_on_stat_switch") == true and State.activeTrainStat ~= nil and (not State.isDead) and (not State.isEvading) then
+        if State.activeTrainStat ~= lastSeenTrainStat then
+            lastSeenTrainStat = State.activeTrainStat
+            trainStatChangedAt = now
+        end
+        if (now - trainStatChangedAt) >= 1.5 and lastPresenceSyncStat ~= lastSeenTrainStat and (now - lastEquipBestAt) >= 5.0 then
+            if GearService.equipBestNow() then
+                lastPresenceSyncStat = lastSeenTrainStat
+            end
+        end
+    end
+
     if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantStop = Config.get("pack_stop_when_owned") == true
@@ -12697,6 +12721,9 @@ function GearService.destroy()
     rareDropCallback = nil
     needShardNpcProximity = false
     rollBackoffUntil = 0
+    lastSeenTrainStat = nil
+    trainStatChangedAt = 0
+    lastPresenceSyncStat = nil
 end
 
 return GearService
@@ -13137,6 +13164,8 @@ local LocalPlayer = Players.LocalPlayer
 local effectsConn = nil
 local wsDropConn = nil
 local sgConn = nil
+local pgLowHpConn = nil
+local lowHpEnabledConn = nil
 local privacyCharConn = nil
 local universalCtrl = nil
 local toggleSyncFn = nil
@@ -13149,6 +13178,7 @@ local renderDisabled = false
 local privacyApplied = false
 local vfxNukeApplied = false
 local hideDropVfxApplied = false
+local lowHpActive = false
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -13310,9 +13340,88 @@ local function suppressScreenGuiPopups(hide)
     end
 end
 
+local function shouldSuppressLowHealth()
+    return Config.get("perf_hide_drop_vfx") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function disconnectLowHealthGuards()
+    if lowHpEnabledConn then
+        pcall(function()
+            lowHpEnabledConn:Disconnect()
+        end)
+        lowHpEnabledConn = nil
+    end
+    if pgLowHpConn then
+        pcall(function()
+            pgLowHpConn:Disconnect()
+        end)
+        pgLowHpConn = nil
+    end
+end
+
+local function attachLowHealthGui(gui)
+    if not gui or gui.Name ~= "LowHealthGui" then
+        return
+    end
+    if lowHpEnabledConn then
+        pcall(function()
+            lowHpEnabledConn:Disconnect()
+        end)
+        lowHpEnabledConn = nil
+    end
+    pcall(function()
+        gui.Enabled = false
+    end)
+    local ok, conn = pcall(function()
+        return gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+            if lowHpActive and gui.Enabled ~= false then
+                pcall(function()
+                    gui.Enabled = false
+                end)
+            end
+        end)
+    end)
+    if ok then
+        lowHpEnabledConn = conn
+    end
+end
+
+local function suppressLowHealthGui(hide)
+    local active = hide == true
+    if active == lowHpActive and ((not active) or pgLowHpConn ~= nil) then
+        if active then
+            local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+            local gui = pg and pg:FindFirstChild("LowHealthGui")
+            if gui and gui.Enabled ~= false then
+                attachLowHealthGui(gui)
+            end
+        end
+        return
+    end
+    lowHpActive = active
+    disconnectLowHealthGuards()
+    if not active then
+        return
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then
+        return
+    end
+    local gui = pg:FindFirstChild("LowHealthGui")
+    if gui then
+        attachLowHealthGui(gui)
+    end
+    pgLowHpConn = pg.ChildAdded:Connect(function(child)
+        if lowHpActive and child and child.Name == "LowHealthGui" then
+            attachLowHealthGui(child)
+        end
+    end)
+end
+
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
     if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and sgConn ~= nil)) then
+        suppressLowHealthGui(shouldSuppressLowHealth())
         return
     end
     hideDropVfxApplied = target
@@ -13330,11 +13439,13 @@ function PerfService.applyHideDropVfx(enabled)
     end
     if not target then
         suppressScreenGuiPopups(false)
+        suppressLowHealthGui(shouldSuppressLowHealth())
         return
     end
 
     cleanWorkspaceDropVfx()
     suppressScreenGuiPopups(true)
+    suppressLowHealthGui(true)
 
     wsDropConn = Workspace.ChildAdded:Connect(function(child)
         if Config.get("perf_hide_drop_vfx") == true and isDropVfxInstance(child) then
@@ -13501,6 +13612,7 @@ function PerfService.applyExtremeAfk(enabled)
         Config.set("perf_hide_drop_vfx", true)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
+        suppressLowHealthGui(true)
         if type(toggleSyncFn) == "function" then
             pcall(toggleSyncFn, "perf_vfx_nuke", true)
             pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
@@ -13512,6 +13624,7 @@ function PerfService.applyExtremeAfk(enabled)
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
     else
         restoreLighting()
+        suppressLowHealthGui(shouldSuppressLowHealth())
         if universalCtrl and type(universalCtrl.setHideOtherPlayers) == "function" then
             pcall(universalCtrl.setHideOtherPlayers, universalCtrl, false)
         end
@@ -13546,6 +13659,13 @@ function PerfService.stepFast()
         suppressScreenGuiPopups(true)
         PerfService.applyHideDropVfx(true)
     end
+    if shouldSuppressLowHealth() then
+        if (not lowHpActive) or pgLowHpConn == nil then
+            suppressLowHealthGui(true)
+        end
+    elseif lowHpActive then
+        suppressLowHealthGui(false)
+    end
 end
 
 function PerfService.getStats()
@@ -13576,6 +13696,8 @@ function PerfService.destroy()
         end)
         sgConn = nil
     end
+    lowHpActive = false
+    disconnectLowHealthGuards()
     if privacyApplied then
         PerfService.applyStreamerPrivacy(false)
     elseif privacyCharConn then
@@ -15917,11 +16039,13 @@ end
 -- --- Weight / Chain / Dumbbell Controls ---
 function TrainService.applyLegWeightNow(idx, verifyOpts)
     local target = tonumber(idx) or 0
-    local liveWeight = select(1, State.getServerMovementStats())
+    local liveWeight, ws, jp = State.getServerMovementStats()
     if liveWeight >= 0 and appliedWeightIdx == -1 then
         appliedWeightIdx = liveWeight
     end
-    if appliedWeightIdx == target and liveWeight == target then
+    local forceZeroUnequip = target == 0
+        and ((ws and ws <= 9) or (jp and jp <= 9) or verifyOpts == true or (type(verifyOpts) == "table" and verifyOpts.force == true))
+    if (not forceZeroUnequip) and appliedWeightIdx == target and liveWeight == target then
         return true
     end
     local now = os.clock()
@@ -18937,7 +19061,29 @@ function State.formatNumber(n)
     return string.format("%.2f%s", scaled, suf)
 end
 
-function State.parseShorthand(str)
+local function decodeLetterPow(suf)
+    if type(suf) ~= "string" or #suf == 0 or not string.match(suf, "^[a-z]+$") then
+        return nil
+    end
+    local tier = 0
+    for i = 1, #suf do
+        tier = tier * 26 + (string.byte(suf, i) - 96)
+    end
+    return tier * 3
+end
+
+local function isLetterModeActive(opts)
+    if type(opts) == "table" and opts.letterMode == true then
+        return true
+    end
+    local data = State.getClientData()
+    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.LetterNumbers == true then
+        return true
+    end
+    return false
+end
+
+function State.parseShorthand(str, opts)
     if type(str) == "number" then
         return str
     end
@@ -18955,9 +19101,20 @@ function State.parseShorthand(str)
     local numPart, sufPart = string.match(cleaned, "^([%+%-]?%d*%.?%d+)([A-Za-z]+)$")
     if numPart and sufPart then
         local base = tonumber(numPart)
-        local pow = SUFFIX_POW[string.lower(sufPart)]
-        if base and pow then
-            return base * (10 ^ pow)
+        if base then
+            local pow = nil
+            if isLetterModeActive(opts) and string.match(sufPart, "^[a-z]+$") then
+                pow = decodeLetterPow(sufPart)
+            end
+            if not pow then
+                pow = SUFFIX_POW[string.lower(sufPart)]
+            end
+            if not pow and string.match(sufPart, "^[a-z]+$") then
+                pow = decodeLetterPow(sufPart)
+            end
+            if pow then
+                return base * (10 ^ pow)
+            end
         end
     end
     return 0
@@ -19007,6 +19164,20 @@ local function readGuiFallback()
                 local parsed = State.parseShorthand(tail)
                 if parsed and parsed > 0 then
                     cachedGuiStats.Tokens = parsed
+                end
+            end
+        end
+        local shardBtn = sg:FindFirstChild("CurrentShardImgBtn")
+        if shardBtn then
+            local shardLbl = shardBtn:FindFirstChild("AmountTxtBtn", true)
+                or shardBtn:FindFirstChildWhichIsA("TextLabel", true)
+                or shardBtn:FindFirstChildWhichIsA("TextButton", true)
+                or (shardBtn:IsA("TextButton") and shardBtn)
+            if shardLbl and shardLbl.Text and #shardLbl.Text > 0 then
+                local tail = string.match(shardLbl.Text, "([%d%.]+[A-Za-z]*)$") or shardLbl.Text
+                local parsed = State.parseShorthand(tail)
+                if parsed and parsed > 0 then
+                    cachedGuiStats.Shards = parsed
                 end
             end
         end
@@ -20298,6 +20469,7 @@ local function buildWeightsGearTab(ctx)
 
     local eqBox = hub:addRightGroupbox(tab, "Equipment Auto-Manager", "package")
     addToggle(eqBox, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
+    addToggle(eqBox, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
     hub:addPairedButtons(eqBox, {
         Text = "Equip Best Now",
         Func = function()
@@ -20384,6 +20556,14 @@ local function buildWeightsGearTab(ctx)
                 pcall(skinDd.SetValues, skinDd, fresh)
                 pcall(skinDd.SetValue, skinDd, fresh[1])
             end
+        end,
+    })
+    skinBox:AddButton({
+        Text = "Unequip All Skins",
+        Risky = true,
+        Func = function()
+            local ok = GearService.unequipAllSkinsNow()
+            hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
         end,
     })
     if type(ctx.dynamicRefreshers) == "table" then
