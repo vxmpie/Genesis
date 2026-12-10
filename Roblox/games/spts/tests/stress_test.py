@@ -279,9 +279,11 @@ def test_spts_contracts() -> None:
         and "bt >= (dmg * 10)" in train_src,
     )
     check(
-        "Contract: RepService reads Reputation attr, enforces OnlyDmgVillain, SafeZoneShield/ForceField, Player PvP remotes",
+        "Contract: RepService reads Reputation attr, enforces DmgVillains/DmgHeroes/DmgInnocents, SafeZoneShield/ForceField, Player PvP remotes",
         'GetAttribute("Reputation")' in rep_src
-        and '"OnlyDmgVillain", true' in rep_src
+        and '"DmgVillains"' in rep_src
+        and '"DmgHeroes"' in rep_src
+        and '"DmgInnocents"' in rep_src
         and "SafeZoneShield" in rep_src
         and "ForceField" in rep_src
         and '"Skill_SoulAttack_Start", targetPlr' in rep_src
@@ -337,11 +339,11 @@ def test_spts_contracts() -> None:
         and "QuestService.claimIndexSetsNow()" in combat_src,
     )
     check(
-        "Contract v4.1: SoulAttack channeling guard & Underground Hide projectile skip",
+        "Contract v4.1: SoulAttack channeling guard & Hover Above Auto Smart v2",
         "soulTargetModel == mob.model" in combat_src
         and "lastSoulRefreshAt" in combat_src
-        and '"Underground Hide"' in combat_src
-        and "skipBlocked" in combat_src
+        and '"Hover Above"' in combat_src
+        and '"Underground Hide"' not in ui_src
         and "favorFS" in combat_src,
     )
     check(
@@ -479,11 +481,11 @@ def test_spts_contracts() -> None:
     up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     check(
-        "Contract v4.8: Movement.setNoclip uses RunService.Stepped & undergroundBelow clamps FallenPartsDestroyHeight + 25",
+        "Contract v4.8: Movement.setNoclip uses RunService.Stepped & clampToWorldBounds enforces in-bounds Y",
         "function Movement.setNoclip(enabled)" in mov_src
         and "RunService.Stepped" in mov_src
-        and "FallenPartsDestroyHeight" in mov_src
-        and "+ 25" in mov_src,
+        and "function Movement.clampToWorldBounds(" in mov_src
+        and "WORLD_BOUNDS" in mov_src,
     )
     check(
         "Contract v4.8: Multi-Zone Sweep & ZONE_SWITCH_COOLDOWN = 0.45 in CombatService, Config, & UI",
@@ -531,11 +533,11 @@ def test_spts_contracts() -> None:
 
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     check(
-        "Contract v4.10: Combat Pop-Up Cast, HP Retreat, & ForceField/Range SoulAttack checks",
+        "Contract v4.10: Combat Direct Hover Cast, HP Retreat, & ForceField/Range SoulAttack checks",
         "cb_hp_retreat_enabled = true" in cfg_src
         and '"cb_hp_retreat_enabled"' in ui_src
-        and "canUseUndergroundSkillInZone" in combat_src
-        and "fireFSProjectileWithPopUp" in combat_src
+        and "canUseRangedSkillInZone" in combat_src
+        and "fireFSProjectile" in combat_src
         and "combatRetreating" in combat_src
         and 'FindFirstChildOfClass("ForceField")' in combat_src
         and "function CombatService.setNotifier(fn)" in combat_src
@@ -616,7 +618,7 @@ def test_spts_contracts() -> None:
         and "SpherePunch = 1.02" in combat_src
         and "Punch = 0.52" in combat_src
         and ("zone.bt * 0.4" in combat_src or "zoneBt * 0.4" in combat_src)
-        and '"Auto Smart (PP Hide / FS Orbit)"' in combat_src
+        and '"Auto Smart (Hover / FS Orbit)"' in combat_src
         and '"FS Orbit (Close)"' in combat_src
         and '"Bullet Kite (Far)"' in combat_src
         and "cb_hp_retreat_pct" in cfg_src
@@ -654,24 +656,22 @@ def test_spts_contracts() -> None:
         and '"tr_dumbbell_fallback_spot"' in ui_src,
     )
     check(
-        "Contract v4.14: Survival & Ultra Instinct v2 (Dodge-Safe VFX, Underground Blink, Ambush, 0ms SoulAttackBeam)",
+        "Contract v4.14: Survival & Ultra Instinct v2 (Dodge-Safe VFX, Safe Above-Ground Blink, Ambush, 0ms SoulAttackBeam)",
         "isDodgeTrackingActive" in perf_src
         and "suppressEffectVisuals" in perf_src
         and "function DodgeService.setCounterHandler(" in dodge_src
         and "tryCounterOrDodgePlayer" in dodge_src
         and "SoulAttackBeam" in dodge_src
-        and "FallenPartsDestroyHeight" in dodge_src
-        and "State.combatStance" in dodge_src,
+        and "Vector3.new(0, 12, 0)" in dodge_src,
     )
     check(
-        "Contract v4.14: Combat PvE Engine v2.5 + Tier S (Respawn Tracker, Adaptive Ping, Non-Blocking Pop-Up, Watchdog, 0.08s)",
+        "Contract v4.14: Combat PvE Engine v2.5 + Tier S (Respawn Tracker, Adaptive Ping, Direct Cast, Watchdog, 0.08s)",
         "function CombatService.init()" in combat_src
         and "CombatService.init()" in init_src
         and "getAdaptiveStreamGrace" in combat_src
         and "shard_blitz_fill" in combat_src
         and "cb_blitz_autofill_lower = true" in cfg_src
         and '"cb_blitz_autofill_lower"' in ui_src
-        and "stepPopupStateMachine" in combat_src
         and "STALL_WATCHDOG_SEC" in combat_src
         and "zone.pp * 10" in combat_src
         and ("zone.bt * 1" in combat_src or "zoneBt * 1" in combat_src)
@@ -703,7 +703,7 @@ def test_spts_contracts() -> None:
     check(
         "Contract v4.14.1: Strict Player-Verified Dodge & Safety Guards",
         "attackerPlr == nil or attackerPlr == LocalPlayer" in dodge_src
-        and "savedWasUnderground" in dodge_src
+        and "savedReturnCFrame" in dodge_src
         and "State.isSoulAttacking == true" in dodge_src
         and "State.paused or State.isQuestTalking" in dodge_src
         and "skyPlatform = true" in dodge_src
@@ -814,6 +814,28 @@ def test_spts_contracts() -> None:
         and "gearState.dumbbellEquipAt" in train_src
         and "task.wait(0.08)" not in train_src.split("function TrainService.applyDumbbellNow")[1].split("function TrainService.unequipChainIfNeeded")[0]
         and "TrainService.resetWeightSessionCap()" in ui_src,
+    )
+    check(
+        "Contract v1.25 (Wave 1): World Bounds, Sky Perch, Fling Recovery, 1.25 Dmg Switches, Auto Smart v2 & Registry",
+        "WORLD_BOUNDS" in mov_src
+        and "SKY_PERCH_POS" in mov_src
+        and "function Movement.clampToWorldBounds(" in mov_src
+        and "function Movement.recoverFromFling()" in mov_src
+        and "25000" not in mov_src
+        and "25000" not in train_src
+        and "DmgHeroes" in rep_src
+        and "DmgVillains" in rep_src
+        and "DmgInnocents" in rep_src
+        and "surv_counter_protect_good_rep" in cfg_src
+        and "surv_counter_protect_good_rep" in dodge_src
+        and "surv_counter_protect_good_rep" in rep_src
+        and "surv_counter_protect_good_rep" in ui_src
+        and "savedSwitches" in rep_src
+        and '"Auto Smart (Hover / FS Orbit)"' in combat_src
+        and 'GetAttribute("FS")' in reg_src
+        and 'GetAttribute("HP")' in reg_src
+        and "PoolProblem" in reg_src
+        and "_v125_world_edge_migrated" in cfg_src,
     )
 
 

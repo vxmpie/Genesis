@@ -19,8 +19,6 @@ local BLITZ_ZONE_SWITCH_COOLDOWN = 0.15
 local BLITZ_RESPAWN_COOLDOWN = 6.5
 local BLITZ_STREAM_GRACE = 0.35
 local MAX_SKILLS_PER_TICK = 3
-local POPUP_PRE_FIRE_WAIT = 0.05
-local POPUP_POST_FIRE_WAIT = 0.06
 local STALL_WATCHDOG_SEC = 4.5
 local STALL_BLACKLIST_SEC = 10.0
 
@@ -62,17 +60,6 @@ local tracker = {
     stallLastDmgAt = 0,
     blacklistUntil = {},
 }
-local popup = {
-    phase = "idle",
-    enteredAt = 0,
-    fireAt = 0,
-    returnAt = 0,
-    aimPos = nil,
-    spherePos = nil,
-    bulletPos = nil,
-    fireSphere = false,
-    fireBullet = false,
-}
 local huntIndexState = {
     status = "Idle",
     targetId = nil,
@@ -92,18 +79,6 @@ local function getAdaptiveStreamGrace()
         return math.clamp((pingMs / 1000) * 1.5 + 0.25, 0.35, 1.25)
     end
     return BLITZ_STREAM_GRACE
-end
-
-local function resetPopup()
-    popup.phase = "idle"
-    popup.enteredAt = 0
-    popup.fireAt = 0
-    popup.returnAt = 0
-    popup.aimPos = nil
-    popup.spherePos = nil
-    popup.bulletPos = nil
-    popup.fireSphere = false
-    popup.fireBullet = false
 end
 
 local function getSkillCooldown(skillName)
@@ -159,12 +134,10 @@ end
 
 function CombatService.resetTransientState()
     endSoulAttack()
-    resetPopup()
 end
 
 function CombatService.cleanupIfIdle()
     endSoulAttack()
-    resetPopup()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.isSoulAttacking = false
@@ -187,7 +160,6 @@ local function markZoneSwitched(newZoneId)
     zoneSwitchJitter = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and 0 or (0.05 + (math.random() * 0.10))
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         endSoulAttack()
-        resetPopup()
         activeMob = nil
         tracker.stallModel = nil
     end
@@ -395,13 +367,32 @@ function CombatService.isZoneSafe(zone)
     local bt = State.getStat("BT")
     local pp = State.getStat("PP")
     local unlocked = Registry.getUnlockedSkills()
-    local safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
     local hasUsableFS = unlocked.SlamHammer
         or unlocked.SpherePunch
         or unlocked.BulletPunch
         or unlocked.Punch
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
-    local safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
+    local zoneFs = tonumber(zone.fs) or 0
+    local safePP
+    local safeFS
+    if zoneFs > 0 then
+        local hum = State.getHumanoid()
+        local mobDmg
+        if bt > zoneFs * 10 then
+            mobDmg = 0
+        elseif bt >= zoneFs and bt >= 1000 then
+            mobDmg = (zoneFs * zoneFs) / math.max(bt, 1)
+        else
+            mobDmg = zoneFs
+        end
+        local myMaxHp = (hum and hum.MaxHealth > 0 and hum.MaxHealth) or (bt * 10)
+        local hitsToDie = (mobDmg <= 0) and math.huge or (myMaxHp / mobDmg)
+        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10) and (hitsToDie >= 6)
+        safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= 10) and hasUsableFS
+    else
+        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
+        safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
+    end
     return safePP or safeFS
 end
 
@@ -783,7 +774,7 @@ local function isSkillAllowed(skillName, unlocked)
     return true
 end
 
-local function canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if type(zone) ~= "table" or type(unlocked) ~= "table" then
         return false
     end
@@ -815,8 +806,13 @@ local function canUseSoulAttackInZone(zone, unlocked, isManual, pp)
 end
 
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
-    local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (PP Hide / FS Orbit)")
+    local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
     if configured == "Auto Smart (PP Hide / FS Orbit)" then
+        configured = "Auto Smart (Hover / FS Orbit)"
+    elseif configured == "Underground Hide" then
+        configured = "Hover Above"
+    end
+    if configured == "Auto Smart (Hover / FS Orbit)" then
         local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
         local bt = State.getStat("BT")
         local canTankFast = (zoneBt <= 0) or (bt >= zoneBt * 5)
@@ -827,16 +823,19 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
             or isSkillAllowed("QuickSlash", unlocked)
             or isSkillAllowed("Punch", unlocked)
         local fsOneShotFast = hasFSBurst and (zoneBt <= 0 or fs >= zoneBt * 2)
-        local ppUndergroundDominant = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
-            and (pp >= fs * 1.5 or (isSkillAllowed("SwordRain", unlocked) and pp >= fs))
+        local rangedUsable = canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
+        local ppDominant = rangedUsable and (pp >= fs * 1.5 or (isSkillAllowed("SwordRain", unlocked) and pp >= fs))
         if canTankFast and hpHealthy and fsOneShotFast
             and (fs >= pp * 2 or not canUseSoulAttackInZone(zone, unlocked, isManual, pp))
-            and not ppUndergroundDominant
+            and not ppDominant
         then
             return "FS Orbit (Close)"
         end
-        if canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp) then
-            return "Underground Hide"
+        if rangedUsable then
+            return "Hover Above"
+        end
+        if isSkillAllowed("BulletPunch", unlocked) and not canTankFast then
+            return "Bullet Kite (Far)"
         end
         return "FS Orbit (Close)"
     end
@@ -844,16 +843,14 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
 end
 
 local function positionNearTarget(pos, mob, stance)
-    local mode = stance or tostring(Config.get("cb_position_mode") or "Auto Smart (PP Hide / FS Orbit)")
-    if popup.phase ~= "idle" and mode == "Underground Hide" then
-        return true, nil
+    local mode = stance or tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
+    if mode == "Auto Smart (PP Hide / FS Orbit)" then
+        mode = "Auto Smart (Hover / FS Orbit)"
+    elseif mode == "Underground Hide" then
+        mode = "Hover Above"
     end
     if DodgeService.isMobBlinking() then
         return true, nil
-    end
-    if mode == "Underground Hide" then
-        local depth = tonumber(Config.get("cb_underground_depth")) or 16
-        return Movement.undergroundBelow(pos, depth), CFrame.new(pos - Vector3.new(0, depth, 0))
     end
     local mobPos = (mob and mob.hrp and mob.hrp.Parent and mob.hrp.Position) or pos
     if mode == "FS Orbit (Close)" then
@@ -887,7 +884,7 @@ local function positionNearTarget(pos, mob, stance)
         local cf = (lookAt - standPos).Magnitude > 0.05 and CFrame.lookAt(standPos, lookAt) or CFrame.new(standPos)
         return Movement.tpTo(cf, { skyPlatform = true }), cf
     end
-    local height = tonumber(Config.get("cb_hover_height")) or 26
+    local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
     Movement.setNoclip(false)
     local standPos = pos + Vector3.new(0, height, 0)
     local lookAt = Vector3.new(pos.X, standPos.Y, pos.Z)
@@ -954,87 +951,7 @@ local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     return true
 end
 
-local function stepPopupStateMachine(fallbackPos)
-    if popup.phase == "idle" then
-        return false
-    end
-    local now = os.clock()
-    if popup.enteredAt > 0 and (now - popup.enteredAt) >= 1.5 then
-        local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
-        local retPos = popup.aimPos or fallbackPos
-        resetPopup()
-        if retPos then
-            Movement.undergroundBelow(retPos, underDepth)
-        end
-        return false
-    end
-    if popup.phase == "rising" then
-        if now >= popup.fireAt then
-            State.lastSelfProjectileAt = now
-            pcall(function()
-                if popup.fireSphere and popup.spherePos then
-                    State.fireRemote({ "Skill_SpherePunch", popup.spherePos })
-                    markSkillUsed("SpherePunch")
-                end
-                if popup.fireBullet and popup.bulletPos then
-                    punchHand = (punchHand == "Left") and "Right" or "Left"
-                    State.fireRemote({ "Skill_BulletPunch", punchHand, popup.bulletPos })
-                    markSkillUsed("BulletPunch")
-                end
-            end)
-            popup.phase = "fired"
-            popup.returnAt = now + POPUP_POST_FIRE_WAIT
-        end
-        return true
-    elseif popup.phase == "fired" then
-        if now >= popup.returnAt then
-            local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
-            local retPos = popup.aimPos or fallbackPos
-            resetPopup()
-            if retPos then
-                Movement.undergroundBelow(retPos, underDepth)
-            end
-            return true
-        end
-        return true
-    end
-    resetPopup()
-    return false
-end
-
-local function startPopupCast(aimPos, spherePos, bulletPos, fireSphere, fireBullet)
-    local hoverHeight = tonumber(Config.get("cb_hover_height")) or 26
-    local popHeight = math.max(16, math.min(24, hoverHeight))
-    local popPos = aimPos + Vector3.new(0, popHeight, 0)
-    local flatLook = Vector3.new(aimPos.X, popPos.Y, aimPos.Z)
-    local popCf = (flatLook - popPos).Magnitude > 0.1 and CFrame.lookAt(popPos, flatLook) or CFrame.new(popPos)
-    Movement.setNoclip(false)
-    Movement.tpTo(popCf, { skyPlatform = true })
-    local now = os.clock()
-    popup.phase = "rising"
-    popup.enteredAt = now
-    popup.fireAt = now + POPUP_PRE_FIRE_WAIT
-    popup.returnAt = 0
-    popup.aimPos = aimPos
-    popup.spherePos = spherePos
-    popup.bulletPos = bulletPos
-    popup.fireSphere = fireSphere == true
-    popup.fireBullet = fireBullet == true
-end
-
-local function fireFSProjectileWithPopUp(skillName, aimPos, mob, zone, isUnderground)
-    if isUnderground then
-        if popup.phase == "idle" then
-            startPopupCast(
-                aimPos,
-                skillName == "SpherePunch" and aimPos or nil,
-                skillName ~= "SpherePunch" and aimPos or nil,
-                skillName == "SpherePunch",
-                skillName ~= "SpherePunch"
-            )
-        end
-        return
-    end
+local function fireFSProjectile(skillName, aimPos)
     State.lastSelfProjectileAt = os.clock()
     if skillName == "SpherePunch" then
         State.fireRemote({ "Skill_SpherePunch", aimPos })
@@ -1045,15 +962,9 @@ local function fireFSProjectileWithPopUp(skillName, aimPos, mob, zone, isUndergr
     markSkillUsed(skillName)
 end
 
-local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground, posMode, maxCount)
-    if skipBlocked then
-        return 0
-    end
+local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount)
     local limit = maxCount or 1
     if limit <= 0 then
-        return 0
-    end
-    if isUnderground and popup.phase ~= "idle" then
         return 0
     end
     local myHrp = State.getHRP()
@@ -1069,17 +980,13 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
     if not canSphere and not canBullet then
         return 0
     end
-    if isUnderground and canSphere and canBullet and limit >= 2 then
-        startPopupCast(bulletPos, spherePos, bulletPos, true, true)
-        return 2
-    end
     local fired = 0
     if canSphere and fired < limit then
-        fireFSProjectileWithPopUp("SpherePunch", spherePos, mob, zone, isUnderground)
+        fireFSProjectile("SpherePunch", spherePos)
         fired = fired + 1
     end
-    if canBullet and fired < limit and (not isUnderground or popup.phase == "idle") then
-        fireFSProjectileWithPopUp("BulletPunch", bulletPos, mob, zone, isUnderground)
+    if canBullet and fired < limit then
+        fireFSProjectile("BulletPunch", bulletPos)
         fired = fired + 1
     end
     return fired
@@ -1193,10 +1100,6 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local pp = State.getStat("PP")
     local isManual = Config.get("cb_skill_mode") == "Manual"
     local posMode = stance or resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
-    local isUnderground = posMode == "Underground Hide"
-    if isUnderground and stepPopupStateMachine(mob.hrp.Position) then
-        return
-    end
     if isManual and soulAttacking and not isSkillAllowed("SoulAttack", unlocked) then
         endSoulAttack()
     end
@@ -1222,14 +1125,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local targetPart = mob.hrp
     local spherePos = clusterPos or targetPart.Position
     local bringActive = Config.get("cb_bring_mobs") == true
-    local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
-    local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
-    if isUnderground and favorFS and zoneBt > 0 and fs >= zoneBt * 0.5
-        and (isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked))
-    then
-        skipBlocked = false
-    end
 
     local skillsFired = 0
     local myHrp = State.getHRP()
@@ -1238,15 +1134,11 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
 
     if (bringActive or clusterPos ~= nil)
         and allowSphereRange
-        and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
     then
-        fireFSProjectileWithPopUp("SpherePunch", spherePos, mob, zone, isUnderground)
-        if isUnderground and popup.phase ~= "idle" then
-            return
-        end
+        fireFSProjectile("SpherePunch", spherePos)
         skillsFired = skillsFired + 1
         if lethalFs then
             primaryHitLethal = true
@@ -1334,7 +1226,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         local stMob = resolveSingleTarget()
         local bulletPos = (stMob and getBulletAimPos(stMob)) or (stMob and stMob.hrp and stMob.hrp.Position) or targetPart.Position
         if favorFS then
-            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, skipBlocked, stMob or mob, isUnderground, posMode, MAX_SKILLS_PER_TICK - skillsFired)
+            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired)
             skillsFired = skillsFired + firedProj
             if firedProj > 0 and lethalFs and stMob == mob then
                 primaryHitLethal = true
@@ -1352,7 +1244,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local projMob = resolveSingleTarget()
                 local projBullet = (projMob and getBulletAimPos(projMob)) or bulletPos
-                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, skipBlocked, projMob or mob, isUnderground, posMode, MAX_SKILLS_PER_TICK - skillsFired)
+                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired)
             end
         end
     end
@@ -1444,30 +1336,14 @@ function CombatService.getStrategySummary()
         targetZone = CombatService.selectTargetZone(true)
     end
     local posMode = resolveEffectiveStance(targetZone, unlocked, mode == "Manual", fs, pp)
-    local stanceTag = (posMode == "Underground Hide") and "PP Hide"
-        or ((posMode == "FS Orbit (Close)") and "FS Orbit"
-        or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode))
-    local hasUG = targetZone and canUseUndergroundSkillInZone(targetZone, unlocked, mode == "Manual", fs, pp) or false
-    local favorFS = (mode ~= "Manual") and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
-    local usePopUp = (posMode == "Underground Hide") and ((not hasUG) or favorFS) and canUseFSProjectileInZone(targetZone, unlocked, mode == "Manual", fs)
+    local stanceTag = (posMode == "FS Orbit (Close)") and "FS Orbit"
+        or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
     local activeNames = {}
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch" }
-    local hasBlockedProjectile = false
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
-            if posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
-                if usePopUp then
-                    table.insert(activeNames, name .. "(PopUp)")
-                elseif hasUG then
-                    table.insert(activeNames, name .. "(Skip:UG)")
-                else
-                    table.insert(activeNames, name .. "(Skip:UG)")
-                    hasBlockedProjectile = true
-                end
-            else
-                table.insert(activeNames, name)
-            end
+            table.insert(activeNames, name)
         end
     end
     if isSkillAllowed("SpecialSkills", unlocked) then
@@ -1479,9 +1355,6 @@ function CombatService.getStrategySummary()
         and string.format("Retreat %d%% / Return %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
         or "HP Retreat OFF"
     local summary = string.format("<b>Strategy:</b> %s (%s | %s)\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, skillList, retreatTag)
-    if posMode == "Underground Hide" and hasBlockedProjectile then
-        summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
-    end
     if Config.get("cb_multi_zone_sweep") == true then
         local primaryZone = nil
         if Config.get("cb_hunt_index_enabled") == true then
@@ -1527,7 +1400,6 @@ function CombatService.step()
         State.isCombatRetreating = combatRetreating
         if combatRetreating then
             endSoulAttack()
-            resetPopup()
             Movement.setNoclip(false)
             State.isCombatEngaged = false
             State.combatStance = "Idle"
@@ -1539,10 +1411,10 @@ function CombatService.step()
                 TrainService.stepDumbbellFallback(true)
                 return true
             end
-            if Config.get("surv_evade_dest") == "High Sky" then
-                Movement.tpToHighSky()
-                State.setCombatTarget("High Sky Regen")
-                State.setDoing(string.format("Combat: High Sky Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
+                State.setCombatTarget("Sky Perch Regen")
+                State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             else
                 Movement.tpToSafeZone()
                 State.setCombatTarget("SafeZone Regen")
@@ -1558,7 +1430,6 @@ function CombatService.step()
     local zone, reason = CombatService.selectTargetZone()
     if reason == "index_train_wait" and zone then
         endSoulAttack()
-        resetPopup()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -1580,7 +1451,6 @@ function CombatService.step()
 
     if not zone then
         endSoulAttack()
-        resetPopup()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -1618,7 +1488,6 @@ function CombatService.step()
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
         endSoulAttack()
-        resetPopup()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -1774,13 +1643,9 @@ function CombatService.step()
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
-    if stance ~= "Underground Hide" and popup.phase ~= "idle" then
-        resetPopup()
-    end
 
     if not activeMob then
         endSoulAttack()
-        resetPopup()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
         local now = os.clock()
@@ -1888,7 +1753,6 @@ end
 
 function CombatService.destroy()
     endSoulAttack()
-    resetPopup()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.combatStance = "Idle"

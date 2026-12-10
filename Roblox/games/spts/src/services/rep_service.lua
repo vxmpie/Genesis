@@ -169,7 +169,7 @@ local function isProtectedTarget(plr)
     if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
         return true
     end
-    return true
+    return false
 end
 
 local function isSafeToEngage(hum, unlocked)
@@ -186,7 +186,7 @@ local function isSafeToEngage(hum, unlocked)
     if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
         return true
     end
-    return true
+    return false
 end
 
 local function matchesSide(rep)
@@ -200,6 +200,12 @@ local function matchesSide(rep)
     return rep >= 0
 end
 
+local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
+    State.fireRemote({ "Setting", "DmgHeroes", dmgHeroes == true })
+    State.fireRemote({ "Setting", "DmgVillains", dmgVillains == true })
+    State.fireRemote({ "Setting", "DmgInnocents", dmgInnocents == true })
+end
+
 local function syncDamageFilterSettings()
     local side = tostring(Config.get("rep_side") or "Villain Farm")
     local includeInnocent = Config.get("rep_include_innocent") ~= false
@@ -209,13 +215,14 @@ local function syncDamageFilterSettings()
     end
     lastSettingKey = key
     if side == "Hero Farm" then
-        State.fireRemote({ "Setting", "OnlyDmgVillain", true })
-        State.fireRemote({ "Setting", "OnlyDmgHero", false })
-        Watcher.recordAction("REP", "Enabled OnlyDmgVillain protection for Hero Farm")
+        applyDamageSwitches(false, true, false)
+        Watcher.recordAction("REP", "Enabled DmgVillains only for Hero Farm")
+    elseif includeInnocent then
+        applyDamageSwitches(true, false, true)
+        Watcher.recordAction("REP", "Villain Farm: targeting Innocents & Heroes")
     else
-        State.fireRemote({ "Setting", "OnlyDmgVillain", false })
-        State.fireRemote({ "Setting", "OnlyDmgHero", not includeInnocent })
-        Watcher.recordAction("REP", includeInnocent and "Villain Farm: targeting Innocents & Heroes" or "Villain Farm: targeting Heroes only")
+        applyDamageSwitches(true, false, false)
+        Watcher.recordAction("REP", "Villain Farm: targeting Heroes only")
     end
 end
 
@@ -254,6 +261,14 @@ local function endCounter(restorePos)
     counter.expiresAt = 0
     counter.returnCf = nil
     counter.reason = nil
+    if Config.get("rep_enabled") ~= true and type(counter.savedSwitches) == "table" then
+        applyDamageSwitches(
+            counter.savedSwitches.DmgHeroes,
+            counter.savedSwitches.DmgVillains,
+            counter.savedSwitches.DmgInnocents
+        )
+    end
+    counter.savedSwitches = nil
     if restorePos and retCf and not State.isDead then
         Movement.tpTo(retCf, { skyPlatform = true })
     end
@@ -273,18 +288,32 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     if isProtectedTarget(attackerPlr) or State.isDead then
         return false
     end
+    local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
+    if protectGoodRep and RepService.getPlayerReputation(attackerPlr) >= 0 then
+        return false
+    end
     local myHrp = State.getHRP()
     if not counter.returnCf and myHrp then
         counter.returnCf = myHrp.CFrame
     end
+    local data = State.getClientData()
+    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    counter.savedSwitches = {
+        DmgHeroes = (settings and settings.DmgHeroes ~= nil) and (settings.DmgHeroes == true) or true,
+        DmgVillains = (settings and settings.DmgVillains ~= nil) and (settings.DmgVillains == true) or true,
+        DmgInnocents = (settings and settings.DmgInnocents ~= nil) and (settings.DmgInnocents == true) or true,
+    }
     local dur = math.clamp(tonumber(timeoutSec) or tonumber(Config.get("surv_auto_counter_timeout")) or 6, 3, 12)
     counter.target = attackerPlr
     counter.expiresAt = os.clock() + dur
     counter.reason = tostring(reason or "Attack")
     State.isCounterAttacking = true
     lastSettingKey = "Counter"
-    State.fireRemote({ "Setting", "OnlyDmgVillain", false })
-    State.fireRemote({ "Setting", "OnlyDmgHero", false })
+    if protectGoodRep then
+        applyDamageSwitches(false, true, false)
+    else
+        applyDamageSwitches(true, true, true)
+    end
     Watcher.recordAction("COUNTER", string.format("Auto-Counter %s (%s, %ds)", attackerPlr.Name, counter.reason, math.floor(dur)))
     return true
 end
@@ -564,10 +593,10 @@ function RepService.step()
             return false
         elseif State.getHpPercent() <= 30 then
             endCounter(false)
-            if Config.get("surv_evade_dest") == "SafeZone" then
-                Movement.tpToSafeZone()
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             else
-                Movement.tpToHighSky()
+                Movement.tpToSafeZone()
             end
             return true
         elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then

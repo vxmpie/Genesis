@@ -1146,23 +1146,25 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 
     if isHpRetreat == true then
         State.setActiveTrainStats("FS", nil)
-        if Config.get("surv_evade_dest") == "SafeZone" then
+        if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch()
+            end
+            TrainService.ensureCombatDumbbellNonBlocking()
+            State.setCurrentZone("Sky Perch (FS Regen)")
+            State.setDoing("Dumbbell FS: Sky Perch Regen", "Train FS")
+        else
             Movement.tpToSafeZone()
             State.setCurrentZone("SafeZone (FS Regen)")
             State.setDoing("Dumbbell FS: SafeZone Regen", "Train FS")
-        else
-            local hrp = State.getHRP()
-            if not hrp or hrp.Position.Y < 20000 then
-                Movement.tpToHighSky()
-            end
-            TrainService.ensureCombatDumbbellNonBlocking()
-            State.setCurrentZone("High Sky (FS Regen)")
-            State.setDoing("Dumbbell FS: High Sky Regen", "Train FS")
         end
         return true
     end
 
     local spot = tostring(Config.get("tr_dumbbell_fallback_spot") or "Best Safe BT Zone (BT+FS)")
+    if spot == "High Sky (Safe)" or spot == "High Sky" then
+        spot = "Sky Perch (In-Bounds)"
+    end
     if spot == "Best Safe BT Zone (BT+FS)" then
         local areas = Registry.getTrainingAreas("BT")
         local bt = State.getStat("BT")
@@ -1181,21 +1183,20 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
             end
             return true
         end
-        spot = "High Sky (Safe)"
+        spot = "Sky Perch (In-Bounds)"
     end
 
-    if spot == "High Sky (Safe)" then
-        local hrp = State.getHRP()
-        if not hrp or hrp.Position.Y < 20000 then
-            Movement.tpToHighSky()
+    if spot == "Sky Perch (In-Bounds)" then
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
         end
         TrainService.ensureCombatDumbbellNonBlocking()
         State.setActiveTrainStats("FS", nil)
-        State.setCurrentZone("High Sky (Dumbbell FS)")
-        State.setDoing("Dumbbell FS (High Sky)", "Train FS")
+        State.setCurrentZone("Sky Perch (Dumbbell FS)")
+        State.setDoing("Dumbbell FS (Sky Perch)", "Train FS")
         local curHrp = State.getHRP()
         if curHrp then
-            State.setFarmAnchor(curHrp.CFrame, "FS", "Fist Training2", "High Sky (Dumbbell FS)")
+            State.setFarmAnchor(curHrp.CFrame, "FS", "Fist Training2", "Sky Perch (Dumbbell FS)")
         end
         return true
     end
@@ -1475,15 +1476,14 @@ local function trainBT()
                     ensureInsideArea(baseArea, "BT")
                     State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
                 else
-                    if Config.get("surv_evade_dest") == "SafeZone" then
+                    if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                        if not Movement.isAtSkyPerch(80) then
+                            Movement.tpToSkyPerch()
+                        end
+                        State.setCurrentZone("Sky Perch (BT Regen)")
+                    else
                         Movement.tpToSafeZone()
                         State.setCurrentZone("SafeZone (BT Regen)")
-                    else
-                        local hrp = State.getHRP()
-                        if not hrp or hrp.Position.Y < 20000 then
-                            Movement.tpToHighSky()
-                        end
-                        State.setCurrentZone("High Sky (BT Regen)")
                     end
                     State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
                 end
@@ -1988,15 +1988,18 @@ local function checkProximityThreat()
                 end
                 if isThreat then
                     State.recordProxDodge()
-                    local action = tostring(Config.get("surv_prox_action") or "High Sky")
+                    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
+                    if action == "High Sky" then
+                        action = "SafeZone"
+                    end
                     Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
                     if action == "Server Hop" then
                         TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
-                    elseif action == "SafeZone" then
-                        Movement.tpToSafeZone()
+                    elseif action == "Sky Perch (In-Bounds)" then
+                        Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     else
-                        Movement.tpToHighSky()
+                        Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     end
                     State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
@@ -2401,10 +2404,10 @@ local function checkKillLogThreat()
             evadeState.reason = "KillLogThreat"
             evadeState.killLogUntil = now + 12.0
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "SafeZone" then
-                Movement.tpToSafeZone()
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             else
-                Movement.tpToHighSky()
+                Movement.tpToSafeZone()
             end
             State.setDoing("Evading KillLog Threat", "Evade")
             Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
@@ -2421,6 +2424,22 @@ local function checkKillLogThreat()
     return false
 end
 
+local flingRecoverUntil = 0
+
+local function stepFlingRecovery()
+    if Movement.recoverFromFling() then
+        Watcher.recordAction("SURV", "World-Edge / Fling recovered -> SafeZone")
+        flingRecoverUntil = os.clock() + 1.5
+        State.setDoing("Recovered from Fling -> SafeZone", "Surv")
+        return true
+    end
+    if flingRecoverUntil > os.clock() then
+        State.setDoing("World-Edge Recovery Hold", "Surv")
+        return true
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -2429,6 +2448,9 @@ function TrainService.stepSurvival()
         return true
     end
     stepHumanInputPing()
+    if stepFlingRecovery() then
+        return true
+    end
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
@@ -2529,10 +2551,10 @@ function TrainService.stepSurvival()
         if not State.isEvading and hpPct <= thresh then
             evadeState.reason = "LowHP"
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "SafeZone" then
-                Movement.tpToSafeZone()
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             else
-                Movement.tpToHighSky()
+                Movement.tpToSafeZone()
             end
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")

@@ -653,6 +653,8 @@ function Registry.getMonsterZones()
                 local bt = tonumber(center:GetAttribute("BT")) or (type(info) == "table" and tonumber(info.BT)) or 0
                 local pp = tonumber(center:GetAttribute("PP")) or (type(info) == "table" and tonumber(info.PP)) or 0
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
+                local fs = tonumber(center:GetAttribute("FS")) or (type(info) == "table" and tonumber(info.FS)) or 0
+                local hp = tonumber(center:GetAttribute("HP")) or (type(info) == "table" and tonumber(info.HP)) or 0
                 local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
                 local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
                 local displayName = (tostring(monsterName) ~= tostring(areaName))
@@ -675,6 +677,8 @@ function Registry.getMonsterZones()
                     bt = bt,
                     pp = pp,
                     tp = tp,
+                    fs = fs,
+                    hp = hp,
                     folder = zoneFolder,
                 })
             end
@@ -988,15 +992,17 @@ function Registry.getUnlockedSkills()
     unlocked.Hellfire = hasGhostRider
 
     if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
-        for skillId in pairs(sCfg.Skills) do
-            local released = true
-            if type(sCfg.IsReleased) == "function" then
-                local okRel, resRel = pcall(sCfg.IsReleased, skillId)
-                released = okRel and resRel == true
-            end
-            if released and inv[skillId] == true then
-                table.insert(unlocked.SpecialSkills, tostring(skillId))
-                unlocked[tostring(skillId)] = true
+        for skillId, entry in pairs(sCfg.Skills) do
+            if not (type(entry) == "table" and entry.PoolProblem ~= nil) then
+                local released = true
+                if type(sCfg.IsReleased) == "function" then
+                    local okRel, resRel = pcall(sCfg.IsReleased, skillId)
+                    released = okRel and resRel == true
+                end
+                if released and inv[skillId] == true then
+                    table.insert(unlocked.SpecialSkills, tostring(skillId))
+                    unlocked[tostring(skillId)] = true
+                end
             end
         end
         table.sort(unlocked.SpecialSkills)
@@ -1013,21 +1019,45 @@ function Registry.getSpecialSkillCooldown(skillId)
     if type(sCfg) == "table" then
         local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
         local entry = skills[skillId] or skills[tostring(skillId)]
+        local modes = nil
+        if type(sCfg.GetModes) == "function" then
+            local okModes, resModes = pcall(sCfg.GetModes, skillId)
+            if okModes and type(resModes) == "table" then
+                modes = resModes
+            end
+        end
+        if not modes and type(entry) == "table" and type(entry.Modes) == "table" then
+            modes = entry.Modes
+        end
+        if type(modes) == "table" and type(sCfg.Limits) == "table" then
+            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+                for k, v in pairs(modes) do
+                    if (v == modeName or (k == modeName and v == true))
+                        and type(sCfg.Limits[modeName]) == "table"
+                        and tonumber(sCfg.Limits[modeName].Cooldown)
+                    then
+                        return tonumber(sCfg.Limits[modeName].Cooldown)
+                    end
+                end
+            end
+        end
         if type(entry) == "table" then
             if type(entry.Limits) == "table" then
-                if type(entry.Limits.Burn) == "table" and tonumber(entry.Limits.Burn.Cooldown) then
-                    return tonumber(entry.Limits.Burn.Cooldown)
-                end
-                if type(entry.Limits.Reap) == "table" and tonumber(entry.Limits.Reap.Cooldown) then
-                    return tonumber(entry.Limits.Reap.Cooldown)
+                for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+                    if type(entry.Limits[modeName]) == "table" and tonumber(entry.Limits[modeName].Cooldown) then
+                        return tonumber(entry.Limits[modeName].Cooldown)
+                    end
                 end
             end
             if tonumber(entry.Cooldown) then
                 return tonumber(entry.Cooldown)
             end
         end
+        if tonumber(sCfg.Cooldown) then
+            return tonumber(sCfg.Cooldown)
+        end
     end
-    return 2.0
+    return 3.0
 end
 
 function Registry.getQuestInfo()

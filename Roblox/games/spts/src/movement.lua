@@ -9,6 +9,15 @@ local State = require("state")
 -- --- Constants ---
 local SKY_PAD_NAME = "GenesisSkyPad"
 local SKY_PAD_SIZE = Vector3.new(14, 1, 14)
+local WORLD_BOUNDS = {
+    minX = -3800,
+    maxX = 1800,
+    minY = 200,
+    maxY = 15750,
+    minZ = -3300,
+    maxZ = 2300,
+}
+local SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
 
 -- --- Module ---
 local Movement = {}
@@ -73,12 +82,17 @@ end
 
 -- --- Sky Platform Management ---
 local function ensureSkyPad()
-    if skyPad and skyPad.Parent then
+    if skyPad then
+        skyPad.CanCollide = true
+        if skyPad.Parent ~= Workspace then
+            skyPad.Parent = Workspace
+        end
         return skyPad
     end
     local existing = Workspace:FindFirstChild(SKY_PAD_NAME)
     if existing and existing:IsA("BasePart") then
         skyPad = existing
+        skyPad.CanCollide = true
         return skyPad
     end
     local part = Instance.new("Part")
@@ -89,16 +103,30 @@ local function ensureSkyPad()
     part.Transparency = 1
     part.TopSurface = Enum.SurfaceType.Smooth
     part.BottomSurface = Enum.SurfaceType.Smooth
-    part.CFrame = CFrame.new(0, -5000, 0)
     part.Parent = Workspace
     skyPad = part
     return skyPad
 end
 
 function Movement.hideSkyPad()
-    if skyPad and skyPad.Parent then
-        skyPad.CFrame = CFrame.new(0, -5000, 0)
+    if skyPad then
+        pcall(function()
+            skyPad.CanCollide = false
+            skyPad.Parent = nil
+        end)
     end
+end
+
+function Movement.clampToWorldBounds(cf, allowLowY)
+    if typeof(cf) ~= "CFrame" then
+        return cf
+    end
+    local pos = cf.Position
+    local minY = allowLowY and 120 or WORLD_BOUNDS.minY
+    local cx = math.clamp(pos.X, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX)
+    local cy = math.clamp(pos.Y, minY, WORLD_BOUNDS.maxY)
+    local cz = math.clamp(pos.Z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ)
+    return (cf - pos) + Vector3.new(cx, cy, cz)
 end
 
 -- --- Core Teleport & Hover ---
@@ -110,10 +138,12 @@ function Movement.tpTo(targetCFrame, opts)
     if not hrp then
         return false
     end
+    local allowLowY = type(opts) == "table" and opts.allowLowY == true
+    local safeCf = Movement.clampToWorldBounds(targetCFrame, allowLowY)
     local useSky = type(opts) == "table" and opts.skyPlatform == true
     if useSky then
         local pad = ensureSkyPad()
-        pad.CFrame = CFrame.new(targetCFrame.Position - Vector3.new(0, 3.4, 0))
+        pad.CFrame = CFrame.new(safeCf.Position - Vector3.new(0, 3.4, 0))
     else
         Movement.hideSkyPad()
     end
@@ -121,7 +151,7 @@ function Movement.tpTo(targetCFrame, opts)
     pcall(function()
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.CFrame = targetCFrame
+        hrp.CFrame = safeCf
     end)
     return true
 end
@@ -136,26 +166,23 @@ function Movement.hoverAbove(pos, height)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
 end
 
-function Movement.undergroundBelow(pos, depth)
-    if typeof(pos) ~= "Vector3" then
-        return false
-    end
-    local d = math.max(6, tonumber(depth) or 16)
-    local underPos = pos - Vector3.new(0, d, 0)
-    local minSafeY = (tonumber(Workspace.FallenPartsDestroyHeight) or -500) + 25
-    if underPos.Y < minSafeY then
-        underPos = Vector3.new(underPos.X, minSafeY, underPos.Z)
-    end
-    Movement.setNoclip(true)
-    return Movement.tpTo(CFrame.new(underPos), { skyPlatform = true })
+function Movement.undergroundBelow(pos, _depth)
+    return Movement.hoverAbove(pos, 26)
 end
 
-function Movement.tpToHighSky()
+function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
+    return Movement.tpTo(CFrame.new(SKY_PERCH_POS), { skyPlatform = true })
+end
+
+Movement.tpToHighSky = Movement.tpToSkyPerch
+
+function Movement.isAtSkyPerch(tol)
     local hrp = State.getHRP()
-    local x = hrp and hrp.Position.X or 0
-    local z = hrp and hrp.Position.Z or 0
-    return Movement.tpTo(CFrame.new(x, 25000, z), { skyPlatform = true })
+    if not hrp then
+        return false
+    end
+    return (hrp.Position - SKY_PERCH_POS).Magnitude <= (tonumber(tol) or 80)
 end
 
 function Movement.tpToSafeZone()
@@ -164,7 +191,7 @@ function Movement.tpToSafeZone()
     if sz and sz:IsA("BasePart") then
         return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
     end
-    return Movement.tpToHighSky()
+    return Movement.tpToSkyPerch()
 end
 
 function Movement.tpToOutsideSafeZone()
@@ -175,7 +202,26 @@ function Movement.tpToOutsideSafeZone()
         local targetPos = sz.Position + Vector3.new(offsetX, 6, 0)
         return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true })
     end
-    return Movement.tpToHighSky()
+    return Movement.tpToSkyPerch()
+end
+
+function Movement.recoverFromFling()
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not hrp or not hum or hum.Health <= 0 then
+        return false
+    end
+    if hrp.AssemblyLinearVelocity.Magnitude > 300 or hrp.Position.Y > 16000 or hrp.Position.Y < 100 then
+        pcall(function()
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+            hum.PlatformStand = false
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+        Movement.tpToSafeZone()
+        return true
+    end
+    return false
 end
 
 -- --- Spatial Checks ---

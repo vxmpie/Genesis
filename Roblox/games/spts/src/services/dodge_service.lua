@@ -35,7 +35,6 @@ local friendPending = {}
 local lastMobBlinkAt = 0
 local mobBlinkUntil = 0
 local savedReturnCFrame = nil
-local savedWasUnderground = false
 local dodgeReturnAt = 0
 local dodgeHardCapAt = 0
 local trackedThreatPart = nil
@@ -195,7 +194,23 @@ function DodgeService.setCounterHandler(fn)
     counterHandler = fn
 end
 
-local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
+local function getPlayerRep(plr)
+    if not plr then
+        return 0
+    end
+    local attr = plr:GetAttribute("Reputation")
+    if type(attr) == "number" then
+        return attr
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    local st = ls and ls:FindFirstChild("Status")
+    if st and type(st.Value) == "number" then
+        return st.Value
+    end
+    return 0
+end
+
+local function triggerMobMicroBlink(threatPos, reason, _isPenetrating)
     if State.paused or State.isQuestTalking then
         return
     end
@@ -206,10 +221,6 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
         return
     end
     if Movement.isInSafeZone() then
-        return
-    end
-    local isUnderground = State.combatStance == "Underground Hide"
-    if isUnderground and isPenetrating ~= true then
         return
     end
     local now = os.clock()
@@ -225,24 +236,14 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     lastReason = tostring(reason or "MobAttack")
     State.recordMobDodge()
 
-    local evadePos
-    if isUnderground then
-        local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
-        if toThreat.Magnitude < 0.05 then
-            toThreat = Vector3.new(1, 0, 0)
-        else
-            toThreat = toThreat.Unit
-        end
-        local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
-        local minY = (tonumber(Workspace.FallenPartsDestroyHeight) or -500) + 25
-        evadePos = Vector3.new(
-            myHrp.Position.X + perp.X * 18,
-            math.max(myHrp.Position.Y, minY),
-            myHrp.Position.Z + perp.Z * 18
-        )
+    local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
+    if toThreat.Magnitude < 0.05 then
+        toThreat = Vector3.new(1, 0, 0)
     else
-        evadePos = myHrp.Position + Vector3.new(0, 16, 0)
+        toThreat = toThreat.Unit
     end
+    local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
+    local evadePos = myHrp.Position + perp * 16 + Vector3.new(0, 12, 0)
     local lookTarget = threatPos and Vector3.new(threatPos.X, evadePos.Y, threatPos.Z) or (evadePos + myHrp.CFrame.LookVector)
     local evadeCf = (evadePos - lookTarget).Magnitude > 0.05
         and CFrame.lookAt(evadePos, lookTarget)
@@ -270,17 +271,16 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     if not State.isUltraInstinctDodging then
         savedReturnCFrame = myHrp.CFrame
-        savedWasUnderground = (State.combatStance == "Underground Hide")
         State.isUltraInstinctDodging = true
         dodgeReturnAt = now + returnDelay
         dodgeHardCapAt = now + math.max(returnDelay + 1.5, 3.5)
         trackedThreatPart = threatPart
         State.recordUiDodge()
         Watcher.recordAction("UI_DODGE", lastReason)
-        if Config.get("surv_evade_dest") == "SafeZone" then
-            Movement.tpToSafeZone()
+        if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            Movement.tpToSkyPerch()
         else
-            Movement.tpToHighSky()
+            Movement.tpToSafeZone()
         end
     else
         if threatPart then
@@ -303,7 +303,9 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
         return false
     end
-    if Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
+    local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
+    local skipCounterForGoodRep = protectGoodRep and (getPlayerRep(attackerPlr) >= 0)
+    if not skipCounterForGoodRep and Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
         local okC, countered = pcall(counterHandler, attackerPlr, reason)
         if okC and countered == true then
             lastReason = string.format("Counter:%s:%s", attackerPlr.Name, tostring(reason or "Attack"))
@@ -680,7 +682,6 @@ function DodgeService.step()
     if State.isDead then
         State.isUltraInstinctDodging = false
         savedReturnCFrame = nil
-        savedWasUnderground = false
         trackedThreatPart = nil
         return false
     end
@@ -693,14 +694,9 @@ function DodgeService.step()
     end
     if now >= dodgeReturnAt or now >= dodgeHardCapAt then
         local retCf = savedReturnCFrame
-        local wasUnderground = savedWasUnderground
         State.isUltraInstinctDodging = false
         savedReturnCFrame = nil
-        savedWasUnderground = false
         trackedThreatPart = nil
-        if wasUnderground == true then
-            Movement.setNoclip(true)
-        end
         if retCf then
             Movement.tpTo(retCf, { skyPlatform = true })
         end
@@ -758,7 +754,6 @@ function DodgeService.destroy()
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0
     savedReturnCFrame = nil
-    savedWasUnderground = false
     trackedThreatPart = nil
     lastHealth = nil
 end

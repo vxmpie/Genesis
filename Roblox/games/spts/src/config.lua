@@ -53,16 +53,17 @@ local DEFAULTS = {
     surv_auto_conceal_aura = true,
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
-    surv_evade_dest = "High Sky",
+    surv_evade_dest = "SafeZone",
     surv_prox_dodge = false,
     surv_prox_smart_only = true,
     surv_prox_radius = 120,
-    surv_prox_action = "High Sky",
+    surv_prox_action = "SafeZone",
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
     surv_auto_counter = true,
     surv_auto_counter_timeout = 6,
+    surv_counter_protect_good_rep = true,
     surv_low_pop_hop = true,
     surv_hop_max_players = 10,
     surv_crowd_hop_enabled = false,
@@ -87,9 +88,8 @@ local DEFAULTS = {
     cb_hunt_index_enabled = false,
     cb_hunt_index_target = "Auto Lowest",
     cb_hunt_index_after = "Continue Next Index",
-    cb_position_mode = "Auto Smart (PP Hide / FS Orbit)",
+    cb_position_mode = "Auto Smart (Hover / FS Orbit)",
     cb_hover_height = 26,
-    cb_underground_depth = 16,
     cb_multi_zone_sweep = true,
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = true,
@@ -165,6 +165,7 @@ local DEFAULTS = {
     pack_stop_when_owned = false,
     pack_auto_advance = false,
     _v4_multi_migrated = true,
+    _v125_world_edge_migrated = true,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -256,6 +257,23 @@ function Config.load()
     values.cb_manual_skills = normalizeMultiMap(values.cb_manual_skills, DEFAULTS.cb_manual_skills)
     if decoded._v4_multi_migrated ~= true then
         values._v4_multi_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v125_world_edge_migrated ~= true then
+        if values.cb_position_mode == "Underground Hide" or values.cb_position_mode == "Auto Smart (PP Hide / FS Orbit)" then
+            values.cb_position_mode = "Auto Smart (Hover / FS Orbit)"
+        end
+        if values.surv_evade_dest == "High Sky" then
+            values.surv_evade_dest = "SafeZone"
+        end
+        if values.surv_prox_action == "High Sky" then
+            values.surv_prox_action = "SafeZone"
+        end
+        if values.tr_dumbbell_fallback_spot == "High Sky (Safe)" then
+            values.tr_dumbbell_fallback_spot = "Sky Perch (In-Bounds)"
+        end
+        values._v125_world_edge_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

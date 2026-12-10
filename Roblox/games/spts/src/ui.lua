@@ -448,7 +448,7 @@ local function buildTrainingTab(ctx)
     end)
     addToggle(autoBox, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
     autoBox:AddDropdown("tr_dumbbell_fallback_spot", {
-        Values = { "Best Safe BT Zone (BT+FS)", "High Sky (Safe)", "Outside SafeZone" },
+        Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
         Default = Config.get("tr_dumbbell_fallback_spot"),
         Text = "Dumbbell Fallback Spot",
         Tooltip = "Where to lift Dumbbell when mob zones are empty, on Shard Blitz cooldown, or unsafe",
@@ -825,7 +825,7 @@ local function buildCombatTab(ctx)
         })
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
+        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
         addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
         addToggle(cbBox, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
         addToggle(cbBox, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
@@ -834,15 +834,14 @@ local function buildCombatTab(ctx)
     safeSection("Positioning & Skill Rotation", function()
         local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
         posBox:AddDropdown("cb_position_mode", {
-            Values = { "Auto Smart (PP Hide / FS Orbit)", "FS Orbit (Close)", "Bullet Kite (Far)", "Underground Hide", "Hover Above", "Melee Dip" },
+            Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
             Default = Config.get("cb_position_mode"),
             Text = "Positioning Mode",
             Callback = function(val)
                 Config.set("cb_position_mode", tostring(val))
             end,
         })
-        addSlider(posBox, "cb_hover_height", "Hover Height", 12, 48, 0, " studs")
-        addSlider(posBox, "cb_underground_depth", "Underground Depth", 8, 32, 0, " studs")
+        addSlider(posBox, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
         posBox:AddDropdown("cb_skill_mode", {
             Values = { "Auto Smart", "Manual" },
             Default = Config.get("cb_skill_mode"),
@@ -897,7 +896,7 @@ local function buildCombatTab(ctx)
             Values = { "Villain Farm", "Hero Farm" },
             Default = Config.get("rep_side"),
             Text = "Reputation Side",
-            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
+            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
             Callback = function(val)
                 Config.set("rep_side", tostring(val))
             end,
@@ -945,15 +944,16 @@ local function buildSurvivalTab(ctx)
     addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     addToggle(survBox, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
-    addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
+    addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
     addToggle(survBox, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
     addSlider(survBox, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
     addSlider(survBox, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
     addToggle(survBox, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
+    addToggle(survBox, "surv_counter_protect_good_rep", "Protect Good Rep in Auto-Counter", "Skip Auto-Counter on Innocent/Hero attackers to avoid Lawbreaker status in 1.25")
     addSlider(survBox, "surv_auto_counter_timeout", "Auto-Counter Max Chase (s)", 3, 12, 0, "s")
     survBox:AddDropdown("surv_evade_dest", {
-        Values = { "High Sky", "SafeZone" },
+        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
         Default = Config.get("surv_evade_dest"),
         Text = "Evade Destination",
         Callback = function(val)
@@ -982,7 +982,7 @@ local function buildSurvivalTab(ctx)
     addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
-        Values = { "High Sky", "SafeZone", "Server Hop" },
+        Values = { "SafeZone", "Sky Perch (In-Bounds)", "Server Hop" },
         Default = Config.get("surv_prox_action"),
         Text = "Proximity Action",
         Callback = function(val)
@@ -1018,10 +1018,10 @@ local function buildSurvivalTab(ctx)
     addSlider(proxBox, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
 
     hub:addPairedButtons(proxBox, {
-        Text = "Evade High Sky",
+        Text = "Evade Sky Perch",
         Func = function()
-            Movement.tpToHighSky()
-            hub:notify("Survival", "Warped to High Sky (Y=25000)", 2, "shield")
+            Movement.tpToSkyPerch()
+            hub:notify("Survival", "Warped to Sky Perch (In-Bounds)", 2, "shield")
         end,
     }, {
         Text = "Low-Pop Hop Now",
@@ -1387,7 +1387,7 @@ local function buildRadarTravelTab(ctx)
     })
 
     local tpBox = hub:addRightGroupbox(tab, "Quick-Teleport Hub", "map")
-    local tpOpts = { "SafeZone", "High Sky (Y=25000)", "Outside SafeZone" }
+    local tpOpts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
     local tpLookup = {}
     for _, statKey in ipairs({ "FS", "BT", "PP" }) do
         for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
@@ -1430,8 +1430,8 @@ local function buildRadarTravelTab(ctx)
         Func = function()
             if selectedTp == "SafeZone" then
                 Movement.tpToSafeZone()
-            elseif selectedTp == "High Sky (Y=25000)" then
-                Movement.tpToHighSky()
+            elseif selectedTp == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             elseif selectedTp == "Outside SafeZone" then
                 Movement.tpToOutsideSafeZone()
             else
