@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e36e3a5",
-    builtAt = "2026-12-10 22:59",
+    commit = "6f0bd6e",
+    builtAt = "2026-12-10 23:31",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6f0bd6e", date = "2026-12-10", message = "fix(spts): centralize retry-safe friend cache, squad detection, and proximity anti-pingpong" },
+        { hash = "7c0396e", date = "2026-12-10", message = "build(spts): rebuild main.lua for 1.25 Wave 2 (e36e3a5)" },
         { hash = "e36e3a5", date = "2026-12-10", message = "feat(spts): implement 1.25 Wave 2 QoL, perf, and inventory upgrades" },
         { hash = "e7a85e9", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Update 1.25 Wave 1" },
         { hash = "8b8c289", date = "2026-12-10", message = "fix(spts): implement Update 1.25 Wave 1 world-edge, combat, and rep safety fixes" },
         { hash = "0820f03", date = "2026-12-10", message = "fix(spts): use blitzLastVisitedAt true round-robin in Shard Blitz" },
         { hash = "a7086ca", date = "2026-12-10", message = "fix(spts): prevent streaming-range Zone 5/4 hijack in Shard Blitz rotation" },
         { hash = "7991cee", date = "2026-12-10", message = "fix(spts): rotate Shard Blitz least-recently-cleared across all safe zones" },
-        { hash = "d6032ba", date = "2026-12-10", message = "fix(spts): v4.14.3 streaming-aware combat probe, body-chain leg weight guard, and non-blocking equip" },
-        { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
     },
 }
 end
@@ -11450,8 +11450,6 @@ local charHealthConn = nil
 local charDescConn = nil
 local counterHandler = nil
 local trackedProjectiles = {}
-local friendCache = {}
-local friendPending = {}
 
 local lastMobBlinkAt = 0
 local mobBlinkUntil = 0
@@ -11489,36 +11487,12 @@ local function getInstancePos(inst)
     return nil
 end
 
-local function isFriendCached(plr)
-    if not plr or not LocalPlayer then
-        return false
-    end
-    if plr == LocalPlayer then
-        return true
-    end
-    local uid = plr.UserId
-    if friendCache[uid] ~= nil then
-        return friendCache[uid]
-    end
-    if not friendPending[uid] then
-        friendPending[uid] = true
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return LocalPlayer:IsFriendsWith(uid)
-            end)
-            friendCache[uid] = (ok and res == true)
-            friendPending[uid] = nil
-        end)
-    end
-    return false
-end
-
 local function canEndurePlayerAttack(attackerPlr, projSizeMag)
     if attackerPlr == LocalPlayer then
         return true
     end
     if attackerPlr ~= nil then
-        if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
+        if State.isFriendCached(attackerPlr, false) or KillLogService.isAllySquadMember(attackerPlr) then
             return true
         end
         if KillLogService.isBlackListed(attackerPlr)
@@ -11721,7 +11695,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     if attackerPlr == nil or attackerPlr == LocalPlayer then
         return false
     end
-    if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
+    if State.isFriendCached(attackerPlr, false) or KillLogService.isAllySquadMember(attackerPlr) then
         return false
     end
     local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
@@ -12038,7 +12012,7 @@ local function bindCharacterHealth(char)
         local nearestThreat = nil
         local bestDist = 120
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and plr.Character and not isFriendCached(plr) and not KillLogService.isAllySquadMember(plr) then
+            if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
                 local pChar = plr.Character
                 local pHum = pChar:FindFirstChildOfClass("Humanoid")
                 local pHrp = pChar:FindFirstChild("HumanoidRootPart")
@@ -12973,7 +12947,38 @@ function KillLogService.isBlackListed(plr)
     return false
 end
 
+function KillLogService.isSameSquadMember(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    local data = State.getClientData()
+    if type(data) == "table"
+        and type(data.Gang) == "table"
+        and (tonumber(data.Gang.Id) or 0) > 0
+        and type(data.Gang.Info) == "table"
+        and type(data.Gang.Info.Members) == "table"
+    then
+        local members = data.Gang.Info.Members
+        if members[uid] ~= nil or members[tostring(uid)] ~= nil then
+            return true
+        end
+        local plrName = (typeof(plr) == "Instance" and plr:IsA("Player")) and plr.Name or nil
+        if plrName then
+            for _, entry in pairs(members) do
+                if type(entry) == "table" and entry[1] == plrName then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 function KillLogService.isAllySquadMember(plr)
+    if KillLogService.isSameSquadMember(plr) then
+        return true
+    end
     local uid = getPlayerUid(plr)
     if not uid then
         return false
@@ -14666,7 +14671,9 @@ function RadarService.getPlayerList()
             if KillLogService.isBlackListed(plr) then
                 table.insert(tags, "[BLACKLIST]")
             end
-            if KillLogService.isAllySquadMember(plr) then
+            if KillLogService.isSameSquadMember(plr) then
+                table.insert(tags, "[SQUAD]")
+            elseif KillLogService.isAllySquadMember(plr) then
                 table.insert(tags, "[ALLY]")
             end
             if KillLogService.isEnemySquadMember(plr) then
@@ -14924,8 +14931,6 @@ local soulAttacking = false
 local punchHand = "Left"
 local lastSkillAt = {}
 local blacklistUntil = {}
-local friendCache = {}
-local friendPending = {}
 local counter = {
     target = nil,
     expiresAt = 0,
@@ -14937,27 +14942,6 @@ local counter = {
 }
 
 -- --- Helpers ---
-local function isFriendCached(plr)
-    if not plr or not LocalPlayer then
-        return false
-    end
-    local uid = plr.UserId
-    if friendCache[uid] ~= nil then
-        return friendCache[uid]
-    end
-    if not friendPending[uid] then
-        friendPending[uid] = true
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return LocalPlayer:IsFriendsWith(uid)
-            end)
-            friendCache[uid] = (ok and res == true) or false
-            friendPending[uid] = nil
-        end)
-    end
-    return true
-end
-
 local function getSkillCooldown(skillName)
     local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
@@ -15216,7 +15200,7 @@ local function selectBestTarget(unlocked)
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) and (not isAlly) then
+            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -15420,7 +15404,7 @@ function RepService.getServerSummary()
                 innocents = innocents + 1
             end
             local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) then
+            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked) then
@@ -15596,8 +15580,6 @@ function RepService.destroy()
     lastSettingKey = nil
     emptySinceAt = 0
     blacklistUntil = {}
-    friendCache = {}
-    friendPending = {}
 end
 
 return RepService
@@ -15666,6 +15648,9 @@ local activeHopCandidates = nil
 local activeHopIndex = 0
 local hopInitFailedConn = nil
 local proxDodgeUntil = 0
+local proxLoopCount = 0
+local proxLoopWindowStart = 0
+local proxLastThreatPlr = nil
 local appliedWeightIdx = -1
 local lastWeightFireAt = 0
 local appliedChainIdx = -1
@@ -15708,8 +15693,6 @@ local function resetBtRetreatState()
 end
 local wasDead = false
 local warnConn = nil
-local friendCache = {}
-local friendPending = {}
 local lastFlyAttemptAt = 0
 local lastFlyExitAt = 0
 local lastDumbbellLiftAt = 0
@@ -15854,27 +15837,6 @@ function TrainService.getWeightCapStatus()
         return string.format("Cap: Tier %d | Live W%d (WS:%d JP:%d)", sessionMaxWeightTier, liveW, math.floor(ws), math.floor(jp))
     end
     return string.format("Live W%d (WS:%d JP:%d) | No cap", liveW, math.floor(ws), math.floor(jp))
-end
-
-local function isFriendCached(plr)
-    if not plr or not LocalPlayer then
-        return false
-    end
-    local uid = plr.UserId
-    if friendCache[uid] ~= nil then
-        return friendCache[uid]
-    end
-    if not friendPending[uid] then
-        friendPending[uid] = true
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return LocalPlayer:IsFriendsWith(uid)
-            end)
-            friendCache[uid] = (ok and res == true) or false
-            friendPending[uid] = nil
-        end)
-    end
-    return false
 end
 
 local function findTool(toolName)
@@ -17578,7 +17540,7 @@ local function checkProximityThreat()
     local smartOnly = Config.get("surv_prox_smart_only") == true
     local myHum = smartOnly and State.getHumanoid() or nil
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and not isFriendCached(plr) then
+        if plr ~= LocalPlayer and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp and (hrp.Position - myHrp.Position).Magnitude <= radius then
@@ -17596,6 +17558,13 @@ local function checkProximityThreat()
                     end
                 end
                 if isThreat then
+                    local now = os.clock()
+                    if (now - proxLoopWindowStart) > 30 then
+                        proxLoopWindowStart = now
+                        proxLoopCount = 0
+                    end
+                    proxLoopCount = proxLoopCount + 1
+                    proxLastThreatPlr = plr
                     State.recordProxDodge()
                     local action = tostring(Config.get("surv_prox_action") or "SafeZone")
                     if action == "High Sky" then
@@ -18129,9 +18098,35 @@ function TrainService.stepSurvival()
         end
     end
 
-    if proxDodgeUntil > os.clock() then
-        State.setDoing("Proximity Dodge Hold", "Evade")
-        return true
+    if proxDodgeUntil > 0 then
+        local nowProx = os.clock()
+        if nowProx < proxDodgeUntil then
+            State.setDoing("Proximity Dodge Hold", "Evade")
+            return true
+        end
+        if proxLastThreatPlr
+            and proxLastThreatPlr.Parent == Players
+            and not State.isFriendCached(proxLastThreatPlr, false)
+            and not KillLogService.isAllySquadMember(proxLastThreatPlr)
+            and State.lastFarmAnchor
+            and State.lastFarmAnchor.cframe
+        then
+            local tChar = proxLastThreatPlr.Character
+            local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+            local proxRadius = tonumber(Config.get("surv_prox_radius")) or 120
+            if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
+                if proxLoopCount >= 3 and (Config.get("surv_crowd_hop_enabled") == true or Config.get("surv_low_pop_hop") == true) then
+                    proxLoopCount = 0
+                    proxDodgeUntil = 0
+                    TrainService.triggerServerHop("Proximity Loop (" .. proxLastThreatPlr.Name .. ")")
+                    return true
+                end
+                proxDodgeUntil = nowProx + 2.5
+                State.setDoing("Proximity Dodge Wait (" .. proxLastThreatPlr.Name .. ")", "Evade")
+                return true
+            end
+        end
+        proxDodgeUntil = 0
     end
 
     if State.isEvading and evadeState.reason == "KillLogThreat" then
@@ -18357,8 +18352,10 @@ function TrainService.destroy()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
-    friendCache = {}
-    friendPending = {}
+    proxDodgeUntil = 0
+    proxLoopCount = 0
+    proxLoopWindowStart = 0
+    proxLastThreatPlr = nil
     staffCache = {}
     staffPending = {}
     adminAlertedUserIds = {}
@@ -18932,6 +18929,9 @@ local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
 local VISITED_CACHE_TTL = 1800
+local friendCache = {}
+local friendPending = {}
+local friendRetryAt = {}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -19754,6 +19754,34 @@ function State.getSessionRates()
     }
 end
 
+function State.isFriendCached(plr, defaultWhilePending)
+    if not plr or not LocalPlayer then
+        return false
+    end
+    if plr == LocalPlayer then
+        return true
+    end
+    local uid = plr.UserId
+    if friendCache[uid] ~= nil then
+        return friendCache[uid]
+    end
+    if not friendPending[uid] and os.clock() >= (friendRetryAt[uid] or 0) then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            if ok then
+                friendCache[uid] = (res == true)
+            else
+                friendRetryAt[uid] = os.clock() + 15.0
+            end
+            friendPending[uid] = nil
+        end)
+    end
+    return defaultWhilePending == true
+end
+
 -- --- Character Death Tracking ---
 local function bindCharacter(char)
     if not char then
@@ -19815,7 +19843,18 @@ function State.init()
     State.loadVisitedServers()
     deathTimestamps = {}
     remoteCooldowns = {}
+    friendCache = {}
+    friendPending = {}
+    friendRetryAt = {}
     State.captureBaseline()
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        State.isFriendCached(plr, false)
+    end
+    local plrAddedConn = Players.PlayerAdded:Connect(function(plr)
+        State.isFriendCached(plr, false)
+    end)
+    table.insert(connections, plrAddedConn)
 
     if LocalPlayer then
         if LocalPlayer.Character then
@@ -19855,6 +19894,9 @@ function State.destroy()
     end
     connections = {}
     remoteCooldowns = {}
+    friendCache = {}
+    friendPending = {}
+    friendRetryAt = {}
 end
 
 return State
