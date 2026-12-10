@@ -272,6 +272,13 @@ def test_spts_contracts() -> None:
         'findTool("BTWeight") ~= nil' in train_src,
     )
     check(
+        "Contract: BT 3-tier retreat has net-drain escalation & safe unchained fallback",
+        "pickHighestSafeUnchainedBTArea" in train_src
+        and "btTier1EnteredAt" in train_src
+        and "btTier2EnteredAt" in train_src
+        and "bt >= (dmg * 10)" in train_src,
+    )
+    check(
         "Contract: RepService reads Reputation attr, enforces OnlyDmgVillain, SafeZoneShield/ForceField, Player PvP remotes",
         'GetAttribute("Reputation")' in rep_src
         and '"OnlyDmgVillain", true' in rep_src
