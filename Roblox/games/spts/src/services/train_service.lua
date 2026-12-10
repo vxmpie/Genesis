@@ -66,6 +66,7 @@ local sessionCapStatLevel = 0
 local weightVerifyPending = nil
 local currentDeathTrainActive = false
 local btRetreatActive = false
+local btDeepRetreat = false
 local btEmergencyRetreat = false
 local wasDead = false
 local warnConn = nil
@@ -950,6 +951,25 @@ local function trainFS()
     end
 end
 
+local function pickPrevBTArea(areas, bestArea, stepsBack)
+    local lower = {}
+    for _, area in ipairs(areas) do
+        if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
+            table.insert(lower, area)
+        end
+    end
+    if #lower == 0 then
+        return nil
+    end
+    table.sort(lower, function(a, b)
+        if a.give ~= b.give then
+            return a.give > b.give
+        end
+        return (a.reqStat or 0) > (b.reqStat or 0)
+    end)
+    return lower[math.min(stepsBack or 1, #lower)]
+end
+
 local function trainBT()
     local bt = State.getStat("BT")
     local mq = State.getStat("MainQuestNo")
@@ -1065,6 +1085,7 @@ local function trainBT()
             local hum = State.getHumanoid()
             if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
                 btRetreatActive = false
+                btDeepRetreat = false
                 btEmergencyRetreat = false
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
@@ -1074,11 +1095,13 @@ local function trainBT()
                     btRetreatActive = true
                 elseif btRetreatActive and hpPct >= returnPct then
                     btRetreatActive = false
+                    btDeepRetreat = false
                     btEmergencyRetreat = false
                 end
             end
         else
             btRetreatActive = false
+            btDeepRetreat = false
             btEmergencyRetreat = false
         end
 
@@ -1096,12 +1119,27 @@ local function trainBT()
         if btRetreatActive then
             local hum = State.getHumanoid()
             local hpPct = (hum and hum.MaxHealth > 0) and ((hum.Health / hum.MaxHealth) * 100) or 100
-            if hpPct <= 20 or btEmergencyRetreat then
+            local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
+            local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
+            local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
+            if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
                 TrainService.applyBodyChainNow(0, true)
                 task.wait(0.10)
                 Movement.tpToSafeZone()
                 State.setDoing("BT Emergency Retreat (SafeZone)", "Train BT")
+            elseif hpPct <= deepPct or btDeepRetreat then
+                btDeepRetreat = true
+                local deepArea = pickPrevBTArea(areas, bestArea, 2)
+                TrainService.applyBodyChainNow(0, true)
+                task.wait(0.10)
+                if deepArea then
+                    ensureInsideArea(deepArea, "BT")
+                    State.setDoing("BT Deep Retreat 2x (" .. deepArea.label .. ")", "Train BT")
+                else
+                    Movement.tpToSafeZone()
+                    State.setDoing("BT Deep Retreat (SafeZone)", "Train BT")
+                end
             else
                 local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
                 if retreatStep and retreatStep.area then
@@ -1117,14 +1155,7 @@ local function trainBT()
                         "Train BT"
                     )
                 else
-                    local prevArea = nil
-                    for _, area in ipairs(areas) do
-                        if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
-                            if (not prevArea) or (area.give > prevArea.give) or (area.give == prevArea.give and area.reqStat > prevArea.reqStat) then
-                                prevArea = area
-                            end
-                        end
-                    end
+                    local prevArea = pickPrevBTArea(areas, bestArea, 1)
                     TrainService.applyBodyChainNow(0, true)
                     task.wait(0.10)
                     if prevArea then
@@ -1186,6 +1217,8 @@ local function trainBT()
     else
         exitRealFly(true)
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -2192,6 +2225,8 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         State.setActiveTrainStats(nil, nil)
         return
     end
@@ -2200,6 +2235,8 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
@@ -2252,6 +2289,8 @@ function TrainService.destroy()
     if btFlyManaged then exitRealFly() end
     currentDeathTrainActive = false
     btRetreatActive = false
+    btDeepRetreat = false
+    btEmergencyRetreat = false
     friendCache = {}
     friendPending = {}
     staffCache = {}

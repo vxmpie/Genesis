@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e83cb8c",
-    builtAt = "2026-12-10 08:20",
+    commit = "ba59dc3",
+    builtAt = "2026-12-10 08:27",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "ba59dc3", date = "2026-12-10", message = "fix(spts): show first pending upgrade target in flexible ordered status" },
         { hash = "e83cb8c", date = "2026-12-10", message = "fix(spts): stop manual flight before training and add live chain/dumbbell watch" },
         { hash = "7c00087", date = "2026-12-10", message = "build(spts): rebuild main.lua bundle for v4.12" },
         { hash = "c7a6f70", date = "2026-12-10", message = "feat(spts): v4.12 body chain ladder, dumbbell safety, and natural cluster combat" },
@@ -38,7 +39,6 @@ return {
         { hash = "efa5dc1", date = "2026-12-10", message = "fix(spts): fix auto body chain tier 1 selection and unequip chain during BT HP retreat" },
         { hash = "fdef891", date = "2026-12-10", message = "feat(spts): fix quest #1 deadlock, add v1460 killlog, skin slots, and rate hardening" },
         { hash = "54e4ec4", date = "2026-12-09", message = "chore(spts): rebuild SPTS & Warnetopia main.lua bundles for v4.10" },
-        { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
     },
 }
 end
@@ -7438,6 +7438,8 @@ local DEFAULTS = {
     tr_bt_safety_mult = 2.5,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
+    tr_bt_hp_deep_retreat_pct = 25,
+    tr_bt_hp_emergency_pct = 15,
     tr_bt_hp_return_pct = 85,
     tr_auto_weight = true,
     tr_manual_weight = 0,
@@ -13297,6 +13299,7 @@ local sessionCapStatLevel = 0
 local weightVerifyPending = nil
 local currentDeathTrainActive = false
 local btRetreatActive = false
+local btDeepRetreat = false
 local btEmergencyRetreat = false
 local wasDead = false
 local warnConn = nil
@@ -14181,6 +14184,25 @@ local function trainFS()
     end
 end
 
+local function pickPrevBTArea(areas, bestArea, stepsBack)
+    local lower = {}
+    for _, area in ipairs(areas) do
+        if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
+            table.insert(lower, area)
+        end
+    end
+    if #lower == 0 then
+        return nil
+    end
+    table.sort(lower, function(a, b)
+        if a.give ~= b.give then
+            return a.give > b.give
+        end
+        return (a.reqStat or 0) > (b.reqStat or 0)
+    end)
+    return lower[math.min(stepsBack or 1, #lower)]
+end
+
 local function trainBT()
     local bt = State.getStat("BT")
     local mq = State.getStat("MainQuestNo")
@@ -14296,6 +14318,7 @@ local function trainBT()
             local hum = State.getHumanoid()
             if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
                 btRetreatActive = false
+                btDeepRetreat = false
                 btEmergencyRetreat = false
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
@@ -14305,11 +14328,13 @@ local function trainBT()
                     btRetreatActive = true
                 elseif btRetreatActive and hpPct >= returnPct then
                     btRetreatActive = false
+                    btDeepRetreat = false
                     btEmergencyRetreat = false
                 end
             end
         else
             btRetreatActive = false
+            btDeepRetreat = false
             btEmergencyRetreat = false
         end
 
@@ -14327,12 +14352,27 @@ local function trainBT()
         if btRetreatActive then
             local hum = State.getHumanoid()
             local hpPct = (hum and hum.MaxHealth > 0) and ((hum.Health / hum.MaxHealth) * 100) or 100
-            if hpPct <= 20 or btEmergencyRetreat then
+            local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
+            local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
+            local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
+            if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
                 TrainService.applyBodyChainNow(0, true)
                 task.wait(0.10)
                 Movement.tpToSafeZone()
                 State.setDoing("BT Emergency Retreat (SafeZone)", "Train BT")
+            elseif hpPct <= deepPct or btDeepRetreat then
+                btDeepRetreat = true
+                local deepArea = pickPrevBTArea(areas, bestArea, 2)
+                TrainService.applyBodyChainNow(0, true)
+                task.wait(0.10)
+                if deepArea then
+                    ensureInsideArea(deepArea, "BT")
+                    State.setDoing("BT Deep Retreat 2x (" .. deepArea.label .. ")", "Train BT")
+                else
+                    Movement.tpToSafeZone()
+                    State.setDoing("BT Deep Retreat (SafeZone)", "Train BT")
+                end
             else
                 local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
                 if retreatStep and retreatStep.area then
@@ -14348,14 +14388,7 @@ local function trainBT()
                         "Train BT"
                     )
                 else
-                    local prevArea = nil
-                    for _, area in ipairs(areas) do
-                        if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
-                            if (not prevArea) or (area.give > prevArea.give) or (area.give == prevArea.give and area.reqStat > prevArea.reqStat) then
-                                prevArea = area
-                            end
-                        end
-                    end
+                    local prevArea = pickPrevBTArea(areas, bestArea, 1)
                     TrainService.applyBodyChainNow(0, true)
                     task.wait(0.10)
                     if prevArea then
@@ -14417,6 +14450,8 @@ local function trainBT()
     else
         exitRealFly(true)
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -15423,6 +15458,8 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         State.setActiveTrainStats(nil, nil)
         return
     end
@@ -15431,6 +15468,8 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         currentDeathTrainActive = false
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
@@ -15483,6 +15522,8 @@ function TrainService.destroy()
     if btFlyManaged then exitRealFly() end
     currentDeathTrainActive = false
     btRetreatActive = false
+    btDeepRetreat = false
+    btEmergencyRetreat = false
     friendCache = {}
     friendPending = {}
     staffCache = {}
@@ -17303,8 +17344,10 @@ local function buildTrainingTab(ctx)
         end,
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Retreat to previous BT zone when HP drops below threshold and return when healed")
+    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "3-tier BT protection: 1-step down, 2-zone deep retreat, and emergency SafeZone")
     addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_deep_retreat_pct", "Deep Retreat (2 Zones) HP %", 5, 85, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_emergency_pct", "Emergency SafeZone HP %", 5, 50, 0, "%")
     addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
         if val then

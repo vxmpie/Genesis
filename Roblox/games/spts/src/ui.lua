@@ -420,8 +420,10 @@ local function buildTrainingTab(ctx)
         end,
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Retreat to previous BT zone when HP drops below threshold and return when healed")
+    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "3-tier BT protection: 1-step down, 2-zone deep retreat, and emergency SafeZone")
     addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_deep_retreat_pct", "Deep Retreat (2 Zones) HP %", 5, 85, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_emergency_pct", "Emergency SafeZone HP %", 5, 50, 0, "%")
     addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
         if val then
