@@ -32,7 +32,9 @@ function RadarService.getPlayerList()
             if KillLogService.isBlackListed(plr) then
                 table.insert(tags, "[BLACKLIST]")
             end
-            if KillLogService.isAllySquadMember(plr) then
+            if KillLogService.isSameSquadMember(plr) then
+                table.insert(tags, "[SQUAD]")
+            elseif KillLogService.isAllySquadMember(plr) then
                 table.insert(tags, "[ALLY]")
             end
             if KillLogService.isEnemySquadMember(plr) then

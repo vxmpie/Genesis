@@ -29,8 +29,6 @@ local charHealthConn = nil
 local charDescConn = nil
 local counterHandler = nil
 local trackedProjectiles = {}
-local friendCache = {}
-local friendPending = {}
 
 local lastMobBlinkAt = 0
 local mobBlinkUntil = 0
@@ -68,36 +66,12 @@ local function getInstancePos(inst)
     return nil
 end
 
-local function isFriendCached(plr)
-    if not plr or not LocalPlayer then
-        return false
-    end
-    if plr == LocalPlayer then
-        return true
-    end
-    local uid = plr.UserId
-    if friendCache[uid] ~= nil then
-        return friendCache[uid]
-    end
-    if not friendPending[uid] then
-        friendPending[uid] = true
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return LocalPlayer:IsFriendsWith(uid)
-            end)
-            friendCache[uid] = (ok and res == true)
-            friendPending[uid] = nil
-        end)
-    end
-    return false
-end
-
 local function canEndurePlayerAttack(attackerPlr, projSizeMag)
     if attackerPlr == LocalPlayer then
         return true
     end
     if attackerPlr ~= nil then
-        if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
+        if State.isFriendCached(attackerPlr, false) or KillLogService.isAllySquadMember(attackerPlr) then
             return true
         end
         if KillLogService.isBlackListed(attackerPlr)
@@ -300,7 +274,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     if attackerPlr == nil or attackerPlr == LocalPlayer then
         return false
     end
-    if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
+    if State.isFriendCached(attackerPlr, false) or KillLogService.isAllySquadMember(attackerPlr) then
         return false
     end
     local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
@@ -617,7 +591,7 @@ local function bindCharacterHealth(char)
         local nearestThreat = nil
         local bestDist = 120
         for _, plr in ipairs(Players:GetPlayers()) do
-            if plr ~= LocalPlayer and plr.Character and not isFriendCached(plr) and not KillLogService.isAllySquadMember(plr) then
+            if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
                 local pChar = plr.Character
                 local pHum = pChar:FindFirstChildOfClass("Humanoid")
                 local pHrp = pChar:FindFirstChild("HumanoidRootPart")

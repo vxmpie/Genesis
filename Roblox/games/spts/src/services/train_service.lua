@@ -59,6 +59,9 @@ local activeHopCandidates = nil
 local activeHopIndex = 0
 local hopInitFailedConn = nil
 local proxDodgeUntil = 0
+local proxLoopCount = 0
+local proxLoopWindowStart = 0
+local proxLastThreatPlr = nil
 local appliedWeightIdx = -1
 local lastWeightFireAt = 0
 local appliedChainIdx = -1
@@ -101,8 +104,6 @@ local function resetBtRetreatState()
 end
 local wasDead = false
 local warnConn = nil
-local friendCache = {}
-local friendPending = {}
 local lastFlyAttemptAt = 0
 local lastFlyExitAt = 0
 local lastDumbbellLiftAt = 0
@@ -247,27 +248,6 @@ function TrainService.getWeightCapStatus()
         return string.format("Cap: Tier %d | Live W%d (WS:%d JP:%d)", sessionMaxWeightTier, liveW, math.floor(ws), math.floor(jp))
     end
     return string.format("Live W%d (WS:%d JP:%d) | No cap", liveW, math.floor(ws), math.floor(jp))
-end
-
-local function isFriendCached(plr)
-    if not plr or not LocalPlayer then
-        return false
-    end
-    local uid = plr.UserId
-    if friendCache[uid] ~= nil then
-        return friendCache[uid]
-    end
-    if not friendPending[uid] then
-        friendPending[uid] = true
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return LocalPlayer:IsFriendsWith(uid)
-            end)
-            friendCache[uid] = (ok and res == true) or false
-            friendPending[uid] = nil
-        end)
-    end
-    return false
 end
 
 local function findTool(toolName)
@@ -1971,7 +1951,7 @@ local function checkProximityThreat()
     local smartOnly = Config.get("surv_prox_smart_only") == true
     local myHum = smartOnly and State.getHumanoid() or nil
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and not isFriendCached(plr) then
+        if plr ~= LocalPlayer and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp and (hrp.Position - myHrp.Position).Magnitude <= radius then
@@ -1989,6 +1969,13 @@ local function checkProximityThreat()
                     end
                 end
                 if isThreat then
+                    local now = os.clock()
+                    if (now - proxLoopWindowStart) > 30 then
+                        proxLoopWindowStart = now
+                        proxLoopCount = 0
+                    end
+                    proxLoopCount = proxLoopCount + 1
+                    proxLastThreatPlr = plr
                     State.recordProxDodge()
                     local action = tostring(Config.get("surv_prox_action") or "SafeZone")
                     if action == "High Sky" then
@@ -2522,9 +2509,35 @@ function TrainService.stepSurvival()
         end
     end
 
-    if proxDodgeUntil > os.clock() then
-        State.setDoing("Proximity Dodge Hold", "Evade")
-        return true
+    if proxDodgeUntil > 0 then
+        local nowProx = os.clock()
+        if nowProx < proxDodgeUntil then
+            State.setDoing("Proximity Dodge Hold", "Evade")
+            return true
+        end
+        if proxLastThreatPlr
+            and proxLastThreatPlr.Parent == Players
+            and not State.isFriendCached(proxLastThreatPlr, false)
+            and not KillLogService.isAllySquadMember(proxLastThreatPlr)
+            and State.lastFarmAnchor
+            and State.lastFarmAnchor.cframe
+        then
+            local tChar = proxLastThreatPlr.Character
+            local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+            local proxRadius = tonumber(Config.get("surv_prox_radius")) or 120
+            if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
+                if proxLoopCount >= 3 and (Config.get("surv_crowd_hop_enabled") == true or Config.get("surv_low_pop_hop") == true) then
+                    proxLoopCount = 0
+                    proxDodgeUntil = 0
+                    TrainService.triggerServerHop("Proximity Loop (" .. proxLastThreatPlr.Name .. ")")
+                    return true
+                end
+                proxDodgeUntil = nowProx + 2.5
+                State.setDoing("Proximity Dodge Wait (" .. proxLastThreatPlr.Name .. ")", "Evade")
+                return true
+            end
+        end
+        proxDodgeUntil = 0
     end
 
     if State.isEvading and evadeState.reason == "KillLogThreat" then
@@ -2750,8 +2763,10 @@ function TrainService.destroy()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
-    friendCache = {}
-    friendPending = {}
+    proxDodgeUntil = 0
+    proxLoopCount = 0
+    proxLoopWindowStart = 0
+    proxLastThreatPlr = nil
     staffCache = {}
     staffPending = {}
     adminAlertedUserIds = {}

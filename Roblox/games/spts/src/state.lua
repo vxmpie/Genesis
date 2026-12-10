@@ -75,6 +75,9 @@ local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
 local VISITED_CACHE_TTL = 1800
+local friendCache = {}
+local friendPending = {}
+local friendRetryAt = {}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -897,6 +900,34 @@ function State.getSessionRates()
     }
 end
 
+function State.isFriendCached(plr, defaultWhilePending)
+    if not plr or not LocalPlayer then
+        return false
+    end
+    if plr == LocalPlayer then
+        return true
+    end
+    local uid = plr.UserId
+    if friendCache[uid] ~= nil then
+        return friendCache[uid]
+    end
+    if not friendPending[uid] and os.clock() >= (friendRetryAt[uid] or 0) then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            if ok then
+                friendCache[uid] = (res == true)
+            else
+                friendRetryAt[uid] = os.clock() + 15.0
+            end
+            friendPending[uid] = nil
+        end)
+    end
+    return defaultWhilePending == true
+end
+
 -- --- Character Death Tracking ---
 local function bindCharacter(char)
     if not char then
@@ -958,7 +989,18 @@ function State.init()
     State.loadVisitedServers()
     deathTimestamps = {}
     remoteCooldowns = {}
+    friendCache = {}
+    friendPending = {}
+    friendRetryAt = {}
     State.captureBaseline()
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        State.isFriendCached(plr, false)
+    end
+    local plrAddedConn = Players.PlayerAdded:Connect(function(plr)
+        State.isFriendCached(plr, false)
+    end)
+    table.insert(connections, plrAddedConn)
 
     if LocalPlayer then
         if LocalPlayer.Character then
@@ -998,6 +1040,9 @@ function State.destroy()
     end
     connections = {}
     remoteCooldowns = {}
+    friendCache = {}
+    friendPending = {}
+    friendRetryAt = {}
 end
 
 return State

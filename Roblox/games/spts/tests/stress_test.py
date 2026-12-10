@@ -375,11 +375,12 @@ def test_spts_contracts() -> None:
         and "Registry.getSpecialQuestConfig()" in reg_src
         and "math.max(prevId or 8, 8)" in reg_src,
     )
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     check(
-        "Contract v4.2: RepService.isFriendCached is non-blocking via task.spawn + friendPending",
-        "friendPending[uid] = true" in rep_src
-        and "task.spawn(function()" in rep_src
-        and "friendPending = {}" in rep_src,
+        "Contract v4.2: RepService uses centralized non-blocking State.isFriendCached",
+        "State.isFriendCached(plr, true)" in rep_src
+        and "friendPending[uid] = true" in state_src
+        and "task.spawn(function()" in state_src,
     )
     check(
         "Contract v4.2: UI buildCombatTab isolates sections & wraps RepService.getTelemetryText in pcall",
@@ -434,12 +435,12 @@ def test_spts_contracts() -> None:
         and "blitzLastVisitedAt[z.id] or 0" in combat_src,
     )
     check(
-        "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & async isFriendCached",
+        "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & State.isFriendCached",
         'Config.get("tr_dual_bt_pp_fly")' in train_src
         and ("Update_Flying_Status" in train_src or "ensureRealFly()" in train_src)
         and "Dual-Train BT+PP" in train_src
         and "function TrainService.equipBestDumbbellForCombat()" in train_src
-        and "friendPending[uid] = true" in train_src
+        and "State.isFriendCached(plr, false)" in train_src
         and "tr_dual_bt_pp_fly" in ui_src,
     )
 
@@ -773,7 +774,7 @@ def test_spts_contracts() -> None:
         "Contract v4.14.2: Rep, Combat Hunt Index, Gear/State/Init Roll Lock",
         "engagedLastDmgAt = os.clock()" in rep_src
         and 'lastSettingKey = "Counter"' in rep_src
-        and "if not friendPending[uid] then" in rep_src
+        and "State.isFriendCached(plr, true)" in rep_src
         and "and (not isHoverStance)" in rep_src
         and "and findZoneById(zones, s.id) ~= nil" in combat_src
         and "Auto-enabled Auto-Train for Hunt Index wait" in combat_src
@@ -858,6 +859,22 @@ def test_spts_contracts() -> None:
         and "ws <= 9" in train_src
         and "jp <= 9" in train_src
         and "forceZeroUnequip" in train_src,
+    )
+    check(
+        "Contract v1.25.1: Friend/Squad Detection, Retry-Safe Cache, & Proximity Anti-PingPong",
+        "function State.isFriendCached(plr, defaultWhilePending)" in state_src
+        and "friendRetryAt" in state_src
+        and "Players.PlayerAdded:Connect" in state_src
+        and "function KillLogService.isSameSquadMember(plr)" in killlog_src
+        and "data.Gang.Info.Members" in killlog_src
+        and "if KillLogService.isSameSquadMember(plr) then" in killlog_src
+        and "not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr)" in train_src
+        and "proxLoopCount" in train_src
+        and "Proximity Loop (" in train_src
+        and "State.isFriendCached(attackerPlr, false)" in dodge_src
+        and "State.isFriendCached(plr, false)" in dodge_src
+        and "State.isFriendCached(plr, true)" in rep_src
+        and '"[SQUAD]"' in radar_src,
     )
 
 

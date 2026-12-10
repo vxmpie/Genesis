@@ -240,7 +240,38 @@ function KillLogService.isBlackListed(plr)
     return false
 end
 
+function KillLogService.isSameSquadMember(plr)
+    local uid = getPlayerUid(plr)
+    if not uid then
+        return false
+    end
+    local data = State.getClientData()
+    if type(data) == "table"
+        and type(data.Gang) == "table"
+        and (tonumber(data.Gang.Id) or 0) > 0
+        and type(data.Gang.Info) == "table"
+        and type(data.Gang.Info.Members) == "table"
+    then
+        local members = data.Gang.Info.Members
+        if members[uid] ~= nil or members[tostring(uid)] ~= nil then
+            return true
+        end
+        local plrName = (typeof(plr) == "Instance" and plr:IsA("Player")) and plr.Name or nil
+        if plrName then
+            for _, entry in pairs(members) do
+                if type(entry) == "table" and entry[1] == plrName then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 function KillLogService.isAllySquadMember(plr)
+    if KillLogService.isSameSquadMember(plr) then
+        return true
+    end
     local uid = getPlayerUid(plr)
     if not uid then
         return false

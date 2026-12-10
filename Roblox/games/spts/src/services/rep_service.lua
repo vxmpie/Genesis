@@ -44,8 +44,6 @@ local soulAttacking = false
 local punchHand = "Left"
 local lastSkillAt = {}
 local blacklistUntil = {}
-local friendCache = {}
-local friendPending = {}
 local counter = {
     target = nil,
     expiresAt = 0,
@@ -57,27 +55,6 @@ local counter = {
 }
 
 -- --- Helpers ---
-local function isFriendCached(plr)
-    if not plr or not LocalPlayer then
-        return false
-    end
-    local uid = plr.UserId
-    if friendCache[uid] ~= nil then
-        return friendCache[uid]
-    end
-    if not friendPending[uid] then
-        friendPending[uid] = true
-        task.spawn(function()
-            local ok, res = pcall(function()
-                return LocalPlayer:IsFriendsWith(uid)
-            end)
-            friendCache[uid] = (ok and res == true) or false
-            friendPending[uid] = nil
-        end)
-    end
-    return true
-end
-
 local function getSkillCooldown(skillName)
     local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
@@ -336,7 +313,7 @@ local function selectBestTarget(unlocked)
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) and (not isAlly) then
+            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -540,7 +517,7 @@ function RepService.getServerSummary()
                 innocents = innocents + 1
             end
             local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil) and (not skipFriends or not isFriendCached(plr)) then
+            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked) then
@@ -716,8 +693,6 @@ function RepService.destroy()
     lastSettingKey = nil
     emptySinceAt = 0
     blacklistUntil = {}
-    friendCache = {}
-    friendPending = {}
 end
 
 return RepService
