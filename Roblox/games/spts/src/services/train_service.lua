@@ -61,6 +61,10 @@ local appliedWeightIdx = -1
 local lastWeightFireAt = 0
 local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
+local gearState = {
+    lastDumbbellFireAt = 0,
+    combatEquipAt = 0,
+}
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
 local weightVerifyPending = nil
@@ -497,7 +501,7 @@ function TrainService.getChainDumbbellStatus()
     )
 end
 
-function TrainService.applyDumbbellNow(idx)
+function TrainService.applyDumbbellNow(idx, force)
     local target = tonumber(idx) or 0
     local alive, char, _, hum = isCharAlive()
     if target > 0 then
@@ -505,7 +509,10 @@ function TrainService.applyDumbbellNow(idx)
             return false
         end
         local liveTier = getLiveDumbbellTier()
-        if appliedDumbbellIdx == target and char:FindFirstChild("Fist Training2") ~= nil and (liveTier == 0 or liveTier == target) then
+        if appliedDumbbellIdx == target
+            and char:FindFirstChild("Fist Training2") ~= nil
+            and (liveTier == target or (os.clock() - gearState.lastDumbbellFireAt) < 3.0)
+        then
             hideWeightFrame("FistUpgradeFrame")
             return true
         end
@@ -525,7 +532,9 @@ function TrainService.applyDumbbellNow(idx)
             if not ok then
                 return false
             end
-            State.lastSwapAt = os.clock()
+            local now = os.clock()
+            State.lastSwapAt = now
+            gearState.lastDumbbellFireAt = now
             Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
         end
         appliedDumbbellIdx = target
@@ -533,7 +542,8 @@ function TrainService.applyDumbbellNow(idx)
         return true
     end
 
-    if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
+    local minWait = force and 0.50 or SWAP_COOLDOWN
+    if (os.clock() - State.lastSwapAt) < minWait then
         return false
     end
     if getLiveDumbbellTier() > 0 or appliedDumbbellIdx > 0 then
@@ -547,7 +557,17 @@ function TrainService.applyDumbbellNow(idx)
         pcall(hum.UnequipTools, hum)
     end
     appliedDumbbellIdx = 0
+    gearState.lastDumbbellFireAt = 0
     hideWeightFrame("FistUpgradeFrame")
+    return true
+end
+
+function TrainService.unequipDumbbellIfNeeded(force)
+    local char = State.getCharacter()
+    local hasToolOut = char and char:FindFirstChild("Fist Training2") ~= nil
+    if getLiveDumbbellTier() > 0 or appliedDumbbellIdx > 0 or hasToolOut then
+        return TrainService.applyDumbbellNow(0, force == true)
+    end
     return true
 end
 
@@ -699,6 +719,70 @@ function TrainService.equipBestDumbbellForCombat()
         return TrainService.applyDumbbellNow(db.id)
     end
     return TrainService.equipToolNow("Fist Training2")
+end
+
+function TrainService.ensureCombatDumbbellNonBlocking()
+    local alive, char = isCharAlive()
+    if (not alive) or findTool("Fist Training2") == nil then
+        return false
+    end
+    local now = os.clock()
+    local tool = char:FindFirstChild("Fist Training2")
+    if not tool then
+        if TrainService.equipToolNow("Fist Training2") then
+            gearState.combatEquipAt = now
+        end
+        return false
+    end
+    if (now - gearState.combatEquipAt) >= 0.08 then
+        local db = pickBestDumbbell()
+        if db then
+            local liveTier = getLiveDumbbellTier()
+            local trusted = appliedDumbbellIdx == db.id
+                and (liveTier == db.id or (now - gearState.lastDumbbellFireAt) < 3.0)
+            if (not trusted) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
+                local ok = State.fireRemote({ "FistWeight_Request", db.id })
+                if ok then
+                    State.lastSwapAt = now
+                    gearState.lastDumbbellFireAt = now
+                    appliedDumbbellIdx = db.id
+                    hideWeightFrame("FistUpgradeFrame")
+                    Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(db.id))
+                end
+            elseif trusted then
+                hideWeightFrame("FistUpgradeFrame")
+            end
+        end
+    end
+    if (now - lastDumbbellLiftAt) >= 1.05 then
+        lastDumbbellLiftAt = now
+        pcall(tool.Activate, tool)
+    end
+    return true
+end
+
+function TrainService.hasUnlockedDumbbell()
+    if Config.get("tr_zone_mode") == "Manual"
+        and Config.get("tr_auto_dumbbell") ~= true
+        and (tonumber(Config.get("tr_manual_dumbbell")) or 0) <= 0
+    then
+        return false
+    end
+    if findTool("Fist Training2") == nil then
+        return false
+    end
+    return pickBestDumbbell() ~= nil
+end
+
+function TrainService.shouldDumbbellFarmMobs()
+    if Config.get("tr_enabled") ~= true or Config.get("tr_dumbbell_farm_mobs") ~= true then
+        return false
+    end
+    local stat = select(1, TrainService.resolveTargetStat())
+    if stat ~= "FS" then
+        return false
+    end
+    return TrainService.hasUnlockedDumbbell() == true
 end
 
 function TrainService.pulseDumbbellLift()
@@ -900,84 +984,6 @@ function TrainService.warpToTrainingArea(statKey, label)
     return false
 end
 
-local function trainFS()
-    State.isBtDamaging = false
-    exitRealFly(true)
-    currentDeathTrainActive = false
-    TrainService.unequipChainIfNeeded()
-    local fs = State.getStat("FS")
-    local mq = State.getStat("MainQuestNo")
-    local areas = Registry.getTrainingAreas("FS")
-    local bestArea = nil
-
-    if Config.get("tr_zone_mode") == "Manual" then
-        bestArea = findManualArea("FS")
-    else
-        for _, area in ipairs(areas) do
-            if area.verified == true and Registry.canUseTrainingArea(area, "FS") then
-                if (not bestArea) or (area.give >= bestArea.give) then
-                    bestArea = area
-                end
-            end
-        end
-    end
-
-    local hasDumbbellTool = findTool("Fist Training2") ~= nil
-    local bestDumbbell = hasDumbbellTool and pickBestDumbbell() or nil
-    local useDumbbell = false
-    if bestDumbbell and Config.get("tr_zone_mode") ~= "Manual" then
-        if (not bestArea) or (bestDumbbell.give > bestArea.give) then
-            useDumbbell = true
-        end
-    elseif bestDumbbell and Config.get("tr_auto_dumbbell") ~= true and (tonumber(Config.get("tr_manual_dumbbell")) or 0) > 0 then
-        useDumbbell = true
-    end
-
-    if useDumbbell and bestDumbbell then
-        if bestArea then
-            ensureInsideArea(bestArea, "FS")
-        elseif Movement.isInSafeZone() then
-            if bestArea then
-                ensureInsideArea(bestArea, "FS")
-            else
-                State.setDoing("FS Paused (SafeZone Dumbbell Block)", "Train FS")
-                return
-            end
-        end
-        if Movement.isInSafeZone() then
-            State.setDoing("FS Paused (SafeZone Dumbbell Block)", "Train FS")
-            return
-        end
-        TrainService.applyDumbbellNow(bestDumbbell.id)
-        TrainService.pulseDumbbellLift()
-        local zoneDesc = bestArea and (bestDumbbell.label .. " @ " .. bestArea.label) or bestDumbbell.label
-        State.setCurrentZone(zoneDesc)
-        State.setDoing("Training FS (" .. zoneDesc .. ")", "Train FS")
-        local hrp = State.getHRP()
-        if hrp then
-            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", zoneDesc)
-        end
-        return
-    end
-
-    if bestArea then
-        ensureInsideArea(bestArea, "FS")
-        TrainService.equipToolNow("Fist Training")
-        State.setDoing("Training FS (" .. bestArea.label .. ")", "Train FS")
-        if State.lastFarmAnchor then
-            State.lastFarmAnchor.toolName = "Fist Training"
-        end
-    else
-        TrainService.equipToolNow("Fist Training")
-        State.setCurrentZone("Open Air (FS)")
-        State.setDoing("Training FS (Fist Training)", "Train FS")
-        local hrp = State.getHRP()
-        if hrp then
-            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
-        end
-    end
-end
-
 local function pickLowestUnchainedBTArea(areas)
     local candidates = {}
     for _, area in ipairs(areas) do
@@ -1018,6 +1024,127 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
         return best
     end
     return pickLowestUnchainedBTArea(areas)
+end
+
+function TrainService.stepDumbbellFallback(isHpRetreat)
+    State.isBtDamaging = false
+    exitRealFly(true)
+    currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
+
+    if isHpRetreat == true then
+        State.setActiveTrainStats("FS", nil)
+        if Config.get("surv_evade_dest") == "SafeZone" then
+            Movement.tpToSafeZone()
+            State.setCurrentZone("SafeZone (FS Regen)")
+            State.setDoing("Dumbbell FS: SafeZone Regen", "Train FS")
+        else
+            local hrp = State.getHRP()
+            if not hrp or hrp.Position.Y < 20000 then
+                Movement.tpToHighSky()
+            end
+            TrainService.ensureCombatDumbbellNonBlocking()
+            State.setCurrentZone("High Sky (FS Regen)")
+            State.setDoing("Dumbbell FS: High Sky Regen", "Train FS")
+        end
+        return true
+    end
+
+    local spot = tostring(Config.get("tr_dumbbell_fallback_spot") or "Best Safe BT Zone (BT+FS)")
+    if spot == "Best Safe BT Zone (BT+FS)" then
+        local areas = Registry.getTrainingAreas("BT")
+        local bt = State.getStat("BT")
+        local safeBt = pickHighestSafeUnchainedBTArea(areas, bt)
+        local safeDmg = safeBt and (tonumber(safeBt.damage) or 0) or 0
+        if safeBt and safeBt.part and (safeDmg <= 0 or bt >= (safeDmg * 10)) then
+            ensureInsideArea(safeBt, "BT")
+            TrainService.ensureCombatDumbbellNonBlocking()
+            State.setActiveTrainStats("FS", "BT")
+            local desc = "Dumbbell @ " .. safeBt.label
+            State.setCurrentZone(desc)
+            State.setDoing("Dumbbell FS+BT (" .. safeBt.label .. ")", "Train FS+BT")
+            local hrp = State.getHRP()
+            if hrp then
+                State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", desc)
+            end
+            return true
+        end
+        spot = "High Sky (Safe)"
+    end
+
+    if spot == "High Sky (Safe)" then
+        local hrp = State.getHRP()
+        if not hrp or hrp.Position.Y < 20000 then
+            Movement.tpToHighSky()
+        end
+        TrainService.ensureCombatDumbbellNonBlocking()
+        State.setActiveTrainStats("FS", nil)
+        State.setCurrentZone("High Sky (Dumbbell FS)")
+        State.setDoing("Dumbbell FS (High Sky)", "Train FS")
+        local curHrp = State.getHRP()
+        if curHrp then
+            State.setFarmAnchor(curHrp.CFrame, "FS", "Fist Training2", "High Sky (Dumbbell FS)")
+        end
+        return true
+    end
+
+    if Movement.isInSafeZone() then
+        Movement.tpToOutsideSafeZone()
+    end
+    TrainService.ensureCombatDumbbellNonBlocking()
+    State.setActiveTrainStats("FS", nil)
+    State.setCurrentZone("Outside SafeZone (Dumbbell FS)")
+    State.setDoing("Dumbbell FS (Outside SafeZone)", "Train FS")
+    local hrp = State.getHRP()
+    if hrp then
+        State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", "Outside SafeZone (Dumbbell FS)")
+    end
+    return true
+end
+
+local function trainFS()
+    State.isBtDamaging = false
+    exitRealFly(true)
+    currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
+
+    if TrainService.hasUnlockedDumbbell() then
+        TrainService.stepDumbbellFallback(false)
+        return
+    end
+
+    TrainService.unequipDumbbellIfNeeded(false)
+    local areas = Registry.getTrainingAreas("FS")
+    local bestArea = nil
+
+    if Config.get("tr_zone_mode") == "Manual" then
+        bestArea = findManualArea("FS")
+    else
+        for _, area in ipairs(areas) do
+            if area.verified == true and Registry.canUseTrainingArea(area, "FS") then
+                if (not bestArea) or (area.give >= bestArea.give) then
+                    bestArea = area
+                end
+            end
+        end
+    end
+
+    if bestArea then
+        ensureInsideArea(bestArea, "FS")
+        TrainService.equipToolNow("Fist Training")
+        State.setDoing("Training FS (" .. bestArea.label .. ")", "Train FS")
+        if State.lastFarmAnchor then
+            State.lastFarmAnchor.toolName = "Fist Training"
+        end
+    else
+        TrainService.equipToolNow("Fist Training")
+        State.setCurrentZone("Open Air (FS)")
+        State.setDoing("Training FS (Fist Training)", "Train FS")
+        local hrp = State.getHRP()
+        if hrp then
+            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
+        end
+    end
 end
 
 local function trainBT()
@@ -1171,7 +1298,8 @@ local function trainBT()
             exitRealFly(true)
         end
 
-        if btRetreatActive then
+            if btRetreatActive then
+            TrainService.unequipDumbbellIfNeeded(false)
             local hum = State.getHumanoid()
             local hpPct = (hum and hum.MaxHealth > 0) and ((hum.Health / hum.MaxHealth) * 100) or 100
             local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
@@ -1252,7 +1380,13 @@ local function trainBT()
             elseif (getLiveBTChainTier() > 0 or appliedChainIdx > 0) and Config.get("tr_auto_chain") == true then
                 TrainService.applyBodyChainNow(0, true)
             end
-            if Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
+            if bestChainIdx > 0 then
+                TrainService.unequipDumbbellIfNeeded(false)
+                State.setDoing(
+                    string.format("Training BT (%s + Chain #%s)", bestArea.label, tostring(bestChainIdx)),
+                    "Train BT"
+                )
+            elseif Config.get("tr_dual_bt_fs") == true and findTool("Fist Training2") ~= nil then
                 local db = pickBestDumbbell()
                 if db then
                     TrainService.applyDumbbellNow(db.id)
@@ -1264,12 +1398,8 @@ local function trainBT()
                     State.lastFarmAnchor.toolName = "Fist Training2"
                 end
                 dualStat = "FS"
-            elseif bestChainIdx > 0 then
-                State.setDoing(
-                    string.format("Training BT (%s + Chain #%s)", bestArea.label, tostring(bestChainIdx)),
-                    "Train BT"
-                )
             elseif Config.get("tr_dual_bt_pp_fly") == true and findTool("Meditate") ~= nil then
+                TrainService.unequipDumbbellIfNeeded(false)
                 local skills = Registry.getUnlockedSkills()
                 if skills.Fly == true then
                     local flying = ensureRealFly()
@@ -1288,6 +1418,7 @@ local function trainBT()
                 end
                 dualStat = "PP"
             else
+                TrainService.unequipDumbbellIfNeeded(false)
                 State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
             end
         end
@@ -1295,6 +1426,7 @@ local function trainBT()
         State.isBtDamaging = false
         exitRealFly(true)
         resetBtRetreatState()
+        TrainService.unequipDumbbellIfNeeded(false)
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -1310,6 +1442,7 @@ local function trainPP()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
+    TrainService.unequipDumbbellIfNeeded(false)
     local pp = State.getStat("PP")
     local mq = State.getStat("MainQuestNo")
     local areas = Registry.getTrainingAreas("PP")
@@ -1361,6 +1494,7 @@ local function trainMSorJF(statKey)
     exitRealFly(true)
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
+    TrainService.unequipDumbbellIfNeeded(false)
     verifyPendingLegWeight()
     local bestWeight = pickBestLegWeight()
     if bestWeight > 0 then
@@ -2168,6 +2302,8 @@ function TrainService.stepSurvival()
         lastWeightFireAt = 0
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
+        gearState.lastDumbbellFireAt = 0
+        gearState.combatEquipAt = 0
         weightVerifyPending = nil
         auraConcealAttempts = 0
         auraBackoffUntil = 0

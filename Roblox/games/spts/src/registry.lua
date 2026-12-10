@@ -24,6 +24,9 @@ local cache = {
     shopItems = nil,
     npcs = nil,
     afkPads = nil,
+    skills = nil,
+    skillsAt = 0,
+    skillsKey = nil,
 }
 
 -- --- Safe Native Module Loader ---
@@ -155,7 +158,14 @@ function Registry.refresh()
     cache.shopItems = nil
     cache.npcs = nil
     cache.afkPads = nil
+    Registry.invalidateSkillCache()
     Registry.ensurePopulated()
+end
+
+function Registry.invalidateSkillCache()
+    cache.skills = nil
+    cache.skillsAt = 0
+    cache.skillsKey = nil
 end
 
 -- --- Safe Stand CFrame Calculator ---
@@ -757,7 +767,11 @@ function Registry.getLiveMonsters(zoneId)
     for _, mob in ipairs(monstersFolder:GetChildren()) do
         local hum = mob:FindFirstChildOfClass("Humanoid")
         local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
-        if hum and hrp and hum.Health > 0 then
+        local okState, humState = false, nil
+        if hum then
+            okState, humState = pcall(hum.GetState, hum)
+        end
+        if hum and hrp and hum.Health > 0 and (not okState or humState ~= Enum.HumanoidStateType.Dead) then
             local matchedZone = nil
             local bestDist = math.huge
             for _, z in ipairs(zones) do
@@ -786,11 +800,34 @@ end
 
 -- --- Skills, Quests, Packs, Shop & World Landmarks ---
 function Registry.getUnlockedSkills()
+    local mq = State.getStat("MainQuestNo")
+    local fs = State.getStat("FS")
+    local bt = State.getStat("BT")
+    local pp = State.getStat("PP")
+    local ms = State.getStat("MS")
+    local jf = State.getStat("JF")
+    local data = State.getClientData()
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    local now = os.clock()
+    local cacheKey = string.format(
+        "%d|%s|%s|%s|%s",
+        mq,
+        tostring(fs > 0),
+        tostring(bt > 0),
+        tostring(pp > 0),
+        tostring(inv ~= nil)
+    )
+    if cache.skills ~= nil and cache.skillsKey == cacheKey and (now - (cache.skillsAt or 0)) < 1.0 then
+        return cache.skills
+    end
+
     local unlocked = {
         Punch = true,
         SpherePunch = false,
         BulletPunch = false,
         SoulAttack = false,
+        SoulReap = false,
+        Hellfire = false,
         SlamHammer = false,
         SwordRain = false,
         DragonBreath = false,
@@ -803,12 +840,6 @@ function Registry.getUnlockedSkills()
         AuraToggle = false,
         KillingIntent = false,
     }
-    local mq = State.getStat("MainQuestNo")
-    local fs = State.getStat("FS")
-    local bt = State.getStat("BT")
-    local pp = State.getStat("PP")
-    local ms = State.getStat("MS")
-    local jf = State.getStat("JF")
     local sCfg = Registry.getSpecialSkillConfig()
     local seenInInfo = {}
     local exactMatched = {}
@@ -819,6 +850,8 @@ function Registry.getUnlockedSkills()
         killingintent = "KillingIntent",
         spherepunch = "SpherePunch",
         bulletpunch = "BulletPunch",
+        soulreap = "SoulReap",
+        hellfire = "Hellfire",
         soulattack = "SoulAttack",
         slamhammer = "SlamHammer",
         swordrain = "SwordRain",
@@ -935,8 +968,12 @@ function Registry.getUnlockedSkills()
         unlocked.PoisonBubble = true
     end
 
-    local data = State.getClientData()
-    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local grimQuest = qd and type(qd.GrimQuest) == "table" and qd.GrimQuest or nil
+    local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
+    unlocked.SoulReap = grimNo >= 2
+    unlocked.Hellfire = (inv ~= nil and inv.GhostRiderPass == true)
+
     if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
         for skillId in pairs(sCfg.Skills) do
             local released = true
@@ -952,7 +989,32 @@ function Registry.getUnlockedSkills()
         table.sort(unlocked.SpecialSkills)
     end
 
+    cache.skills = unlocked
+    cache.skillsAt = now
+    cache.skillsKey = cacheKey
     return unlocked
+end
+
+function Registry.getSpecialSkillCooldown(skillId)
+    local sCfg = Registry.getSpecialSkillConfig()
+    if type(sCfg) == "table" then
+        local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
+        local entry = skills[skillId] or skills[tostring(skillId)]
+        if type(entry) == "table" then
+            if type(entry.Limits) == "table" then
+                if type(entry.Limits.Burn) == "table" and tonumber(entry.Limits.Burn.Cooldown) then
+                    return tonumber(entry.Limits.Burn.Cooldown)
+                end
+                if type(entry.Limits.Reap) == "table" and tonumber(entry.Limits.Reap.Cooldown) then
+                    return tonumber(entry.Limits.Reap.Cooldown)
+                end
+            end
+            if tonumber(entry.Cooldown) then
+                return tonumber(entry.Cooldown)
+            end
+        end
+    end
+    return 2.0
 end
 
 function Registry.getQuestInfo()

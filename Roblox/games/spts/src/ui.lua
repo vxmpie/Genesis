@@ -558,6 +558,16 @@ local function buildWeightsGearTab(ctx)
             end
         end,
     })
+    addToggle(wBox, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops")
+    wBox:AddDropdown("tr_dumbbell_fallback_spot", {
+        Values = { "Best Safe BT Zone (BT+FS)", "High Sky (Safe)", "Outside SafeZone" },
+        Default = Config.get("tr_dumbbell_fallback_spot"),
+        Text = "Dumbbell Fallback Spot",
+        Tooltip = "Where to lift Dumbbell when mob zones are empty or unsafe",
+        Callback = function(val)
+            Config.set("tr_dumbbell_fallback_spot", tostring(val))
+        end,
+    })
 
     addToggle(wBox, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically (auto-disables Dual-Train modes)", function(val)
         if val then
@@ -773,6 +783,7 @@ local function buildCombatTab(ctx)
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
         addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
         addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
+        addToggle(cbBox, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
         addToggle(cbBox, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
     end)
 
@@ -895,6 +906,8 @@ local function buildSurvivalTab(ctx)
     addToggle(survBox, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
     addSlider(survBox, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
     addSlider(survBox, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
+    addToggle(survBox, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
+    addSlider(survBox, "surv_auto_counter_timeout", "Auto-Counter Max Chase (s)", 3, 12, 0, "s")
     survBox:AddDropdown("surv_evade_dest", {
         Values = { "High Sky", "SafeZone" },
         Default = Config.get("surv_evade_dest"),

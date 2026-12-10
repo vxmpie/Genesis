@@ -42,6 +42,9 @@ local State = {
     isCombatEngaged = false,
     isCombatRetreating = false,
     isUltraInstinctDodging = false,
+    isDumbbellMobSync = false,
+    isCounterAttacking = false,
+    combatStance = "Idle",
     isBtDamaging = false,
     isSoulAttacking = false,
     isQuestTalking = false,
@@ -51,6 +54,7 @@ local State = {
     remoteCount = 0,
     mobKills = 0,
     repKills = 0,
+    counterKills = 0,
     deaths = 0,
     griefDeaths = 0,
     proxDodgeCount = 0,
@@ -330,6 +334,18 @@ function State.isSaveLoaded()
     return (tonumber(data.FistStrength) or 0) > 0
         or (tonumber(data.BodyToughness) or 0) > 0
         or (tonumber(data.PsychicPower) or 0) > 0
+end
+
+function State.hasFastSkillSpeed()
+    local data = State.getClientData()
+    if type(data) ~= "table" then
+        return false
+    end
+    local inv = type(data.Inventory) == "table" and data.Inventory or nil
+    if inv and inv.x2SkillSpeed == true then
+        return true
+    end
+    return data.x2SkillSpeed == true
 end
 
 function State.getServerMovementStats()
@@ -864,12 +880,16 @@ function State.init()
     State.isCombatEngaged = false
     State.isCombatRetreating = false
     State.isUltraInstinctDodging = false
+    State.isDumbbellMobSync = false
+    State.isCounterAttacking = false
+    State.combatStance = "Idle"
     State.isBtDamaging = false
     State.isSoulAttacking = false
     State.isQuestTalking = false
     State.lastSelfProjectileAt = 0
     State.mobKills = 0
     State.repKills = 0
+    State.counterKills = 0
     State.deaths = 0
     State.griefDeaths = 0
     State.proxDodgeCount = 0
@@ -896,6 +916,9 @@ function State.destroy()
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
     State.isCombatEngaged = false
+    State.isDumbbellMobSync = false
+    State.isCounterAttacking = false
+    State.combatStance = "Idle"
     State.isSoulAttacking = false
     State.isQuestTalking = false
     if activeDiedConn then

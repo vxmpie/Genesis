@@ -418,7 +418,7 @@ def test_spts_contracts() -> None:
         "bringZoneMobs(" in combat_src
         and "SimulationRadius" in combat_src
         and "CanCollide = false" in combat_src
-        and "TrainService.equipBestDumbbellForCombat()" in combat_src
+        and "TrainService.ensureCombatDumbbellNonBlocking()" in combat_src
         and "bringActive" in combat_src
         and "cb_bring_mobs" in ui_src
         and "cb_hold_dumbbell" in ui_src,
@@ -634,6 +634,69 @@ def test_spts_contracts() -> None:
         and "triggerPlayerSkyBlink" in dodge_src
         and "function DodgeService.destroy()" in dodge_src
         and "DodgeService.Status" in watcher_src,
+    )
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.14: Dumbbell FS Virtual-Sync, Fallback, & Non-Blocking Equip/Unequip",
+        "tr_dumbbell_farm_mobs = true" in cfg_src
+        and 'tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)"' in cfg_src
+        and "tr_dual_bt_pp_fly = false" in cfg_src
+        and "function TrainService.unequipDumbbellIfNeeded(" in train_src
+        and "function TrainService.ensureCombatDumbbellNonBlocking()" in train_src
+        and "function TrainService.hasUnlockedDumbbell()" in train_src
+        and "function TrainService.shouldDumbbellFarmMobs()" in train_src
+        and "function TrainService.stepDumbbellFallback(" in train_src
+        and "State.isDumbbellMobSync" in init_src
+        and "State.isDumbbellMobSync" in combat_src
+        and '"tr_dumbbell_farm_mobs"' in ui_src
+        and '"tr_dumbbell_fallback_spot"' in ui_src,
+    )
+    check(
+        "Contract v4.14: Survival & Ultra Instinct v2 (Dodge-Safe VFX, Underground Blink, Ambush, 0ms SoulAttackBeam)",
+        "isDodgeTrackingActive" in perf_src
+        and "suppressEffectVisuals" in perf_src
+        and "function DodgeService.setCounterHandler(" in dodge_src
+        and "tryCounterOrDodgePlayer" in dodge_src
+        and "SoulAttackBeam" in dodge_src
+        and "FallenPartsDestroyHeight" in dodge_src
+        and "State.combatStance" in dodge_src,
+    )
+    check(
+        "Contract v4.14: Combat PvE Engine v2.5 + Tier S (Respawn Tracker, Adaptive Ping, Non-Blocking Pop-Up, Watchdog, 0.08s)",
+        "function CombatService.init()" in combat_src
+        and "CombatService.init()" in init_src
+        and "getAdaptiveStreamGrace" in combat_src
+        and "shard_blitz_fill" in combat_src
+        and "cb_blitz_autofill_lower = true" in cfg_src
+        and '"cb_blitz_autofill_lower"' in ui_src
+        and "stepPopupStateMachine" in combat_src
+        and "STALL_WATCHDOG_SEC" in combat_src
+        and "zone.pp * 10" in combat_src
+        and "zone.bt * 1" in combat_src
+        and "function Registry.getSpecialSkillCooldown(" in reg_src
+        and "function Registry.invalidateSkillCache()" in reg_src
+        and "Enum.HumanoidStateType.Dead" in reg_src
+        and "function State.hasFastSkillSpeed()" in state_src
+        and "0.08" in init_src,
+    )
+    check(
+        "Contract v4.14: PvP RepService v2 Parity & Auto-Counter Self-Defense",
+        "MAX_SKILLS_PER_TICK = 3" in rep_src
+        and '"Skill_KillingIntent_Start"' in rep_src
+        and '"Skill_KillingIntent_End"' in rep_src
+        and '"Skill_SoulReap"' in rep_src
+        and '"Skill_Hellfire"' in rep_src
+        and "function RepService.engageCounterTarget(" in rep_src
+        and "function RepService.hasActiveCounter()" in rep_src
+        and "DodgeService.setCounterHandler(" in init_src
+        and "surv_auto_counter = true" in cfg_src
+        and "surv_auto_counter_timeout = 6" in cfg_src
+        and '"surv_auto_counter"' in ui_src
+        and '"surv_auto_counter_timeout"' in ui_src
+        and "isDumbbellMobSync =" in watcher_src
+        and "combatStance =" in watcher_src
+        and "counterKills =" in watcher_src
+        and "fastSkillSpeed =" in watcher_src,
     )
 
 

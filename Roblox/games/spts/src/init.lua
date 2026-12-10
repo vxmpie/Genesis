@@ -57,7 +57,20 @@ Registry.ensurePopulated()
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
 PerfService.init()
 KillLogService.init()
+CombatService.init()
 DodgeService.init()
+DodgeService.setCounterHandler(function(attackerPlr, reason)
+    if not attackerPlr then
+        return false
+    end
+    local info = RadarService.inspectPlayer(attackerPlr)
+    if type(info) == "table"
+        and (info.verdict == "YOU CAN 1-SHOT (FS)" or info.verdict == "YOU CAN MELT (PP)")
+    then
+        return RepService.engageCounterTarget(attackerPlr, Config.get("surv_auto_counter_timeout"), reason)
+    end
+    return false
+end)
 TrainService.ensureWarnWatcher()
 
 GearService.setRareDropCallback(function(addedCount)
@@ -126,7 +139,7 @@ task.spawn(function()
                     local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
                     if not (okDodge and handledDodge == true) then
                         local handledRep = false
-                        if Config.get("rep_enabled") == true then
+                        if Config.get("rep_enabled") == true or RepService.hasActiveCounter() then
                             local okRep, resRep = profileCall("rep_hunter", RepService.step)
                             handledRep = okRep and resRep == true
                         end
@@ -135,9 +148,11 @@ task.spawn(function()
                                 and Config.get("tr_mode") == "Main Quest Auto"
                                 and Config.get("cb_quest_override") == true
                                 and CombatService.getQuestMobZoneId() ~= nil
+                            State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
                             local mobTakesPriority = (Config.get("tr_enabled") ~= true)
                                 or (Config.get("cb_prioritize_mob_over_train") == true)
                                 or questOverrideActive
+                                or (State.isDumbbellMobSync == true)
                             if CombatService.hasActiveWork() and mobTakesPriority then
                                 local okCb, handledCb = profileCall("combat", CombatService.step)
                                 if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
@@ -154,6 +169,8 @@ task.spawn(function()
                 end
             end
         end
-        task.wait((State.isCombatEngaged == true) and 0.12 or 0.35)
+        local engaged = State.isCombatEngaged == true or State.isCounterAttacking == true
+        local tickDelay = (engaged and State.hasFastSkillSpeed()) and 0.08 or (engaged and 0.12 or 0.35)
+        task.wait(tickDelay)
     end
 end)

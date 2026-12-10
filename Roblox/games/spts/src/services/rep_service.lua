@@ -14,6 +14,7 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local STALL_BLACKLIST_SEC = 4.5
 local BLACKLIST_DURATION_SEC = 120.0
+local MAX_SKILLS_PER_TICK = 3
 
 local STATUS_REP_FALLBACK = {
     innocent = 0,
@@ -45,6 +46,15 @@ local lastSkillAt = {}
 local blacklistUntil = {}
 local friendCache = {}
 local friendPending = {}
+local counter = {
+    target = nil,
+    expiresAt = 0,
+    returnCf = nil,
+    reason = nil,
+    soulTargetPlr = nil,
+    lastSoulRefreshAt = 0,
+    killingIntentActive = false,
+}
 
 -- --- Helpers ---
 local function isFriendCached(plr)
@@ -69,10 +79,7 @@ local function isFriendCached(plr)
 end
 
 local function getSkillCooldown(skillName)
-    local data = State.getClientData()
-    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
-    local hasFast = (inv and inv.x2SkillSpeed == true) or (type(data) == "table" and data.x2SkillSpeed == true)
-    local mult = hasFast and 0.5 or 1.0
+    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
         SwordRain = 2.05,
         SlamHammer = 1.05,
@@ -80,10 +87,13 @@ local function getSkillCooldown(skillName)
         QuickSlash = 1.2,
         PoisonBubble = 1.8,
         Special = 2.0,
-        SoulAttack = 1.2,
-        SpherePunch = 1.6,
-        BulletPunch = 1.1,
-        Punch = 0.45,
+        SoulAttack = 1.05,
+        SpherePunch = 1.02,
+        BulletPunch = 0.52,
+        Punch = 0.52,
+        SoulReap = 1.05,
+        Hellfire = 1.05,
+        KillingIntent = 0.25,
     }
     return (base[skillName] or 1.0) * mult
 end
@@ -98,9 +108,19 @@ local function markSkillUsed(skillName)
 end
 
 local function endSoulAttack()
+    State.isSoulAttacking = false
     if soulAttacking then
         soulAttacking = false
+        counter.soulTargetPlr = nil
+        counter.lastSoulRefreshAt = 0
         State.fireRemote({ "Skill_SoulAttack_End" })
+    end
+end
+
+local function endKillingIntent()
+    if counter.killingIntentActive then
+        counter.killingIntentActive = false
+        State.fireRemote({ "Skill_KillingIntent_End" })
     end
 end
 
@@ -209,11 +229,52 @@ end
 
 local function clearEngagement()
     endSoulAttack()
+    endKillingIntent()
+    State.isCombatEngaged = false
     activeTarget = nil
     engagedUserId = nil
     engagedStartAt = 0
     engagedLastHp = nil
     engagedLastDmgAt = 0
+end
+
+local function endCounter(restorePos)
+    endSoulAttack()
+    endKillingIntent()
+    State.isCounterAttacking = false
+    State.isCombatEngaged = false
+    local retCf = counter.returnCf
+    counter.target = nil
+    counter.expiresAt = 0
+    counter.returnCf = nil
+    counter.reason = nil
+    if restorePos and retCf and not State.isDead then
+        Movement.tpTo(retCf, { skyPlatform = true })
+    end
+end
+
+function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
+    if not attackerPlr or attackerPlr == LocalPlayer or not attackerPlr.Parent then
+        return false
+    end
+    if isProtectedTarget(attackerPlr) or State.isDead then
+        return false
+    end
+    local myHrp = State.getHRP()
+    if not counter.returnCf and myHrp then
+        counter.returnCf = myHrp.CFrame
+    end
+    local dur = math.clamp(tonumber(timeoutSec) or tonumber(Config.get("surv_auto_counter_timeout")) or 6, 3, 12)
+    counter.target = attackerPlr
+    counter.expiresAt = os.clock() + dur
+    counter.reason = tostring(reason or "Attack")
+    State.isCounterAttacking = true
+    Watcher.recordAction("COUNTER", string.format("Auto-Counter %s (%s, %ds)", attackerPlr.Name, counter.reason, math.floor(dur)))
+    return true
+end
+
+function RepService.hasActiveCounter()
+    return counter.target ~= nil and os.clock() < counter.expiresAt
 end
 
 local function selectBestTarget(unlocked)
@@ -265,75 +326,135 @@ local function positionForPvP(targetHrp)
     Movement.tpTo(CFrame.new(behindCf.Position, targetHrp.Position), { skyPlatform = true })
 end
 
+local function getPvPAimPos(targetHrp)
+    local basePos = targetHrp.Position
+    local vel = targetHrp.AssemblyLinearVelocity
+    if vel then
+        local lead = Vector3.new(vel.X, 0, vel.Z) * 0.08
+        if lead.Magnitude > 5 then
+            lead = lead.Unit * 5
+        end
+        return basePos + lead
+    end
+    return basePos
+end
+
 local function attackPlayer(targetPlr, targetHrp, unlocked)
-    local targetPos = targetHrp.Position
+    local targetPos = getPvPAimPos(targetHrp)
+    local myChar = State.getCharacter()
     local myHrp = State.getHRP()
-    local dist = myHrp and (targetPos - myHrp.Position).Magnitude or 999
+    local dist = myHrp and (targetHrp.Position - myHrp.Position).Magnitude or 999
     local pp = State.getStat("PP")
     local soulRange = math.min(500, pp / 10000)
+    local hasForceField = myChar ~= nil and myChar:FindFirstChildOfClass("ForceField") ~= nil
+    local skillsFired = 0
 
-    if unlocked.SwordRain and isSkillReady("SwordRain") then
+    if unlocked.KillingIntent
+        and pp >= 1e8
+        and dist <= 35
+        and (not hasForceField)
+        and myChar
+        and myChar:FindFirstChild("KillingIntentPart") == nil
+        and isSkillReady("KillingIntent")
+    then
+        State.fireRemote({ "Skill_KillingIntent_Start" })
+        counter.killingIntentActive = true
+        markSkillUsed("KillingIntent")
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SwordRain and isSkillReady("SwordRain") then
         State.fireRemote({ "Skill_SwordRain", targetPlr })
         markSkillUsed("SwordRain")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if unlocked.SlamHammer and isSkillReady("SlamHammer") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SlamHammer and isSkillReady("SlamHammer") then
         State.fireRemote({ "Skill_SlamHammer", targetPlr })
         markSkillUsed("SlamHammer")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if unlocked.DragonBreath and isSkillReady("DragonBreath") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SoulReap and isSkillReady("SoulReap") then
+        State.fireRemote({ "Skill_SoulReap", targetPlr })
+        markSkillUsed("SoulReap")
+        skillsFired = skillsFired + 1
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.Hellfire and isSkillReady("Hellfire") then
+        State.fireRemote({ "Skill_Hellfire", targetPlr })
+        markSkillUsed("Hellfire")
+        skillsFired = skillsFired + 1
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.DragonBreath and isSkillReady("DragonBreath") then
         State.fireRemote({ "Skill_DragonBreath", targetPlr })
         markSkillUsed("DragonBreath")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if unlocked.QuickSlash and isSkillReady("QuickSlash") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.QuickSlash and isSkillReady("QuickSlash") then
         State.fireRemote({ "Skill_QuickSlash", targetPlr })
         markSkillUsed("QuickSlash")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
         State.fireRemote({ "Skill_PoisonBubble", targetPlr })
         markSkillUsed("PoisonBubble")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if type(unlocked.SpecialSkills) == "table" then
+    if skillsFired < MAX_SKILLS_PER_TICK and type(unlocked.SpecialSkills) == "table" then
+        local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
         for _, skillId in ipairs(unlocked.SpecialSkills) do
+            if skillsFired >= MAX_SKILLS_PER_TICK then
+                break
+            end
             local cdKey = "Special_" .. tostring(skillId)
-            if (os.clock() - (lastSkillAt[cdKey] or 0)) >= getSkillCooldown("Special") then
+            local cdSec = Registry.getSpecialSkillCooldown(skillId) * speedMult
+            if (os.clock() - (lastSkillAt[cdKey] or 0)) >= cdSec then
                 State.fireRemote({ "Skill_Special", skillId, targetPlr })
                 lastSkillAt[cdKey] = os.clock()
-                return
+                skillsFired = skillsFired + 1
             end
         end
     end
 
-    if unlocked.SoulAttack and soulRange >= 15 and dist <= soulRange and isSkillReady("SoulAttack") then
-        State.fireRemote({ "Skill_SoulAttack_Start", targetPlr })
-        soulAttacking = true
-        markSkillUsed("SoulAttack")
-        return
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and unlocked.SoulAttack
+        and (not hasForceField)
+        and soulRange >= 15
+        and dist <= soulRange
+        and isSkillReady("SoulAttack")
+    then
+        local now = os.clock()
+        if (not soulAttacking) or counter.soulTargetPlr ~= targetPlr or (now - counter.lastSoulRefreshAt) >= 4.0 then
+            State.fireRemote({ "Skill_SoulAttack_Start", targetPlr })
+            soulAttacking = true
+            State.isSoulAttacking = true
+            counter.soulTargetPlr = targetPlr
+            counter.lastSoulRefreshAt = now
+            markSkillUsed("SoulAttack")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if unlocked.SpherePunch and isSkillReady("SpherePunch") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SpherePunch and isSkillReady("SpherePunch") then
+        State.lastSelfProjectileAt = os.clock()
         State.fireRemote({ "Skill_SpherePunch", targetPos })
         markSkillUsed("SpherePunch")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if unlocked.BulletPunch and isSkillReady("BulletPunch") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.BulletPunch and isSkillReady("BulletPunch") then
+        State.lastSelfProjectileAt = os.clock()
         punchHand = (punchHand == "Left") and "Right" or "Left"
         State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
         markSkillUsed("BulletPunch")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if unlocked.Punch and isSkillReady("Punch") then
+    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.Punch and isSkillReady("Punch") then
         punchHand = (punchHand == "Left") and "Right" or "Left"
         State.fireRemote({ "Skill_Punch", punchHand })
         markSkillUsed("Punch")
@@ -405,8 +526,43 @@ end
 
 -- --- Main Step ---
 function RepService.step()
+    local unlocked = Registry.getUnlockedSkills()
+    local now = os.clock()
+
+    if counter.target ~= nil then
+        local cTarget = counter.target
+        local cChar = cTarget.Character
+        local cHum = cChar and cChar:FindFirstChildOfClass("Humanoid")
+        local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
+        if State.isDead or State.getHpPercent() <= 30 or now >= counter.expiresAt then
+            endCounter(true)
+            return false
+        elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then
+            if cHum and cHum.Health <= 0 then
+                State.counterKills = (State.counterKills or 0) + 1
+                Watcher.recordAction("COUNTER", "Eliminated PKer " .. cTarget.Name)
+            end
+            endCounter(true)
+            return false
+        elseif isProtectedTarget(cTarget) or not cHrp then
+            endCounter(true)
+            return false
+        end
+
+        State.isCombatEngaged = true
+        State.isCounterAttacking = true
+        TrainService.unequipTrainingLocks()
+        TrainService.unequipChainIfNeeded()
+        TrainService.unequipDumbbellIfNeeded(false)
+        positionForPvP(cHrp)
+        State.setCombatTarget(string.format("[COUNTER] %s (%s/%s)", cTarget.Name, State.formatNumber(cHum.Health), State.formatNumber(cHum.MaxHealth)))
+        State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
+        attackPlayer(cTarget, cHrp, unlocked)
+        return true
+    end
+
     if Config.get("rep_enabled") ~= true then
-        if activeTarget or soulAttacking then
+        if activeTarget or soulAttacking or counter.killingIntentActive then
             clearEngagement()
         end
         emptySinceAt = 0
@@ -422,9 +578,6 @@ function RepService.step()
             clearEngagement()
         end
     end
-
-    local unlocked = Registry.getUnlockedSkills()
-    local now = os.clock()
 
     if activeTarget then
         local char = activeTarget.Character
@@ -484,8 +637,10 @@ function RepService.step()
         return false
     end
 
+    State.isCombatEngaged = true
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
+    TrainService.unequipDumbbellIfNeeded(false)
     positionForPvP(targetHrp)
     State.setCombatTarget(string.format("[PvP] %s (%s/%s)", activeTarget.Name, State.formatNumber(targetHum.Health), State.formatNumber(targetHum.MaxHealth)))
     State.setDoing("Rep Hunter: " .. activeTarget.Name, "Rep")
@@ -494,6 +649,7 @@ function RepService.step()
 end
 
 function RepService.destroy()
+    endCounter(false)
     clearEngagement()
     lastSettingKey = nil
     emptySinceAt = 0

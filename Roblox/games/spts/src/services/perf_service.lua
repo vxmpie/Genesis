@@ -57,16 +57,51 @@ function PerfService.setToggleSync(fn)
 end
 
 -- --- VFX & Effects Nuker ---
+local function isDodgeTrackingActive()
+    return Config.get("cb_mob_auto_dodge") == true or Config.get("surv_ui_dodge") == true
+end
+
+local function suppressSingleVisual(obj)
+    if obj:IsA("BasePart") then
+        obj.Transparency = 1
+        obj.CastShadow = false
+    elseif obj:IsA("ParticleEmitter")
+        or obj:IsA("Beam")
+        or obj:IsA("Trail")
+        or obj:IsA("Light")
+        or obj:IsA("Fire")
+        or obj:IsA("Smoke")
+        or obj:IsA("Sparkles")
+    then
+        obj.Enabled = false
+    end
+end
+
+local function suppressEffectVisuals(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    pcall(suppressSingleVisual, inst)
+    for _, desc in ipairs(inst:GetDescendants()) do
+        pcall(suppressSingleVisual, desc)
+    end
+end
+
 local function cleanEffectsFolder()
     local effects = Workspace:FindFirstChild("Effects")
     if not effects then
         return
     end
+    local dodgeActive = isDodgeTrackingActive()
     for _, child in ipairs(effects:GetChildren()) do
-        pcall(function()
-            child:Destroy()
-            nukedCount = nukedCount + 1
-        end)
+        if dodgeActive then
+            suppressEffectVisuals(child)
+        else
+            pcall(function()
+                child:Destroy()
+                nukedCount = nukedCount + 1
+            end)
+        end
     end
 end
 
@@ -89,7 +124,24 @@ function PerfService.applyVfxNuke(enabled)
     local effects = Workspace:FindFirstChild("Effects")
     if effects then
         effectsConn = effects.ChildAdded:Connect(function(child)
-            if Config.get("perf_vfx_nuke") == true then
+            if Config.get("perf_vfx_nuke") ~= true then
+                return
+            end
+            if isDodgeTrackingActive() then
+                task.defer(function()
+                    if child and child.Parent then
+                        suppressEffectVisuals(child)
+                    end
+                end)
+                task.delay(3.5, function()
+                    pcall(function()
+                        if child and child.Parent == effects then
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end)
+                end)
+            else
                 task.defer(function()
                     pcall(function()
                         if child and child.Parent then
