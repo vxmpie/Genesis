@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "a7086ca",
-    builtAt = "2026-12-10 14:35",
+    commit = "8b8c289",
+    builtAt = "2026-12-10 22:45",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "8b8c289", date = "2026-12-10", message = "fix(spts): implement Update 1.25 Wave 1 world-edge, combat, and rep safety fixes" },
+        { hash = "0820f03", date = "2026-12-10", message = "fix(spts): use blitzLastVisitedAt true round-robin in Shard Blitz" },
         { hash = "a7086ca", date = "2026-12-10", message = "fix(spts): prevent streaming-range Zone 5/4 hijack in Shard Blitz rotation" },
         { hash = "7991cee", date = "2026-12-10", message = "fix(spts): rotate Shard Blitz least-recently-cleared across all safe zones" },
         { hash = "d6032ba", date = "2026-12-10", message = "fix(spts): v4.14.3 streaming-aware combat probe, body-chain leg weight guard, and non-blocking equip" },
         { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
         { hash = "122c74a", date = "2026-12-10", message = "fix(spts): v4.14.1 wave 1 hotfix for UI dodge, dumbbell spam, speed-first combat, and survival perf" },
         { hash = "295dfd1", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for v4.14 (8bf7e9a)" },
-        { hash = "8bf7e9a", date = "2026-12-10", message = "feat(spts): implement v4.14 dumbbell mob sync, UI v2, combat v2.5, and pvp auto-counter" },
-        { hash = "a031cd0", date = "2026-12-10", message = "fix(spts): invoke conn.Function directly before conn:Fire for Sath dialogue" },
     },
 }
 end
@@ -7469,16 +7469,17 @@ local DEFAULTS = {
     surv_auto_conceal_aura = true,
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
-    surv_evade_dest = "High Sky",
+    surv_evade_dest = "SafeZone",
     surv_prox_dodge = false,
     surv_prox_smart_only = true,
     surv_prox_radius = 120,
-    surv_prox_action = "High Sky",
+    surv_prox_action = "SafeZone",
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
     surv_auto_counter = true,
     surv_auto_counter_timeout = 6,
+    surv_counter_protect_good_rep = true,
     surv_low_pop_hop = true,
     surv_hop_max_players = 10,
     surv_crowd_hop_enabled = false,
@@ -7503,9 +7504,8 @@ local DEFAULTS = {
     cb_hunt_index_enabled = false,
     cb_hunt_index_target = "Auto Lowest",
     cb_hunt_index_after = "Continue Next Index",
-    cb_position_mode = "Auto Smart (PP Hide / FS Orbit)",
+    cb_position_mode = "Auto Smart (Hover / FS Orbit)",
     cb_hover_height = 26,
-    cb_underground_depth = 16,
     cb_multi_zone_sweep = true,
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = true,
@@ -7581,6 +7581,7 @@ local DEFAULTS = {
     pack_stop_when_owned = false,
     pack_auto_advance = false,
     _v4_multi_migrated = true,
+    _v125_world_edge_migrated = true,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -7672,6 +7673,23 @@ function Config.load()
     values.cb_manual_skills = normalizeMultiMap(values.cb_manual_skills, DEFAULTS.cb_manual_skills)
     if decoded._v4_multi_migrated ~= true then
         values._v4_multi_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v125_world_edge_migrated ~= true then
+        if values.cb_position_mode == "Underground Hide" or values.cb_position_mode == "Auto Smart (PP Hide / FS Orbit)" then
+            values.cb_position_mode = "Auto Smart (Hover / FS Orbit)"
+        end
+        if values.surv_evade_dest == "High Sky" then
+            values.surv_evade_dest = "SafeZone"
+        end
+        if values.surv_prox_action == "High Sky" then
+            values.surv_prox_action = "SafeZone"
+        end
+        if values.tr_dumbbell_fallback_spot == "High Sky (Safe)" then
+            values.tr_dumbbell_fallback_spot = "Sky Perch (In-Bounds)"
+        end
+        values._v125_world_edge_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -7948,6 +7966,15 @@ local State = require("state")
 -- --- Constants ---
 local SKY_PAD_NAME = "GenesisSkyPad"
 local SKY_PAD_SIZE = Vector3.new(14, 1, 14)
+local WORLD_BOUNDS = {
+    minX = -3800,
+    maxX = 1800,
+    minY = 200,
+    maxY = 15750,
+    minZ = -3300,
+    maxZ = 2300,
+}
+local SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
 
 -- --- Module ---
 local Movement = {}
@@ -8012,12 +8039,17 @@ end
 
 -- --- Sky Platform Management ---
 local function ensureSkyPad()
-    if skyPad and skyPad.Parent then
+    if skyPad then
+        skyPad.CanCollide = true
+        if skyPad.Parent ~= Workspace then
+            skyPad.Parent = Workspace
+        end
         return skyPad
     end
     local existing = Workspace:FindFirstChild(SKY_PAD_NAME)
     if existing and existing:IsA("BasePart") then
         skyPad = existing
+        skyPad.CanCollide = true
         return skyPad
     end
     local part = Instance.new("Part")
@@ -8028,16 +8060,30 @@ local function ensureSkyPad()
     part.Transparency = 1
     part.TopSurface = Enum.SurfaceType.Smooth
     part.BottomSurface = Enum.SurfaceType.Smooth
-    part.CFrame = CFrame.new(0, -5000, 0)
     part.Parent = Workspace
     skyPad = part
     return skyPad
 end
 
 function Movement.hideSkyPad()
-    if skyPad and skyPad.Parent then
-        skyPad.CFrame = CFrame.new(0, -5000, 0)
+    if skyPad then
+        pcall(function()
+            skyPad.CanCollide = false
+            skyPad.Parent = nil
+        end)
     end
+end
+
+function Movement.clampToWorldBounds(cf, allowLowY)
+    if typeof(cf) ~= "CFrame" then
+        return cf
+    end
+    local pos = cf.Position
+    local minY = allowLowY and 120 or WORLD_BOUNDS.minY
+    local cx = math.clamp(pos.X, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX)
+    local cy = math.clamp(pos.Y, minY, WORLD_BOUNDS.maxY)
+    local cz = math.clamp(pos.Z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ)
+    return (cf - pos) + Vector3.new(cx, cy, cz)
 end
 
 -- --- Core Teleport & Hover ---
@@ -8049,10 +8095,12 @@ function Movement.tpTo(targetCFrame, opts)
     if not hrp then
         return false
     end
+    local allowLowY = type(opts) == "table" and opts.allowLowY == true
+    local safeCf = Movement.clampToWorldBounds(targetCFrame, allowLowY)
     local useSky = type(opts) == "table" and opts.skyPlatform == true
     if useSky then
         local pad = ensureSkyPad()
-        pad.CFrame = CFrame.new(targetCFrame.Position - Vector3.new(0, 3.4, 0))
+        pad.CFrame = CFrame.new(safeCf.Position - Vector3.new(0, 3.4, 0))
     else
         Movement.hideSkyPad()
     end
@@ -8060,7 +8108,7 @@ function Movement.tpTo(targetCFrame, opts)
     pcall(function()
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.CFrame = targetCFrame
+        hrp.CFrame = safeCf
     end)
     return true
 end
@@ -8075,26 +8123,23 @@ function Movement.hoverAbove(pos, height)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
 end
 
-function Movement.undergroundBelow(pos, depth)
-    if typeof(pos) ~= "Vector3" then
-        return false
-    end
-    local d = math.max(6, tonumber(depth) or 16)
-    local underPos = pos - Vector3.new(0, d, 0)
-    local minSafeY = (tonumber(Workspace.FallenPartsDestroyHeight) or -500) + 25
-    if underPos.Y < minSafeY then
-        underPos = Vector3.new(underPos.X, minSafeY, underPos.Z)
-    end
-    Movement.setNoclip(true)
-    return Movement.tpTo(CFrame.new(underPos), { skyPlatform = true })
+function Movement.undergroundBelow(pos, _depth)
+    return Movement.hoverAbove(pos, 26)
 end
 
-function Movement.tpToHighSky()
+function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
+    return Movement.tpTo(CFrame.new(SKY_PERCH_POS), { skyPlatform = true })
+end
+
+Movement.tpToHighSky = Movement.tpToSkyPerch
+
+function Movement.isAtSkyPerch(tol)
     local hrp = State.getHRP()
-    local x = hrp and hrp.Position.X or 0
-    local z = hrp and hrp.Position.Z or 0
-    return Movement.tpTo(CFrame.new(x, 25000, z), { skyPlatform = true })
+    if not hrp then
+        return false
+    end
+    return (hrp.Position - SKY_PERCH_POS).Magnitude <= (tonumber(tol) or 80)
 end
 
 function Movement.tpToSafeZone()
@@ -8103,7 +8148,7 @@ function Movement.tpToSafeZone()
     if sz and sz:IsA("BasePart") then
         return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
     end
-    return Movement.tpToHighSky()
+    return Movement.tpToSkyPerch()
 end
 
 function Movement.tpToOutsideSafeZone()
@@ -8114,7 +8159,26 @@ function Movement.tpToOutsideSafeZone()
         local targetPos = sz.Position + Vector3.new(offsetX, 6, 0)
         return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true })
     end
-    return Movement.tpToHighSky()
+    return Movement.tpToSkyPerch()
+end
+
+function Movement.recoverFromFling()
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not hrp or not hum or hum.Health <= 0 then
+        return false
+    end
+    if hrp.AssemblyLinearVelocity.Magnitude > 300 or hrp.Position.Y > 16000 or hrp.Position.Y < 100 then
+        pcall(function()
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+            hum.PlatformStand = false
+            hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+        Movement.tpToSafeZone()
+        return true
+    end
+    return false
 end
 
 -- --- Spatial Checks ---
@@ -8815,6 +8879,8 @@ function Registry.getMonsterZones()
                 local bt = tonumber(center:GetAttribute("BT")) or (type(info) == "table" and tonumber(info.BT)) or 0
                 local pp = tonumber(center:GetAttribute("PP")) or (type(info) == "table" and tonumber(info.PP)) or 0
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
+                local fs = tonumber(center:GetAttribute("FS")) or (type(info) == "table" and tonumber(info.FS)) or 0
+                local hp = tonumber(center:GetAttribute("HP")) or (type(info) == "table" and tonumber(info.HP)) or 0
                 local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
                 local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
                 local displayName = (tostring(monsterName) ~= tostring(areaName))
@@ -8837,6 +8903,8 @@ function Registry.getMonsterZones()
                     bt = bt,
                     pp = pp,
                     tp = tp,
+                    fs = fs,
+                    hp = hp,
                     folder = zoneFolder,
                 })
             end
@@ -9150,15 +9218,17 @@ function Registry.getUnlockedSkills()
     unlocked.Hellfire = hasGhostRider
 
     if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
-        for skillId in pairs(sCfg.Skills) do
-            local released = true
-            if type(sCfg.IsReleased) == "function" then
-                local okRel, resRel = pcall(sCfg.IsReleased, skillId)
-                released = okRel and resRel == true
-            end
-            if released and inv[skillId] == true then
-                table.insert(unlocked.SpecialSkills, tostring(skillId))
-                unlocked[tostring(skillId)] = true
+        for skillId, entry in pairs(sCfg.Skills) do
+            if not (type(entry) == "table" and entry.PoolProblem ~= nil) then
+                local released = true
+                if type(sCfg.IsReleased) == "function" then
+                    local okRel, resRel = pcall(sCfg.IsReleased, skillId)
+                    released = okRel and resRel == true
+                end
+                if released and inv[skillId] == true then
+                    table.insert(unlocked.SpecialSkills, tostring(skillId))
+                    unlocked[tostring(skillId)] = true
+                end
             end
         end
         table.sort(unlocked.SpecialSkills)
@@ -9175,21 +9245,45 @@ function Registry.getSpecialSkillCooldown(skillId)
     if type(sCfg) == "table" then
         local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
         local entry = skills[skillId] or skills[tostring(skillId)]
+        local modes = nil
+        if type(sCfg.GetModes) == "function" then
+            local okModes, resModes = pcall(sCfg.GetModes, skillId)
+            if okModes and type(resModes) == "table" then
+                modes = resModes
+            end
+        end
+        if not modes and type(entry) == "table" and type(entry.Modes) == "table" then
+            modes = entry.Modes
+        end
+        if type(modes) == "table" and type(sCfg.Limits) == "table" then
+            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+                for k, v in pairs(modes) do
+                    if (v == modeName or (k == modeName and v == true))
+                        and type(sCfg.Limits[modeName]) == "table"
+                        and tonumber(sCfg.Limits[modeName].Cooldown)
+                    then
+                        return tonumber(sCfg.Limits[modeName].Cooldown)
+                    end
+                end
+            end
+        end
         if type(entry) == "table" then
             if type(entry.Limits) == "table" then
-                if type(entry.Limits.Burn) == "table" and tonumber(entry.Limits.Burn.Cooldown) then
-                    return tonumber(entry.Limits.Burn.Cooldown)
-                end
-                if type(entry.Limits.Reap) == "table" and tonumber(entry.Limits.Reap.Cooldown) then
-                    return tonumber(entry.Limits.Reap.Cooldown)
+                for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+                    if type(entry.Limits[modeName]) == "table" and tonumber(entry.Limits[modeName].Cooldown) then
+                        return tonumber(entry.Limits[modeName].Cooldown)
+                    end
                 end
             end
             if tonumber(entry.Cooldown) then
                 return tonumber(entry.Cooldown)
             end
         end
+        if tonumber(sCfg.Cooldown) then
+            return tonumber(sCfg.Cooldown)
+        end
     end
-    return 2.0
+    return 3.0
 end
 
 function Registry.getQuestInfo()
@@ -9545,8 +9639,6 @@ local BLITZ_ZONE_SWITCH_COOLDOWN = 0.15
 local BLITZ_RESPAWN_COOLDOWN = 6.5
 local BLITZ_STREAM_GRACE = 0.35
 local MAX_SKILLS_PER_TICK = 3
-local POPUP_PRE_FIRE_WAIT = 0.05
-local POPUP_POST_FIRE_WAIT = 0.06
 local STALL_WATCHDOG_SEC = 4.5
 local STALL_BLACKLIST_SEC = 10.0
 
@@ -9588,17 +9680,6 @@ local tracker = {
     stallLastDmgAt = 0,
     blacklistUntil = {},
 }
-local popup = {
-    phase = "idle",
-    enteredAt = 0,
-    fireAt = 0,
-    returnAt = 0,
-    aimPos = nil,
-    spherePos = nil,
-    bulletPos = nil,
-    fireSphere = false,
-    fireBullet = false,
-}
 local huntIndexState = {
     status = "Idle",
     targetId = nil,
@@ -9618,18 +9699,6 @@ local function getAdaptiveStreamGrace()
         return math.clamp((pingMs / 1000) * 1.5 + 0.25, 0.35, 1.25)
     end
     return BLITZ_STREAM_GRACE
-end
-
-local function resetPopup()
-    popup.phase = "idle"
-    popup.enteredAt = 0
-    popup.fireAt = 0
-    popup.returnAt = 0
-    popup.aimPos = nil
-    popup.spherePos = nil
-    popup.bulletPos = nil
-    popup.fireSphere = false
-    popup.fireBullet = false
 end
 
 local function getSkillCooldown(skillName)
@@ -9685,12 +9754,10 @@ end
 
 function CombatService.resetTransientState()
     endSoulAttack()
-    resetPopup()
 end
 
 function CombatService.cleanupIfIdle()
     endSoulAttack()
-    resetPopup()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.isSoulAttacking = false
@@ -9713,7 +9780,6 @@ local function markZoneSwitched(newZoneId)
     zoneSwitchJitter = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and 0 or (0.05 + (math.random() * 0.10))
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         endSoulAttack()
-        resetPopup()
         activeMob = nil
         tracker.stallModel = nil
     end
@@ -9921,13 +9987,32 @@ function CombatService.isZoneSafe(zone)
     local bt = State.getStat("BT")
     local pp = State.getStat("PP")
     local unlocked = Registry.getUnlockedSkills()
-    local safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
     local hasUsableFS = unlocked.SlamHammer
         or unlocked.SpherePunch
         or unlocked.BulletPunch
         or unlocked.Punch
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
-    local safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
+    local zoneFs = tonumber(zone.fs) or 0
+    local safePP
+    local safeFS
+    if zoneFs > 0 then
+        local hum = State.getHumanoid()
+        local mobDmg
+        if bt > zoneFs * 10 then
+            mobDmg = 0
+        elseif bt >= zoneFs and bt >= 1000 then
+            mobDmg = (zoneFs * zoneFs) / math.max(bt, 1)
+        else
+            mobDmg = zoneFs
+        end
+        local myMaxHp = (hum and hum.MaxHealth > 0 and hum.MaxHealth) or (bt * 10)
+        local hitsToDie = (mobDmg <= 0) and math.huge or (myMaxHp / mobDmg)
+        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10) and (hitsToDie >= 6)
+        safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= 10) and hasUsableFS
+    else
+        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
+        safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
+    end
     return safePP or safeFS
 end
 
@@ -10309,7 +10394,7 @@ local function isSkillAllowed(skillName, unlocked)
     return true
 end
 
-local function canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if type(zone) ~= "table" or type(unlocked) ~= "table" then
         return false
     end
@@ -10341,8 +10426,13 @@ local function canUseSoulAttackInZone(zone, unlocked, isManual, pp)
 end
 
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
-    local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (PP Hide / FS Orbit)")
+    local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
     if configured == "Auto Smart (PP Hide / FS Orbit)" then
+        configured = "Auto Smart (Hover / FS Orbit)"
+    elseif configured == "Underground Hide" then
+        configured = "Hover Above"
+    end
+    if configured == "Auto Smart (Hover / FS Orbit)" then
         local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
         local bt = State.getStat("BT")
         local canTankFast = (zoneBt <= 0) or (bt >= zoneBt * 5)
@@ -10353,16 +10443,19 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
             or isSkillAllowed("QuickSlash", unlocked)
             or isSkillAllowed("Punch", unlocked)
         local fsOneShotFast = hasFSBurst and (zoneBt <= 0 or fs >= zoneBt * 2)
-        local ppUndergroundDominant = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
-            and (pp >= fs * 1.5 or (isSkillAllowed("SwordRain", unlocked) and pp >= fs))
+        local rangedUsable = canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
+        local ppDominant = rangedUsable and (pp >= fs * 1.5 or (isSkillAllowed("SwordRain", unlocked) and pp >= fs))
         if canTankFast and hpHealthy and fsOneShotFast
             and (fs >= pp * 2 or not canUseSoulAttackInZone(zone, unlocked, isManual, pp))
-            and not ppUndergroundDominant
+            and not ppDominant
         then
             return "FS Orbit (Close)"
         end
-        if canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp) then
-            return "Underground Hide"
+        if rangedUsable then
+            return "Hover Above"
+        end
+        if isSkillAllowed("BulletPunch", unlocked) and not canTankFast then
+            return "Bullet Kite (Far)"
         end
         return "FS Orbit (Close)"
     end
@@ -10370,16 +10463,14 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
 end
 
 local function positionNearTarget(pos, mob, stance)
-    local mode = stance or tostring(Config.get("cb_position_mode") or "Auto Smart (PP Hide / FS Orbit)")
-    if popup.phase ~= "idle" and mode == "Underground Hide" then
-        return true, nil
+    local mode = stance or tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
+    if mode == "Auto Smart (PP Hide / FS Orbit)" then
+        mode = "Auto Smart (Hover / FS Orbit)"
+    elseif mode == "Underground Hide" then
+        mode = "Hover Above"
     end
     if DodgeService.isMobBlinking() then
         return true, nil
-    end
-    if mode == "Underground Hide" then
-        local depth = tonumber(Config.get("cb_underground_depth")) or 16
-        return Movement.undergroundBelow(pos, depth), CFrame.new(pos - Vector3.new(0, depth, 0))
     end
     local mobPos = (mob and mob.hrp and mob.hrp.Parent and mob.hrp.Position) or pos
     if mode == "FS Orbit (Close)" then
@@ -10413,7 +10504,7 @@ local function positionNearTarget(pos, mob, stance)
         local cf = (lookAt - standPos).Magnitude > 0.05 and CFrame.lookAt(standPos, lookAt) or CFrame.new(standPos)
         return Movement.tpTo(cf, { skyPlatform = true }), cf
     end
-    local height = tonumber(Config.get("cb_hover_height")) or 26
+    local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
     Movement.setNoclip(false)
     local standPos = pos + Vector3.new(0, height, 0)
     local lookAt = Vector3.new(pos.X, standPos.Y, pos.Z)
@@ -10480,87 +10571,7 @@ local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     return true
 end
 
-local function stepPopupStateMachine(fallbackPos)
-    if popup.phase == "idle" then
-        return false
-    end
-    local now = os.clock()
-    if popup.enteredAt > 0 and (now - popup.enteredAt) >= 1.5 then
-        local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
-        local retPos = popup.aimPos or fallbackPos
-        resetPopup()
-        if retPos then
-            Movement.undergroundBelow(retPos, underDepth)
-        end
-        return false
-    end
-    if popup.phase == "rising" then
-        if now >= popup.fireAt then
-            State.lastSelfProjectileAt = now
-            pcall(function()
-                if popup.fireSphere and popup.spherePos then
-                    State.fireRemote({ "Skill_SpherePunch", popup.spherePos })
-                    markSkillUsed("SpherePunch")
-                end
-                if popup.fireBullet and popup.bulletPos then
-                    punchHand = (punchHand == "Left") and "Right" or "Left"
-                    State.fireRemote({ "Skill_BulletPunch", punchHand, popup.bulletPos })
-                    markSkillUsed("BulletPunch")
-                end
-            end)
-            popup.phase = "fired"
-            popup.returnAt = now + POPUP_POST_FIRE_WAIT
-        end
-        return true
-    elseif popup.phase == "fired" then
-        if now >= popup.returnAt then
-            local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
-            local retPos = popup.aimPos or fallbackPos
-            resetPopup()
-            if retPos then
-                Movement.undergroundBelow(retPos, underDepth)
-            end
-            return true
-        end
-        return true
-    end
-    resetPopup()
-    return false
-end
-
-local function startPopupCast(aimPos, spherePos, bulletPos, fireSphere, fireBullet)
-    local hoverHeight = tonumber(Config.get("cb_hover_height")) or 26
-    local popHeight = math.max(16, math.min(24, hoverHeight))
-    local popPos = aimPos + Vector3.new(0, popHeight, 0)
-    local flatLook = Vector3.new(aimPos.X, popPos.Y, aimPos.Z)
-    local popCf = (flatLook - popPos).Magnitude > 0.1 and CFrame.lookAt(popPos, flatLook) or CFrame.new(popPos)
-    Movement.setNoclip(false)
-    Movement.tpTo(popCf, { skyPlatform = true })
-    local now = os.clock()
-    popup.phase = "rising"
-    popup.enteredAt = now
-    popup.fireAt = now + POPUP_PRE_FIRE_WAIT
-    popup.returnAt = 0
-    popup.aimPos = aimPos
-    popup.spherePos = spherePos
-    popup.bulletPos = bulletPos
-    popup.fireSphere = fireSphere == true
-    popup.fireBullet = fireBullet == true
-end
-
-local function fireFSProjectileWithPopUp(skillName, aimPos, mob, zone, isUnderground)
-    if isUnderground then
-        if popup.phase == "idle" then
-            startPopupCast(
-                aimPos,
-                skillName == "SpherePunch" and aimPos or nil,
-                skillName ~= "SpherePunch" and aimPos or nil,
-                skillName == "SpherePunch",
-                skillName ~= "SpherePunch"
-            )
-        end
-        return
-    end
+local function fireFSProjectile(skillName, aimPos)
     State.lastSelfProjectileAt = os.clock()
     if skillName == "SpherePunch" then
         State.fireRemote({ "Skill_SpherePunch", aimPos })
@@ -10571,15 +10582,9 @@ local function fireFSProjectileWithPopUp(skillName, aimPos, mob, zone, isUndergr
     markSkillUsed(skillName)
 end
 
-local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground, posMode, maxCount)
-    if skipBlocked then
-        return 0
-    end
+local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount)
     local limit = maxCount or 1
     if limit <= 0 then
-        return 0
-    end
-    if isUnderground and popup.phase ~= "idle" then
         return 0
     end
     local myHrp = State.getHRP()
@@ -10595,17 +10600,13 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
     if not canSphere and not canBullet then
         return 0
     end
-    if isUnderground and canSphere and canBullet and limit >= 2 then
-        startPopupCast(bulletPos, spherePos, bulletPos, true, true)
-        return 2
-    end
     local fired = 0
     if canSphere and fired < limit then
-        fireFSProjectileWithPopUp("SpherePunch", spherePos, mob, zone, isUnderground)
+        fireFSProjectile("SpherePunch", spherePos)
         fired = fired + 1
     end
-    if canBullet and fired < limit and (not isUnderground or popup.phase == "idle") then
-        fireFSProjectileWithPopUp("BulletPunch", bulletPos, mob, zone, isUnderground)
+    if canBullet and fired < limit then
+        fireFSProjectile("BulletPunch", bulletPos)
         fired = fired + 1
     end
     return fired
@@ -10719,10 +10720,6 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local pp = State.getStat("PP")
     local isManual = Config.get("cb_skill_mode") == "Manual"
     local posMode = stance or resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
-    local isUnderground = posMode == "Underground Hide"
-    if isUnderground and stepPopupStateMachine(mob.hrp.Position) then
-        return
-    end
     if isManual and soulAttacking and not isSkillAllowed("SoulAttack", unlocked) then
         endSoulAttack()
     end
@@ -10748,14 +10745,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local targetPart = mob.hrp
     local spherePos = clusterPos or targetPart.Position
     local bringActive = Config.get("cb_bring_mobs") == true
-    local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
-    local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
-    if isUnderground and favorFS and zoneBt > 0 and fs >= zoneBt * 0.5
-        and (isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked))
-    then
-        skipBlocked = false
-    end
 
     local skillsFired = 0
     local myHrp = State.getHRP()
@@ -10764,15 +10754,11 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
 
     if (bringActive or clusterPos ~= nil)
         and allowSphereRange
-        and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
     then
-        fireFSProjectileWithPopUp("SpherePunch", spherePos, mob, zone, isUnderground)
-        if isUnderground and popup.phase ~= "idle" then
-            return
-        end
+        fireFSProjectile("SpherePunch", spherePos)
         skillsFired = skillsFired + 1
         if lethalFs then
             primaryHitLethal = true
@@ -10860,7 +10846,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         local stMob = resolveSingleTarget()
         local bulletPos = (stMob and getBulletAimPos(stMob)) or (stMob and stMob.hrp and stMob.hrp.Position) or targetPart.Position
         if favorFS then
-            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, skipBlocked, stMob or mob, isUnderground, posMode, MAX_SKILLS_PER_TICK - skillsFired)
+            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired)
             skillsFired = skillsFired + firedProj
             if firedProj > 0 and lethalFs and stMob == mob then
                 primaryHitLethal = true
@@ -10878,7 +10864,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local projMob = resolveSingleTarget()
                 local projBullet = (projMob and getBulletAimPos(projMob)) or bulletPos
-                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, skipBlocked, projMob or mob, isUnderground, posMode, MAX_SKILLS_PER_TICK - skillsFired)
+                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired)
             end
         end
     end
@@ -10970,30 +10956,14 @@ function CombatService.getStrategySummary()
         targetZone = CombatService.selectTargetZone(true)
     end
     local posMode = resolveEffectiveStance(targetZone, unlocked, mode == "Manual", fs, pp)
-    local stanceTag = (posMode == "Underground Hide") and "PP Hide"
-        or ((posMode == "FS Orbit (Close)") and "FS Orbit"
-        or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode))
-    local hasUG = targetZone and canUseUndergroundSkillInZone(targetZone, unlocked, mode == "Manual", fs, pp) or false
-    local favorFS = (mode ~= "Manual") and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
-    local usePopUp = (posMode == "Underground Hide") and ((not hasUG) or favorFS) and canUseFSProjectileInZone(targetZone, unlocked, mode == "Manual", fs)
+    local stanceTag = (posMode == "FS Orbit (Close)") and "FS Orbit"
+        or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
     local activeNames = {}
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulAttack", "SpherePunch", "BulletPunch" }
-    local hasBlockedProjectile = false
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
-            if posMode == "Underground Hide" and (name == "SpherePunch" or name == "BulletPunch") then
-                if usePopUp then
-                    table.insert(activeNames, name .. "(PopUp)")
-                elseif hasUG then
-                    table.insert(activeNames, name .. "(Skip:UG)")
-                else
-                    table.insert(activeNames, name .. "(Skip:UG)")
-                    hasBlockedProjectile = true
-                end
-            else
-                table.insert(activeNames, name)
-            end
+            table.insert(activeNames, name)
         end
     end
     if isSkillAllowed("SpecialSkills", unlocked) then
@@ -11005,9 +10975,6 @@ function CombatService.getStrategySummary()
         and string.format("Retreat %d%% / Return %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
         or "HP Retreat OFF"
     local summary = string.format("<b>Strategy:</b> %s (%s | %s)\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, skillList, retreatTag)
-    if posMode == "Underground Hide" and hasBlockedProjectile then
-        summary = summary .. '\n<font color="#F59E0B">Warning: Projectile skills blocked underground</font>'
-    end
     if Config.get("cb_multi_zone_sweep") == true then
         local primaryZone = nil
         if Config.get("cb_hunt_index_enabled") == true then
@@ -11053,7 +11020,6 @@ function CombatService.step()
         State.isCombatRetreating = combatRetreating
         if combatRetreating then
             endSoulAttack()
-            resetPopup()
             Movement.setNoclip(false)
             State.isCombatEngaged = false
             State.combatStance = "Idle"
@@ -11065,10 +11031,10 @@ function CombatService.step()
                 TrainService.stepDumbbellFallback(true)
                 return true
             end
-            if Config.get("surv_evade_dest") == "High Sky" then
-                Movement.tpToHighSky()
-                State.setCombatTarget("High Sky Regen")
-                State.setDoing(string.format("Combat: High Sky Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
+                State.setCombatTarget("Sky Perch Regen")
+                State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             else
                 Movement.tpToSafeZone()
                 State.setCombatTarget("SafeZone Regen")
@@ -11084,7 +11050,6 @@ function CombatService.step()
     local zone, reason = CombatService.selectTargetZone()
     if reason == "index_train_wait" and zone then
         endSoulAttack()
-        resetPopup()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -11106,7 +11071,6 @@ function CombatService.step()
 
     if not zone then
         endSoulAttack()
-        resetPopup()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -11144,7 +11108,6 @@ function CombatService.step()
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
         endSoulAttack()
-        resetPopup()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -11300,13 +11263,9 @@ function CombatService.step()
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
-    if stance ~= "Underground Hide" and popup.phase ~= "idle" then
-        resetPopup()
-    end
 
     if not activeMob then
         endSoulAttack()
-        resetPopup()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
         local now = os.clock()
@@ -11414,7 +11373,6 @@ end
 
 function CombatService.destroy()
     endSoulAttack()
-    resetPopup()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.combatStance = "Idle"
@@ -11497,7 +11455,6 @@ local friendPending = {}
 local lastMobBlinkAt = 0
 local mobBlinkUntil = 0
 local savedReturnCFrame = nil
-local savedWasUnderground = false
 local dodgeReturnAt = 0
 local dodgeHardCapAt = 0
 local trackedThreatPart = nil
@@ -11657,7 +11614,23 @@ function DodgeService.setCounterHandler(fn)
     counterHandler = fn
 end
 
-local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
+local function getPlayerRep(plr)
+    if not plr then
+        return 0
+    end
+    local attr = plr:GetAttribute("Reputation")
+    if type(attr) == "number" then
+        return attr
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    local st = ls and ls:FindFirstChild("Status")
+    if st and type(st.Value) == "number" then
+        return st.Value
+    end
+    return 0
+end
+
+local function triggerMobMicroBlink(threatPos, reason, _isPenetrating)
     if State.paused or State.isQuestTalking then
         return
     end
@@ -11668,10 +11641,6 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
         return
     end
     if Movement.isInSafeZone() then
-        return
-    end
-    local isUnderground = State.combatStance == "Underground Hide"
-    if isUnderground and isPenetrating ~= true then
         return
     end
     local now = os.clock()
@@ -11687,24 +11656,14 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     lastReason = tostring(reason or "MobAttack")
     State.recordMobDodge()
 
-    local evadePos
-    if isUnderground then
-        local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
-        if toThreat.Magnitude < 0.05 then
-            toThreat = Vector3.new(1, 0, 0)
-        else
-            toThreat = toThreat.Unit
-        end
-        local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
-        local minY = (tonumber(Workspace.FallenPartsDestroyHeight) or -500) + 25
-        evadePos = Vector3.new(
-            myHrp.Position.X + perp.X * 18,
-            math.max(myHrp.Position.Y, minY),
-            myHrp.Position.Z + perp.Z * 18
-        )
+    local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
+    if toThreat.Magnitude < 0.05 then
+        toThreat = Vector3.new(1, 0, 0)
     else
-        evadePos = myHrp.Position + Vector3.new(0, 16, 0)
+        toThreat = toThreat.Unit
     end
+    local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
+    local evadePos = myHrp.Position + perp * 16 + Vector3.new(0, 12, 0)
     local lookTarget = threatPos and Vector3.new(threatPos.X, evadePos.Y, threatPos.Z) or (evadePos + myHrp.CFrame.LookVector)
     local evadeCf = (evadePos - lookTarget).Magnitude > 0.05
         and CFrame.lookAt(evadePos, lookTarget)
@@ -11732,17 +11691,16 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     if not State.isUltraInstinctDodging then
         savedReturnCFrame = myHrp.CFrame
-        savedWasUnderground = (State.combatStance == "Underground Hide")
         State.isUltraInstinctDodging = true
         dodgeReturnAt = now + returnDelay
         dodgeHardCapAt = now + math.max(returnDelay + 1.5, 3.5)
         trackedThreatPart = threatPart
         State.recordUiDodge()
         Watcher.recordAction("UI_DODGE", lastReason)
-        if Config.get("surv_evade_dest") == "SafeZone" then
-            Movement.tpToSafeZone()
+        if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            Movement.tpToSkyPerch()
         else
-            Movement.tpToHighSky()
+            Movement.tpToSafeZone()
         end
     else
         if threatPart then
@@ -11765,7 +11723,9 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
         return false
     end
-    if Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
+    local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
+    local skipCounterForGoodRep = protectGoodRep and (getPlayerRep(attackerPlr) >= 0)
+    if not skipCounterForGoodRep and Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
         local okC, countered = pcall(counterHandler, attackerPlr, reason)
         if okC and countered == true then
             lastReason = string.format("Counter:%s:%s", attackerPlr.Name, tostring(reason or "Attack"))
@@ -12142,7 +12102,6 @@ function DodgeService.step()
     if State.isDead then
         State.isUltraInstinctDodging = false
         savedReturnCFrame = nil
-        savedWasUnderground = false
         trackedThreatPart = nil
         return false
     end
@@ -12155,14 +12114,9 @@ function DodgeService.step()
     end
     if now >= dodgeReturnAt or now >= dodgeHardCapAt then
         local retCf = savedReturnCFrame
-        local wasUnderground = savedWasUnderground
         State.isUltraInstinctDodging = false
         savedReturnCFrame = nil
-        savedWasUnderground = false
         trackedThreatPart = nil
-        if wasUnderground == true then
-            Movement.setNoclip(true)
-        end
         if retCf then
             Movement.tpTo(retCf, { skyPlatform = true })
         end
@@ -12220,7 +12174,6 @@ function DodgeService.destroy()
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0
     savedReturnCFrame = nil
-    savedWasUnderground = false
     trackedThreatPart = nil
     lastHealth = nil
 end
@@ -14974,7 +14927,7 @@ local function isProtectedTarget(plr)
     if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
         return true
     end
-    return true
+    return false
 end
 
 local function isSafeToEngage(hum, unlocked)
@@ -14991,7 +14944,7 @@ local function isSafeToEngage(hum, unlocked)
     if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
         return true
     end
-    return true
+    return false
 end
 
 local function matchesSide(rep)
@@ -15005,6 +14958,12 @@ local function matchesSide(rep)
     return rep >= 0
 end
 
+local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
+    State.fireRemote({ "Setting", "DmgHeroes", dmgHeroes == true })
+    State.fireRemote({ "Setting", "DmgVillains", dmgVillains == true })
+    State.fireRemote({ "Setting", "DmgInnocents", dmgInnocents == true })
+end
+
 local function syncDamageFilterSettings()
     local side = tostring(Config.get("rep_side") or "Villain Farm")
     local includeInnocent = Config.get("rep_include_innocent") ~= false
@@ -15014,13 +14973,14 @@ local function syncDamageFilterSettings()
     end
     lastSettingKey = key
     if side == "Hero Farm" then
-        State.fireRemote({ "Setting", "OnlyDmgVillain", true })
-        State.fireRemote({ "Setting", "OnlyDmgHero", false })
-        Watcher.recordAction("REP", "Enabled OnlyDmgVillain protection for Hero Farm")
+        applyDamageSwitches(false, true, false)
+        Watcher.recordAction("REP", "Enabled DmgVillains only for Hero Farm")
+    elseif includeInnocent then
+        applyDamageSwitches(true, false, true)
+        Watcher.recordAction("REP", "Villain Farm: targeting Innocents & Heroes")
     else
-        State.fireRemote({ "Setting", "OnlyDmgVillain", false })
-        State.fireRemote({ "Setting", "OnlyDmgHero", not includeInnocent })
-        Watcher.recordAction("REP", includeInnocent and "Villain Farm: targeting Innocents & Heroes" or "Villain Farm: targeting Heroes only")
+        applyDamageSwitches(true, false, false)
+        Watcher.recordAction("REP", "Villain Farm: targeting Heroes only")
     end
 end
 
@@ -15059,6 +15019,14 @@ local function endCounter(restorePos)
     counter.expiresAt = 0
     counter.returnCf = nil
     counter.reason = nil
+    if Config.get("rep_enabled") ~= true and type(counter.savedSwitches) == "table" then
+        applyDamageSwitches(
+            counter.savedSwitches.DmgHeroes,
+            counter.savedSwitches.DmgVillains,
+            counter.savedSwitches.DmgInnocents
+        )
+    end
+    counter.savedSwitches = nil
     if restorePos and retCf and not State.isDead then
         Movement.tpTo(retCf, { skyPlatform = true })
     end
@@ -15078,18 +15046,32 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     if isProtectedTarget(attackerPlr) or State.isDead then
         return false
     end
+    local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
+    if protectGoodRep and RepService.getPlayerReputation(attackerPlr) >= 0 then
+        return false
+    end
     local myHrp = State.getHRP()
     if not counter.returnCf and myHrp then
         counter.returnCf = myHrp.CFrame
     end
+    local data = State.getClientData()
+    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    counter.savedSwitches = {
+        DmgHeroes = (settings and settings.DmgHeroes ~= nil) and (settings.DmgHeroes == true) or true,
+        DmgVillains = (settings and settings.DmgVillains ~= nil) and (settings.DmgVillains == true) or true,
+        DmgInnocents = (settings and settings.DmgInnocents ~= nil) and (settings.DmgInnocents == true) or true,
+    }
     local dur = math.clamp(tonumber(timeoutSec) or tonumber(Config.get("surv_auto_counter_timeout")) or 6, 3, 12)
     counter.target = attackerPlr
     counter.expiresAt = os.clock() + dur
     counter.reason = tostring(reason or "Attack")
     State.isCounterAttacking = true
     lastSettingKey = "Counter"
-    State.fireRemote({ "Setting", "OnlyDmgVillain", false })
-    State.fireRemote({ "Setting", "OnlyDmgHero", false })
+    if protectGoodRep then
+        applyDamageSwitches(false, true, false)
+    else
+        applyDamageSwitches(true, true, true)
+    end
     Watcher.recordAction("COUNTER", string.format("Auto-Counter %s (%s, %ds)", attackerPlr.Name, counter.reason, math.floor(dur)))
     return true
 end
@@ -15369,10 +15351,10 @@ function RepService.step()
             return false
         elseif State.getHpPercent() <= 30 then
             endCounter(false)
-            if Config.get("surv_evade_dest") == "SafeZone" then
-                Movement.tpToSafeZone()
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             else
-                Movement.tpToHighSky()
+                Movement.tpToSafeZone()
             end
             return true
         elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then
@@ -16649,23 +16631,25 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 
     if isHpRetreat == true then
         State.setActiveTrainStats("FS", nil)
-        if Config.get("surv_evade_dest") == "SafeZone" then
+        if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch()
+            end
+            TrainService.ensureCombatDumbbellNonBlocking()
+            State.setCurrentZone("Sky Perch (FS Regen)")
+            State.setDoing("Dumbbell FS: Sky Perch Regen", "Train FS")
+        else
             Movement.tpToSafeZone()
             State.setCurrentZone("SafeZone (FS Regen)")
             State.setDoing("Dumbbell FS: SafeZone Regen", "Train FS")
-        else
-            local hrp = State.getHRP()
-            if not hrp or hrp.Position.Y < 20000 then
-                Movement.tpToHighSky()
-            end
-            TrainService.ensureCombatDumbbellNonBlocking()
-            State.setCurrentZone("High Sky (FS Regen)")
-            State.setDoing("Dumbbell FS: High Sky Regen", "Train FS")
         end
         return true
     end
 
     local spot = tostring(Config.get("tr_dumbbell_fallback_spot") or "Best Safe BT Zone (BT+FS)")
+    if spot == "High Sky (Safe)" or spot == "High Sky" then
+        spot = "Sky Perch (In-Bounds)"
+    end
     if spot == "Best Safe BT Zone (BT+FS)" then
         local areas = Registry.getTrainingAreas("BT")
         local bt = State.getStat("BT")
@@ -16684,21 +16668,20 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
             end
             return true
         end
-        spot = "High Sky (Safe)"
+        spot = "Sky Perch (In-Bounds)"
     end
 
-    if spot == "High Sky (Safe)" then
-        local hrp = State.getHRP()
-        if not hrp or hrp.Position.Y < 20000 then
-            Movement.tpToHighSky()
+    if spot == "Sky Perch (In-Bounds)" then
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
         end
         TrainService.ensureCombatDumbbellNonBlocking()
         State.setActiveTrainStats("FS", nil)
-        State.setCurrentZone("High Sky (Dumbbell FS)")
-        State.setDoing("Dumbbell FS (High Sky)", "Train FS")
+        State.setCurrentZone("Sky Perch (Dumbbell FS)")
+        State.setDoing("Dumbbell FS (Sky Perch)", "Train FS")
         local curHrp = State.getHRP()
         if curHrp then
-            State.setFarmAnchor(curHrp.CFrame, "FS", "Fist Training2", "High Sky (Dumbbell FS)")
+            State.setFarmAnchor(curHrp.CFrame, "FS", "Fist Training2", "Sky Perch (Dumbbell FS)")
         end
         return true
     end
@@ -16978,15 +16961,14 @@ local function trainBT()
                     ensureInsideArea(baseArea, "BT")
                     State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
                 else
-                    if Config.get("surv_evade_dest") == "SafeZone" then
+                    if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                        if not Movement.isAtSkyPerch(80) then
+                            Movement.tpToSkyPerch()
+                        end
+                        State.setCurrentZone("Sky Perch (BT Regen)")
+                    else
                         Movement.tpToSafeZone()
                         State.setCurrentZone("SafeZone (BT Regen)")
-                    else
-                        local hrp = State.getHRP()
-                        if not hrp or hrp.Position.Y < 20000 then
-                            Movement.tpToHighSky()
-                        end
-                        State.setCurrentZone("High Sky (BT Regen)")
                     end
                     State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
                 end
@@ -17491,15 +17473,18 @@ local function checkProximityThreat()
                 end
                 if isThreat then
                     State.recordProxDodge()
-                    local action = tostring(Config.get("surv_prox_action") or "High Sky")
+                    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
+                    if action == "High Sky" then
+                        action = "SafeZone"
+                    end
                     Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
                     if action == "Server Hop" then
                         TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
-                    elseif action == "SafeZone" then
-                        Movement.tpToSafeZone()
+                    elseif action == "Sky Perch (In-Bounds)" then
+                        Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     else
-                        Movement.tpToHighSky()
+                        Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     end
                     State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
@@ -17904,10 +17889,10 @@ local function checkKillLogThreat()
             evadeState.reason = "KillLogThreat"
             evadeState.killLogUntil = now + 12.0
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "SafeZone" then
-                Movement.tpToSafeZone()
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             else
-                Movement.tpToHighSky()
+                Movement.tpToSafeZone()
             end
             State.setDoing("Evading KillLog Threat", "Evade")
             Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
@@ -17924,6 +17909,22 @@ local function checkKillLogThreat()
     return false
 end
 
+local flingRecoverUntil = 0
+
+local function stepFlingRecovery()
+    if Movement.recoverFromFling() then
+        Watcher.recordAction("SURV", "World-Edge / Fling recovered -> SafeZone")
+        flingRecoverUntil = os.clock() + 1.5
+        State.setDoing("Recovered from Fling -> SafeZone", "Surv")
+        return true
+    end
+    if flingRecoverUntil > os.clock() then
+        State.setDoing("World-Edge Recovery Hold", "Surv")
+        return true
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -17932,6 +17933,9 @@ function TrainService.stepSurvival()
         return true
     end
     stepHumanInputPing()
+    if stepFlingRecovery() then
+        return true
+    end
     local hum = State.getHumanoid()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
@@ -18032,10 +18036,10 @@ function TrainService.stepSurvival()
         if not State.isEvading and hpPct <= thresh then
             evadeState.reason = "LowHP"
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "SafeZone" then
-                Movement.tpToSafeZone()
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             else
-                Movement.tpToHighSky()
+                Movement.tpToSafeZone()
             end
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
@@ -20137,7 +20141,7 @@ local function buildTrainingTab(ctx)
     end)
     addToggle(autoBox, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
     autoBox:AddDropdown("tr_dumbbell_fallback_spot", {
-        Values = { "Best Safe BT Zone (BT+FS)", "High Sky (Safe)", "Outside SafeZone" },
+        Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
         Default = Config.get("tr_dumbbell_fallback_spot"),
         Text = "Dumbbell Fallback Spot",
         Tooltip = "Where to lift Dumbbell when mob zones are empty, on Shard Blitz cooldown, or unsafe",
@@ -20514,7 +20518,7 @@ local function buildCombatTab(ctx)
         })
         addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
+        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
         addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
         addToggle(cbBox, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
         addToggle(cbBox, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
@@ -20523,15 +20527,14 @@ local function buildCombatTab(ctx)
     safeSection("Positioning & Skill Rotation", function()
         local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
         posBox:AddDropdown("cb_position_mode", {
-            Values = { "Auto Smart (PP Hide / FS Orbit)", "FS Orbit (Close)", "Bullet Kite (Far)", "Underground Hide", "Hover Above", "Melee Dip" },
+            Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
             Default = Config.get("cb_position_mode"),
             Text = "Positioning Mode",
             Callback = function(val)
                 Config.set("cb_position_mode", tostring(val))
             end,
         })
-        addSlider(posBox, "cb_hover_height", "Hover Height", 12, 48, 0, " studs")
-        addSlider(posBox, "cb_underground_depth", "Underground Depth", 8, 32, 0, " studs")
+        addSlider(posBox, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
         posBox:AddDropdown("cb_skill_mode", {
             Values = { "Auto Smart", "Manual" },
             Default = Config.get("cb_skill_mode"),
@@ -20586,7 +20589,7 @@ local function buildCombatTab(ctx)
             Values = { "Villain Farm", "Hero Farm" },
             Default = Config.get("rep_side"),
             Text = "Reputation Side",
-            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with OnlyDmgVillain enabled",
+            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
             Callback = function(val)
                 Config.set("rep_side", tostring(val))
             end,
@@ -20634,15 +20637,16 @@ local function buildSurvivalTab(ctx)
     addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     addToggle(survBox, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
-    addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
+    addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
     addToggle(survBox, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
     addSlider(survBox, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
     addSlider(survBox, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
     addToggle(survBox, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
+    addToggle(survBox, "surv_counter_protect_good_rep", "Protect Good Rep in Auto-Counter", "Skip Auto-Counter on Innocent/Hero attackers to avoid Lawbreaker status in 1.25")
     addSlider(survBox, "surv_auto_counter_timeout", "Auto-Counter Max Chase (s)", 3, 12, 0, "s")
     survBox:AddDropdown("surv_evade_dest", {
-        Values = { "High Sky", "SafeZone" },
+        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
         Default = Config.get("surv_evade_dest"),
         Text = "Evade Destination",
         Callback = function(val)
@@ -20671,7 +20675,7 @@ local function buildSurvivalTab(ctx)
     addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
-        Values = { "High Sky", "SafeZone", "Server Hop" },
+        Values = { "SafeZone", "Sky Perch (In-Bounds)", "Server Hop" },
         Default = Config.get("surv_prox_action"),
         Text = "Proximity Action",
         Callback = function(val)
@@ -20707,10 +20711,10 @@ local function buildSurvivalTab(ctx)
     addSlider(proxBox, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
 
     hub:addPairedButtons(proxBox, {
-        Text = "Evade High Sky",
+        Text = "Evade Sky Perch",
         Func = function()
-            Movement.tpToHighSky()
-            hub:notify("Survival", "Warped to High Sky (Y=25000)", 2, "shield")
+            Movement.tpToSkyPerch()
+            hub:notify("Survival", "Warped to Sky Perch (In-Bounds)", 2, "shield")
         end,
     }, {
         Text = "Low-Pop Hop Now",
@@ -21076,7 +21080,7 @@ local function buildRadarTravelTab(ctx)
     })
 
     local tpBox = hub:addRightGroupbox(tab, "Quick-Teleport Hub", "map")
-    local tpOpts = { "SafeZone", "High Sky (Y=25000)", "Outside SafeZone" }
+    local tpOpts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
     local tpLookup = {}
     for _, statKey in ipairs({ "FS", "BT", "PP" }) do
         for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
@@ -21119,8 +21123,8 @@ local function buildRadarTravelTab(ctx)
         Func = function()
             if selectedTp == "SafeZone" then
                 Movement.tpToSafeZone()
-            elseif selectedTp == "High Sky (Y=25000)" then
-                Movement.tpToHighSky()
+            elseif selectedTp == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
             elseif selectedTp == "Outside SafeZone" then
                 Movement.tpToOutsideSafeZone()
             else
