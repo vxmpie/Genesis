@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "65650a2",
-    builtAt = "2026-12-10 12:14",
+    commit = "2f1df0e",
+    builtAt = "2026-12-10 12:21",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2f1df0e", date = "2026-12-10", message = "fix(spts): fix Sath dialogue cut-off and SafeZone talk lock" },
         { hash = "65650a2", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Shard Blitz rotation" },
         { hash = "29d1884", date = "2026-12-10", message = "fix(spts): add streaming-aware round-robin rotation for Shard Blitz" },
         { hash = "2e868ac", date = "2026-12-10", message = "chore(spts): rebuild main.lua for RichText and Radar KillLog UI fix" },
@@ -38,7 +39,6 @@ return {
         { hash = "fabf8a7", date = "2026-12-10", message = "chore(spts): rebuild main.lua for BT retreat escalation" },
         { hash = "53d808a", date = "2026-12-10", message = "fix(spts): add BT retreat net-drain escalation and safe unchained regen" },
         { hash = "6f92a6f", date = "2026-12-10", message = "chore(spts): rebuild v4.13 bundle (commit 8ff5856)" },
-        { hash = "8ff5856", date = "2026-12-10", message = "feat(spts): v4.13 combat v2, ultra instinct and mob auto-dodge, and bt tier-1 net-drain escalation" },
     },
 }
 end
@@ -12655,6 +12655,7 @@ end
 -- ================= MODULE: services/quest_service =================
 __modules["services/quest_service"] = function(require)
 -- --- Services ---
+local GuiService = game:GetService("GuiService")
 local PathfindingService = game:GetService("PathfindingService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -12872,6 +12873,29 @@ local function clickGuiButton(btn)
     return clicked
 end
 
+local function fireSignalConnections(sig)
+    if type(getconnections) ~= "function" or not sig then
+        return 0
+    end
+    local count = 0
+    pcall(function()
+        local conns = getconnections(sig)
+        count = #conns
+        for _, conn in ipairs(conns) do
+            if conn then
+                if type(conn.Fire) == "function" then
+                    pcall(function()
+                        conn:Fire()
+                    end)
+                elseif type(conn.Function) == "function" then
+                    pcall(conn.Function)
+                end
+            end
+        end
+    end)
+    return count
+end
+
 local function advanceQuestDialogPage(liveFrame, nextBtn)
     if not (liveFrame and nextBtn) then
         return false
@@ -12889,15 +12913,39 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
         return false
     end
 
-    if type(firesignal) == "function" then
-        pcall(firesignal, nextBtn.Activated)
-        task.wait(0.05)
-        if didAdvance() then
-            return true
+    local buttons = {}
+    for _, child in ipairs(liveFrame:GetChildren()) do
+        if child.Name == "Btn" then
+            table.insert(buttons, child)
         end
+    end
+    if #buttons == 0 then
+        table.insert(buttons, nextBtn)
+    end
 
-        pcall(firesignal, nextBtn.MouseButton2Click)
-        task.wait(0.05)
+    for _, btn in ipairs(buttons) do
+        fireSignalConnections(btn.Activated)
+    end
+    task.wait(0.06)
+    if didAdvance() then
+        return true
+    end
+
+    for _, btn in ipairs(buttons) do
+        fireSignalConnections(btn.MouseButton2Click)
+        fireSignalConnections(btn.MouseButton1Click)
+    end
+    task.wait(0.06)
+    if didAdvance() then
+        return true
+    end
+
+    if type(firesignal) == "function" then
+        for _, btn in ipairs(buttons) do
+            pcall(firesignal, btn.Activated)
+            pcall(firesignal, btn.MouseButton2Click)
+        end
+        task.wait(0.06)
         if didAdvance() then
             return true
         end
@@ -12905,15 +12953,17 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
 
     if VirtualInputManager then
         pcall(function()
+            local sg = getQuestScreenGui()
+            local insetY = (sg and sg.IgnoreGuiInset) and 0 or GuiService:GetGuiInset().Y
             local pos = nextBtn.AbsolutePosition
             local size = nextBtn.AbsoluteSize
             local cx = pos.X + (size.X * 0.5)
-            local cy = pos.Y + (size.Y * 0.5) + 36
+            local cy = pos.Y + (size.Y * 0.5) + insetY
             VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
             task.wait(0.05)
             VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
         end)
-        task.wait(0.05)
+        task.wait(0.06)
         if didAdvance() then
             return true
         end
@@ -12923,7 +12973,7 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
             task.wait(0.05)
             VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
         end)
-        task.wait(0.05)
+        task.wait(0.06)
         if didAdvance() then
             return true
         end
@@ -13140,19 +13190,53 @@ function QuestService.claimMainNow(force)
         return true
     end
 
+    if not succeeded then
+        local cam = Workspace.CurrentCamera
+        if cam and cam.CameraType == Enum.CameraType.Scriptable then
+            pcall(function()
+                cam.CameraType = Enum.CameraType.Custom
+                local hum = State.getHumanoid()
+                if hum then
+                    cam.CameraSubject = hum
+                end
+            end)
+        end
+    end
+
     mainFailStreak = mainFailStreak + 1
     local backoffSec = math.min(30, mainFailStreak * 10)
     mainBackoffUntil = os.clock() + backoffSec
     local remFrame = getQuestMsgFrame()
     local remPageVal = remFrame and remFrame:FindFirstChild("Page")
+    local hasGC = type(getconnections) == "function"
+    local actConns = 0
+    local m2Conns = 0
+    local msgPreview = ""
+    if remFrame then
+        local remBtn = remFrame:FindFirstChild("Btn")
+        if hasGC and remBtn then
+            pcall(function()
+                actConns = #getconnections(remBtn.Activated)
+                m2Conns = #getconnections(remBtn.MouseButton2Click)
+            end)
+        end
+        local msgTxt = remFrame:FindFirstChild("MsgTxt")
+        if msgTxt and type(msgTxt.Text) == "string" then
+            msgPreview = string.sub(msgTxt.Text, 1, 24)
+        end
+    end
     Watcher.recordAction(
         "QUEST",
         string.format(
-            "Sath Quest #%d turn-in unchanged (clicks=%d, frameOpen=%s, page=%s); backoff %ds",
+            "Sath Quest #%d turn-in unchanged (clicks=%d, frameOpen=%s, page=%s, hasGC=%s, actConns=%d, m2Conns=%d, msg=%q); backoff %ds",
             nextNo,
             clicksSent,
             tostring(remFrame ~= nil),
             tostring(remPageVal and remPageVal.Value or nil),
+            tostring(hasGC),
+            actConns,
+            m2Conns,
+            msgPreview,
             backoffSec
         )
     )
