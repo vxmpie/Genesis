@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "d6032ba",
-    builtAt = "2026-12-10 14:24",
+    commit = "7991cee",
+    builtAt = "2026-12-10 14:28",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "7991cee", date = "2026-12-10", message = "fix(spts): rotate Shard Blitz least-recently-cleared across all safe zones" },
         { hash = "d6032ba", date = "2026-12-10", message = "fix(spts): v4.14.3 streaming-aware combat probe, body-chain leg weight guard, and non-blocking equip" },
         { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
         { hash = "122c74a", date = "2026-12-10", message = "fix(spts): v4.14.1 wave 1 hotfix for UI dodge, dumbbell spam, speed-first combat, and survival perf" },
@@ -38,7 +39,6 @@ return {
         { hash = "8bf7e9a", date = "2026-12-10", message = "feat(spts): implement v4.14 dumbbell mob sync, UI v2, combat v2.5, and pvp auto-counter" },
         { hash = "a031cd0", date = "2026-12-10", message = "fix(spts): invoke conn.Function directly before conn:Fire for Sath dialogue" },
         { hash = "043187d", date = "2026-12-10", message = "fix(spts): use getconnections for Sath dialogue advance and restore camera on abort" },
-        { hash = "2f1df0e", date = "2026-12-10", message = "fix(spts): fix Sath dialogue cut-off and SafeZone talk lock" },
     },
 }
 end
@@ -10212,11 +10212,6 @@ function CombatService.selectTargetZone(readOnly)
         if #safeZones == 0 then
             return nil, "low_stats"
         end
-        for _, z in ipairs(safeZones) do
-            if #getFilteredLiveMonsters(z.id) > 0 then
-                return z, "shard_blitz"
-            end
-        end
         local now = os.clock()
         local currentSafeZone = nil
         if currentZoneId ~= nil then
@@ -10226,6 +10221,9 @@ function CombatService.selectTargetZone(readOnly)
                     break
                 end
             end
+        end
+        if currentSafeZone and #getFilteredLiveMonsters(currentSafeZone.id) > 0 then
+            return currentSafeZone, "shard_blitz"
         end
         local streamGrace = getAdaptiveStreamGrace()
         if currentSafeZone and zoneArrivedAt > 0 and (now - zoneArrivedAt) < streamGrace then
@@ -10241,8 +10239,9 @@ function CombatService.selectTargetZone(readOnly)
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
             local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
             local clearedAt = blitzZoneClearedAt[z.id]
+            local hasLive = #getFilteredLiveMonsters(z.id) > 0
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
-                and (clearedAt == nil or (now - clearedAt) >= zoneCd)
+                and (hasLive or clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
                 local ts = clearedAt or 0
                 if ts < bestClearedAt then

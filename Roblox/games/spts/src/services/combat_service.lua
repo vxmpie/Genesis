@@ -686,11 +686,6 @@ function CombatService.selectTargetZone(readOnly)
         if #safeZones == 0 then
             return nil, "low_stats"
         end
-        for _, z in ipairs(safeZones) do
-            if #getFilteredLiveMonsters(z.id) > 0 then
-                return z, "shard_blitz"
-            end
-        end
         local now = os.clock()
         local currentSafeZone = nil
         if currentZoneId ~= nil then
@@ -700,6 +695,9 @@ function CombatService.selectTargetZone(readOnly)
                     break
                 end
             end
+        end
+        if currentSafeZone and #getFilteredLiveMonsters(currentSafeZone.id) > 0 then
+            return currentSafeZone, "shard_blitz"
         end
         local streamGrace = getAdaptiveStreamGrace()
         if currentSafeZone and zoneArrivedAt > 0 and (now - zoneArrivedAt) < streamGrace then
@@ -715,8 +713,9 @@ function CombatService.selectTargetZone(readOnly)
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
             local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
             local clearedAt = blitzZoneClearedAt[z.id]
+            local hasLive = #getFilteredLiveMonsters(z.id) > 0
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
-                and (clearedAt == nil or (now - clearedAt) >= zoneCd)
+                and (hasLive or clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
                 local ts = clearedAt or 0
                 if ts < bestClearedAt then
