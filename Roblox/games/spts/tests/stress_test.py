@@ -306,8 +306,8 @@ def test_spts_contracts() -> None:
         and "tonumber(setId) or setId" in quest_src,
     )
     check(
-        "Contract: Periodic DLQ/WLQ sets local entry.Claim = true guard",
-        "entry.Claim = true" in quest_src and "periodicCooldowns" in quest_src,
+        "Contract: Periodic DLQ/WLQ uses local periodicClaimAttemptAt guard without mutating entry.Claim",
+        "entry.Claim = true" not in quest_src and "periodicClaimAttemptAt" in quest_src,
     )
     check(
         "Contract: SlamHammer & SwordRain not locked by SpecialSkillConfig.IsReleased",
@@ -749,6 +749,55 @@ def test_spts_contracts() -> None:
         and weights_tab_start != -1
         and train_tab_start < db_toggle_pos < weights_tab_start
         and train_tab_start < db_spot_pos < weights_tab_start,
+    )
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    check(
+        "Contract v4.14.2: Train BT Ladder, Retreat Perf/Safety, ETA, Manual FS & Survival De-conflict",
+        "local verifiedAreas = {}" in train_src
+        and "for vIdx, area in ipairs(verifiedAreas) do" in train_src
+        and "math.max(area.reqStat, (area.damage > 0) and (area.damage / 10) or area.reqStat)" in train_src
+        and 'Registry.canUseTrainingArea(area, "BT")' in train_src
+        and "retreatToSafeBasePool" in train_src
+        and "if area.verified == true and area.reqStat > curVal then" in train_src
+        and "isExplicitManualFs" in train_src
+        and "evadeState" in train_src
+        and 'evadeState.reason == "KillLogThreat"' in train_src
+        and "not State.isQuestTalking and checkKillLogThreat()" in train_src
+        and "not State.isQuestTalking and stepCrowdAutoHop()" in train_src,
+    )
+    check(
+        "Contract v4.14.2: Rep, Combat Hunt Index, Gear/State/Init Roll Lock",
+        "engagedLastDmgAt = os.clock()" in rep_src
+        and 'lastSettingKey = "Counter"' in rep_src
+        and "if not friendPending[uid] then" in rep_src
+        and "and (not isHoverStance)" in rep_src
+        and "and findZoneById(zones, s.id) ~= nil" in combat_src
+        and "Auto-enabled Auto-Train for Hunt Index wait" in combat_src
+        and "if qty > 0 then" in gear_src
+        and "isRollingPack = false" in state_src
+        and "State.isRollingPack = true" in gear_src
+        and "elseif State.isRollingPack == true then" in init_src,
+    )
+    check(
+        "Contract v4.14.2: Registry, Quest Non-Blocking/Safe, KillLog, Config & UI Sync",
+        "if cache.shopItems and #cache.shopItems > 0 then" in reg_src
+        and "statBucket(ms)" in reg_src
+        and "PACK_META_KEYS" in reg_src
+        and "if parsedReq > reqMS then" not in reg_src
+        and "isClaimingMain" in quest_src
+        and "periodicClaimAttemptAt" in quest_src
+        and "State.isSaveLoaded() ~= true" in quest_src
+        and "btn.MouseButton1Click" in quest_src
+        and "GuiService:GetGuiInset().Y" in quest_src
+        and "wpDeadline" in quest_src
+        and "appliedAllyFriendlyFire" in killlog_src
+        and "normalizeMultiMap" in cfg_src
+        and "skinLookup" in ui_src
+        and "dynamicRefreshers" in ui_src
+        and "huntIndexTargetOpts" in ui_src
+        and '"pause_all", "cb_hunt_index_enabled"' in ui_src,
     )
 
 

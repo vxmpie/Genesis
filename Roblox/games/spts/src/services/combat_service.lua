@@ -461,7 +461,7 @@ local function resolveHuntIndexTarget(zones, readOnly)
     if targetCfg == "Auto Lowest" then
         if resolvedId == nil then
             for _, s in ipairs(sets) do
-                if not s.complete then
+                if not s.complete and findZoneById(zones, s.id) ~= nil then
                     resolvedId = s.id
                     if not readOnly then
                         activeHuntZoneId = s.id
@@ -534,14 +534,14 @@ local function resolveHuntIndexTarget(zones, readOnly)
         if afterMode == "Continue Next Index" then
             local nextEntry = nil
             for _, s in ipairs(sets) do
-                if s.id > targetEntry.id and not s.complete then
+                if s.id > targetEntry.id and not s.complete and findZoneById(zones, s.id) ~= nil then
                     nextEntry = s
                     break
                 end
             end
             if not nextEntry then
                 for _, s in ipairs(sets) do
-                    if not s.complete then
+                    if not s.complete and findZoneById(zones, s.id) ~= nil then
                         nextEntry = s
                         break
                     end
@@ -584,6 +584,32 @@ local function resolveHuntIndexTarget(zones, readOnly)
     end
 
     local zone = findZoneById(zones, targetEntry.id)
+    if not zone then
+        if afterMode == "Continue Next Index" then
+            local nextEntry = nil
+            for _, s in ipairs(sets) do
+                if s.id > targetEntry.id and not s.complete and findZoneById(zones, s.id) ~= nil then
+                    nextEntry = s
+                    break
+                end
+            end
+            if nextEntry then
+                if targetCfg ~= "Auto Lowest" then
+                    Config.set("cb_hunt_index_target", "Zone " .. tostring(nextEntry.id))
+                end
+                activeHuntZoneId = nextEntry.id
+                zone = findZoneById(zones, nextEntry.id)
+                targetEntry = nextEntry
+            end
+        end
+        if not zone then
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            activeHuntZoneId = nil
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Zone not found (Stopped)")
+            Watcher.recordAction("INDEX", "Set_INFO entry has no MonsterSpawns zone -> Stopped")
+            return nil, "index_no_zone"
+        end
+    end
     if zone and not CombatService.isZoneSafe(zone) then
         if afterMode == "Continue Next Index" then
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
@@ -1518,6 +1544,10 @@ function CombatService.step()
         local zName = tostring(zone.monsterName or zone.name or ("Zone " .. tostring(zone.id)))
         State.setCombatTarget("Training for " .. zName)
         State.setDoing("Hunt Index: Training for " .. zName .. " (Zone " .. tostring(zone.id) .. ")", "Train")
+        if Config.get("tr_enabled") ~= true then
+            setConfigAndSync("tr_enabled", true)
+            Watcher.recordAction("INDEX", "Auto-enabled Auto-Train for Hunt Index wait")
+        end
         TrainService.step()
         return true
     end

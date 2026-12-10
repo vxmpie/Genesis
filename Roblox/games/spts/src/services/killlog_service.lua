@@ -15,6 +15,7 @@ local AUTO_REFRESH_SEC = 10.0
 local KillLogService = {}
 
 local remoteConn = nil
+local appliedAllyFriendlyFire = false
 local boundRemote = nil
 local marksByUid = {}
 local squadRelByUid = {}
@@ -148,14 +149,17 @@ end
 
 local function syncAllyFriendlyFire()
     if Config.get("squad_prevent_ally_dmg") ~= true then
+        appliedAllyFriendlyFire = false
         return
     end
     local data = State.getClientData()
     local settings = type(data) == "table" and data.Settings or nil
-    if type(settings) == "table" and settings.AllyFriendlyFire == true then
+    if (type(settings) == "table" and settings.AllyFriendlyFire == true) or appliedAllyFriendlyFire then
         return
     end
-    State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true })
+    if State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true }) then
+        appliedAllyFriendlyFire = true
+    end
 end
 
 -- --- Public Actions ---

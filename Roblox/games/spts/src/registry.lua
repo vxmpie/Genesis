@@ -543,10 +543,6 @@ function Registry.getLegWeights()
                             end
                         end
                         local reqMS, reqJF = Registry.getLegWeightReq(idx)
-                        if parsedReq > reqMS then
-                            reqMS = parsedReq
-                            reqJF = parsedReq
-                        end
                         table.insert(list, {
                             id = idx,
                             label = (#txt > 0) and txt or ("Weight Tier " .. tostring(idx)),
@@ -808,13 +804,33 @@ function Registry.getUnlockedSkills()
     local jf = State.getStat("JF")
     local data = State.getClientData()
     local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local grimQuest = qd and type(qd.GrimQuest) == "table" and qd.GrimQuest or nil
+    local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
+    local hasGhostRider = (inv ~= nil and inv.GhostRiderPass == true)
+    local function statBucket(v)
+        if v >= 100000 then
+            return 4
+        elseif v >= 10000 then
+            return 3
+        elseif v >= 1000 then
+            return 2
+        elseif v >= 100 then
+            return 1
+        end
+        return 0
+    end
     local now = os.clock()
     local cacheKey = string.format(
-        "%d|%s|%s|%s|%s",
+        "%d|%d|%d|%d|%d|%d|%d|%s|%s",
         mq,
-        tostring(fs > 0),
-        tostring(bt > 0),
-        tostring(pp > 0),
+        statBucket(fs),
+        statBucket(bt),
+        statBucket(pp),
+        statBucket(ms),
+        statBucket(jf),
+        grimNo,
+        tostring(hasGhostRider),
         tostring(inv ~= nil)
     )
     if cache.skills ~= nil and cache.skillsKey == cacheKey and (now - (cache.skillsAt or 0)) < 1.0 then
@@ -968,11 +984,8 @@ function Registry.getUnlockedSkills()
         unlocked.PoisonBubble = true
     end
 
-    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
-    local grimQuest = qd and type(qd.GrimQuest) == "table" and qd.GrimQuest or nil
-    local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
     unlocked.SoulReap = grimNo >= 2
-    unlocked.Hellfire = (inv ~= nil and inv.GhostRiderPass == true)
+    unlocked.Hellfire = hasGhostRider
 
     if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
         for skillId in pairs(sCfg.Skills) do
@@ -1170,12 +1183,28 @@ function Registry.getPackItems(packId)
     local itemCfg = Registry.getItemConfig()
     local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
     local seen = {}
+    local PACK_META_KEYS = {
+        Name = true,
+        Price = true,
+        Cost = true,
+        Type = true,
+        Rarity = true,
+        Desc = true,
+        Description = true,
+        Icon = true,
+        Image = true,
+        Id = true,
+        Order = true,
+    }
 
     local function collectKey(itemKey)
         if type(itemKey) ~= "string" or #itemKey == 0 then
             return
         end
-        if itemKey == "Shard" or itemKey == "Shards" then
+        if itemKey == "Shard" or itemKey == "Shards" or PACK_META_KEYS[itemKey] then
+            return
+        end
+        if type(cfgItems) == "table" and cfgItems[itemKey] == nil then
             return
         end
         local meta = type(cfgItems) == "table" and cfgItems[itemKey] or nil
@@ -1209,6 +1238,9 @@ function Registry.getPackItems(packId)
 end
 
 function Registry.getShopItems()
+    if cache.shopItems and #cache.shopItems > 0 then
+        return cache.shopItems
+    end
     local list = {}
     local shopCfg = Registry.getItemShopConfig()
     local raw = nil

@@ -236,28 +236,25 @@ function Config.load()
             values[k] = deepCopy(loadedVal)
         end
     end
-    dirty = false
-    if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
-        values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
-    end
-    if type(values.cb_manual_skills) ~= "table" or next(values.cb_manual_skills) == nil then
-        values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
-    elseif #values.cb_manual_skills > 0 then
-        local map = {}
-        for _, skillName in ipairs(values.cb_manual_skills) do
-            if type(skillName) == "string" and #skillName > 0 then
-                map[skillName] = true
+    local function normalizeMultiMap(val, defTbl)
+        if type(val) ~= "table" or next(val) == nil then
+            return deepCopy(defTbl)
+        end
+        if #val > 0 then
+            local map = {}
+            for _, item in ipairs(val) do
+                if type(item) == "string" and #item > 0 then
+                    map[item] = true
+                end
             end
+            return next(map) ~= nil and map or deepCopy(defTbl)
         end
-        values.cb_manual_skills = next(map) ~= nil and map or deepCopy(DEFAULTS.cb_manual_skills)
+        return val
     end
+    dirty = false
+    values.up_multi_stats = normalizeMultiMap(values.up_multi_stats, DEFAULTS.up_multi_stats)
+    values.cb_manual_skills = normalizeMultiMap(values.cb_manual_skills, DEFAULTS.cb_manual_skills)
     if decoded._v4_multi_migrated ~= true then
-        if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
-            values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
-        end
-        if type(values.cb_manual_skills) == "table" and next(values.cb_manual_skills) == nil then
-            values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
-        end
         values._v4_multi_migrated = true
         dirty = true
         lastChangeAt = os.clock()

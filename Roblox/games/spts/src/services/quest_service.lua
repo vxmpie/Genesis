@@ -23,6 +23,7 @@ local LocalPlayer = Players.LocalPlayer
 local QuestService = {}
 
 local lastMainAttemptAt = 0
+local isClaimingMain = false
 local mainBackoffUntil = 0
 local mainFailStreak = 0
 local lastDailyAttemptAt = 0
@@ -31,7 +32,7 @@ local lastIndexAttemptAt = 0
 local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
-local periodicCooldowns = {}
+local periodicClaimAttemptAt = {}
 
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
@@ -191,32 +192,6 @@ local function getQuestMsgFrame()
     return nil
 end
 
-local function clickGuiButton(btn)
-    if not btn then
-        return false
-    end
-    local clicked = false
-    if type(firesignal) == "function" then
-        local ok = pcall(firesignal, btn.Activated)
-        if ok then
-            clicked = true
-        end
-    end
-    if not clicked and VirtualInputManager then
-        pcall(function()
-            local pos = btn.AbsolutePosition
-            local size = btn.AbsoluteSize
-            local cx = pos.X + (size.X * 0.5)
-            local cy = pos.Y + (size.Y * 0.5) + 36
-            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-            task.wait(0.05)
-            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-            clicked = true
-        end)
-    end
-    return clicked
-end
-
 local function fireSignalConnections(sig, checkFn)
     if type(getconnections) ~= "function" or not sig then
         return 0, nil
@@ -252,6 +227,39 @@ local function fireSignalConnections(sig, checkFn)
         end
     end
     return count, lastErr
+end
+
+local function clickGuiButton(btn)
+    if not btn then
+        return false
+    end
+    local clicked = false
+    if select(1, fireSignalConnections(btn.Activated)) > 0 then
+        clicked = true
+    end
+    if not clicked and select(1, fireSignalConnections(btn.MouseButton1Click)) > 0 then
+        clicked = true
+    end
+    if not clicked and type(firesignal) == "function" then
+        if pcall(firesignal, btn.Activated) or pcall(firesignal, btn.MouseButton1Click) then
+            clicked = true
+        end
+    end
+    if not clicked and VirtualInputManager then
+        pcall(function()
+            local pos = btn.AbsolutePosition
+            local size = btn.AbsoluteSize
+            local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+            local insetY = (sg and sg.IgnoreGuiInset) and 0 or GuiService:GetGuiInset().Y
+            local cx = pos.X + (size.X * 0.5)
+            local cy = pos.Y + (size.Y * 0.5) + insetY
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+            clicked = true
+        end)
+    end
+    return clicked
 end
 
 local function advanceQuestDialogPage(liveFrame, nextBtn)
@@ -391,7 +399,8 @@ local function walkToSathNatural(sathPos)
                     hum.Jump = true
                 end
                 hum:MoveTo(wp.Position)
-                while os.clock() < walkDeadline and State.running do
+                local wpDeadline = math.min(walkDeadline, os.clock() + 3.0)
+                while os.clock() < wpDeadline and State.running do
                     if getSathTalkButton() then
                         break
                     end
@@ -663,7 +672,7 @@ local function claimPeriodic(remoteTag, dataKey)
     local claimed = 0
     for qKey, entry in pairs(bag) do
         local cdKey = remoteTag .. ":" .. tostring(qKey)
-        if type(entry) == "table" and entry.Claim == false and (periodicCooldowns[cdKey] or 0) <= now then
+        if type(entry) == "table" and entry.Claim == false and (periodicClaimAttemptAt[cdKey] or 0) <= now then
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
             local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
             if req <= 0 then
@@ -671,8 +680,7 @@ local function claimPeriodic(remoteTag, dataKey)
             end
             if req > 0 and prog >= req then
                 if State.fireRemote({ remoteTag, qKey, "Claim" }) then
-                    entry.Claim = true
-                    periodicCooldowns[cdKey] = now + 15.0
+                    periodicClaimAttemptAt[cdKey] = now + 15.0
                     claimed = claimed + 1
                 end
             end
@@ -784,7 +792,7 @@ function QuestService.claimIndexSetsNow()
 end
 
 function QuestService.stepTutorial()
-    if Config.get("q_auto_tutorial") ~= true or tutorialAllDone or tutorialInFlight then
+    if Config.get("q_auto_tutorial") ~= true or tutorialAllDone or tutorialInFlight or State.isSaveLoaded() ~= true then
         return false
     end
     local now = os.clock()
@@ -849,11 +857,15 @@ end
 -- --- Auto Step ---
 function QuestService.stepAuto()
     local now = os.clock()
-    if Config.get("q_auto_main") == true and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
+    if Config.get("q_auto_main") == true and (not isClaimingMain) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
             lastMainAttemptAt = now
-            QuestService.claimMainNow(false)
+            isClaimingMain = true
+            task.spawn(function()
+                pcall(QuestService.claimMainNow, false)
+                isClaimingMain = false
+            end)
         end
     end
     if Config.get("q_auto_tutorial") == true then

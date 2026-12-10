@@ -31,8 +31,11 @@ local function countInventoryItems()
     end
     local count = 0
     for k, v in pairs(items) do
-        if k ~= "Shard" and k ~= "Shards" and v ~= nil then
-            count = count + 1
+        if k ~= "Shard" and k ~= "Shards" then
+            local qty = tonumber(v) or (type(v) == "table" and (tonumber(v.Qty) or tonumber(v.Amount) or tonumber(v.Count) or 1)) or 0
+            if qty > 0 then
+                count = count + qty
+            end
         end
     end
     return count
@@ -377,13 +380,21 @@ function GearService.rollPack(packId, count, opts)
         if not npcPos or not hrp then
             return State.getStat("Shards")
         end
-        local prevCf = hrp.CFrame
-        Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
-        task.wait(0.2)
-        State.fireRemote({ "Craft_Request", payload })
-        task.wait(0.45)
+        State.isRollingPack = true
         local after = State.getStat("Shards")
-        Movement.tpTo(prevCf, { skyPlatform = true })
+        local ok, err = pcall(function()
+            local prevCf = hrp.CFrame
+            Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
+            task.wait(0.2)
+            State.fireRemote({ "Craft_Request", payload })
+            task.wait(0.45)
+            after = State.getStat("Shards")
+            Movement.tpTo(prevCf, { skyPlatform = true })
+        end)
+        State.isRollingPack = false
+        if not ok then
+            Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
+        end
         return after
     end
 

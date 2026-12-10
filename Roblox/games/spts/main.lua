@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "295dfd1",
-    builtAt = "2026-12-10 13:45",
+    commit = "122c74a",
+    builtAt = "2026-12-10 13:53",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "122c74a", date = "2026-12-10", message = "fix(spts): v4.14.1 wave 1 hotfix for UI dodge, dumbbell spam, speed-first combat, and survival perf" },
         { hash = "295dfd1", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for v4.14 (8bf7e9a)" },
         { hash = "8bf7e9a", date = "2026-12-10", message = "feat(spts): implement v4.14 dumbbell mob sync, UI v2, combat v2.5, and pvp auto-counter" },
         { hash = "a031cd0", date = "2026-12-10", message = "fix(spts): invoke conn.Function directly before conn:Fire for Sath dialogue" },
@@ -38,7 +39,6 @@ return {
         { hash = "2f1df0e", date = "2026-12-10", message = "fix(spts): fix Sath dialogue cut-off and SafeZone talk lock" },
         { hash = "65650a2", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Shard Blitz rotation" },
         { hash = "29d1884", date = "2026-12-10", message = "fix(spts): add streaming-aware round-robin rotation for Shard Blitz" },
-        { hash = "2e868ac", date = "2026-12-10", message = "chore(spts): rebuild main.lua for RichText and Radar KillLog UI fix" },
     },
 }
 end
@@ -7652,28 +7652,25 @@ function Config.load()
             values[k] = deepCopy(loadedVal)
         end
     end
-    dirty = false
-    if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
-        values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
-    end
-    if type(values.cb_manual_skills) ~= "table" or next(values.cb_manual_skills) == nil then
-        values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
-    elseif #values.cb_manual_skills > 0 then
-        local map = {}
-        for _, skillName in ipairs(values.cb_manual_skills) do
-            if type(skillName) == "string" and #skillName > 0 then
-                map[skillName] = true
+    local function normalizeMultiMap(val, defTbl)
+        if type(val) ~= "table" or next(val) == nil then
+            return deepCopy(defTbl)
+        end
+        if #val > 0 then
+            local map = {}
+            for _, item in ipairs(val) do
+                if type(item) == "string" and #item > 0 then
+                    map[item] = true
+                end
             end
+            return next(map) ~= nil and map or deepCopy(defTbl)
         end
-        values.cb_manual_skills = next(map) ~= nil and map or deepCopy(DEFAULTS.cb_manual_skills)
+        return val
     end
+    dirty = false
+    values.up_multi_stats = normalizeMultiMap(values.up_multi_stats, DEFAULTS.up_multi_stats)
+    values.cb_manual_skills = normalizeMultiMap(values.cb_manual_skills, DEFAULTS.cb_manual_skills)
     if decoded._v4_multi_migrated ~= true then
-        if type(values.up_multi_stats) == "table" and next(values.up_multi_stats) == nil then
-            values.up_multi_stats = deepCopy(DEFAULTS.up_multi_stats)
-        end
-        if type(values.cb_manual_skills) == "table" and next(values.cb_manual_skills) == nil then
-            values.cb_manual_skills = deepCopy(DEFAULTS.cb_manual_skills)
-        end
         values._v4_multi_migrated = true
         dirty = true
         lastChangeAt = os.clock()
@@ -7886,6 +7883,9 @@ task.spawn(function()
             elseif State.isQuestTalking == true then
                 CombatService.resetTransientState()
                 State.setDoing("Quest: Talking to Sath", "Quest")
+            elseif State.isRollingPack == true then
+                CombatService.resetTransientState()
+                State.setDoing("Gear: Rolling Pack", "Gear")
             else
                 local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
                 if okDodge and handledDodge == true then
@@ -8705,10 +8705,6 @@ function Registry.getLegWeights()
                             end
                         end
                         local reqMS, reqJF = Registry.getLegWeightReq(idx)
-                        if parsedReq > reqMS then
-                            reqMS = parsedReq
-                            reqJF = parsedReq
-                        end
                         table.insert(list, {
                             id = idx,
                             label = (#txt > 0) and txt or ("Weight Tier " .. tostring(idx)),
@@ -8970,13 +8966,33 @@ function Registry.getUnlockedSkills()
     local jf = State.getStat("JF")
     local data = State.getClientData()
     local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or nil
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local grimQuest = qd and type(qd.GrimQuest) == "table" and qd.GrimQuest or nil
+    local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
+    local hasGhostRider = (inv ~= nil and inv.GhostRiderPass == true)
+    local function statBucket(v)
+        if v >= 100000 then
+            return 4
+        elseif v >= 10000 then
+            return 3
+        elseif v >= 1000 then
+            return 2
+        elseif v >= 100 then
+            return 1
+        end
+        return 0
+    end
     local now = os.clock()
     local cacheKey = string.format(
-        "%d|%s|%s|%s|%s",
+        "%d|%d|%d|%d|%d|%d|%d|%s|%s",
         mq,
-        tostring(fs > 0),
-        tostring(bt > 0),
-        tostring(pp > 0),
+        statBucket(fs),
+        statBucket(bt),
+        statBucket(pp),
+        statBucket(ms),
+        statBucket(jf),
+        grimNo,
+        tostring(hasGhostRider),
         tostring(inv ~= nil)
     )
     if cache.skills ~= nil and cache.skillsKey == cacheKey and (now - (cache.skillsAt or 0)) < 1.0 then
@@ -9130,11 +9146,8 @@ function Registry.getUnlockedSkills()
         unlocked.PoisonBubble = true
     end
 
-    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
-    local grimQuest = qd and type(qd.GrimQuest) == "table" and qd.GrimQuest or nil
-    local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
     unlocked.SoulReap = grimNo >= 2
-    unlocked.Hellfire = (inv ~= nil and inv.GhostRiderPass == true)
+    unlocked.Hellfire = hasGhostRider
 
     if type(sCfg) == "table" and type(sCfg.Skills) == "table" and inv then
         for skillId in pairs(sCfg.Skills) do
@@ -9332,12 +9345,28 @@ function Registry.getPackItems(packId)
     local itemCfg = Registry.getItemConfig()
     local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
     local seen = {}
+    local PACK_META_KEYS = {
+        Name = true,
+        Price = true,
+        Cost = true,
+        Type = true,
+        Rarity = true,
+        Desc = true,
+        Description = true,
+        Icon = true,
+        Image = true,
+        Id = true,
+        Order = true,
+    }
 
     local function collectKey(itemKey)
         if type(itemKey) ~= "string" or #itemKey == 0 then
             return
         end
-        if itemKey == "Shard" or itemKey == "Shards" then
+        if itemKey == "Shard" or itemKey == "Shards" or PACK_META_KEYS[itemKey] then
+            return
+        end
+        if type(cfgItems) == "table" and cfgItems[itemKey] == nil then
             return
         end
         local meta = type(cfgItems) == "table" and cfgItems[itemKey] or nil
@@ -9371,6 +9400,9 @@ function Registry.getPackItems(packId)
 end
 
 function Registry.getShopItems()
+    if cache.shopItems and #cache.shopItems > 0 then
+        return cache.shopItems
+    end
     local list = {}
     local shopCfg = Registry.getItemShopConfig()
     local raw = nil
@@ -9955,7 +9987,7 @@ local function resolveHuntIndexTarget(zones, readOnly)
     if targetCfg == "Auto Lowest" then
         if resolvedId == nil then
             for _, s in ipairs(sets) do
-                if not s.complete then
+                if not s.complete and findZoneById(zones, s.id) ~= nil then
                     resolvedId = s.id
                     if not readOnly then
                         activeHuntZoneId = s.id
@@ -10028,14 +10060,14 @@ local function resolveHuntIndexTarget(zones, readOnly)
         if afterMode == "Continue Next Index" then
             local nextEntry = nil
             for _, s in ipairs(sets) do
-                if s.id > targetEntry.id and not s.complete then
+                if s.id > targetEntry.id and not s.complete and findZoneById(zones, s.id) ~= nil then
                     nextEntry = s
                     break
                 end
             end
             if not nextEntry then
                 for _, s in ipairs(sets) do
-                    if not s.complete then
+                    if not s.complete and findZoneById(zones, s.id) ~= nil then
                         nextEntry = s
                         break
                     end
@@ -10078,6 +10110,32 @@ local function resolveHuntIndexTarget(zones, readOnly)
     end
 
     local zone = findZoneById(zones, targetEntry.id)
+    if not zone then
+        if afterMode == "Continue Next Index" then
+            local nextEntry = nil
+            for _, s in ipairs(sets) do
+                if s.id > targetEntry.id and not s.complete and findZoneById(zones, s.id) ~= nil then
+                    nextEntry = s
+                    break
+                end
+            end
+            if nextEntry then
+                if targetCfg ~= "Auto Lowest" then
+                    Config.set("cb_hunt_index_target", "Zone " .. tostring(nextEntry.id))
+                end
+                activeHuntZoneId = nextEntry.id
+                zone = findZoneById(zones, nextEntry.id)
+                targetEntry = nextEntry
+            end
+        end
+        if not zone then
+            setConfigAndSync("cb_hunt_index_enabled", false)
+            activeHuntZoneId = nil
+            updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Zone not found (Stopped)")
+            Watcher.recordAction("INDEX", "Set_INFO entry has no MonsterSpawns zone -> Stopped")
+            return nil, "index_no_zone"
+        end
+    end
     if zone and not CombatService.isZoneSafe(zone) then
         if afterMode == "Continue Next Index" then
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
@@ -11012,6 +11070,10 @@ function CombatService.step()
         local zName = tostring(zone.monsterName or zone.name or ("Zone " .. tostring(zone.id)))
         State.setCombatTarget("Training for " .. zName)
         State.setDoing("Hunt Index: Training for " .. zName .. " (Zone " .. tostring(zone.id) .. ")", "Train")
+        if Config.get("tr_enabled") ~= true then
+            setConfigAndSync("tr_enabled", true)
+            Watcher.recordAction("INDEX", "Auto-enabled Auto-Train for Hunt Index wait")
+        end
         TrainService.step()
         return true
     end
@@ -12124,8 +12186,11 @@ local function countInventoryItems()
     end
     local count = 0
     for k, v in pairs(items) do
-        if k ~= "Shard" and k ~= "Shards" and v ~= nil then
-            count = count + 1
+        if k ~= "Shard" and k ~= "Shards" then
+            local qty = tonumber(v) or (type(v) == "table" and (tonumber(v.Qty) or tonumber(v.Amount) or tonumber(v.Count) or 1)) or 0
+            if qty > 0 then
+                count = count + qty
+            end
         end
     end
     return count
@@ -12470,13 +12535,21 @@ function GearService.rollPack(packId, count, opts)
         if not npcPos or not hrp then
             return State.getStat("Shards")
         end
-        local prevCf = hrp.CFrame
-        Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
-        task.wait(0.2)
-        State.fireRemote({ "Craft_Request", payload })
-        task.wait(0.45)
+        State.isRollingPack = true
         local after = State.getStat("Shards")
-        Movement.tpTo(prevCf, { skyPlatform = true })
+        local ok, err = pcall(function()
+            local prevCf = hrp.CFrame
+            Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
+            task.wait(0.2)
+            State.fireRemote({ "Craft_Request", payload })
+            task.wait(0.45)
+            after = State.getStat("Shards")
+            Movement.tpTo(prevCf, { skyPlatform = true })
+        end)
+        State.isRollingPack = false
+        if not ok then
+            Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
+        end
         return after
     end
 
@@ -12618,6 +12691,7 @@ local AUTO_REFRESH_SEC = 10.0
 local KillLogService = {}
 
 local remoteConn = nil
+local appliedAllyFriendlyFire = false
 local boundRemote = nil
 local marksByUid = {}
 local squadRelByUid = {}
@@ -12751,14 +12825,17 @@ end
 
 local function syncAllyFriendlyFire()
     if Config.get("squad_prevent_ally_dmg") ~= true then
+        appliedAllyFriendlyFire = false
         return
     end
     local data = State.getClientData()
     local settings = type(data) == "table" and data.Settings or nil
-    if type(settings) == "table" and settings.AllyFriendlyFire == true then
+    if (type(settings) == "table" and settings.AllyFriendlyFire == true) or appliedAllyFriendlyFire then
         return
     end
-    State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true })
+    if State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true }) then
+        appliedAllyFriendlyFire = true
+    end
 end
 
 -- --- Public Actions ---
@@ -13523,6 +13600,7 @@ local LocalPlayer = Players.LocalPlayer
 local QuestService = {}
 
 local lastMainAttemptAt = 0
+local isClaimingMain = false
 local mainBackoffUntil = 0
 local mainFailStreak = 0
 local lastDailyAttemptAt = 0
@@ -13531,7 +13609,7 @@ local lastIndexAttemptAt = 0
 local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
-local periodicCooldowns = {}
+local periodicClaimAttemptAt = {}
 
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
@@ -13691,32 +13769,6 @@ local function getQuestMsgFrame()
     return nil
 end
 
-local function clickGuiButton(btn)
-    if not btn then
-        return false
-    end
-    local clicked = false
-    if type(firesignal) == "function" then
-        local ok = pcall(firesignal, btn.Activated)
-        if ok then
-            clicked = true
-        end
-    end
-    if not clicked and VirtualInputManager then
-        pcall(function()
-            local pos = btn.AbsolutePosition
-            local size = btn.AbsoluteSize
-            local cx = pos.X + (size.X * 0.5)
-            local cy = pos.Y + (size.Y * 0.5) + 36
-            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-            task.wait(0.05)
-            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-            clicked = true
-        end)
-    end
-    return clicked
-end
-
 local function fireSignalConnections(sig, checkFn)
     if type(getconnections) ~= "function" or not sig then
         return 0, nil
@@ -13752,6 +13804,39 @@ local function fireSignalConnections(sig, checkFn)
         end
     end
     return count, lastErr
+end
+
+local function clickGuiButton(btn)
+    if not btn then
+        return false
+    end
+    local clicked = false
+    if select(1, fireSignalConnections(btn.Activated)) > 0 then
+        clicked = true
+    end
+    if not clicked and select(1, fireSignalConnections(btn.MouseButton1Click)) > 0 then
+        clicked = true
+    end
+    if not clicked and type(firesignal) == "function" then
+        if pcall(firesignal, btn.Activated) or pcall(firesignal, btn.MouseButton1Click) then
+            clicked = true
+        end
+    end
+    if not clicked and VirtualInputManager then
+        pcall(function()
+            local pos = btn.AbsolutePosition
+            local size = btn.AbsoluteSize
+            local sg = btn:FindFirstAncestorOfClass("ScreenGui")
+            local insetY = (sg and sg.IgnoreGuiInset) and 0 or GuiService:GetGuiInset().Y
+            local cx = pos.X + (size.X * 0.5)
+            local cy = pos.Y + (size.Y * 0.5) + insetY
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+            clicked = true
+        end)
+    end
+    return clicked
 end
 
 local function advanceQuestDialogPage(liveFrame, nextBtn)
@@ -13891,7 +13976,8 @@ local function walkToSathNatural(sathPos)
                     hum.Jump = true
                 end
                 hum:MoveTo(wp.Position)
-                while os.clock() < walkDeadline and State.running do
+                local wpDeadline = math.min(walkDeadline, os.clock() + 3.0)
+                while os.clock() < wpDeadline and State.running do
                     if getSathTalkButton() then
                         break
                     end
@@ -14163,7 +14249,7 @@ local function claimPeriodic(remoteTag, dataKey)
     local claimed = 0
     for qKey, entry in pairs(bag) do
         local cdKey = remoteTag .. ":" .. tostring(qKey)
-        if type(entry) == "table" and entry.Claim == false and (periodicCooldowns[cdKey] or 0) <= now then
+        if type(entry) == "table" and entry.Claim == false and (periodicClaimAttemptAt[cdKey] or 0) <= now then
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
             local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
             if req <= 0 then
@@ -14171,8 +14257,7 @@ local function claimPeriodic(remoteTag, dataKey)
             end
             if req > 0 and prog >= req then
                 if State.fireRemote({ remoteTag, qKey, "Claim" }) then
-                    entry.Claim = true
-                    periodicCooldowns[cdKey] = now + 15.0
+                    periodicClaimAttemptAt[cdKey] = now + 15.0
                     claimed = claimed + 1
                 end
             end
@@ -14284,7 +14369,7 @@ function QuestService.claimIndexSetsNow()
 end
 
 function QuestService.stepTutorial()
-    if Config.get("q_auto_tutorial") ~= true or tutorialAllDone or tutorialInFlight then
+    if Config.get("q_auto_tutorial") ~= true or tutorialAllDone or tutorialInFlight or State.isSaveLoaded() ~= true then
         return false
     end
     local now = os.clock()
@@ -14349,11 +14434,15 @@ end
 -- --- Auto Step ---
 function QuestService.stepAuto()
     local now = os.clock()
-    if Config.get("q_auto_main") == true and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
+    if Config.get("q_auto_main") == true and (not isClaimingMain) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
             lastMainAttemptAt = now
-            QuestService.claimMainNow(false)
+            isClaimingMain = true
+            task.spawn(function()
+                pcall(QuestService.claimMainNow, false)
+                isClaimingMain = false
+            end)
         end
     end
     if Config.get("q_auto_tutorial") == true then
@@ -14714,7 +14803,7 @@ local function isFriendCached(plr)
             friendPending[uid] = nil
         end)
     end
-    return false
+    return true
 end
 
 local function getSkillCooldown(skillName)
@@ -14808,7 +14897,7 @@ local function isProtectedTarget(plr)
     if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
         return true
     end
-    return false
+    return true
 end
 
 local function isSafeToEngage(hum, unlocked)
@@ -14825,7 +14914,7 @@ local function isSafeToEngage(hum, unlocked)
     if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
         return true
     end
-    return false
+    return true
 end
 
 local function matchesSide(rep)
@@ -14884,6 +14973,10 @@ local function endCounter(restorePos)
     State.isCounterAttacking = false
     State.isCombatEngaged = false
     State.setCombatTarget("None")
+    lastSettingKey = nil
+    if activeTarget ~= nil then
+        engagedLastDmgAt = os.clock()
+    end
     local retCf = counter.returnCf
     counter.target = nil
     counter.expiresAt = 0
@@ -14917,6 +15010,9 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     counter.expiresAt = os.clock() + dur
     counter.reason = tostring(reason or "Attack")
     State.isCounterAttacking = true
+    lastSettingKey = "Counter"
+    State.fireRemote({ "Setting", "OnlyDmgVillain", false })
+    State.fireRemote({ "Setting", "OnlyDmgHero", false })
     Watcher.recordAction("COUNTER", string.format("Auto-Counter %s (%s, %ds)", attackerPlr.Name, counter.reason, math.floor(dur)))
     return true
 end
@@ -15103,7 +15199,15 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         skillsFired = skillsFired + 1
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.Punch and isSkillReady("Punch") then
+    local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
+        or State.combatStance == "Hover Above"
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and unlocked.Punch
+        and (not isHoverStance)
+        and (not soulAttacking)
+        and (not State.isSoulAttacking)
+        and isSkillReady("Punch")
+    then
         punchHand = (punchHand == "Left") and "Right" or "Left"
         State.fireRemote({ "Skill_Punch", punchHand })
         markSkillUsed("Punch")
@@ -15404,6 +15508,11 @@ local btTier1EnteredAt = 0
 local btTier1EntryHpPct = 100
 local btTier2EnteredAt = 0
 local btTier2EntryHpPct = 100
+
+local evadeState = {
+    reason = nil,
+    killLogUntil = 0,
+}
 
 local function resetBtRetreatState()
     btRetreatActive = false
@@ -16273,7 +16382,7 @@ function TrainService.getNextZoneETA(statKey)
     local areas = Registry.getTrainingAreas(s)
     local nextArea = nil
     for _, area in ipairs(areas) do
-        if area.reqStat > curVal then
+        if area.verified == true and area.reqStat > curVal then
             if (not nextArea) or (area.reqStat < nextArea.reqStat) then
                 nextArea = area
             end
@@ -16395,7 +16504,7 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
     local best = nil
     local bestGive = -1
     for _, area in ipairs(areas) do
-        if area.verified == true and area.part then
+        if area.verified == true and area.part and Registry.canUseTrainingArea(area, "BT") then
             local dmg = tonumber(area.damage) or 0
             if dmg <= 0 or bt >= (dmg * 10) then
                 local give = tonumber(area.give) or 0
@@ -16406,10 +16515,7 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
             end
         end
     end
-    if best then
-        return best
-    end
-    return pickLowestUnchainedBTArea(areas)
+    return best
 end
 
 function TrainService.stepDumbbellFallback(isHpRetreat)
@@ -16494,12 +16600,17 @@ local function trainFS()
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
 
-    if TrainService.hasUnlockedDumbbell() then
+    local isExplicitManualFs = Config.get("tr_zone_mode") == "Manual"
+        and tostring(Config.get("tr_manual_zone_fs") or "") ~= ""
+    if TrainService.hasUnlockedDumbbell() and not isExplicitManualFs then
         TrainService.stepDumbbellFallback(false)
         return
     end
 
-    TrainService.unequipDumbbellIfNeeded(false)
+    local useManualDumbbell = isExplicitManualFs and TrainService.hasUnlockedDumbbell()
+    if not useManualDumbbell then
+        TrainService.unequipDumbbellIfNeeded(false)
+    end
     local areas = Registry.getTrainingAreas("FS")
     local bestArea = nil
 
@@ -16517,18 +16628,38 @@ local function trainFS()
 
     if bestArea then
         ensureInsideArea(bestArea, "FS")
-        TrainService.equipToolNow("Fist Training")
-        State.setDoing("Training FS (" .. bestArea.label .. ")", "Train FS")
-        if State.lastFarmAnchor then
-            State.lastFarmAnchor.toolName = "Fist Training"
+        if useManualDumbbell then
+            TrainService.ensureCombatDumbbellNonBlocking()
+            TrainService.pulseDumbbellLift()
+            State.setDoing("Training FS Dumbbell (" .. bestArea.label .. ")", "Train FS")
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Fist Training2"
+            end
+        else
+            TrainService.equipToolNow("Fist Training")
+            State.setDoing("Training FS (" .. bestArea.label .. ")", "Train FS")
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Fist Training"
+            end
         end
     else
-        TrainService.equipToolNow("Fist Training")
-        State.setCurrentZone("Open Air (FS)")
-        State.setDoing("Training FS (Fist Training)", "Train FS")
-        local hrp = State.getHRP()
-        if hrp then
-            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
+        if useManualDumbbell then
+            TrainService.ensureCombatDumbbellNonBlocking()
+            TrainService.pulseDumbbellLift()
+            State.setCurrentZone("Open Air (Dumbbell FS)")
+            State.setDoing("Training FS (Dumbbell)", "Train FS")
+            local hrp = State.getHRP()
+            if hrp then
+                State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", "Open Air (Dumbbell FS)")
+            end
+        else
+            TrainService.equipToolNow("Fist Training")
+            State.setCurrentZone("Open Air (FS)")
+            State.setDoing("Training FS (Fist Training)", "Train FS")
+            local hrp = State.getHRP()
+            if hrp then
+                State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
+            end
         end
     end
 end
@@ -16556,7 +16687,6 @@ local function trainBT()
         local inside = hrp and Movement.isInsideBox(hrp.Position, targetArea.part, -0.5)
         if (not inside) and (getLiveBTChainTier() > 0 or appliedChainIdx > 0) then
             TrainService.applyBodyChainNow(0, true)
-            task.wait(0.10)
         end
     end
 
@@ -16588,37 +16718,40 @@ local function trainBT()
             bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
     else
-        for i, area in ipairs(areas) do
-            if area.verified == true and area.part and mq >= area.reqMainQuest then
-                local safeReq = math.max(area.reqStat, area.damage * safetyMult)
-                local deathReq = (area.damage > 0) and (area.damage / 10) or area.reqStat
-                local useDeath = (btMode == "Death-Train") and (bt < safeReq)
-                table.insert(ladder, {
-                    chainIdx = 0,
-                    areaIdx = i,
-                    area = area,
-                    reqBT = useDeath and deathReq or safeReq,
-                    give = tonumber(area.give) or 0,
-                    isDeath = useDeath,
-                })
+        local verifiedAreas = {}
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part and mq >= (tonumber(area.reqMainQuest) or 0) then
+                table.insert(verifiedAreas, area)
             end
+        end
+
+        for vIdx, area in ipairs(verifiedAreas) do
+            local safeReq = math.max(area.reqStat, area.damage * safetyMult)
+            local deathReq = math.max(area.reqStat, (area.damage > 0) and (area.damage / 10) or area.reqStat)
+            local useDeath = (btMode == "Death-Train") and (bt < safeReq)
+            table.insert(ladder, {
+                chainIdx = 0,
+                areaIdx = vIdx,
+                area = area,
+                reqBT = useDeath and deathReq or safeReq,
+                give = tonumber(area.give) or 0,
+                isDeath = useDeath,
+            })
         end
 
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
                 local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
                 local chGive = math.max(1, tonumber(ch.give) or 1)
-                for areaIdx, area in ipairs(areas) do
-                    if area.verified == true and area.part and mq >= area.reqMainQuest then
-                        table.insert(ladder, {
-                            chainIdx = ch.id,
-                            areaIdx = areaIdx,
-                            area = area,
-                            reqBT = baseReq * (2.65 ^ math.max(0, areaIdx - 1)),
-                            give = chGive * (2 ^ math.max(0, areaIdx - 1)),
-                            isDeath = false,
-                        })
-                    end
+                for vIdx, area in ipairs(verifiedAreas) do
+                    table.insert(ladder, {
+                        chainIdx = ch.id,
+                        areaIdx = vIdx,
+                        area = area,
+                        reqBT = baseReq * (2.65 ^ math.max(0, vIdx - 1)),
+                        give = chGive * (2 ^ math.max(0, vIdx - 1)),
+                        isDeath = false,
+                    })
                 end
             end
         end
@@ -16713,15 +16846,31 @@ local function trainBT()
             else
                 btTier2EnteredAt = 0
             end
-            if hpPct <= emergPct or btEmergencyRetreat then
-                btEmergencyRetreat = true
-                TrainService.applyBodyChainNow(0, true)
-                task.wait(0.10)
-                local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
+            local function retreatToSafeBasePool(tierLabel)
+                if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
+                    TrainService.applyBodyChainNow(0, true)
+                end
+                local baseArea = pickHighestSafeUnchainedBTArea(areas, bt)
                 if baseArea then
                     ensureInsideArea(baseArea, "BT")
-                    State.setDoing("BT Tier-3 Base Regen (" .. baseArea.label .. ")", "Train BT")
+                    State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
+                else
+                    if Config.get("surv_evade_dest") == "SafeZone" then
+                        Movement.tpToSafeZone()
+                        State.setCurrentZone("SafeZone (BT Regen)")
+                    else
+                        local hrp = State.getHRP()
+                        if not hrp or hrp.Position.Y < 20000 then
+                            Movement.tpToHighSky()
+                        end
+                        State.setCurrentZone("High Sky (BT Regen)")
+                    end
+                    State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
                 end
+            end
+            if hpPct <= emergPct or btEmergencyRetreat then
+                btEmergencyRetreat = true
+                retreatToSafeBasePool("BT Tier-3 Base Regen")
             elseif hpPct <= deepPct or btDeepRetreat then
                 btDeepRetreat = true
                 local deepStep = (bestStepIdx > 2) and ladder[bestStepIdx - 2] or nil
@@ -16732,13 +16881,7 @@ local function trainBT()
                         "Train BT"
                     )
                 else
-                    TrainService.applyBodyChainNow(0, true)
-                    task.wait(0.10)
-                    local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
-                    if baseArea then
-                        ensureInsideArea(baseArea, "BT")
-                        State.setDoing("BT Tier-2 Base Pool (" .. baseArea.label .. ")", "Train BT")
-                    end
+                    retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
             else
                 local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
@@ -16749,13 +16892,7 @@ local function trainBT()
                         "Train BT"
                     )
                 else
-                    TrainService.applyBodyChainNow(0, true)
-                    task.wait(0.10)
-                    local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
-                    if baseArea then
-                        ensureInsideArea(baseArea, "BT")
-                        State.setDoing("BT Base Regen (" .. baseArea.label .. ")", "Train BT")
-                    end
+                    retreatToSafeBasePool("BT Base Regen")
                 end
             end
         else
@@ -17641,6 +17778,8 @@ local function checkKillLogThreat()
     elseif action == "Evade" then
         if not State.isEvading and (now - lastThreatEvadeAt) >= 12.0 then
             lastThreatEvadeAt = now
+            evadeState.reason = "KillLogThreat"
+            evadeState.killLogUntil = now + 12.0
             State.isEvading = true
             if Config.get("surv_evade_dest") == "SafeZone" then
                 Movement.tpToSafeZone()
@@ -17742,15 +17881,31 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if State.isEvading and evadeState.reason == "KillLogThreat" then
+        if os.clock() < evadeState.killLogUntil then
+            State.setDoing("Evading KillLog Threat", "Evade")
+            return true
+        end
+        evadeState.reason = nil
+        State.isEvading = false
+    end
+
     local hpPct = State.getHpPercent()
     local btStepDownOwnsHp = Config.get("tr_enabled") == true
         and Config.get("tr_bt_hp_retreat") == true
         and State.activeTrainStat == "BT"
     local combatOwnsHp = Config.get("cb_hp_retreat_enabled") == true
         and (State.isCombatEngaged == true or State.isCombatRetreating == true)
-    if Config.get("surv_low_hp_evade") == true and not currentDeathTrainActive and not btStepDownOwnsHp and not combatOwnsHp then
+    if Config.get("surv_low_hp_evade") == true
+        and not State.isQuestTalking
+        and not currentDeathTrainActive
+        and not btStepDownOwnsHp
+        and not combatOwnsHp
+        and evadeState.reason ~= "KillLogThreat"
+    then
         local thresh = tonumber(Config.get("surv_low_hp_pct")) or 35
         if not State.isEvading and hpPct <= thresh then
+            evadeState.reason = "LowHP"
             State.isEvading = true
             if Config.get("surv_evade_dest") == "SafeZone" then
                 Movement.tpToSafeZone()
@@ -17760,8 +17915,9 @@ function TrainService.stepSurvival()
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
             return true
-        elseif State.isEvading then
+        elseif State.isEvading and evadeState.reason == "LowHP" then
             if hpPct >= 90 then
+                evadeState.reason = nil
                 State.isEvading = false
                 if State.lastFarmAnchor and State.lastFarmAnchor.cframe then
                     Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
@@ -17772,7 +17928,8 @@ function TrainService.stepSurvival()
                 return true
             end
         end
-    else
+    elseif evadeState.reason ~= "KillLogThreat" then
+        evadeState.reason = nil
         State.isEvading = false
     end
 
@@ -17780,11 +17937,11 @@ function TrainService.stepSurvival()
         return true
     end
 
-    if checkKillLogThreat() then
+    if not State.isQuestTalking and checkKillLogThreat() then
         return true
     end
 
-    if stepCrowdAutoHop() then
+    if not State.isQuestTalking and stepCrowdAutoHop() then
         return true
     end
 
@@ -18495,6 +18652,7 @@ local State = {
     isBtDamaging = false,
     isSoulAttacking = false,
     isQuestTalking = false,
+    isRollingPack = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     lastSelfProjectileAt = 0,
@@ -19692,6 +19850,10 @@ local function buildDashboardTab(ctx)
                 Text = "Panic SafeZone",
                 Callback = function()
                     TrainService.panicSafeZone()
+                    local tog = hub.Toggles and hub.Toggles.pause_all
+                    if tog and type(tog.SetValue) == "function" then
+                        pcall(tog.SetValue, tog, true)
+                    end
                 end,
             })
         end)
@@ -19718,6 +19880,11 @@ local function buildDashboardTab(ctx)
         Func = function()
             Registry.refresh()
             State.requestDataRefresh()
+            if type(ctx.dynamicRefreshers) == "table" then
+                for _, fn in ipairs(ctx.dynamicRefreshers) do
+                    pcall(fn)
+                end
+            end
             hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
         end,
     }, {
@@ -20015,10 +20182,17 @@ local function buildWeightsGearTab(ctx)
     })
 
     local skinBox = hub:addRightGroupbox(tab, "Skin Slots (1.24)", "sparkles")
+    local skinLookup = {}
     local function buildSkinOpts()
         local opts = {}
+        skinLookup = {}
         for _, item in ipairs(GearService.getEquippableSkinItems()) do
-            table.insert(opts, string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName))
+            local opt = string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName)
+            skinLookup[opt] = {
+                uid = tostring(item.uid),
+                slotName = tostring(item.slotName),
+            }
+            table.insert(opts, opt)
         end
         if #opts == 0 then
             table.insert(opts, "(No Skins Found)")
@@ -20038,19 +20212,19 @@ local function buildWeightsGearTab(ctx)
     hub:addPairedButtons(skinBox, {
         Text = "Equip Skin",
         Func = function()
-            local uid = string.match(tostring(selectedSkinOpt), "^([^|%s]+)")
-            if uid and uid ~= "(No" then
-                local ok = GearService.equipSkin(uid)
-                hub:notify("Skins", ok and ("Equipped skin " .. uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.uid and #entry.uid > 0 then
+                local ok = GearService.equipSkin(entry.uid)
+                hub:notify("Skins", ok and ("Equipped skin " .. entry.uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
             end
         end,
     }, {
         Text = "Unequip Slot",
         Func = function()
-            local slotName = string.match(tostring(selectedSkinOpt), "%[(.-)%]$")
-            if slotName and #slotName > 0 then
-                local ok = GearService.unequipSkin(slotName)
-                hub:notify("Skins", ok and ("Unequipped slot " .. slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.slotName and #entry.slotName > 0 then
+                local ok = GearService.unequipSkin(entry.slotName)
+                hub:notify("Skins", ok and ("Unequipped slot " .. entry.slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
             end
         end,
     })
@@ -20080,6 +20254,16 @@ local function buildWeightsGearTab(ctx)
             end
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end)
+    end
 end
 
 -- --- Tab 5: Combat & Mobs ---
@@ -20097,17 +20281,22 @@ local function buildHuntIndexBox(ctx, tab)
     }))
     addToggle(idxBox, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
 
-    local targetOpts = { "Auto Lowest" }
-    local zones = Registry.getMonsterZones()
-    if #zones > 0 then
-        for _, z in ipairs(zones) do
-            table.insert(targetOpts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+    local function buildHuntTargetOpts()
+        local opts = { "Auto Lowest" }
+        local zList = Registry.getMonsterZones()
+        if #zList > 0 then
+            for _, z in ipairs(zList) do
+                table.insert(opts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+            end
+        else
+            for i = 1, 10 do
+                table.insert(opts, "Zone " .. tostring(i))
+            end
         end
-    else
-        for i = 1, 10 do
-            table.insert(targetOpts, "Zone " .. tostring(i))
-        end
+        return opts
     end
+    local targetOpts = buildHuntTargetOpts()
+    ctx.huntIndexTargetOpts = targetOpts
     local savedTarget = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
     local savedZoneId = tonumber(string.match(savedTarget, "Zone (%d+)"))
     idxBox:AddDropdown("cb_hunt_index_target", {
@@ -20119,6 +20308,16 @@ local function buildHuntIndexBox(ctx, tab)
             Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildHuntTargetOpts()
+            ctx.huntIndexTargetOpts = fresh
+            local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_hunt_index_target
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+            end
+        end)
+    end
     idxBox:AddDropdown("cb_hunt_index_after", {
         Values = { "Continue Next Index", "Switch to Training", "Stop" },
         Default = Config.get("cb_hunt_index_after"),
@@ -21013,7 +21212,7 @@ local function startLiveRefreshLoop(ctx)
                     ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText())
                 end
                 if ctx.hub and ctx.hub.Toggles then
-                    for _, syncKey in ipairs({ "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
+                    for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
                         local tog = ctx.hub.Toggles[syncKey]
                         local cfgVal = Config.get(syncKey) == true
                         if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
@@ -21026,6 +21225,15 @@ local function startLiveRefreshLoop(ctx)
                     local targetOpt = findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
                     if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
                         pcall(dd.SetValue, dd, targetOpt)
+                    end
+                end
+                if ctx.hub and ctx.hub.Options and type(ctx.huntIndexTargetOpts) == "table" then
+                    local idxDd = ctx.hub.Options.cb_hunt_index_target
+                    local savedIdx = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+                    local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+                    local targetOpt = zoneNum and findOptionByPattern(ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+                    if idxDd and targetOpt and idxDd.Value ~= targetOpt and type(idxDd.SetValue) == "function" then
+                        pcall(idxDd.SetValue, idxDd, targetOpt)
                     end
                 end
                 if type(ctx.upgradeBtns) == "table" then
@@ -21153,6 +21361,7 @@ function UI.init(onUnload)
     local ctx = {
         hub = hub,
         lastBtnTexts = {},
+        dynamicRefreshers = {},
         miniHudPill = hub:addDraggablePill("FPS -- | SPTS Ready", "activity"),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then

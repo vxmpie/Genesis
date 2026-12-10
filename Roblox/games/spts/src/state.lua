@@ -48,6 +48,7 @@ local State = {
     isBtDamaging = false,
     isSoulAttacking = false,
     isQuestTalking = false,
+    isRollingPack = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     lastSelfProjectileAt = 0,

@@ -83,6 +83,11 @@ local btTier1EntryHpPct = 100
 local btTier2EnteredAt = 0
 local btTier2EntryHpPct = 100
 
+local evadeState = {
+    reason = nil,
+    killLogUntil = 0,
+}
+
 local function resetBtRetreatState()
     btRetreatActive = false
     btDeepRetreat = false
@@ -951,7 +956,7 @@ function TrainService.getNextZoneETA(statKey)
     local areas = Registry.getTrainingAreas(s)
     local nextArea = nil
     for _, area in ipairs(areas) do
-        if area.reqStat > curVal then
+        if area.verified == true and area.reqStat > curVal then
             if (not nextArea) or (area.reqStat < nextArea.reqStat) then
                 nextArea = area
             end
@@ -1073,7 +1078,7 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
     local best = nil
     local bestGive = -1
     for _, area in ipairs(areas) do
-        if area.verified == true and area.part then
+        if area.verified == true and area.part and Registry.canUseTrainingArea(area, "BT") then
             local dmg = tonumber(area.damage) or 0
             if dmg <= 0 or bt >= (dmg * 10) then
                 local give = tonumber(area.give) or 0
@@ -1084,10 +1089,7 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
             end
         end
     end
-    if best then
-        return best
-    end
-    return pickLowestUnchainedBTArea(areas)
+    return best
 end
 
 function TrainService.stepDumbbellFallback(isHpRetreat)
@@ -1172,12 +1174,17 @@ local function trainFS()
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
 
-    if TrainService.hasUnlockedDumbbell() then
+    local isExplicitManualFs = Config.get("tr_zone_mode") == "Manual"
+        and tostring(Config.get("tr_manual_zone_fs") or "") ~= ""
+    if TrainService.hasUnlockedDumbbell() and not isExplicitManualFs then
         TrainService.stepDumbbellFallback(false)
         return
     end
 
-    TrainService.unequipDumbbellIfNeeded(false)
+    local useManualDumbbell = isExplicitManualFs and TrainService.hasUnlockedDumbbell()
+    if not useManualDumbbell then
+        TrainService.unequipDumbbellIfNeeded(false)
+    end
     local areas = Registry.getTrainingAreas("FS")
     local bestArea = nil
 
@@ -1195,18 +1202,38 @@ local function trainFS()
 
     if bestArea then
         ensureInsideArea(bestArea, "FS")
-        TrainService.equipToolNow("Fist Training")
-        State.setDoing("Training FS (" .. bestArea.label .. ")", "Train FS")
-        if State.lastFarmAnchor then
-            State.lastFarmAnchor.toolName = "Fist Training"
+        if useManualDumbbell then
+            TrainService.ensureCombatDumbbellNonBlocking()
+            TrainService.pulseDumbbellLift()
+            State.setDoing("Training FS Dumbbell (" .. bestArea.label .. ")", "Train FS")
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Fist Training2"
+            end
+        else
+            TrainService.equipToolNow("Fist Training")
+            State.setDoing("Training FS (" .. bestArea.label .. ")", "Train FS")
+            if State.lastFarmAnchor then
+                State.lastFarmAnchor.toolName = "Fist Training"
+            end
         end
     else
-        TrainService.equipToolNow("Fist Training")
-        State.setCurrentZone("Open Air (FS)")
-        State.setDoing("Training FS (Fist Training)", "Train FS")
-        local hrp = State.getHRP()
-        if hrp then
-            State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
+        if useManualDumbbell then
+            TrainService.ensureCombatDumbbellNonBlocking()
+            TrainService.pulseDumbbellLift()
+            State.setCurrentZone("Open Air (Dumbbell FS)")
+            State.setDoing("Training FS (Dumbbell)", "Train FS")
+            local hrp = State.getHRP()
+            if hrp then
+                State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", "Open Air (Dumbbell FS)")
+            end
+        else
+            TrainService.equipToolNow("Fist Training")
+            State.setCurrentZone("Open Air (FS)")
+            State.setDoing("Training FS (Fist Training)", "Train FS")
+            local hrp = State.getHRP()
+            if hrp then
+                State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training", "Open Air (FS)")
+            end
         end
     end
 end
@@ -1234,7 +1261,6 @@ local function trainBT()
         local inside = hrp and Movement.isInsideBox(hrp.Position, targetArea.part, -0.5)
         if (not inside) and (getLiveBTChainTier() > 0 or appliedChainIdx > 0) then
             TrainService.applyBodyChainNow(0, true)
-            task.wait(0.10)
         end
     end
 
@@ -1266,37 +1292,40 @@ local function trainBT()
             bestChainIdx = tonumber(Config.get("tr_manual_chain")) or 0
         end
     else
-        for i, area in ipairs(areas) do
-            if area.verified == true and area.part and mq >= area.reqMainQuest then
-                local safeReq = math.max(area.reqStat, area.damage * safetyMult)
-                local deathReq = (area.damage > 0) and (area.damage / 10) or area.reqStat
-                local useDeath = (btMode == "Death-Train") and (bt < safeReq)
-                table.insert(ladder, {
-                    chainIdx = 0,
-                    areaIdx = i,
-                    area = area,
-                    reqBT = useDeath and deathReq or safeReq,
-                    give = tonumber(area.give) or 0,
-                    isDeath = useDeath,
-                })
+        local verifiedAreas = {}
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part and mq >= (tonumber(area.reqMainQuest) or 0) then
+                table.insert(verifiedAreas, area)
             end
+        end
+
+        for vIdx, area in ipairs(verifiedAreas) do
+            local safeReq = math.max(area.reqStat, area.damage * safetyMult)
+            local deathReq = math.max(area.reqStat, (area.damage > 0) and (area.damage / 10) or area.reqStat)
+            local useDeath = (btMode == "Death-Train") and (bt < safeReq)
+            table.insert(ladder, {
+                chainIdx = 0,
+                areaIdx = vIdx,
+                area = area,
+                reqBT = useDeath and deathReq or safeReq,
+                give = tonumber(area.give) or 0,
+                isDeath = useDeath,
+            })
         end
 
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
                 local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
                 local chGive = math.max(1, tonumber(ch.give) or 1)
-                for areaIdx, area in ipairs(areas) do
-                    if area.verified == true and area.part and mq >= area.reqMainQuest then
-                        table.insert(ladder, {
-                            chainIdx = ch.id,
-                            areaIdx = areaIdx,
-                            area = area,
-                            reqBT = baseReq * (2.65 ^ math.max(0, areaIdx - 1)),
-                            give = chGive * (2 ^ math.max(0, areaIdx - 1)),
-                            isDeath = false,
-                        })
-                    end
+                for vIdx, area in ipairs(verifiedAreas) do
+                    table.insert(ladder, {
+                        chainIdx = ch.id,
+                        areaIdx = vIdx,
+                        area = area,
+                        reqBT = baseReq * (2.65 ^ math.max(0, vIdx - 1)),
+                        give = chGive * (2 ^ math.max(0, vIdx - 1)),
+                        isDeath = false,
+                    })
                 end
             end
         end
@@ -1391,15 +1420,31 @@ local function trainBT()
             else
                 btTier2EnteredAt = 0
             end
-            if hpPct <= emergPct or btEmergencyRetreat then
-                btEmergencyRetreat = true
-                TrainService.applyBodyChainNow(0, true)
-                task.wait(0.10)
-                local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
+            local function retreatToSafeBasePool(tierLabel)
+                if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
+                    TrainService.applyBodyChainNow(0, true)
+                end
+                local baseArea = pickHighestSafeUnchainedBTArea(areas, bt)
                 if baseArea then
                     ensureInsideArea(baseArea, "BT")
-                    State.setDoing("BT Tier-3 Base Regen (" .. baseArea.label .. ")", "Train BT")
+                    State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
+                else
+                    if Config.get("surv_evade_dest") == "SafeZone" then
+                        Movement.tpToSafeZone()
+                        State.setCurrentZone("SafeZone (BT Regen)")
+                    else
+                        local hrp = State.getHRP()
+                        if not hrp or hrp.Position.Y < 20000 then
+                            Movement.tpToHighSky()
+                        end
+                        State.setCurrentZone("High Sky (BT Regen)")
+                    end
+                    State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
                 end
+            end
+            if hpPct <= emergPct or btEmergencyRetreat then
+                btEmergencyRetreat = true
+                retreatToSafeBasePool("BT Tier-3 Base Regen")
             elseif hpPct <= deepPct or btDeepRetreat then
                 btDeepRetreat = true
                 local deepStep = (bestStepIdx > 2) and ladder[bestStepIdx - 2] or nil
@@ -1410,13 +1455,7 @@ local function trainBT()
                         "Train BT"
                     )
                 else
-                    TrainService.applyBodyChainNow(0, true)
-                    task.wait(0.10)
-                    local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
-                    if baseArea then
-                        ensureInsideArea(baseArea, "BT")
-                        State.setDoing("BT Tier-2 Base Pool (" .. baseArea.label .. ")", "Train BT")
-                    end
+                    retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
             else
                 local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
@@ -1427,13 +1466,7 @@ local function trainBT()
                         "Train BT"
                     )
                 else
-                    TrainService.applyBodyChainNow(0, true)
-                    task.wait(0.10)
-                    local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
-                    if baseArea then
-                        ensureInsideArea(baseArea, "BT")
-                        State.setDoing("BT Base Regen (" .. baseArea.label .. ")", "Train BT")
-                    end
+                    retreatToSafeBasePool("BT Base Regen")
                 end
             end
         else
@@ -2319,6 +2352,8 @@ local function checkKillLogThreat()
     elseif action == "Evade" then
         if not State.isEvading and (now - lastThreatEvadeAt) >= 12.0 then
             lastThreatEvadeAt = now
+            evadeState.reason = "KillLogThreat"
+            evadeState.killLogUntil = now + 12.0
             State.isEvading = true
             if Config.get("surv_evade_dest") == "SafeZone" then
                 Movement.tpToSafeZone()
@@ -2420,15 +2455,31 @@ function TrainService.stepSurvival()
         return true
     end
 
+    if State.isEvading and evadeState.reason == "KillLogThreat" then
+        if os.clock() < evadeState.killLogUntil then
+            State.setDoing("Evading KillLog Threat", "Evade")
+            return true
+        end
+        evadeState.reason = nil
+        State.isEvading = false
+    end
+
     local hpPct = State.getHpPercent()
     local btStepDownOwnsHp = Config.get("tr_enabled") == true
         and Config.get("tr_bt_hp_retreat") == true
         and State.activeTrainStat == "BT"
     local combatOwnsHp = Config.get("cb_hp_retreat_enabled") == true
         and (State.isCombatEngaged == true or State.isCombatRetreating == true)
-    if Config.get("surv_low_hp_evade") == true and not currentDeathTrainActive and not btStepDownOwnsHp and not combatOwnsHp then
+    if Config.get("surv_low_hp_evade") == true
+        and not State.isQuestTalking
+        and not currentDeathTrainActive
+        and not btStepDownOwnsHp
+        and not combatOwnsHp
+        and evadeState.reason ~= "KillLogThreat"
+    then
         local thresh = tonumber(Config.get("surv_low_hp_pct")) or 35
         if not State.isEvading and hpPct <= thresh then
+            evadeState.reason = "LowHP"
             State.isEvading = true
             if Config.get("surv_evade_dest") == "SafeZone" then
                 Movement.tpToSafeZone()
@@ -2438,8 +2489,9 @@ function TrainService.stepSurvival()
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
             return true
-        elseif State.isEvading then
+        elseif State.isEvading and evadeState.reason == "LowHP" then
             if hpPct >= 90 then
+                evadeState.reason = nil
                 State.isEvading = false
                 if State.lastFarmAnchor and State.lastFarmAnchor.cframe then
                     Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
@@ -2450,7 +2502,8 @@ function TrainService.stepSurvival()
                 return true
             end
         end
-    else
+    elseif evadeState.reason ~= "KillLogThreat" then
+        evadeState.reason = nil
         State.isEvading = false
     end
 
@@ -2458,11 +2511,11 @@ function TrainService.stepSurvival()
         return true
     end
 
-    if checkKillLogThreat() then
+    if not State.isQuestTalking and checkKillLogThreat() then
         return true
     end
 
-    if stepCrowdAutoHop() then
+    if not State.isQuestTalking and stepCrowdAutoHop() then
         return true
     end
 

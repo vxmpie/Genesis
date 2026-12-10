@@ -286,6 +286,10 @@ local function buildDashboardTab(ctx)
                 Text = "Panic SafeZone",
                 Callback = function()
                     TrainService.panicSafeZone()
+                    local tog = hub.Toggles and hub.Toggles.pause_all
+                    if tog and type(tog.SetValue) == "function" then
+                        pcall(tog.SetValue, tog, true)
+                    end
                 end,
             })
         end)
@@ -312,6 +316,11 @@ local function buildDashboardTab(ctx)
         Func = function()
             Registry.refresh()
             State.requestDataRefresh()
+            if type(ctx.dynamicRefreshers) == "table" then
+                for _, fn in ipairs(ctx.dynamicRefreshers) do
+                    pcall(fn)
+                end
+            end
             hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
         end,
     }, {
@@ -609,10 +618,17 @@ local function buildWeightsGearTab(ctx)
     })
 
     local skinBox = hub:addRightGroupbox(tab, "Skin Slots (1.24)", "sparkles")
+    local skinLookup = {}
     local function buildSkinOpts()
         local opts = {}
+        skinLookup = {}
         for _, item in ipairs(GearService.getEquippableSkinItems()) do
-            table.insert(opts, string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName))
+            local opt = string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName)
+            skinLookup[opt] = {
+                uid = tostring(item.uid),
+                slotName = tostring(item.slotName),
+            }
+            table.insert(opts, opt)
         end
         if #opts == 0 then
             table.insert(opts, "(No Skins Found)")
@@ -632,19 +648,19 @@ local function buildWeightsGearTab(ctx)
     hub:addPairedButtons(skinBox, {
         Text = "Equip Skin",
         Func = function()
-            local uid = string.match(tostring(selectedSkinOpt), "^([^|%s]+)")
-            if uid and uid ~= "(No" then
-                local ok = GearService.equipSkin(uid)
-                hub:notify("Skins", ok and ("Equipped skin " .. uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.uid and #entry.uid > 0 then
+                local ok = GearService.equipSkin(entry.uid)
+                hub:notify("Skins", ok and ("Equipped skin " .. entry.uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
             end
         end,
     }, {
         Text = "Unequip Slot",
         Func = function()
-            local slotName = string.match(tostring(selectedSkinOpt), "%[(.-)%]$")
-            if slotName and #slotName > 0 then
-                local ok = GearService.unequipSkin(slotName)
-                hub:notify("Skins", ok and ("Unequipped slot " .. slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.slotName and #entry.slotName > 0 then
+                local ok = GearService.unequipSkin(entry.slotName)
+                hub:notify("Skins", ok and ("Unequipped slot " .. entry.slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
             end
         end,
     })
@@ -674,6 +690,16 @@ local function buildWeightsGearTab(ctx)
             end
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end)
+    end
 end
 
 -- --- Tab 5: Combat & Mobs ---
@@ -691,17 +717,22 @@ local function buildHuntIndexBox(ctx, tab)
     }))
     addToggle(idxBox, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
 
-    local targetOpts = { "Auto Lowest" }
-    local zones = Registry.getMonsterZones()
-    if #zones > 0 then
-        for _, z in ipairs(zones) do
-            table.insert(targetOpts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+    local function buildHuntTargetOpts()
+        local opts = { "Auto Lowest" }
+        local zList = Registry.getMonsterZones()
+        if #zList > 0 then
+            for _, z in ipairs(zList) do
+                table.insert(opts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+            end
+        else
+            for i = 1, 10 do
+                table.insert(opts, "Zone " .. tostring(i))
+            end
         end
-    else
-        for i = 1, 10 do
-            table.insert(targetOpts, "Zone " .. tostring(i))
-        end
+        return opts
     end
+    local targetOpts = buildHuntTargetOpts()
+    ctx.huntIndexTargetOpts = targetOpts
     local savedTarget = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
     local savedZoneId = tonumber(string.match(savedTarget, "Zone (%d+)"))
     idxBox:AddDropdown("cb_hunt_index_target", {
@@ -713,6 +744,16 @@ local function buildHuntIndexBox(ctx, tab)
             Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildHuntTargetOpts()
+            ctx.huntIndexTargetOpts = fresh
+            local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_hunt_index_target
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+            end
+        end)
+    end
     idxBox:AddDropdown("cb_hunt_index_after", {
         Values = { "Continue Next Index", "Switch to Training", "Stop" },
         Default = Config.get("cb_hunt_index_after"),
@@ -1607,7 +1648,7 @@ local function startLiveRefreshLoop(ctx)
                     ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText())
                 end
                 if ctx.hub and ctx.hub.Toggles then
-                    for _, syncKey in ipairs({ "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
+                    for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
                         local tog = ctx.hub.Toggles[syncKey]
                         local cfgVal = Config.get(syncKey) == true
                         if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
@@ -1620,6 +1661,15 @@ local function startLiveRefreshLoop(ctx)
                     local targetOpt = findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
                     if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
                         pcall(dd.SetValue, dd, targetOpt)
+                    end
+                end
+                if ctx.hub and ctx.hub.Options and type(ctx.huntIndexTargetOpts) == "table" then
+                    local idxDd = ctx.hub.Options.cb_hunt_index_target
+                    local savedIdx = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+                    local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+                    local targetOpt = zoneNum and findOptionByPattern(ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+                    if idxDd and targetOpt and idxDd.Value ~= targetOpt and type(idxDd.SetValue) == "function" then
+                        pcall(idxDd.SetValue, idxDd, targetOpt)
                     end
                 end
                 if type(ctx.upgradeBtns) == "table" then
@@ -1747,6 +1797,7 @@ function UI.init(onUnload)
     local ctx = {
         hub = hub,
         lastBtnTexts = {},
+        dynamicRefreshers = {},
         miniHudPill = hub:addDraggablePill("FPS -- | SPTS Ready", "activity"),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then

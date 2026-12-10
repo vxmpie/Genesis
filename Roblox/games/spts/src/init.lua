@@ -137,6 +137,9 @@ task.spawn(function()
             elseif State.isQuestTalking == true then
                 CombatService.resetTransientState()
                 State.setDoing("Quest: Talking to Sath", "Quest")
+            elseif State.isRollingPack == true then
+                CombatService.resetTransientState()
+                State.setDoing("Gear: Rolling Pack", "Gear")
             else
                 local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
                 if okDodge and handledDodge == true then

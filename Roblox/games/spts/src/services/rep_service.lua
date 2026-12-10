@@ -75,7 +75,7 @@ local function isFriendCached(plr)
             friendPending[uid] = nil
         end)
     end
-    return false
+    return true
 end
 
 local function getSkillCooldown(skillName)
@@ -169,7 +169,7 @@ local function isProtectedTarget(plr)
     if safePart and Movement.isInsideBox(hrp.Position, safePart, 1.5) then
         return true
     end
-    return false
+    return true
 end
 
 local function isSafeToEngage(hum, unlocked)
@@ -186,7 +186,7 @@ local function isSafeToEngage(hum, unlocked)
     if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
         return true
     end
-    return false
+    return true
 end
 
 local function matchesSide(rep)
@@ -245,6 +245,10 @@ local function endCounter(restorePos)
     State.isCounterAttacking = false
     State.isCombatEngaged = false
     State.setCombatTarget("None")
+    lastSettingKey = nil
+    if activeTarget ~= nil then
+        engagedLastDmgAt = os.clock()
+    end
     local retCf = counter.returnCf
     counter.target = nil
     counter.expiresAt = 0
@@ -278,6 +282,9 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     counter.expiresAt = os.clock() + dur
     counter.reason = tostring(reason or "Attack")
     State.isCounterAttacking = true
+    lastSettingKey = "Counter"
+    State.fireRemote({ "Setting", "OnlyDmgVillain", false })
+    State.fireRemote({ "Setting", "OnlyDmgHero", false })
     Watcher.recordAction("COUNTER", string.format("Auto-Counter %s (%s, %ds)", attackerPlr.Name, counter.reason, math.floor(dur)))
     return true
 end
@@ -464,7 +471,15 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         skillsFired = skillsFired + 1
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.Punch and isSkillReady("Punch") then
+    local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
+        or State.combatStance == "Hover Above"
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and unlocked.Punch
+        and (not isHoverStance)
+        and (not soulAttacking)
+        and (not State.isSoulAttacking)
+        and isSkillReady("Punch")
+    then
         punchHand = (punchHand == "Left") and "Right" or "Left"
         State.fireRemote({ "Skill_Punch", punchHand })
         markSkillUsed("Punch")
