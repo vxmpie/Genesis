@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "2f1df0e",
-    builtAt = "2026-12-10 12:21",
+    commit = "043187d",
+    builtAt = "2026-12-10 12:26",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "043187d", date = "2026-12-10", message = "fix(spts): use getconnections for Sath dialogue advance and restore camera on abort" },
         { hash = "2f1df0e", date = "2026-12-10", message = "fix(spts): fix Sath dialogue cut-off and SafeZone talk lock" },
         { hash = "65650a2", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Shard Blitz rotation" },
         { hash = "29d1884", date = "2026-12-10", message = "fix(spts): add streaming-aware round-robin rotation for Shard Blitz" },
@@ -38,7 +39,6 @@ return {
         { hash = "6d37b4b", date = "2026-12-10", message = "fix(spts): escape RichText in combat summary and remove duplicate Radar KillLog box" },
         { hash = "fabf8a7", date = "2026-12-10", message = "chore(spts): rebuild main.lua for BT retreat escalation" },
         { hash = "53d808a", date = "2026-12-10", message = "fix(spts): add BT retreat net-drain escalation and safe unchained regen" },
-        { hash = "6f92a6f", date = "2026-12-10", message = "chore(spts): rebuild v4.13 bundle (commit 8ff5856)" },
     },
 }
 end
@@ -12873,27 +12873,41 @@ local function clickGuiButton(btn)
     return clicked
 end
 
-local function fireSignalConnections(sig)
+local function fireSignalConnections(sig, checkFn)
     if type(getconnections) ~= "function" or not sig then
-        return 0
+        return 0, nil
     end
-    local count = 0
-    pcall(function()
-        local conns = getconnections(sig)
-        count = #conns
-        for _, conn in ipairs(conns) do
-            if conn then
-                if type(conn.Fire) == "function" then
-                    pcall(function()
-                        conn:Fire()
-                    end)
-                elseif type(conn.Function) == "function" then
-                    pcall(conn.Function)
+    local okConns, conns = pcall(getconnections, sig)
+    if not okConns or type(conns) ~= "table" then
+        return 0, okConns and nil or tostring(conns)
+    end
+    local count = #conns
+    local lastErr = nil
+    for _, conn in ipairs(conns) do
+        if conn then
+            if type(conn.Function) == "function" then
+                local okFn, errFn = pcall(conn.Function)
+                if not okFn then
+                    lastErr = tostring(errFn)
+                end
+                if checkFn and checkFn() then
+                    return count, lastErr
+                end
+            end
+            if (not checkFn or not checkFn()) and type(conn.Fire) == "function" then
+                local okFire, errFire = pcall(function()
+                    conn:Fire()
+                end)
+                if not okFire then
+                    lastErr = tostring(errFire)
+                end
+                if checkFn and checkFn() then
+                    return count, lastErr
                 end
             end
         end
-    end)
-    return count
+    end
+    return count, lastErr
 end
 
 local function advanceQuestDialogPage(liveFrame, nextBtn)
@@ -12923,21 +12937,40 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
         table.insert(buttons, nextBtn)
     end
 
+    local lastErr = nil
     for _, btn in ipairs(buttons) do
-        fireSignalConnections(btn.Activated)
+        local _, err = fireSignalConnections(btn.Activated, didAdvance)
+        if err then
+            lastErr = err
+        end
+        if didAdvance() then
+            return true, nil
+        end
     end
     task.wait(0.06)
     if didAdvance() then
-        return true
+        return true, nil
     end
 
     for _, btn in ipairs(buttons) do
-        fireSignalConnections(btn.MouseButton2Click)
-        fireSignalConnections(btn.MouseButton1Click)
+        local _, err2 = fireSignalConnections(btn.MouseButton2Click, didAdvance)
+        if err2 then
+            lastErr = err2
+        end
+        if didAdvance() then
+            return true, nil
+        end
+        local _, err1 = fireSignalConnections(btn.MouseButton1Click, didAdvance)
+        if err1 then
+            lastErr = err1
+        end
+        if didAdvance() then
+            return true, nil
+        end
     end
     task.wait(0.06)
     if didAdvance() then
-        return true
+        return true, nil
     end
 
     if type(firesignal) == "function" then
@@ -12975,11 +13008,11 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
         end)
         task.wait(0.06)
         if didAdvance() then
-            return true
+            return true, nil
         end
     end
 
-    return didAdvance()
+    return didAdvance(), lastErr
 end
 
 local function walkToSathNatural(sathPos)
@@ -13084,6 +13117,7 @@ function QuestService.claimMainNow(force)
     local beforeNo = State.getStat("MainQuestNo")
     local succeeded = false
     local clicksSent = 0
+    local lastAdvErr = nil
 
     State.isQuestTalking = true
     local okRun, runErr = pcall(function()
@@ -13138,7 +13172,10 @@ function QuestService.claimMainNow(force)
                     end
                     local nextBtn = liveFrame:FindFirstChild("Btn")
                     if nextBtn then
-                        local advanced = advanceQuestDialogPage(liveFrame, nextBtn)
+                        local advanced, advErr = advanceQuestDialogPage(liveFrame, nextBtn)
+                        if advErr then
+                            lastAdvErr = advErr
+                        end
                         clicksSent = clicksSent + 1
                         if advanced then
                             stallCount = 0
@@ -13228,7 +13265,7 @@ function QuestService.claimMainNow(force)
     Watcher.recordAction(
         "QUEST",
         string.format(
-            "Sath Quest #%d turn-in unchanged (clicks=%d, frameOpen=%s, page=%s, hasGC=%s, actConns=%d, m2Conns=%d, msg=%q); backoff %ds",
+            "Sath Quest #%d turn-in unchanged (clicks=%d, frameOpen=%s, page=%s, hasGC=%s, actConns=%d, m2Conns=%d, msg=%q, err=%s); backoff %ds",
             nextNo,
             clicksSent,
             tostring(remFrame ~= nil),
@@ -13237,6 +13274,7 @@ function QuestService.claimMainNow(force)
             actConns,
             m2Conns,
             msgPreview,
+            tostring(lastAdvErr or "none"),
             backoffSec
         )
     )
