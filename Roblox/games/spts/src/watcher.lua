@@ -5,6 +5,7 @@ local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Registry = require("registry")
 local State = require("state")
@@ -341,7 +342,7 @@ function Watcher.runSelfTest(services)
     end
 
     if svc.CombatService and type(svc.CombatService.selectTargetZone) == "function" then
-        local z, reason = svc.CombatService.selectTargetZone()
+        local z, reason = svc.CombatService.selectTargetZone(true)
         record("CombatService.Zone", true, {
             zone = z and z.label or "None",
             reason = reason,
@@ -426,11 +427,22 @@ function Watcher.runSelfTest(services)
 
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))
     local remotesPerMin = (State.remoteCount or 0) / math.max(1 / 60, elapsedSec / 60)
-    local okRemoteRate = (elapsedSec < 60) or (remotesPerMin <= 120)
+    local maxRate = 120
+    if State.hasFastSkillSpeed() then
+        maxRate = 320
+    elseif Config.get("cb_enabled") == true
+        or Config.get("cb_hunt_index_enabled") == true
+        or State.isDumbbellMobSync == true
+        or Config.get("tr_concurrent_ms_jf") == true
+    then
+        maxRate = 220
+    end
+    local okRemoteRate = (elapsedSec < 60) or (remotesPerMin <= maxRate)
     record("Watcher.RemoteRate", okRemoteRate, {
         remoteCount = State.remoteCount or 0,
         elapsedSec = math.floor(elapsedSec * 10) / 10,
         remotesPerMin = math.floor(remotesPerMin * 10) / 10,
+        maxPerMin = maxRate,
     })
 
     local report = {

@@ -432,7 +432,7 @@ def test_spts_contracts() -> None:
     check(
         "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & async isFriendCached",
         'Config.get("tr_dual_bt_pp_fly")' in train_src
-        and "Update_Flying_Status" in train_src
+        and ("Update_Flying_Status" in train_src or "ensureRealFly()" in train_src)
         and "Dual-Train BT+PP" in train_src
         and "function TrainService.equipBestDumbbellForCombat()" in train_src
         and "friendPending[uid] = true" in train_src
@@ -613,7 +613,7 @@ def test_spts_contracts() -> None:
         "BulletPunch = 0.52" in combat_src
         and "SpherePunch = 1.02" in combat_src
         and "Punch = 0.52" in combat_src
-        and "zone.bt * 0.4" in combat_src
+        and ("zone.bt * 0.4" in combat_src or "zoneBt * 0.4" in combat_src)
         and '"Auto Smart (PP Hide / FS Orbit)"' in combat_src
         and '"FS Orbit (Close)"' in combat_src
         and '"Bullet Kite (Far)"' in combat_src
@@ -672,7 +672,7 @@ def test_spts_contracts() -> None:
         and "stepPopupStateMachine" in combat_src
         and "STALL_WATCHDOG_SEC" in combat_src
         and "zone.pp * 10" in combat_src
-        and "zone.bt * 1" in combat_src
+        and ("zone.bt * 1" in combat_src or "zoneBt * 1" in combat_src)
         and "function Registry.getSpecialSkillCooldown(" in reg_src
         and "function Registry.invalidateSkillCache()" in reg_src
         and "Enum.HumanoidStateType.Dead" in reg_src
@@ -697,6 +697,58 @@ def test_spts_contracts() -> None:
         and "combatStance =" in watcher_src
         and "counterKills =" in watcher_src
         and "fastSkillSpeed =" in watcher_src,
+    )
+    check(
+        "Contract v4.14.1: Strict Player-Verified Dodge & Safety Guards",
+        "attackerPlr == nil or attackerPlr == LocalPlayer" in dodge_src
+        and "savedWasUnderground" in dodge_src
+        and "State.isSoulAttacking == true" in dodge_src
+        and "State.paused or State.isQuestTalking" in dodge_src
+        and "skyPlatform = true" in dodge_src
+        and "skyPlatform = not isUnderground" not in dodge_src
+        and 'typeof(attackerObj) == "Instance"' in dodge_src
+        and "bestDist = 120" in dodge_src
+        and "distMe <= 180" in dodge_src,
+    )
+    check(
+        "Contract v4.14.1: Speed-First Auto Smart, Popup/Blitz/Cleanup & Fallback",
+        "local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)" in combat_src
+        and "canTankFast" in combat_src
+        and "fsOneShotFast" in combat_src
+        and "function CombatService.resetTransientState()" in combat_src
+        and "function CombatService.cleanupIfIdle()" in combat_src
+        and "function CombatService.selectTargetZone(readOnly)" in combat_src
+        and "getFilteredLiveMonsters" in combat_src
+        and "Enum.HumanoidStateType.Dead" in combat_src
+        and "TrainService.shouldCombatDumbbellFallback()" in combat_src,
+    )
+    train_tab_start = ui_src.find("local function buildTrainingTab(ctx)")
+    weights_tab_start = ui_src.find("local function buildWeightsGearTab(ctx)")
+    db_toggle_pos = ui_src.find('"tr_dumbbell_farm_mobs"')
+    db_spot_pos = ui_src.find('"tr_dumbbell_fallback_spot"')
+    check(
+        "Contract v4.14.1: Rep/Init Cleanup, Dumbbell Detection, Survival Perf & UI Sync",
+        "function RepService.needsStep()" in rep_src
+        and "CombatService.resetTransientState()" in init_src
+        and "CombatService.cleanupIfIdle()" in init_src
+        and "TrainService.cleanupIfIdle()" in init_src
+        and "detectCharacterWeightChild" in train_src
+        and "SPTS_Dumbell_Weight" in train_src
+        and "SPTS_Dumbbell_Weight" in train_src
+        and "rejoinBlockerInstalled" in train_src
+        and "cachedResetTimerConn" in train_src
+        and "lastAuraCheckAt" in train_src
+        and "isHopping" in train_src
+        and "lastConcurrentMsJfAt" in train_src
+        and "CharacterRemoving" in state_src
+        and "suppressedEffects" in perf_src
+        and "if target == renderDisabled then" in perf_src
+        and "selectTargetZone(true)" in watcher_src
+        and "maxRate = 320" in watcher_src
+        and train_tab_start != -1
+        and weights_tab_start != -1
+        and train_tab_start < db_toggle_pos < weights_tab_start
+        and train_tab_start < db_spot_pos < weights_tab_start,
     )
 
 

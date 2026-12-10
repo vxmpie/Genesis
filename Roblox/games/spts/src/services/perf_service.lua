@@ -30,6 +30,7 @@ local universalCtrl = nil
 local toggleSyncFn = nil
 local notifier = nil
 local nukedCount = 0
+local suppressedEffects = setmetatable({}, { __mode = "k" })
 local savedLighting = nil
 local potatoApplied = false
 local renderDisabled = false
@@ -80,6 +81,10 @@ end
 local function suppressEffectVisuals(inst)
     if not inst or not inst.Parent then
         return
+    end
+    if not suppressedEffects[inst] then
+        suppressedEffects[inst] = true
+        nukedCount = nukedCount + 1
     end
     pcall(suppressSingleVisual, inst)
     for _, desc in ipairs(inst:GetDescendants()) do
@@ -137,7 +142,6 @@ function PerfService.applyVfxNuke(enabled)
                     pcall(function()
                         if child and child.Parent == effects then
                             child:Destroy()
-                            nukedCount = nukedCount + 1
                         end
                     end)
                 end)
@@ -316,7 +320,11 @@ end
 
 -- --- 3D Rendering Control ---
 function PerfService.set3dRenderDisabled(disabled)
-    renderDisabled = disabled == true
+    local target = disabled == true
+    if target == renderDisabled then
+        return
+    end
+    renderDisabled = target
     pcall(function()
         RunService:Set3dRenderingEnabled(not renderDisabled)
     end)

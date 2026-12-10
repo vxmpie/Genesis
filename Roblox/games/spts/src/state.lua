@@ -245,6 +245,9 @@ function State.getHumanoid()
 end
 
 function State.getHpPercent()
+    if State.isDead == true then
+        return 0
+    end
     local hum = State.getHumanoid()
     if not hum or hum.MaxHealth <= 0 then
         return 100
@@ -592,9 +595,12 @@ function State.getStat(key)
                 + (tonumber(data.MovementSpeed) or 0)
                 + (tonumber(data.JumpForce) or 0)
         elseif key == "Tokens" then
-            local tok = tonumber(data.Token or data.Tokens) or 0
-            if tok > 0 then
-                return tok
+            local rawTok = data.Token
+            if rawTok == nil then
+                rawTok = data.Tokens
+            end
+            if rawTok ~= nil then
+                return tonumber(rawTok) or 0
             end
             local fb = readGuiFallback()
             return tonumber(fb.Tokens) or 0
@@ -705,8 +711,11 @@ function State.fireRemoteThrottled(key, minIntervalSec, payload)
     if (now - lastAt) < interval then
         return false, "throttled"
     end
-    remoteCooldowns[throttleKey] = now
-    return State.fireRemote(payload)
+    local ok, err = State.fireRemote(payload)
+    if ok then
+        remoteCooldowns[throttleKey] = now
+    end
+    return ok, err
 end
 
 function State.requestDataRefresh()
@@ -863,6 +872,9 @@ local function bindCharacter(char)
             end)
             activeDiedConn = nil
         end
+        if hum.Health <= 0 then
+            State.isDead = true
+        end
         activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
         end)
@@ -908,6 +920,10 @@ function State.init()
             bindCharacter(char)
         end)
         table.insert(connections, conn)
+        local remConn = LocalPlayer.CharacterRemoving:Connect(function()
+            State.isDead = true
+        end)
+        table.insert(connections, remConn)
     end
 end
 

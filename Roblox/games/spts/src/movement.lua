@@ -34,6 +34,11 @@ function Movement.setNoclip(enabled)
                 if not char then
                     return
                 end
+                for part in pairs(noclipOriginalCollide) do
+                    if not part or not part.Parent or not part:IsDescendantOf(char) then
+                        noclipOriginalCollide[part] = nil
+                    end
+                end
                 for _, inst in ipairs(char:GetDescendants()) do
                     if inst:IsA("BasePart") then
                         if noclipOriginalCollide[inst] == nil then

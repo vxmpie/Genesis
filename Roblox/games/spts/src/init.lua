@@ -132,39 +132,49 @@ task.spawn(function()
         local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
-            if not (okSurv and handledSurv == true) then
-                if State.isQuestTalking == true then
-                    State.setDoing("Quest: Talking to Sath", "Quest")
+            if okSurv and handledSurv == true then
+                CombatService.resetTransientState()
+            elseif State.isQuestTalking == true then
+                CombatService.resetTransientState()
+                State.setDoing("Quest: Talking to Sath", "Quest")
+            else
+                local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
+                if okDodge and handledDodge == true then
+                    CombatService.resetTransientState()
                 else
-                    local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
-                    if not (okDodge and handledDodge == true) then
-                        local handledRep = false
-                        if Config.get("rep_enabled") == true or RepService.hasActiveCounter() then
-                            local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                            handledRep = okRep and resRep == true
-                        end
-                        if not handledRep then
-                            local questOverrideActive = Config.get("tr_enabled") == true
-                                and Config.get("tr_mode") == "Main Quest Auto"
-                                and Config.get("cb_quest_override") == true
-                                and CombatService.getQuestMobZoneId() ~= nil
-                            State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
-                            local mobTakesPriority = (Config.get("tr_enabled") ~= true)
-                                or (Config.get("cb_prioritize_mob_over_train") == true)
-                                or questOverrideActive
-                                or (State.isDumbbellMobSync == true)
-                            if CombatService.hasActiveWork() and mobTakesPriority then
-                                local okCb, handledCb = profileCall("combat", CombatService.step)
-                                if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
-                                    profileCall("train", TrainService.step)
-                                end
-                            elseif Config.get("tr_enabled") == true then
+                    local handledRep = false
+                    if RepService.needsStep() then
+                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                        handledRep = okRep and resRep == true
+                    end
+                    if not handledRep then
+                        State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
+                        local questOverrideActive = Config.get("tr_enabled") == true
+                            and Config.get("tr_mode") == "Main Quest Auto"
+                            and Config.get("cb_quest_override") == true
+                            and CombatService.getQuestMobZoneId() ~= nil
+                        local mobTakesPriority = (Config.get("tr_enabled") ~= true)
+                            or (Config.get("cb_prioritize_mob_over_train") == true)
+                            or questOverrideActive
+                            or (State.isDumbbellMobSync == true)
+                        local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
+                        if runningCombat then
+                            local okCb, handledCb = profileCall("combat", CombatService.step)
+                            if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
+                                profileCall("train", TrainService.step)
+                            end
+                        else
+                            CombatService.cleanupIfIdle()
+                            if Config.get("tr_enabled") == true then
                                 profileCall("train", TrainService.step)
                             else
+                                if not TrainService.shouldCombatDumbbellFallback() then
+                                    TrainService.cleanupIfIdle()
+                                end
                                 State.setDoing("Idle", "Idle")
                             end
-                            profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                         end
+                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                     end
                 end
             end

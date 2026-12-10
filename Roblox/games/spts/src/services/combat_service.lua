@@ -154,6 +154,25 @@ local function endSoulAttack()
     end
 end
 
+function CombatService.resetTransientState()
+    endSoulAttack()
+    resetPopup()
+end
+
+function CombatService.cleanupIfIdle()
+    endSoulAttack()
+    resetPopup()
+    Movement.setNoclip(false)
+    State.isCombatEngaged = false
+    State.isSoulAttacking = false
+    State.isCombatRetreating = false
+    combatRetreating = false
+    State.combatStance = "Idle"
+    activeMob = nil
+    tracker.stallModel = nil
+    State.setCombatTarget("None")
+end
+
 local function canSwitchZone()
     local cd = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and BLITZ_ZONE_SWITCH_COOLDOWN or ZONE_SWITCH_COOLDOWN
     return (os.clock() - lastZoneSwitchAt) >= (cd + zoneSwitchJitter)
@@ -193,6 +212,40 @@ local function resolveMobZoneId(mob)
     return bestId
 end
 
+local function pruneBlacklist(now)
+    for model, untilAt in pairs(tracker.blacklistUntil) do
+        if not model or not model.Parent or now >= untilAt then
+            tracker.blacklistUntil[model] = nil
+        end
+    end
+end
+
+local function getFilteredLiveMonsters(zoneId)
+    local now = os.clock()
+    pruneBlacklist(now)
+    local raw = Registry.getLiveMonsters(zoneId)
+    local out = {}
+    for _, m in ipairs(raw) do
+        if not (tracker.blacklistUntil[m.model] and now < tracker.blacklistUntil[m.model]) then
+            table.insert(out, m)
+        end
+    end
+    return out
+end
+
+local function attachMobDied(mob, hum, knownZoneId)
+    local conns = tracker.mobConns[mob]
+    if not conns or not hum then
+        return
+    end
+    table.insert(conns, hum.Died:Connect(function()
+        local zid = knownZoneId or resolveMobZoneId(mob)
+        if zid then
+            tracker.lastDeathAt[zid] = os.clock()
+        end
+    end))
+end
+
 local function hookTrackedMob(mob)
     if not mob or tracker.mobConns[mob] then
         return
@@ -207,15 +260,6 @@ local function hookTrackedMob(mob)
         end
     end
     local conns = {}
-    local hum = mob:FindFirstChildOfClass("Humanoid")
-    if hum then
-        table.insert(conns, hum.Died:Connect(function()
-            local zid = zoneId or resolveMobZoneId(mob)
-            if zid then
-                tracker.lastDeathAt[zid] = os.clock()
-            end
-        end))
-    end
     table.insert(conns, mob.AncestryChanged:Connect(function(_, parent)
         if not parent and tracker.mobConns[mob] then
             for _, c in ipairs(tracker.mobConns[mob]) do
@@ -227,6 +271,35 @@ local function hookTrackedMob(mob)
         end
     end))
     tracker.mobConns[mob] = conns
+
+    local hum = mob:FindFirstChildOfClass("Humanoid")
+    if hum then
+        attachMobDied(mob, hum, zoneId)
+    end
+    if not zoneId or not hum then
+        task.spawn(function()
+            if not zoneId then
+                local hrp = mob:FindFirstChild("HumanoidRootPart") or mob:WaitForChild("HumanoidRootPart", 3)
+                if hrp and mob.Parent and tracker.mobConns[mob] then
+                    zoneId = resolveMobZoneId(mob)
+                    if zoneId then
+                        blitzZoneClearedAt[zoneId] = nil
+                        local tNow = os.clock()
+                        local lastDeath = tracker.lastDeathAt[zoneId]
+                        if lastDeath and (tNow - lastDeath) >= 1.0 and (tNow - lastDeath) <= 30.0 then
+                            tracker.respawnIntervals[zoneId] = math.clamp(tNow - lastDeath, 2.0, 15.0)
+                        end
+                    end
+                end
+            end
+            if not hum and mob.Parent and tracker.mobConns[mob] then
+                local wHum = mob:FindFirstChildOfClass("Humanoid") or mob:WaitForChild("Humanoid", 3)
+                if wHum and mob.Parent and tracker.mobConns[mob] then
+                    attachMobDied(mob, wHum, zoneId)
+                end
+            end
+        end)
+    end
 end
 
 local function hookTrackedMonstersFolder(monsters)
@@ -319,7 +392,8 @@ function CombatService.isZoneSafe(zone)
         or unlocked.SpherePunch
         or unlocked.BulletPunch
         or unlocked.Punch
-    local safeFS = (zone.bt > 0) and (fs >= zone.bt) and (bt >= zone.bt * 0.4) and hasUsableFS
+    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
+    local safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
     return safePP or safeFS
 end
 
@@ -330,9 +404,16 @@ function CombatService.hasActiveWork()
     if Config.get("tr_enabled") == true
         and Config.get("tr_mode") == "Main Quest Auto"
         and Config.get("cb_quest_override") == true
-        and CombatService.getQuestMobZoneId() ~= nil
     then
-        return true
+        local qZoneId = CombatService.getQuestMobZoneId()
+        if qZoneId then
+            local zones = Registry.getMonsterZones()
+            for _, z in ipairs(zones) do
+                if z.id == qZoneId and CombatService.isZoneSafe(z) then
+                    return true
+                end
+            end
+        end
     end
     return false
 end
@@ -357,7 +438,7 @@ local function updateHuntIndexSnapshot(entry, completedSets, totalSets, statusTe
     huntIndexState.status = statusText
 end
 
-local function resolveHuntIndexTarget(zones)
+local function resolveHuntIndexTarget(zones, readOnly)
     local sets = Registry.getHuntIndexStatus()
     local totalSets = #sets
     local completedSets = 0
@@ -368,24 +449,30 @@ local function resolveHuntIndexTarget(zones)
     end
 
     if totalSets == 0 then
-        updateHuntIndexSnapshot(nil, 0, 0, "No Set_INFO found")
+        if not readOnly then
+            updateHuntIndexSnapshot(nil, 0, 0, "No Set_INFO found")
+        end
         return nil, "index_no_sets"
     end
 
     local targetCfg = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
     local targetEntry = nil
+    local resolvedId = activeHuntZoneId
     if targetCfg == "Auto Lowest" then
-        if activeHuntZoneId == nil then
+        if resolvedId == nil then
             for _, s in ipairs(sets) do
                 if not s.complete then
-                    activeHuntZoneId = s.id
+                    resolvedId = s.id
+                    if not readOnly then
+                        activeHuntZoneId = s.id
+                    end
                     break
                 end
             end
         end
-        if activeHuntZoneId ~= nil then
+        if resolvedId ~= nil then
             for _, s in ipairs(sets) do
-                if s.id == activeHuntZoneId then
+                if s.id == resolvedId then
                     targetEntry = s
                     break
                 end
@@ -393,13 +480,22 @@ local function resolveHuntIndexTarget(zones)
         end
     else
         local parsedId = tonumber(string.match(targetCfg, "Zone (%d+)")) or tonumber(targetCfg) or 1
-        activeHuntZoneId = parsedId
+        if not readOnly then
+            activeHuntZoneId = parsedId
+        end
         for _, s in ipairs(sets) do
             if s.id == parsedId then
                 targetEntry = s
                 break
             end
         end
+    end
+
+    if readOnly then
+        if not targetEntry then
+            return nil, "index_no_sets"
+        end
+        return findZoneById(zones, targetEntry.id), "index_farm"
     end
 
     local afterMode = tostring(Config.get("cb_hunt_index_after") or "Continue Next Index")
@@ -514,25 +610,28 @@ local function resolveHuntIndexTarget(zones)
 end
 
 -- --- Zone Selection ---
-function CombatService.selectTargetZone()
+function CombatService.selectTargetZone(readOnly)
     local zones = Registry.getMonsterZones()
     if #zones == 0 then
         return nil, "no_zones"
     end
 
-    if Config.get("cb_quest_override") == true then
+    if Config.get("tr_enabled") == true
+        and Config.get("tr_mode") == "Main Quest Auto"
+        and Config.get("cb_quest_override") == true
+    then
         local qZoneId = CombatService.getQuestMobZoneId()
         if qZoneId then
             local qz = findZoneById(zones, qZoneId)
-            if qz then
+            if qz and CombatService.isZoneSafe(qz) then
                 return qz, "quest"
             end
         end
     end
 
     if Config.get("cb_hunt_index_enabled") == true then
-        return resolveHuntIndexTarget(zones)
-    else
+        return resolveHuntIndexTarget(zones, readOnly)
+    elseif not readOnly then
         activeHuntZoneId = nil
     end
 
@@ -558,7 +657,7 @@ function CombatService.selectTargetZone()
             return nil, "low_stats"
         end
         for _, z in ipairs(safeZones) do
-            if #Registry.getLiveMonsters(z.id) > 0 then
+            if #getFilteredLiveMonsters(z.id) > 0 then
                 return z, "shard_blitz"
             end
         end
@@ -576,7 +675,7 @@ function CombatService.selectTargetZone()
         if currentSafeZone and (now - blitzZoneEnteredAt) < streamGrace then
             return currentSafeZone, "shard_blitz"
         end
-        if currentSafeZone then
+        if currentSafeZone and not readOnly and blitzZoneClearedAt[currentZoneId] == nil then
             blitzZoneClearedAt[currentZoneId] = now
         end
         for _, z in ipairs(safeZones) do
@@ -588,7 +687,7 @@ function CombatService.selectTargetZone()
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
             for i = #zones, 1, -1 do
                 local z = zones[i]
-                if z.id < minZone and CombatService.isZoneSafe(z) and #Registry.getLiveMonsters(z.id) > 0 then
+                if z.id < minZone and CombatService.isZoneSafe(z) and #getFilteredLiveMonsters(z.id) > 0 then
                     return z, "shard_blitz_fill"
                 end
             end
@@ -640,13 +739,14 @@ local function canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
     if type(zone) ~= "table" or type(unlocked) ~= "table" then
         return false
     end
+    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
     if isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
         return true
     end
     if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
         return true
     end
-    if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zone.bt > 0 and fs >= zone.bt * 1)) then
+    if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 1)) then
         return true
     end
     if isSkillAllowed("DragonBreath", unlocked)
@@ -666,10 +766,28 @@ local function canUseSoulAttackInZone(zone, unlocked, isManual, pp)
     return isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))
 end
 
-local function resolveEffectiveStance(zone, unlocked, isManual, pp)
+local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (PP Hide / FS Orbit)")
     if configured == "Auto Smart (PP Hide / FS Orbit)" then
-        if canUseSoulAttackInZone(zone, unlocked, isManual, pp) then
+        local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
+        local bt = State.getStat("BT")
+        local canTankFast = (zoneBt <= 0) or (bt >= zoneBt * 5)
+        local hpHealthy = State.getHpPercent() >= 75
+        local hasFSBurst = isSkillAllowed("SpherePunch", unlocked)
+            or isSkillAllowed("BulletPunch", unlocked)
+            or isSkillAllowed("SlamHammer", unlocked)
+            or isSkillAllowed("QuickSlash", unlocked)
+            or isSkillAllowed("Punch", unlocked)
+        local fsOneShotFast = hasFSBurst and (zoneBt <= 0 or fs >= zoneBt * 2)
+        local ppUndergroundDominant = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
+            and (pp >= fs * 1.5 or (isSkillAllowed("SwordRain", unlocked) and pp >= fs))
+        if canTankFast and hpHealthy and fsOneShotFast
+            and (fs >= pp * 2 or not canUseSoulAttackInZone(zone, unlocked, isManual, pp))
+            and not ppUndergroundDominant
+        then
+            return "FS Orbit (Close)"
+        end
+        if canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp) then
             return "Underground Hide"
         end
         return "FS Orbit (Close)"
@@ -682,7 +800,7 @@ local function positionNearTarget(pos, mob, stance)
     if popup.phase ~= "idle" and mode == "Underground Hide" then
         return true, nil
     end
-    if DodgeService.isMobBlinking() and (mode == "FS Orbit (Close)" or mode == "Melee Dip") then
+    if DodgeService.isMobBlinking() then
         return true, nil
     end
     if mode == "Underground Hide" then
@@ -753,10 +871,14 @@ local function canUseFSProjectileInZone(zone, unlocked, isManual, fs)
     if not hasProj then
         return false
     end
-    return isManual or (zone.bt > 0 and fs >= zone.bt * 0.5)
+    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
+    return isManual or (zoneBt > 0 and fs >= zoneBt * 0.5)
 end
 
 local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
+    if not (mob and mob.hrp and mob.hrp.Parent) then
+        return false
+    end
     if not (isSkillAllowed("SoulAttack", unlocked) and isSkillReady("SoulAttack")) then
         return false
     end
@@ -789,6 +911,15 @@ local function stepPopupStateMachine(fallbackPos)
         return false
     end
     local now = os.clock()
+    if popup.enteredAt > 0 and (now - popup.enteredAt) >= 1.5 then
+        local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
+        local retPos = popup.aimPos or fallbackPos
+        resetPopup()
+        if retPos then
+            Movement.undergroundBelow(retPos, underDepth)
+        end
+        return false
+    end
     if popup.phase == "rising" then
         if now >= popup.fireAt then
             State.lastSelfProjectileAt = now
@@ -815,7 +946,7 @@ local function stepPopupStateMachine(fallbackPos)
             if retPos then
                 Movement.undergroundBelow(retPos, underDepth)
             end
-            return false
+            return true
         end
         return true
     end
@@ -880,12 +1011,13 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
     local myHrp = State.getHRP()
     local mobDist = (myHrp and mob and mob.hrp and mob.hrp.Parent) and (myHrp.Position - mob.hrp.Position).Magnitude or 0
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
+    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
     local canSphere = allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
-        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
+        and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
     local canBullet = bulletPos ~= nil
         and isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
-        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
+        and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
     if not canSphere and not canBullet then
         return 0
     end
@@ -1012,7 +1144,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
     local isManual = Config.get("cb_skill_mode") == "Manual"
-    local posMode = stance or resolveEffectiveStance(zone, unlocked, isManual, pp)
+    local posMode = stance or resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     local isUnderground = posMode == "Underground Hide"
     if isUnderground and stepPopupStateMachine(mob.hrp.Position) then
         return
@@ -1024,7 +1156,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local aoEMob = pickClusterMob(liveMobs, clusterPos, mob)
     local aoEPart = (aoEMob and aoEMob.hrp) or mob.hrp
     local singleMob = mob
-    local lethalFs = (zone.bt > 0) and (fs >= zone.bt * 2)
+    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
+    local lethalFs = (zoneBt > 0) and (fs >= zoneBt * 2)
     local primaryHitLethal = false
 
     local function resolveSingleTarget()
@@ -1044,7 +1177,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
     local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
-    if isUnderground and favorFS and zone.bt > 0 and fs >= zone.bt * 0.5
+    if isUnderground and favorFS and zoneBt > 0 and fs >= zoneBt * 0.5
         and (isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked))
     then
         skipBlocked = false
@@ -1060,9 +1193,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
-        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
+        and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
     then
         fireFSProjectileWithPopUp("SpherePunch", spherePos, mob, zone, isUnderground)
+        if isUnderground and popup.phase ~= "idle" then
+            return
+        end
         skillsFired = skillsFired + 1
         if lethalFs then
             primaryHitLethal = true
@@ -1076,6 +1212,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
         and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))
     then
+        State.lastSelfProjectileAt = os.clock()
         State.fireRemote({ "Skill_SwordRain", aoEPart })
         markSkillUsed("SwordRain")
         skillsFired = skillsFired + 1
@@ -1083,8 +1220,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
 
     if skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
-        and (isManual or (zone.bt > 0 and fs >= zone.bt * 1))
+        and (isManual or (zoneBt > 0 and fs >= zoneBt * 1))
     then
+        State.lastSelfProjectileAt = os.clock()
         State.fireRemote({ "Skill_SlamHammer", aoEPart })
         markSkillUsed("SlamHammer")
         skillsFired = skillsFired + 1
@@ -1096,6 +1234,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     if skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath")
     then
+        State.lastSelfProjectileAt = os.clock()
         State.fireRemote({ "Skill_DragonBreath", aoEPart })
         markSkillUsed("DragonBreath")
         skillsFired = skillsFired + 1
@@ -1106,6 +1245,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     then
         local stMob = resolveSingleTarget()
         if stMob and stMob.hrp then
+            State.lastSelfProjectileAt = os.clock()
             State.fireRemote({ "Skill_QuickSlash", stMob.hrp })
             markSkillUsed("QuickSlash")
             skillsFired = skillsFired + 1
@@ -1118,6 +1258,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
     if skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble")
     then
+        State.lastSelfProjectileAt = os.clock()
         State.fireRemote({ "Skill_PoisonBubble", aoEPart })
         markSkillUsed("PoisonBubble")
         skillsFired = skillsFired + 1
@@ -1133,6 +1274,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
             local last = lastSkillAt[cdKey] or 0
             local cdSec = Registry.getSpecialSkillCooldown(skillId) * speedMult
             if (os.clock() - last) >= cdSec then
+                State.lastSelfProjectileAt = os.clock()
                 State.fireRemote({ "Skill_Special", skillId, aoEPart })
                 lastSkillAt[cdKey] = os.clock()
                 skillsFired = skillsFired + 1
@@ -1251,9 +1393,9 @@ function CombatService.getStrategySummary()
     if Config.get("cb_hunt_index_enabled") == true and activeHuntZoneId ~= nil then
         targetZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
     else
-        targetZone = CombatService.selectTargetZone()
+        targetZone = CombatService.selectTargetZone(true)
     end
-    local posMode = resolveEffectiveStance(targetZone, unlocked, mode == "Manual", pp)
+    local posMode = resolveEffectiveStance(targetZone, unlocked, mode == "Manual", fs, pp)
     local stanceTag = (posMode == "Underground Hide") and "PP Hide"
         or ((posMode == "FS Orbit (Close)") and "FS Orbit"
         or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode))
@@ -1299,7 +1441,7 @@ function CombatService.getStrategySummary()
                 primaryZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
             end
         else
-            primaryZone = CombatService.selectTargetZone()
+            primaryZone = CombatService.selectTargetZone(true)
         end
         local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
         if primaryZone and minZone >= primaryZone.id then
@@ -1312,20 +1454,11 @@ end
 -- --- Main Step ---
 function CombatService.step()
     if not CombatService.hasActiveWork() then
-        endSoulAttack()
-        resetPopup()
-        Movement.setNoclip(false)
-        State.isCombatEngaged = false
-        State.combatStance = "Idle"
-        combatRetreating = false
-        State.isCombatRetreating = false
-        activeMob = nil
-        tracker.stallModel = nil
+        CombatService.cleanupIfIdle()
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneClearedAt = {}
         blitzZoneEnteredAt = 0
-        State.setCombatTarget("None")
         return false
     end
 
@@ -1349,19 +1482,20 @@ function CombatService.step()
             State.combatStance = "Idle"
             activeMob = nil
             tracker.stallModel = nil
-            if State.isDumbbellMobSync == true then
+            if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
                 State.setCombatTarget(string.format("FS Retreat (%.0f%%)", hpPct))
                 TrainService.stepDumbbellFallback(true)
                 return true
             end
-            if Config.get("tr_enabled") == true then
-                State.setCombatTarget(string.format("HP Retreat (%.0f%%)", hpPct))
-                TrainService.step()
-                return true
+            if Config.get("surv_evade_dest") == "High Sky" then
+                Movement.tpToHighSky()
+                State.setCombatTarget("High Sky Regen")
+                State.setDoing(string.format("Combat: High Sky Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
+            else
+                Movement.tpToSafeZone()
+                State.setCombatTarget("SafeZone Regen")
+                State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             end
-            Movement.tpToSafeZone()
-            State.setCombatTarget("SafeZone Regen")
-            State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             return true
         end
     else
@@ -1401,7 +1535,7 @@ function CombatService.step()
         blitzZoneClearedAt = {}
         blitzZoneEnteredAt = 0
         State.setCombatTarget("None")
-        if State.isDumbbellMobSync == true then
+        if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
             TrainService.stepDumbbellFallback(false)
             return true
         end
@@ -1423,7 +1557,7 @@ function CombatService.step()
         return false
     end
 
-    if reason == "shard_blitz_idle" and State.isDumbbellMobSync == true then
+    if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
         endSoulAttack()
         resetPopup()
         Movement.setNoclip(false)
@@ -1454,7 +1588,7 @@ function CombatService.step()
         end
     elseif Config.get("cb_multi_zone_sweep") == true and reason ~= "quest" and reason ~= "index_farm" then
         local zones = Registry.getMonsterZones()
-        primaryMobs = Registry.getLiveMonsters(zone.id)
+        primaryMobs = getFilteredLiveMonsters(zone.id)
         if #primaryMobs > 0 then
             if sweepZoneId ~= nil then
                 if canSwitchZone() then
@@ -1472,7 +1606,7 @@ function CombatService.step()
             local minZone = math.max(1, tonumber(Config.get("cb_sweep_min_zone")) or 1)
             local keepSweep = false
             if sweepZoneId ~= nil then
-                local sweepMobs = Registry.getLiveMonsters(sweepZoneId)
+                local sweepMobs = getFilteredLiveMonsters(sweepZoneId)
                 if #sweepMobs > 0 then
                     local sz = findZoneById(zones, sweepZoneId)
                     if sz then
@@ -1488,7 +1622,7 @@ function CombatService.step()
                 for i = #zones, 1, -1 do
                     local z = zones[i]
                     if z.id < zone.id and z.id >= minZone and CombatService.isZoneSafe(z) then
-                        local zm = Registry.getLiveMonsters(z.id)
+                        local zm = getFilteredLiveMonsters(z.id)
                         if #zm > 0 then
                             bestSweep = z
                             bestSweepMobs = zm
@@ -1512,6 +1646,7 @@ function CombatService.step()
 
     if currentZoneId ~= nil and currentZoneId ~= zone.id then
         endSoulAttack()
+        resetPopup()
         activeMob = nil
     end
     if currentZoneId ~= zone.id then
@@ -1521,9 +1656,18 @@ function CombatService.step()
 
     if activeMob then
         local nowStall = os.clock()
-        if (not activeMob.model) or (not activeMob.model.Parent) or (not activeMob.humanoid) or activeMob.humanoid.Health <= 0 then
-            State.recordKill()
-            Watcher.recordAction("KILL", "Defeated " .. tostring(activeMob.displayName))
+        if (not activeMob.model) or (not activeMob.model.Parent)
+            or (not activeMob.humanoid) or (not activeMob.hrp) or (not activeMob.hrp.Parent)
+            or activeMob.humanoid.Health <= 0
+        then
+            local isDead = activeMob.humanoid and (
+                activeMob.humanoid.Health <= 0
+                or activeMob.humanoid:GetState() == Enum.HumanoidStateType.Dead
+            )
+            if isDead then
+                State.recordKill()
+                Watcher.recordAction("KILL", "Defeated " .. tostring(activeMob.displayName))
+            end
             endSoulAttack()
             activeMob = nil
             tracker.stallModel = nil
@@ -1547,7 +1691,7 @@ function CombatService.step()
     end
 
     if not activeMob then
-        mobs = mobs or Registry.getLiveMonsters(zone.id)
+        mobs = mobs or getFilteredLiveMonsters(zone.id)
         local nowPick = os.clock()
         local hrp = State.getHRP()
         local bestMob = nil
@@ -1566,8 +1710,12 @@ function CombatService.step()
 
     local unlocked = Registry.getUnlockedSkills() or {}
     local isManual = Config.get("cb_skill_mode") == "Manual"
+    local fs = State.getStat("FS")
     local pp = State.getStat("PP")
-    local stance = resolveEffectiveStance(zone, unlocked, isManual, pp)
+    local stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
+    if stance ~= "Underground Hide" and popup.phase ~= "idle" then
+        resetPopup()
+    end
 
     if not activeMob then
         endSoulAttack()
@@ -1577,7 +1725,7 @@ function CombatService.step()
         if isBlitzMode and (os.clock() - blitzZoneEnteredAt) >= getAdaptiveStreamGrace() then
             blitzZoneClearedAt[zone.id] = os.clock()
         end
-        if State.isDumbbellMobSync == true then
+        if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
             Movement.setNoclip(false)
             State.setCombatTarget("Respawning (Dumbbell FS)")
             TrainService.stepDumbbellFallback(false)

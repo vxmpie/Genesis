@@ -43,6 +43,7 @@ local auraHiddenSince = 0
 local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
+local lastConcurrentMsJfAt = 0
 local lastRespawnFireAt = 0
 local lastThreatAlertAt = 0
 local lastThreatEvadeAt = 0
@@ -50,6 +51,7 @@ local lastThreatHopAt = 0
 local lastIntroSkipAt = 0
 local lastRestartClaimAt = 0
 local lastHopAt = 0
+local isHopping = false
 local hopScanCooldownUntil = 0
 local crowdOverSince = 0
 local lastRespawnAt = 0
@@ -68,6 +70,10 @@ local gearState = {
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
 local weightVerifyPending = nil
+local rejoinBlockerInstalled = false
+local cachedResetTimerConn = nil
+local lastAuraCheckAt = 0
+local cachedAuraVisible = false
 local currentDeathTrainActive = false
 local btRetreatActive = false
 local btDeepRetreat = false
@@ -393,7 +399,7 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
         return true
     end
     local now = os.clock()
-    if target > 0 and liveWeight ~= target and (now - lastWeightFireAt) < WEIGHT_REFIRE_COOLDOWN then
+    if liveWeight ~= target and (now - lastWeightFireAt) < WEIGHT_REFIRE_COOLDOWN then
         return false
     end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
@@ -440,10 +446,31 @@ local function hideWeightFrame(frameName)
     end)
 end
 
+local function detectCharacterWeightChild(char, prefix)
+    if not char then
+        return false, nil
+    end
+    for _, child in ipairs(char:GetChildren()) do
+        if string.find(child.Name, prefix, 1, true) ~= nil then
+            return true, tonumber(string.match(child.Name, "(%d+)$"))
+        end
+    end
+    return false, nil
+end
+
 local function getLiveBTChainTier()
     local char = State.getCharacter()
     if (not char) or char:FindFirstChild("BTWeight") == nil then
         return 0
+    end
+    local hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_BT_Weight")
+    if hasChild then
+        if suffixTier and suffixTier > 0 then
+            return suffixTier
+        end
+        if appliedChainIdx > 0 then
+            return appliedChainIdx
+        end
     end
     local attr = LocalPlayer and LocalPlayer:GetAttribute("SPTS_BT_Weight")
     if attr == nil then
@@ -460,6 +487,18 @@ local function getLiveDumbbellTier()
     local char = State.getCharacter()
     if (not char) or char:FindFirstChild("Fist Training2") == nil then
         return 0
+    end
+    local hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
+    if not hasChild then
+        hasChild, suffixTier = detectCharacterWeightChild(char, "SPTS_Dumbbell_Weight")
+    end
+    if hasChild then
+        if suffixTier and suffixTier > 0 then
+            return suffixTier
+        end
+        if appliedDumbbellIdx > 0 then
+            return appliedDumbbellIdx
+        end
     end
     local attr = LocalPlayer and LocalPlayer:GetAttribute("SPTS_Dumbell_Weight")
     if attr == nil then
@@ -508,15 +547,18 @@ function TrainService.applyDumbbellNow(idx, force)
         if (not alive) or findTool("Fist Training2") == nil then
             return false
         end
+        local now = os.clock()
         local liveTier = getLiveDumbbellTier()
+        local hasWeightChild = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
+            or detectCharacterWeightChild(char, "SPTS_Dumbbell_Weight")
         if appliedDumbbellIdx == target
             and char:FindFirstChild("Fist Training2") ~= nil
-            and (liveTier == target or (os.clock() - gearState.lastDumbbellFireAt) < 3.0)
+            and (liveTier == target or hasWeightChild or (now - gearState.lastDumbbellFireAt) < 5.0)
         then
             hideWeightFrame("FistUpgradeFrame")
             return true
         end
-        if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
+        if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
         end
         if char:FindFirstChild("Fist Training2") == nil then
@@ -532,9 +574,9 @@ function TrainService.applyDumbbellNow(idx, force)
             if not ok then
                 return false
             end
-            local now = os.clock()
-            State.lastSwapAt = now
-            gearState.lastDumbbellFireAt = now
+            local tNow = os.clock()
+            State.lastSwapAt = tNow
+            gearState.lastDumbbellFireAt = tNow
             Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
         end
         appliedDumbbellIdx = target
@@ -546,9 +588,11 @@ function TrainService.applyDumbbellNow(idx, force)
     if (os.clock() - State.lastSwapAt) < minWait then
         return false
     end
-    if getLiveDumbbellTier() > 0 or appliedDumbbellIdx > 0 then
-        local ok = State.fireRemote({ "FistWeight_Request", 0 })
-        if ok then
+    local liveTier = getLiveDumbbellTier()
+    local firedOk = true
+    if liveTier > 0 or appliedDumbbellIdx > 0 then
+        firedOk = State.fireRemote({ "FistWeight_Request", 0 }) == true
+        if firedOk then
             State.lastSwapAt = os.clock()
             Watcher.recordAction("DUMBBELL", "Unequipped Dumbbell")
         end
@@ -556,10 +600,12 @@ function TrainService.applyDumbbellNow(idx, force)
     if char and hum and char:FindFirstChild("Fist Training2") ~= nil then
         pcall(hum.UnequipTools, hum)
     end
-    appliedDumbbellIdx = 0
-    gearState.lastDumbbellFireAt = 0
+    if firedOk or liveTier == 0 then
+        appliedDumbbellIdx = 0
+        gearState.lastDumbbellFireAt = 0
+    end
     hideWeightFrame("FistUpgradeFrame")
-    return true
+    return firedOk or liveTier == 0
 end
 
 function TrainService.unequipDumbbellIfNeeded(force)
@@ -611,9 +657,11 @@ function TrainService.applyBodyChainNow(idx, force)
     if (os.clock() - State.lastSwapAt) < minWait then
         return false
     end
-    if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
-        local ok = State.fireRemote({ "BTWeight_Request", 0 })
-        if ok then
+    local liveTier = getLiveBTChainTier()
+    local firedOk = true
+    if liveTier > 0 or appliedChainIdx > 0 then
+        firedOk = State.fireRemote({ "BTWeight_Request", 0 }) == true
+        if firedOk then
             State.lastSwapAt = os.clock()
             Watcher.recordAction("CHAIN", "Unequipped Body Chain")
         end
@@ -621,13 +669,17 @@ function TrainService.applyBodyChainNow(idx, force)
     if char and hum and char:FindFirstChild("BTWeight") ~= nil then
         pcall(hum.UnequipTools, hum)
     end
-    appliedChainIdx = 0
+    if firedOk or liveTier == 0 then
+        appliedChainIdx = 0
+    end
     hideWeightFrame("BTWeightFrame")
-    return true
+    return firedOk or liveTier == 0
 end
 
 function TrainService.unequipChainIfNeeded()
-    if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
+    local char = State.getCharacter()
+    local hasToolOut = char and char:FindFirstChild("BTWeight") ~= nil
+    if getLiveBTChainTier() > 0 or appliedChainIdx > 0 or hasToolOut then
         return TrainService.applyBodyChainNow(0, true)
     end
     return true
@@ -738,8 +790,11 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         local db = pickBestDumbbell()
         if db then
             local liveTier = getLiveDumbbellTier()
+            local hasWeightChild = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
+                or detectCharacterWeightChild(char, "SPTS_Dumbbell_Weight")
             local trusted = appliedDumbbellIdx == db.id
-                and (liveTier == db.id or (now - gearState.lastDumbbellFireAt) < 3.0)
+                and char:FindFirstChild("Fist Training2") ~= nil
+                and (liveTier == db.id or hasWeightChild or (now - gearState.lastDumbbellFireAt) < 5.0)
             if (not trusted) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
@@ -783,6 +838,15 @@ function TrainService.shouldDumbbellFarmMobs()
         return false
     end
     return TrainService.hasUnlockedDumbbell() == true
+end
+
+function TrainService.shouldCombatDumbbellFallback()
+    if State.isDumbbellMobSync == true then
+        return true
+    end
+    return Config.get("cb_enabled") == true
+        and Config.get("cb_hold_dumbbell") == true
+        and TrainService.hasUnlockedDumbbell() == true
 end
 
 function TrainService.pulseDumbbellLift()
@@ -1478,7 +1542,7 @@ local function trainPP()
             if hrp and hrp.Position.Y < 450 then
                 Movement.tpTo(CFrame.new(hrp.Position.X, 500, hrp.Position.Z), { skyPlatform = true })
             end
-            State.fireRemote({ "Update_Flying_Status", true })
+            ensureRealFly()
         end
         TrainService.equipToolNow("Meditate")
         State.setCurrentZone(skills.Fly and "Mid-Air Fly PP" or "Meditate")
@@ -1670,130 +1734,136 @@ end
 function TrainService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
     local now = os.clock()
-    if (now - lastHopAt) < 15 then
+    if isHopping or (now - lastHopAt) < 15 then
         return false
     end
     if opts.isCrowdHop and now < hopScanCooldownUntil then
         return false
     end
     lastHopAt = now
+    isHopping = true
     local label = tostring(reason or "Server Hop")
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
 
-    local preferLowPop = Config.get("surv_low_pop_hop") == true
-    local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
-    local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
-    local currentPlayerCount = #Players:GetPlayers()
+    task.spawn(function()
+        pcall(function()
+            local preferLowPop = Config.get("surv_low_pop_hop") == true
+            local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
+            local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
+            local currentPlayerCount = #Players:GetPlayers()
 
-    local candidates = {}
-    local cursor = nil
-    for _ = 1, 4 do
-        local decoded = fetchPublicServersPage(cursor)
-        if not decoded or type(decoded.data) ~= "table" then
-            break
-        end
-        local foundUnderCap = false
-        for _, srv in ipairs(decoded.data) do
-            local sid = srv.id
-            local playing = tonumber(srv.playing) or 0
-            local maxP = tonumber(srv.maxPlayers) or 20
-            if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
-                table.insert(candidates, {
-                    id = sid,
-                    playing = playing,
-                    maxPlayers = maxP,
-                    ping = tonumber(srv.ping) or 9999,
-                })
-                if playing <= maxPlayersCap then
-                    foundUnderCap = true
+            local candidates = {}
+            local cursor = nil
+            for _ = 1, 4 do
+                local decoded = fetchPublicServersPage(cursor)
+                if not decoded or type(decoded.data) ~= "table" then
+                    break
+                end
+                local foundUnderCap = false
+                for _, srv in ipairs(decoded.data) do
+                    local sid = srv.id
+                    local playing = tonumber(srv.playing) or 0
+                    local maxP = tonumber(srv.maxPlayers) or 20
+                    if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
+                        table.insert(candidates, {
+                            id = sid,
+                            playing = playing,
+                            maxPlayers = maxP,
+                            ping = tonumber(srv.ping) or 9999,
+                        })
+                        if playing <= maxPlayersCap then
+                            foundUnderCap = true
+                        end
+                    end
+                end
+                cursor = decoded.nextPageCursor
+                if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
+                    break
                 end
             end
-        end
-        cursor = decoded.nextPageCursor
-        if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
-            break
-        end
-    end
 
-    table.sort(candidates, function(a, b)
-        if a.playing ~= b.playing then
-            return a.playing < b.playing
-        end
-        return a.ping < b.ping
-    end)
+            table.sort(candidates, function(a, b)
+                if a.playing ~= b.playing then
+                    return a.playing < b.playing
+                end
+                return a.ping < b.ping
+            end)
 
-    local selectedList = {}
-    if preferLowPop then
-        for _, srv in ipairs(candidates) do
-            if srv.playing <= maxPlayersCap then
-                table.insert(selectedList, srv)
-            end
-        end
-        if #selectedList == 0 then
-            if fallbackMode == "Strict (<= Cap Only)" then
-                hopScanCooldownUntil = os.clock() + 60
-                Watcher.recordAction("HOP", "Stay: no server <= " .. maxPlayersCap .. " plrs (Strict)")
-                notify("Server Hop", "No server <= " .. maxPlayersCap .. " plrs; staying (60s cooldown)", 3, "shield")
-                return false
-            elseif fallbackMode == "Smart (Lower Only)" then
+            local selectedList = {}
+            if preferLowPop then
                 for _, srv in ipairs(candidates) do
-                    if srv.playing < currentPlayerCount then
+                    if srv.playing <= maxPlayersCap then
                         table.insert(selectedList, srv)
                     end
                 end
                 if #selectedList == 0 then
-                    hopScanCooldownUntil = os.clock() + 60
-                    Watcher.recordAction("HOP", "Stay: server (" .. currentPlayerCount .. " plrs) already lowest")
-                    notify("Server Hop", "Current server (" .. currentPlayerCount .. " plrs) is already lowest", 3, "shield")
-                    return false
+                    if fallbackMode == "Strict (<= Cap Only)" then
+                        hopScanCooldownUntil = os.clock() + 60
+                        Watcher.recordAction("HOP", "Stay: no server <= " .. maxPlayersCap .. " plrs (Strict)")
+                        notify("Server Hop", "No server <= " .. maxPlayersCap .. " plrs; staying (60s cooldown)", 3, "shield")
+                        return
+                    elseif fallbackMode == "Smart (Lower Only)" then
+                        for _, srv in ipairs(candidates) do
+                            if srv.playing < currentPlayerCount then
+                                table.insert(selectedList, srv)
+                            end
+                        end
+                        if #selectedList == 0 then
+                            hopScanCooldownUntil = os.clock() + 60
+                            Watcher.recordAction("HOP", "Stay: server (" .. currentPlayerCount .. " plrs) already lowest")
+                            notify("Server Hop", "Current server (" .. currentPlayerCount .. " plrs) is already lowest", 3, "shield")
+                            return
+                        end
+                    else
+                        selectedList = candidates
+                    end
                 end
             else
                 selectedList = candidates
             end
-        end
-    else
-        selectedList = candidates
-    end
 
-    if #selectedList > 0 then
-        local best = selectedList[1]
-        State.markServerVisited(best.id)
-        appendHopHistory({
-            source = "SPTS_HOP",
-            reason = label,
-            targetJobId = best.id,
-            targetPlaying = best.playing,
-            currentPlaying = currentPlayerCount,
-        })
-        activeHopCandidates = selectedList
-        activeHopIndex = 1
-        ensureHopInitFailedListener()
-        _G.GenesisIntentionalTeleportAt = os.clock()
-        local okTp = pcall(function()
-            TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+            if #selectedList > 0 then
+                local best = selectedList[1]
+                State.markServerVisited(best.id)
+                appendHopHistory({
+                    source = "SPTS_HOP",
+                    reason = label,
+                    targetJobId = best.id,
+                    targetPlaying = best.playing,
+                    currentPlaying = currentPlayerCount,
+                })
+                activeHopCandidates = selectedList
+                activeHopIndex = 1
+                ensureHopInitFailedListener()
+                _G.GenesisIntentionalTeleportAt = os.clock()
+                pcall(function()
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
+                end)
+                return
+            end
+
+            if not opts.isCrowdHop then
+                appendHopHistory({
+                    source = "SPTS_HOP",
+                    reason = label .. " (Empty API Fallback)",
+                    targetJobId = "random",
+                    targetPlaying = 0,
+                    currentPlaying = currentPlayerCount,
+                })
+                _G.GenesisIntentionalTeleportAt = os.clock()
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                return
+            end
+
+            hopScanCooldownUntil = os.clock() + 60
+            Watcher.recordAction("HOP", "Stay: no valid servers from API")
         end)
-        return okTp
-    end
-
-    if not opts.isCrowdHop then
-        appendHopHistory({
-            source = "SPTS_HOP",
-            reason = label .. " (Empty API Fallback)",
-            targetJobId = "random",
-            targetPlaying = 0,
-            currentPlaying = currentPlayerCount,
-        })
-        _G.GenesisIntentionalTeleportAt = os.clock()
-        local okTp = pcall(function()
-            TeleportService:Teleport(game.PlaceId, LocalPlayer)
-        end)
-        return okTp
-    end
-
-    hopScanCooldownUntil = os.clock() + 60
-    Watcher.recordAction("HOP", "Stay: no valid servers from API")
-    return false
+        isHopping = false
+    end)
+    return true
 end
 
 function TrainService.panicSafeZone()
@@ -2144,6 +2214,10 @@ local function stepCrowdAutoHop()
 end
 
 local function ensureRejoinBlocker()
+    if rejoinBlockerInstalled then
+        return
+    end
+    rejoinBlockerInstalled = true
     _G.GenesisSptsRejoinGuard = {
         shouldBlock = function()
             return State.running and Config.get("surv_block_game_rejoin") == true
@@ -2187,26 +2261,35 @@ local function stepSptsTimerReset()
         return
     end
     lastSptsTimerResetAt = now
-    if VirtualInputManager then
-        pcall(function()
-            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
-            task.wait(0.05)
-            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
-        end)
-    end
-    if type(getconnections) == "function" then
-        pcall(function()
-            for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
-                local fn = conn and conn.Function
-                if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
-                    local okName, fnName = pcall(debug.info, fn, "n")
-                    if okName and fnName == "resetTimer" then
-                        pcall(fn)
+    task.spawn(function()
+        if VirtualInputManager then
+            pcall(function()
+                VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+                task.wait(0.05)
+                VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+            end)
+        end
+        if cachedResetTimerConn and cachedResetTimerConn.Connected and type(cachedResetTimerConn.Function) == "function" then
+            pcall(cachedResetTimerConn.Function)
+            return
+        end
+        cachedResetTimerConn = nil
+        if type(getconnections) == "function" then
+            pcall(function()
+                for _, conn in ipairs(getconnections(UserInputService.InputBegan)) do
+                    local fn = conn and conn.Function
+                    if type(fn) == "function" and type(debug) == "table" and type(debug.info) == "function" then
+                        local okName, fnName = pcall(debug.info, fn, "n")
+                        if okName and fnName == "resetTimer" then
+                            cachedResetTimerConn = conn
+                            pcall(fn)
+                            break
+                        end
                     end
                 end
-            end
-        end)
-    end
+            end)
+        end
+    end)
 end
 
 local function checkKillLogThreat()
@@ -2309,6 +2392,8 @@ function TrainService.stepSurvival()
         auraBackoffUntil = 0
         auraHiddenSince = 0
         lastAuraAt = 0
+        lastAuraCheckAt = 0
+        cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
@@ -2325,6 +2410,8 @@ function TrainService.stepSurvival()
             auraBackoffUntil = 0
             auraHiddenSince = 0
             lastAuraAt = 0
+            lastAuraCheckAt = 0
+            cachedAuraVisible = false
         end
     end
 
@@ -2398,7 +2485,11 @@ function TrainService.stepSurvival()
 
     if Config.get("surv_auto_conceal_aura") == true then
         local nowAura = os.clock()
-        if isAuraCurrentlyVisible() then
+        if (nowAura - lastAuraCheckAt) >= 2.0 then
+            lastAuraCheckAt = nowAura
+            cachedAuraVisible = isAuraCurrentlyVisible()
+        end
+        if cachedAuraVisible then
             auraHiddenSince = 0
             if skills.AuraToggle and nowAura >= auraBackoffUntil and (nowAura - lastAuraAt) >= AURA_COOLDOWN then
                 lastAuraAt = nowAura
@@ -2407,6 +2498,7 @@ function TrainService.stepSurvival()
                 local delaySec = AURA_BACKOFF_STEPS[stepIdx]
                 auraBackoffUntil = nowAura + delaySec
                 State.fireRemote({ "ConcealRevealAura" })
+                lastAuraCheckAt = 0
                 Watcher.recordAction("SURV", string.format("Concealed visible SPTS aura (backoff %.1fs)", delaySec))
             end
         elseif auraConcealAttempts > 0 then
@@ -2446,33 +2538,35 @@ function TrainService.stepConcurrentMsJf()
         return
     end
     local now = os.clock()
-    if (now - lastMsJfAt) < REMOTE_MS_JF_COOLDOWN then
+    if (now - lastConcurrentMsJfAt) < REMOTE_MS_JF_COOLDOWN then
         return
     end
-    lastMsJfAt = now
+    lastConcurrentMsJfAt = now
     verifyPendingLegWeight()
     local bestWeight = ensureDesiredLegWeight()
     State.fireRemote({ "Add_MS_Request" })
     State.fireRemote({ "Add_JF_Request" })
 end
 
+function TrainService.cleanupIfIdle()
+    if btFlyManaged then
+        exitRealFly()
+    end
+    State.isBtDamaging = false
+    currentDeathTrainActive = false
+    resetBtRetreatState()
+    State.setActiveTrainStats(nil, nil)
+end
+
 -- --- Main Step ---
 function TrainService.step()
     if Config.get("tr_enabled") ~= true then
-        if btFlyManaged then exitRealFly() end
-        State.isBtDamaging = false
-        currentDeathTrainActive = false
-        resetBtRetreatState()
-        State.setActiveTrainStats(nil, nil)
+        TrainService.cleanupIfIdle()
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
     if not stat then
-        if btFlyManaged then exitRealFly() end
-        State.isBtDamaging = false
-        currentDeathTrainActive = false
-        resetBtRetreatState()
-        State.setActiveTrainStats(nil, nil)
+        TrainService.cleanupIfIdle()
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
         elseif reason == "quest_ready" then
@@ -2518,7 +2612,13 @@ function TrainService.destroy()
     activeHopCandidates = nil
     activeHopIndex = 0
     crowdOverSince = 0
+    isHopping = false
     lastWeightFireAt = 0
+    lastConcurrentMsJfAt = 0
+    rejoinBlockerInstalled = false
+    cachedResetTimerConn = nil
+    lastAuraCheckAt = 0
+    cachedAuraVisible = false
     notifier = nil
     toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end

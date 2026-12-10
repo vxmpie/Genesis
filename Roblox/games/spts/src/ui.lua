@@ -437,6 +437,16 @@ local function buildTrainingTab(ctx)
             TrainService.unequipChainIfNeeded()
         end
     end)
+    addToggle(autoBox, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
+    autoBox:AddDropdown("tr_dumbbell_fallback_spot", {
+        Values = { "Best Safe BT Zone (BT+FS)", "High Sky (Safe)", "Outside SafeZone" },
+        Default = Config.get("tr_dumbbell_fallback_spot"),
+        Text = "Dumbbell Fallback Spot",
+        Tooltip = "Where to lift Dumbbell when mob zones are empty, on Shard Blitz cooldown, or unsafe",
+        Callback = function(val)
+            Config.set("tr_dumbbell_fallback_spot", tostring(val))
+        end,
+    })
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     autoBox:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
@@ -556,16 +566,6 @@ local function buildWeightsGearTab(ctx)
             if Config.get("tr_auto_dumbbell") ~= true then
                 TrainService.applyDumbbellNow(id)
             end
-        end,
-    })
-    addToggle(wBox, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops")
-    wBox:AddDropdown("tr_dumbbell_fallback_spot", {
-        Values = { "Best Safe BT Zone (BT+FS)", "High Sky (Safe)", "Outside SafeZone" },
-        Default = Config.get("tr_dumbbell_fallback_spot"),
-        Text = "Dumbbell Fallback Spot",
-        Tooltip = "Where to lift Dumbbell when mob zones are empty or unsafe",
-        Callback = function(val)
-            Config.set("tr_dumbbell_fallback_spot", tostring(val))
         end,
     })
 
@@ -822,7 +822,7 @@ local function buildCombatTab(ctx)
         addSlider(posBox, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
         addSlider(posBox, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
         addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
-        addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
+        addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()

@@ -236,6 +236,7 @@ local function clearEngagement()
     engagedStartAt = 0
     engagedLastHp = nil
     engagedLastDmgAt = 0
+    State.setCombatTarget("None")
 end
 
 local function endCounter(restorePos)
@@ -243,6 +244,7 @@ local function endCounter(restorePos)
     endKillingIntent()
     State.isCounterAttacking = false
     State.isCombatEngaged = false
+    State.setCombatTarget("None")
     local retCf = counter.returnCf
     counter.target = nil
     counter.expiresAt = 0
@@ -251,6 +253,13 @@ local function endCounter(restorePos)
     if restorePos and retCf and not State.isDead then
         Movement.tpTo(retCf, { skyPlatform = true })
     end
+end
+
+function RepService.needsStep()
+    return Config.get("rep_enabled") == true
+        or counter.target ~= nil
+        or State.isCounterAttacking == true
+        or activeTarget ~= nil
 end
 
 function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
@@ -323,6 +332,7 @@ local function positionForPvP(targetHrp)
         return
     end
     local behindCf = targetHrp.CFrame * CFrame.new(0, 0, 3.2)
+    Movement.setNoclip(false)
     Movement.tpTo(CFrame.new(behindCf.Position, targetHrp.Position), { skyPlatform = true })
 end
 
@@ -534,9 +544,17 @@ function RepService.step()
         local cChar = cTarget.Character
         local cHum = cChar and cChar:FindFirstChildOfClass("Humanoid")
         local cHrp = cChar and cChar:FindFirstChild("HumanoidRootPart")
-        if State.isDead or State.getHpPercent() <= 30 or now >= counter.expiresAt then
+        if State.isDead or now >= counter.expiresAt then
             endCounter(true)
             return false
+        elseif State.getHpPercent() <= 30 then
+            endCounter(false)
+            if Config.get("surv_evade_dest") == "SafeZone" then
+                Movement.tpToSafeZone()
+            else
+                Movement.tpToHighSky()
+            end
+            return true
         elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then
             if cHum and cHum.Health <= 0 then
                 State.counterKills = (State.counterKills or 0) + 1
