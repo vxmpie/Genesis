@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "8ff5856",
-    builtAt = "2026-12-10 10:31",
+    commit = "53d808a",
+    builtAt = "2026-12-10 10:43",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "53d808a", date = "2026-12-10", message = "fix(spts): add BT retreat net-drain escalation and safe unchained regen" },
+        { hash = "6f92a6f", date = "2026-12-10", message = "chore(spts): rebuild v4.13 bundle (commit 8ff5856)" },
         { hash = "8ff5856", date = "2026-12-10", message = "feat(spts): v4.13 combat v2, ultra instinct and mob auto-dodge, and bt tier-1 net-drain escalation" },
         { hash = "d6fad99", date = "2026-12-10", message = "feat(spts): pure-ladder BT retreat, Shard Blitz burst, and remote hygiene fixes" },
         { hash = "9119c53", date = "2026-12-10", message = "feat(spts): add 3-tier BT low-HP protection with 2-zone deep retreat" },
         { hash = "ba59dc3", date = "2026-12-10", message = "fix(spts): show first pending upgrade target in flexible ordered status" },
         { hash = "e83cb8c", date = "2026-12-10", message = "fix(spts): stop manual flight before training and add live chain/dumbbell watch" },
         { hash = "7c00087", date = "2026-12-10", message = "build(spts): rebuild main.lua bundle for v4.12" },
-        { hash = "c7a6f70", date = "2026-12-10", message = "feat(spts): v4.12 body chain ladder, dumbbell safety, and natural cluster combat" },
-        { hash = "0327347", date = "2026-12-10", message = "fix(spts): restore area+chain yield selection and drop blocking reqMulti check" },
     },
 }
 end
@@ -14102,6 +14102,18 @@ local btDeepRetreat = false
 local btEmergencyRetreat = false
 local btTier1EnteredAt = 0
 local btTier1EntryHpPct = 100
+local btTier2EnteredAt = 0
+local btTier2EntryHpPct = 100
+
+local function resetBtRetreatState()
+    btRetreatActive = false
+    btDeepRetreat = false
+    btEmergencyRetreat = false
+    btTier1EnteredAt = 0
+    btTier1EntryHpPct = 100
+    btTier2EnteredAt = 0
+    btTier2EntryHpPct = 100
+end
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
@@ -15019,6 +15031,27 @@ local function pickLowestUnchainedBTArea(areas)
     return candidates[1]
 end
 
+local function pickHighestSafeUnchainedBTArea(areas, bt)
+    local best = nil
+    local bestGive = -1
+    for _, area in ipairs(areas) do
+        if area.verified == true and area.part then
+            local dmg = tonumber(area.damage) or 0
+            if dmg <= 0 or bt >= (dmg * 10) then
+                local give = tonumber(area.give) or 0
+                if give > bestGive then
+                    bestGive = give
+                    best = area
+                end
+            end
+        end
+    end
+    if best then
+        return best
+    end
+    return pickLowestUnchainedBTArea(areas)
+end
+
 local function trainBT()
     local bt = State.getStat("BT")
     local mq = State.getStat("MainQuestNo")
@@ -15144,11 +15177,7 @@ local function trainBT()
         if Config.get("tr_bt_hp_retreat") == true then
             local hum = State.getHumanoid()
             if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
-                btRetreatActive = false
-                btDeepRetreat = false
-                btEmergencyRetreat = false
-                btTier1EnteredAt = 0
-                btTier1EntryHpPct = 100
+                resetBtRetreatState()
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
@@ -15156,19 +15185,11 @@ local function trainBT()
                 if not btRetreatActive and hpPct <= retreatPct then
                     btRetreatActive = true
                 elseif btRetreatActive and hpPct >= returnPct then
-                    btRetreatActive = false
-                    btDeepRetreat = false
-                    btEmergencyRetreat = false
-                    btTier1EnteredAt = 0
-                    btTier1EntryHpPct = 100
+                    resetBtRetreatState()
                 end
             end
         else
-            btRetreatActive = false
-            btDeepRetreat = false
-            btEmergencyRetreat = false
-            btTier1EnteredAt = 0
-            btTier1EntryHpPct = 100
+            resetBtRetreatState()
         end
 
         local wantDualFlyBT = (not btRetreatActive)
@@ -15199,11 +15220,22 @@ local function trainBT()
             else
                 btTier1EnteredAt = 0
             end
+            if btDeepRetreat and (not btEmergencyRetreat) then
+                if btTier2EnteredAt == 0 then
+                    btTier2EnteredAt = os.clock()
+                    btTier2EntryHpPct = hpPct
+                elseif (os.clock() - btTier2EnteredAt) >= 5.0 and hpPct < (btTier2EntryHpPct - 2.0) then
+                    btEmergencyRetreat = true
+                    Watcher.recordAction("BT_RETREAT", string.format("Tier-2 net-drain %.1f%% -> %.1f%%, escalating to Tier-3", btTier2EntryHpPct, hpPct))
+                end
+            else
+                btTier2EnteredAt = 0
+            end
             if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
                 TrainService.applyBodyChainNow(0, true)
                 task.wait(0.10)
-                local baseArea = pickLowestUnchainedBTArea(areas) or bestArea
+                local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
                 if baseArea then
                     ensureInsideArea(baseArea, "BT")
                     State.setDoing("BT Tier-3 Base Regen (" .. baseArea.label .. ")", "Train BT")
@@ -15220,7 +15252,7 @@ local function trainBT()
                 else
                     TrainService.applyBodyChainNow(0, true)
                     task.wait(0.10)
-                    local baseArea = pickLowestUnchainedBTArea(areas) or bestArea
+                    local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
                     if baseArea then
                         ensureInsideArea(baseArea, "BT")
                         State.setDoing("BT Tier-2 Base Pool (" .. baseArea.label .. ")", "Train BT")
@@ -15237,7 +15269,7 @@ local function trainBT()
                 else
                     TrainService.applyBodyChainNow(0, true)
                     task.wait(0.10)
-                    local baseArea = pickLowestUnchainedBTArea(areas) or bestArea
+                    local baseArea = pickHighestSafeUnchainedBTArea(areas, bt) or pickLowestUnchainedBTArea(areas) or bestArea
                     if baseArea then
                         ensureInsideArea(baseArea, "BT")
                         State.setDoing("BT Base Regen (" .. baseArea.label .. ")", "Train BT")
@@ -15294,11 +15326,7 @@ local function trainBT()
     else
         State.isBtDamaging = false
         exitRealFly(true)
-        btRetreatActive = false
-        btDeepRetreat = false
-        btEmergencyRetreat = false
-        btTier1EnteredAt = 0
-        btTier1EntryHpPct = 100
+        resetBtRetreatState()
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -16140,11 +16168,7 @@ function TrainService.stepSurvival()
 
     if isCurrentlyDead then
         State.isBtDamaging = false
-        btRetreatActive = false
-        btDeepRetreat = false
-        btEmergencyRetreat = false
-        btTier1EnteredAt = 0
-        btTier1EntryHpPct = 100
+        resetBtRetreatState()
         if not wasDead then
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
@@ -16334,11 +16358,7 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         State.isBtDamaging = false
         currentDeathTrainActive = false
-        btRetreatActive = false
-        btDeepRetreat = false
-        btEmergencyRetreat = false
-        btTier1EnteredAt = 0
-        btTier1EntryHpPct = 100
+        resetBtRetreatState()
         State.setActiveTrainStats(nil, nil)
         return
     end
@@ -16347,11 +16367,7 @@ function TrainService.step()
         if btFlyManaged then exitRealFly() end
         State.isBtDamaging = false
         currentDeathTrainActive = false
-        btRetreatActive = false
-        btDeepRetreat = false
-        btEmergencyRetreat = false
-        btTier1EnteredAt = 0
-        btTier1EntryHpPct = 100
+        resetBtRetreatState()
         State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
@@ -16404,11 +16420,7 @@ function TrainService.destroy()
     if btFlyManaged then exitRealFly() end
     State.isBtDamaging = false
     currentDeathTrainActive = false
-    btRetreatActive = false
-    btDeepRetreat = false
-    btEmergencyRetreat = false
-    btTier1EnteredAt = 0
-    btTier1EntryHpPct = 100
+    resetBtRetreatState()
     friendCache = {}
     friendPending = {}
     staffCache = {}
