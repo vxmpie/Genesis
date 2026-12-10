@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "53d808a",
-    builtAt = "2026-12-10 10:43",
+    commit = "6d37b4b",
+    builtAt = "2026-12-10 10:53",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6d37b4b", date = "2026-12-10", message = "fix(spts): escape RichText in combat summary and remove duplicate Radar KillLog box" },
+        { hash = "fabf8a7", date = "2026-12-10", message = "chore(spts): rebuild main.lua for BT retreat escalation" },
         { hash = "53d808a", date = "2026-12-10", message = "fix(spts): add BT retreat net-drain escalation and safe unchained regen" },
         { hash = "6f92a6f", date = "2026-12-10", message = "chore(spts): rebuild v4.13 bundle (commit 8ff5856)" },
         { hash = "8ff5856", date = "2026-12-10", message = "feat(spts): v4.13 combat v2, ultra instinct and mob auto-dodge, and bt tier-1 net-drain escalation" },
         { hash = "d6fad99", date = "2026-12-10", message = "feat(spts): pure-ladder BT retreat, Shard Blitz burst, and remote hygiene fixes" },
         { hash = "9119c53", date = "2026-12-10", message = "feat(spts): add 3-tier BT low-HP protection with 2-zone deep retreat" },
         { hash = "ba59dc3", date = "2026-12-10", message = "fix(spts): show first pending upgrade target in flexible ordered status" },
-        { hash = "e83cb8c", date = "2026-12-10", message = "fix(spts): stop manual flight before training and add live chain/dumbbell watch" },
-        { hash = "7c00087", date = "2026-12-10", message = "build(spts): rebuild main.lua bundle for v4.12" },
     },
 }
 end
@@ -10385,7 +10385,7 @@ function CombatService.getStrategySummary()
 
     local skillList = #activeNames > 0 and table.concat(activeNames, ", ") or "Punch only (quest-locked)"
     local retreatTag = Config.get("cb_hp_retreat_enabled") == true
-        and string.format("Retreat <=%d%% / Return >=%d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
+        and string.format("Retreat %d%% / Return %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
         or "HP Retreat OFF"
     local summary = string.format("<b>Strategy:</b> %s (%s | %s)\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, skillList, retreatTag)
     if posMode == "Underground Hide" and hasBlockedProjectile then
@@ -10402,7 +10402,7 @@ function CombatService.getStrategySummary()
         end
         local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
         if primaryZone and minZone >= primaryZone.id then
-            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") >= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
+            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") &gt;= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
         end
     end
     return summary
@@ -19058,65 +19058,6 @@ local function buildRadarTravelTab(ctx)
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(tostring(val))
             if ctx.radarLabel then
                 ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
-        end,
-    })
-
-    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
-    ctx.killLogLabel = enableRichText(klBox:AddLabel({
-        Text = KillLogService.getSummaryText(),
-        DoesWrap = true,
-    }))
-    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
-    klBox:AddDropdown("surv_threat_alert_action", {
-        Values = { "Alert Only", "Evade", "Server Hop" },
-        Default = Config.get("surv_threat_alert_action"),
-        Text = "KillLog Threat Action",
-        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
-        Callback = function(val)
-            Config.set("surv_threat_alert_action", tostring(val))
-        end,
-    })
-    hub:addPairedButtons(klBox, {
-        Text = "Refresh KillLog",
-        Func = function()
-            KillLogService.refresh()
-            if ctx.killLogLabel then
-                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
-            end
-        end,
-    }, {
-        Text = "Warp Revenge",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
-            end
-        end,
-    })
-    hub:addPairedButtons(klBox, {
-        Text = "Save BlackList",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
-            end
-        end,
-    }, {
-        Text = "Remove BlackList",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
-            end
-        end,
-    })
-    klBox:AddButton({
-        Text = "Toggle Player Tag",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
             end
         end,
     })
