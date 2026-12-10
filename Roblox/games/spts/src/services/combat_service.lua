@@ -988,7 +988,7 @@ function CombatService.getStrategySummary()
 
     local skillList = #activeNames > 0 and table.concat(activeNames, ", ") or "Punch only (quest-locked)"
     local retreatTag = Config.get("cb_hp_retreat_enabled") == true
-        and string.format("Retreat <=%d%% / Return >=%d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
+        and string.format("Retreat %d%% / Return %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
         or "HP Retreat OFF"
     local summary = string.format("<b>Strategy:</b> %s (%s | %s)\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, skillList, retreatTag)
     if posMode == "Underground Hide" and hasBlockedProjectile then
@@ -1005,7 +1005,7 @@ function CombatService.getStrategySummary()
         end
         local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
         if primaryZone and minZone >= primaryZone.id then
-            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") >= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
+            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") &gt;= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
         end
     end
     return summary

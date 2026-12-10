@@ -1221,65 +1221,6 @@ local function buildRadarTravelTab(ctx)
         end,
     })
 
-    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
-    ctx.killLogLabel = enableRichText(klBox:AddLabel({
-        Text = KillLogService.getSummaryText(),
-        DoesWrap = true,
-    }))
-    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
-    klBox:AddDropdown("surv_threat_alert_action", {
-        Values = { "Alert Only", "Evade", "Server Hop" },
-        Default = Config.get("surv_threat_alert_action"),
-        Text = "KillLog Threat Action",
-        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
-        Callback = function(val)
-            Config.set("surv_threat_alert_action", tostring(val))
-        end,
-    })
-    hub:addPairedButtons(klBox, {
-        Text = "Refresh KillLog",
-        Func = function()
-            KillLogService.refresh()
-            if ctx.killLogLabel then
-                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
-            end
-        end,
-    }, {
-        Text = "Warp Revenge",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
-            end
-        end,
-    })
-    hub:addPairedButtons(klBox, {
-        Text = "Save BlackList",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
-            end
-        end,
-    }, {
-        Text = "Remove BlackList",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
-            end
-        end,
-    })
-    klBox:AddButton({
-        Text = "Toggle Player Tag",
-        Func = function()
-            if ctx.selectedRadarPlayer then
-                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
-                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
-            end
-        end,
-    })
-
     ctx.radarLabel = enableRichText(radarBox:AddLabel({
         Text = "Loading player info...",
         DoesWrap = true,
