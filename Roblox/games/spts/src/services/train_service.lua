@@ -432,11 +432,13 @@ end
 -- --- Weight / Chain / Dumbbell Controls ---
 function TrainService.applyLegWeightNow(idx, verifyOpts)
     local target = tonumber(idx) or 0
-    local liveWeight = select(1, State.getServerMovementStats())
+    local liveWeight, ws, jp = State.getServerMovementStats()
     if liveWeight >= 0 and appliedWeightIdx == -1 then
         appliedWeightIdx = liveWeight
     end
-    if appliedWeightIdx == target and liveWeight == target then
+    local forceZeroUnequip = target == 0
+        and ((ws and ws <= 9) or (jp and jp <= 9) or verifyOpts == true or (type(verifyOpts) == "table" and verifyOpts.force == true))
+    if (not forceZeroUnequip) and appliedWeightIdx == target and liveWeight == target then
         return true
     end
     local now = os.clock()

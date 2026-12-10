@@ -156,6 +156,7 @@ local DEFAULTS = {
 
     -- --- Gear, Packs & Shop ---
     gear_auto_best = false,
+    gear_auto_best_on_stat_switch = true,
     gear_skin_preset = {},
     pack_auto_roll = false,
     pack_id = 1,

@@ -204,7 +204,29 @@ function State.formatNumber(n)
     return string.format("%.2f%s", scaled, suf)
 end
 
-function State.parseShorthand(str)
+local function decodeLetterPow(suf)
+    if type(suf) ~= "string" or #suf == 0 or not string.match(suf, "^[a-z]+$") then
+        return nil
+    end
+    local tier = 0
+    for i = 1, #suf do
+        tier = tier * 26 + (string.byte(suf, i) - 96)
+    end
+    return tier * 3
+end
+
+local function isLetterModeActive(opts)
+    if type(opts) == "table" and opts.letterMode == true then
+        return true
+    end
+    local data = State.getClientData()
+    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.LetterNumbers == true then
+        return true
+    end
+    return false
+end
+
+function State.parseShorthand(str, opts)
     if type(str) == "number" then
         return str
     end
@@ -222,9 +244,20 @@ function State.parseShorthand(str)
     local numPart, sufPart = string.match(cleaned, "^([%+%-]?%d*%.?%d+)([A-Za-z]+)$")
     if numPart and sufPart then
         local base = tonumber(numPart)
-        local pow = SUFFIX_POW[string.lower(sufPart)]
-        if base and pow then
-            return base * (10 ^ pow)
+        if base then
+            local pow = nil
+            if isLetterModeActive(opts) and string.match(sufPart, "^[a-z]+$") then
+                pow = decodeLetterPow(sufPart)
+            end
+            if not pow then
+                pow = SUFFIX_POW[string.lower(sufPart)]
+            end
+            if not pow and string.match(sufPart, "^[a-z]+$") then
+                pow = decodeLetterPow(sufPart)
+            end
+            if pow then
+                return base * (10 ^ pow)
+            end
         end
     end
     return 0
@@ -274,6 +307,20 @@ local function readGuiFallback()
                 local parsed = State.parseShorthand(tail)
                 if parsed and parsed > 0 then
                     cachedGuiStats.Tokens = parsed
+                end
+            end
+        end
+        local shardBtn = sg:FindFirstChild("CurrentShardImgBtn")
+        if shardBtn then
+            local shardLbl = shardBtn:FindFirstChild("AmountTxtBtn", true)
+                or shardBtn:FindFirstChildWhichIsA("TextLabel", true)
+                or shardBtn:FindFirstChildWhichIsA("TextButton", true)
+                or (shardBtn:IsA("TextButton") and shardBtn)
+            if shardLbl and shardLbl.Text and #shardLbl.Text > 0 then
+                local tail = string.match(shardLbl.Text, "([%d%.]+[A-Za-z]*)$") or shardLbl.Text
+                local parsed = State.parseShorthand(tail)
+                if parsed and parsed > 0 then
+                    cachedGuiStats.Shards = parsed
                 end
             end
         end

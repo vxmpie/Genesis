@@ -605,6 +605,7 @@ local function buildWeightsGearTab(ctx)
 
     local eqBox = hub:addRightGroupbox(tab, "Equipment Auto-Manager", "package")
     addToggle(eqBox, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
+    addToggle(eqBox, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
     hub:addPairedButtons(eqBox, {
         Text = "Equip Best Now",
         Func = function()
@@ -691,6 +692,14 @@ local function buildWeightsGearTab(ctx)
                 pcall(skinDd.SetValues, skinDd, fresh)
                 pcall(skinDd.SetValue, skinDd, fresh[1])
             end
+        end,
+    })
+    skinBox:AddButton({
+        Text = "Unequip All Skins",
+        Risky = true,
+        Func = function()
+            local ok = GearService.unequipAllSkinsNow()
+            hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
         end,
     })
     if type(ctx.dynamicRefreshers) == "table" then

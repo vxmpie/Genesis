@@ -25,6 +25,8 @@ local LocalPlayer = Players.LocalPlayer
 local effectsConn = nil
 local wsDropConn = nil
 local sgConn = nil
+local pgLowHpConn = nil
+local lowHpEnabledConn = nil
 local privacyCharConn = nil
 local universalCtrl = nil
 local toggleSyncFn = nil
@@ -37,6 +39,7 @@ local renderDisabled = false
 local privacyApplied = false
 local vfxNukeApplied = false
 local hideDropVfxApplied = false
+local lowHpActive = false
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -198,9 +201,88 @@ local function suppressScreenGuiPopups(hide)
     end
 end
 
+local function shouldSuppressLowHealth()
+    return Config.get("perf_hide_drop_vfx") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function disconnectLowHealthGuards()
+    if lowHpEnabledConn then
+        pcall(function()
+            lowHpEnabledConn:Disconnect()
+        end)
+        lowHpEnabledConn = nil
+    end
+    if pgLowHpConn then
+        pcall(function()
+            pgLowHpConn:Disconnect()
+        end)
+        pgLowHpConn = nil
+    end
+end
+
+local function attachLowHealthGui(gui)
+    if not gui or gui.Name ~= "LowHealthGui" then
+        return
+    end
+    if lowHpEnabledConn then
+        pcall(function()
+            lowHpEnabledConn:Disconnect()
+        end)
+        lowHpEnabledConn = nil
+    end
+    pcall(function()
+        gui.Enabled = false
+    end)
+    local ok, conn = pcall(function()
+        return gui:GetPropertyChangedSignal("Enabled"):Connect(function()
+            if lowHpActive and gui.Enabled ~= false then
+                pcall(function()
+                    gui.Enabled = false
+                end)
+            end
+        end)
+    end)
+    if ok then
+        lowHpEnabledConn = conn
+    end
+end
+
+local function suppressLowHealthGui(hide)
+    local active = hide == true
+    if active == lowHpActive and ((not active) or pgLowHpConn ~= nil) then
+        if active then
+            local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+            local gui = pg and pg:FindFirstChild("LowHealthGui")
+            if gui and gui.Enabled ~= false then
+                attachLowHealthGui(gui)
+            end
+        end
+        return
+    end
+    lowHpActive = active
+    disconnectLowHealthGuards()
+    if not active then
+        return
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then
+        return
+    end
+    local gui = pg:FindFirstChild("LowHealthGui")
+    if gui then
+        attachLowHealthGui(gui)
+    end
+    pgLowHpConn = pg.ChildAdded:Connect(function(child)
+        if lowHpActive and child and child.Name == "LowHealthGui" then
+            attachLowHealthGui(child)
+        end
+    end)
+end
+
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
     if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and sgConn ~= nil)) then
+        suppressLowHealthGui(shouldSuppressLowHealth())
         return
     end
     hideDropVfxApplied = target
@@ -218,11 +300,13 @@ function PerfService.applyHideDropVfx(enabled)
     end
     if not target then
         suppressScreenGuiPopups(false)
+        suppressLowHealthGui(shouldSuppressLowHealth())
         return
     end
 
     cleanWorkspaceDropVfx()
     suppressScreenGuiPopups(true)
+    suppressLowHealthGui(true)
 
     wsDropConn = Workspace.ChildAdded:Connect(function(child)
         if Config.get("perf_hide_drop_vfx") == true and isDropVfxInstance(child) then
@@ -389,6 +473,7 @@ function PerfService.applyExtremeAfk(enabled)
         Config.set("perf_hide_drop_vfx", true)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
+        suppressLowHealthGui(true)
         if type(toggleSyncFn) == "function" then
             pcall(toggleSyncFn, "perf_vfx_nuke", true)
             pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
@@ -400,6 +485,7 @@ function PerfService.applyExtremeAfk(enabled)
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
     else
         restoreLighting()
+        suppressLowHealthGui(shouldSuppressLowHealth())
         if universalCtrl and type(universalCtrl.setHideOtherPlayers) == "function" then
             pcall(universalCtrl.setHideOtherPlayers, universalCtrl, false)
         end
@@ -434,6 +520,13 @@ function PerfService.stepFast()
         suppressScreenGuiPopups(true)
         PerfService.applyHideDropVfx(true)
     end
+    if shouldSuppressLowHealth() then
+        if (not lowHpActive) or pgLowHpConn == nil then
+            suppressLowHealthGui(true)
+        end
+    elseif lowHpActive then
+        suppressLowHealthGui(false)
+    end
 end
 
 function PerfService.getStats()
@@ -464,6 +557,8 @@ function PerfService.destroy()
         end)
         sgConn = nil
     end
+    lowHpActive = false
+    disconnectLowHealthGuards()
     if privacyApplied then
         PerfService.applyStreamerPrivacy(false)
     elseif privacyCharConn then

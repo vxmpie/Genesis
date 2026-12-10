@@ -837,6 +837,28 @@ def test_spts_contracts() -> None:
         and "PoolProblem" in reg_src
         and "_v125_world_edge_migrated" in cfg_src,
     )
+    check(
+        "Contract v1.25 (Wave 2): LowHealthGui Suppression, Letters Parsing, CurrentShardImgBtn, UnequipAllSkins & Presence Sync, Weight-0 Guard",
+        "LowHealthGui" in perf_src
+        and "suppressLowHealthGui" in perf_src
+        and "pgLowHpConn" in perf_src
+        and "disconnectLowHealthGuards" in perf_src
+        and "decodeLetterPow" in state_src
+        and "isLetterModeActive" in state_src
+        and "LetterNumbers" in state_src
+        and "CurrentShardImgBtn" in state_src
+        and "UnequipAllSkins_Request" in gear_src
+        and "function GearService.unequipAllSkinsNow()" in gear_src
+        and "gear_auto_best_on_stat_switch" in gear_src
+        and "lastPresenceSyncStat" in gear_src
+        and "gear_auto_best_on_stat_switch" in cfg_src
+        and "gear_auto_best_on_stat_switch" in ui_src
+        and "GearService.unequipAllSkinsNow()" in ui_src
+        and "Unequip All Skins" in ui_src
+        and "ws <= 9" in train_src
+        and "jp <= 9" in train_src
+        and "forceZeroUnequip" in train_src,
+    )
 
 
 def test_dumper_v2() -> None:

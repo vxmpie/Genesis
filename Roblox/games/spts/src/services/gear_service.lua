@@ -19,6 +19,9 @@ local lastRollAt = 0
 local lastHiddenRollAt = 0
 local rollBackoffUntil = 0
 local lastEquipBestAt = 0
+local lastSeenTrainStat = nil
+local trainStatChangedAt = 0
+local lastPresenceSyncStat = nil
 local needShardNpcProximity = false
 local rareDropCallback = nil
 
@@ -286,6 +289,14 @@ function GearService.unequipSkin(slotName)
     return ok, err
 end
 
+function GearService.unequipAllSkinsNow()
+    local ok, err = State.fireRemoteThrottled("unequip_all_skins", 1.0, { "InvRequest", "UnequipAllSkins_Request" })
+    if ok then
+        Watcher.recordAction("SKIN", "Unequipped all skins")
+    end
+    return ok, err
+end
+
 function GearService.saveSkinPreset()
     local data = State.getClientData()
     local preset = {}
@@ -463,6 +474,18 @@ function GearService.stepAuto()
     end
     lastInvCount = curInvCount
 
+    if Config.get("gear_auto_best_on_stat_switch") == true and State.activeTrainStat ~= nil and (not State.isDead) and (not State.isEvading) then
+        if State.activeTrainStat ~= lastSeenTrainStat then
+            lastSeenTrainStat = State.activeTrainStat
+            trainStatChangedAt = now
+        end
+        if (now - trainStatChangedAt) >= 1.5 and lastPresenceSyncStat ~= lastSeenTrainStat and (now - lastEquipBestAt) >= 5.0 then
+            if GearService.equipBestNow() then
+                lastPresenceSyncStat = lastSeenTrainStat
+            end
+        end
+    end
+
     if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantStop = Config.get("pack_stop_when_owned") == true
@@ -512,6 +535,9 @@ function GearService.destroy()
     rareDropCallback = nil
     needShardNpcProximity = false
     rollBackoffUntil = 0
+    lastSeenTrainStat = nil
+    trainStatChangedAt = 0
+    lastPresenceSyncStat = nil
 end
 
 return GearService
