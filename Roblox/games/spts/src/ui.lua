@@ -420,10 +420,10 @@ local function buildTrainingTab(ctx)
         end,
     })
     addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "3-tier BT protection: 1-step down, 2-zone deep retreat, and emergency SafeZone")
+    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
     addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
-    addSlider(autoBox, "tr_bt_hp_deep_retreat_pct", "Deep Retreat (2 Zones) HP %", 5, 85, 0, "%")
-    addSlider(autoBox, "tr_bt_hp_emergency_pct", "Emergency SafeZone HP %", 5, 50, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
+    addSlider(autoBox, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
     addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
         if val then
@@ -746,7 +746,7 @@ local function buildCombatTab(ctx)
         local cbBox = hub:addLeftGroupbox(tab, "Mob / Gang Farm", "crosshair")
         addToggle(cbBox, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
         cbBox:AddDropdown("cb_zone_mode", {
-            Values = { "Auto Best Safe", "Manual" },
+            Values = { "Auto Best Safe", "Shard Blitz (All Safe)", "Manual" },
             Default = Config.get("cb_zone_mode"),
             Text = "Monster Zone Mode",
             Callback = function(val)
@@ -916,6 +916,7 @@ local function buildSurvivalTab(ctx)
         end,
     })
     addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
+    addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
         Values = { "High Sky", "SafeZone", "Server Hop" },

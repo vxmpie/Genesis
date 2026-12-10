@@ -53,6 +53,7 @@ local DEFAULTS = {
     surv_low_hp_pct = 35,
     surv_evade_dest = "High Sky",
     surv_prox_dodge = false,
+    surv_prox_smart_only = true,
     surv_prox_radius = 120,
     surv_prox_action = "High Sky",
     surv_low_pop_hop = true,

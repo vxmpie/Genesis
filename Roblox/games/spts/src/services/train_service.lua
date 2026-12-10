@@ -490,7 +490,8 @@ function TrainService.applyDumbbellNow(idx)
         if (not alive) or findTool("Fist Training2") == nil then
             return false
         end
-        if getLiveDumbbellTier() == target and appliedDumbbellIdx == target then
+        local liveTier = getLiveDumbbellTier()
+        if appliedDumbbellIdx == target and char:FindFirstChild("Fist Training2") ~= nil and (liveTier == 0 or liveTier == target) then
             hideWeightFrame("FistUpgradeFrame")
             return true
         end
@@ -543,7 +544,8 @@ function TrainService.applyBodyChainNow(idx, force)
         if (not alive) or findTool("BTWeight") == nil then
             return false
         end
-        if getLiveBTChainTier() == target and appliedChainIdx == target then
+        local liveTier = getLiveBTChainTier()
+        if appliedChainIdx == target and char:FindFirstChild("BTWeight") ~= nil and (liveTier == 0 or liveTier == target) then
             hideWeightFrame("BTWeightFrame")
             return true
         end
@@ -595,6 +597,16 @@ function TrainService.unequipChainIfNeeded()
         return TrainService.applyBodyChainNow(0, true)
     end
     return true
+end
+
+function TrainService.getBtRetreatState()
+    return {
+        active = btRetreatActive,
+        deep = btDeepRetreat,
+        emergency = btEmergencyRetreat,
+        appliedChainIdx = appliedChainIdx,
+        liveChainTier = getLiveBTChainTier(),
+    }
 end
 
 local function pickBestLegWeight()
@@ -951,23 +963,25 @@ local function trainFS()
     end
 end
 
-local function pickPrevBTArea(areas, bestArea, stepsBack)
-    local lower = {}
+local function pickLowestUnchainedBTArea(areas)
+    local candidates = {}
     for _, area in ipairs(areas) do
-        if area.part and area ~= bestArea and (area.give < bestArea.give or area.reqStat < bestArea.reqStat) then
-            table.insert(lower, area)
+        if area.verified == true and area.part then
+            table.insert(candidates, area)
         end
     end
-    if #lower == 0 then
+    if #candidates == 0 then
         return nil
     end
-    table.sort(lower, function(a, b)
-        if a.give ~= b.give then
-            return a.give > b.give
+    table.sort(candidates, function(a, b)
+        local ga = tonumber(a.give) or 0
+        local gb = tonumber(b.give) or 0
+        if ga ~= gb then
+            return ga < gb
         end
-        return (a.reqStat or 0) > (b.reqStat or 0)
+        return (tonumber(a.reqStat) or 0) < (tonumber(b.reqStat) or 0)
     end)
-    return lower[math.min(stepsBack or 1, #lower)]
+    return candidates[1]
 end
 
 local function trainBT()
@@ -994,6 +1008,16 @@ local function trainBT()
         if (not inside) and (getLiveBTChainTier() > 0 or appliedChainIdx > 0) then
             TrainService.applyBodyChainNow(0, true)
             task.wait(0.10)
+        end
+    end
+
+    local function applyLadderStep(step)
+        ensureChainUnequippedBeforeWarp(step.area)
+        ensureInsideArea(step.area, "BT")
+        if step.chainIdx > 0 then
+            TrainService.applyBodyChainNow(step.chainIdx)
+        else
+            TrainService.applyBodyChainNow(0, true)
         end
     end
 
@@ -1126,44 +1150,44 @@ local function trainBT()
                 btEmergencyRetreat = true
                 TrainService.applyBodyChainNow(0, true)
                 task.wait(0.10)
-                Movement.tpToSafeZone()
-                State.setDoing("BT Emergency Retreat (SafeZone)", "Train BT")
+                local baseArea = pickLowestUnchainedBTArea(areas) or bestArea
+                if baseArea then
+                    ensureInsideArea(baseArea, "BT")
+                    State.setDoing("BT Tier-3 Base Regen (" .. baseArea.label .. ")", "Train BT")
+                end
             elseif hpPct <= deepPct or btDeepRetreat then
                 btDeepRetreat = true
-                local deepArea = pickPrevBTArea(areas, bestArea, 2)
-                TrainService.applyBodyChainNow(0, true)
-                task.wait(0.10)
-                if deepArea then
-                    ensureInsideArea(deepArea, "BT")
-                    State.setDoing("BT Deep Retreat 2x (" .. deepArea.label .. ")", "Train BT")
+                local deepStep = (bestStepIdx > 2) and ladder[bestStepIdx - 2] or nil
+                if deepStep and deepStep.area then
+                    applyLadderStep(deepStep)
+                    State.setDoing(
+                        string.format("BT Tier-2 Step-Down (%s + Chain #%s)", deepStep.area.label, tostring(deepStep.chainIdx)),
+                        "Train BT"
+                    )
                 else
-                    Movement.tpToSafeZone()
-                    State.setDoing("BT Deep Retreat (SafeZone)", "Train BT")
+                    TrainService.applyBodyChainNow(0, true)
+                    task.wait(0.10)
+                    local baseArea = pickLowestUnchainedBTArea(areas) or bestArea
+                    if baseArea then
+                        ensureInsideArea(baseArea, "BT")
+                        State.setDoing("BT Tier-2 Base Pool (" .. baseArea.label .. ")", "Train BT")
+                    end
                 end
             else
                 local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
                 if retreatStep and retreatStep.area then
-                    ensureChainUnequippedBeforeWarp(retreatStep.area)
-                    ensureInsideArea(retreatStep.area, "BT")
-                    if retreatStep.chainIdx > 0 then
-                        TrainService.applyBodyChainNow(retreatStep.chainIdx)
-                    else
-                        TrainService.applyBodyChainNow(0, true)
-                    end
+                    applyLadderStep(retreatStep)
                     State.setDoing(
                         string.format("BT Step-Down (%s + Chain #%s)", retreatStep.area.label, tostring(retreatStep.chainIdx)),
                         "Train BT"
                     )
                 else
-                    local prevArea = pickPrevBTArea(areas, bestArea, 1)
                     TrainService.applyBodyChainNow(0, true)
                     task.wait(0.10)
-                    if prevArea then
-                        ensureInsideArea(prevArea, "BT")
-                        State.setDoing("BT Regen Step-Down (" .. prevArea.label .. ")", "Train BT")
-                    else
-                        Movement.tpToSafeZone()
-                        State.setDoing("BT Regen Step-Down (SafeZone)", "Train BT")
+                    local baseArea = pickLowestUnchainedBTArea(areas) or bestArea
+                    if baseArea then
+                        ensureInsideArea(baseArea, "BT")
+                        State.setDoing("BT Base Regen (" .. baseArea.label .. ")", "Train BT")
                     end
                 end
             end
@@ -1606,25 +1630,42 @@ local function checkProximityThreat()
         return false
     end
     local radius = tonumber(Config.get("surv_prox_radius")) or 120
+    local smartOnly = Config.get("surv_prox_smart_only") == true
+    local myHum = smartOnly and State.getHumanoid() or nil
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not isFriendCached(plr) then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp and (hrp.Position - myHrp.Position).Magnitude <= radius then
-                State.recordProxDodge()
-                local action = tostring(Config.get("surv_prox_action") or "High Sky")
-                Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
-                if action == "Server Hop" then
-                    TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
-                elseif action == "SafeZone" then
-                    Movement.tpToSafeZone()
-                    proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                else
-                    Movement.tpToHighSky()
-                    proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                local isThreat = true
+                if smartOnly then
+                    local isHostile = KillLogService.isBlackListed(plr)
+                        or KillLogService.isEnemySquadMember(plr)
+                        or KillLogService.isRevengeTarget(plr)
+                    if not isHostile then
+                        local theirHum = char:FindFirstChildOfClass("Humanoid")
+                        isThreat = theirHum ~= nil
+                            and myHum ~= nil
+                            and myHum.MaxHealth > 0
+                            and theirHum.MaxHealth >= (myHum.MaxHealth * 0.5)
+                    end
                 end
-                State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
-                return true
+                if isThreat then
+                    State.recordProxDodge()
+                    local action = tostring(Config.get("surv_prox_action") or "High Sky")
+                    Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
+                    if action == "Server Hop" then
+                        TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
+                    elseif action == "SafeZone" then
+                        Movement.tpToSafeZone()
+                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                    else
+                        Movement.tpToHighSky()
+                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                    end
+                    State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
+                    return true
+                end
             end
         end
     end
@@ -2042,6 +2083,8 @@ function TrainService.stepSurvival()
 
     if isCurrentlyDead then
         btRetreatActive = false
+        btDeepRetreat = false
+        btEmergencyRetreat = false
         if not wasDead then
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
@@ -2103,7 +2146,10 @@ function TrainService.stepSurvival()
     end
 
     local hpPct = State.getHpPercent()
-    if Config.get("surv_low_hp_evade") == true and not currentDeathTrainActive then
+    local btStepDownOwnsHp = Config.get("tr_enabled") == true
+        and Config.get("tr_bt_hp_retreat") == true
+        and State.activeTrainStat == "BT"
+    if Config.get("surv_low_hp_evade") == true and not currentDeathTrainActive and not btStepDownOwnsHp then
         local thresh = tonumber(Config.get("surv_low_hp_pct")) or 35
         if not State.isEvading and hpPct <= thresh then
             State.isEvading = true
@@ -2186,6 +2232,7 @@ function TrainService.stepSurvival()
 
     if Config.get("surv_keep_outside_safezone") == true
         and (not State.isQuestTalking)
+        and (not State.isEvading)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then

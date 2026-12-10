@@ -28,6 +28,8 @@ local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
 local lastTutorialAttemptAt = 0
+local tutorialAllDone = false
+local tutorialInFlight = false
 local periodicCooldowns = {}
 
 -- --- Main Quest Inspection ---
@@ -559,7 +561,7 @@ function QuestService.claimIndexSetsNow()
 end
 
 function QuestService.stepTutorial()
-    if Config.get("q_auto_tutorial") ~= true then
+    if Config.get("q_auto_tutorial") ~= true or tutorialAllDone or tutorialInFlight then
         return false
     end
     local now = os.clock()
@@ -573,38 +575,51 @@ function QuestService.stepTutorial()
         return false
     end
 
-    local okGet, tutData = pcall(function()
-        return tutRemote:InvokeServer("get")
-    end)
-    if not okGet or type(tutData) ~= "table" then
-        return false
-    end
-
-    local stepsTbl = type(tutData.Steps) == "table" and tutData.Steps or tutData
-    for k, v in pairs(stepsTbl) do
-        local stepId = nil
-        local isDone = true
-        if type(v) == "boolean" then
-            isDone = v
-            stepId = k
-        elseif type(v) == "table" then
-            isDone = (v.Done == true or v.Completed == true or v.done == true or v.completed == true)
-            stepId = v.Id or v.id or v.StepId or v.stepId or v.Name or k
-        end
-        if not isDone and stepId ~= nil then
-            local lowId = string.lower(tostring(stepId))
-            if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
-                local okDone = pcall(function()
-                    return tutRemote:InvokeServer("done", stepId)
-                end)
-                if okDone then
-                    State.remoteCount = State.remoteCount + 1
-                    Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
-                end
-                return okDone
+    tutorialInFlight = true
+    task.spawn(function()
+        pcall(function()
+            local okGet, tutData = pcall(function()
+                return tutRemote:InvokeServer("get")
+            end)
+            if not okGet or type(tutData) ~= "table" then
+                return
             end
-        end
-    end
+
+            local stepsTbl = type(tutData.Steps) == "table" and tutData.Steps or tutData
+            local foundPending = false
+            for k, v in pairs(stepsTbl) do
+                local stepId = nil
+                local isDone = true
+                if type(v) == "boolean" then
+                    isDone = v
+                    stepId = k
+                elseif type(v) == "table" then
+                    isDone = (v.Done == true or v.Completed == true or v.done == true or v.completed == true)
+                    stepId = v.Id or v.id or v.StepId or v.stepId or v.Name or k
+                end
+                if not isDone and stepId ~= nil then
+                    local lowId = string.lower(tostring(stepId))
+                    if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
+                        foundPending = true
+                        local okDone = pcall(function()
+                            return tutRemote:InvokeServer("done", stepId)
+                        end)
+                        if okDone then
+                            State.remoteCount = State.remoteCount + 1
+                            Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
+                        end
+                        return
+                    end
+                end
+            end
+
+            if not foundPending then
+                tutorialAllDone = true
+                Watcher.recordAction("TUTORIAL", "All tutorial steps complete; paused polling")
+            end
+        end)
+        tutorialInFlight = false
+    end)
     return false
 end
 
@@ -643,6 +658,8 @@ end
 function QuestService.destroy()
     mainFailStreak = 0
     mainBackoffUntil = 0
+    tutorialAllDone = false
+    tutorialInFlight = false
     periodicCooldowns = {}
 end
 

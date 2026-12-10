@@ -12,6 +12,8 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local ZONE_SWITCH_COOLDOWN = 0.45
+local BLITZ_ZONE_SWITCH_COOLDOWN = 0.15
+local MAX_SKILLS_PER_TICK = 3
 local POPUP_PRE_FIRE_WAIT = 0.06
 local POPUP_POST_FIRE_WAIT = 0.08
 local FS_ONESHOT_CHECK_SEC = 1.25
@@ -102,12 +104,13 @@ local function endSoulAttack()
 end
 
 local function canSwitchZone()
-    return (os.clock() - lastZoneSwitchAt) >= (ZONE_SWITCH_COOLDOWN + zoneSwitchJitter)
+    local cd = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and BLITZ_ZONE_SWITCH_COOLDOWN or ZONE_SWITCH_COOLDOWN
+    return (os.clock() - lastZoneSwitchAt) >= (cd + zoneSwitchJitter)
 end
 
 local function markZoneSwitched(newZoneId)
     lastZoneSwitchAt = os.clock()
-    zoneSwitchJitter = 0.05 + (math.random() * 0.10)
+    zoneSwitchJitter = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and 0 or (0.05 + (math.random() * 0.10))
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         endSoulAttack()
         pendingFsOneShot = nil
@@ -421,6 +424,26 @@ function CombatService.selectTargetZone()
         return zones[1], "manual_fallback"
     end
 
+    if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
+        local minZone = math.max(1, tonumber(Config.get("cb_sweep_min_zone")) or 1)
+        local highestSafe = nil
+        for i = #zones, 1, -1 do
+            local z = zones[i]
+            if CombatService.isZoneSafe(z) then
+                if not highestSafe then
+                    highestSafe = z
+                end
+                if z.id >= minZone and #Registry.getLiveMonsters(z.id) > 0 then
+                    return z, "shard_blitz"
+                end
+            end
+        end
+        if not highestSafe then
+            return nil, "low_stats"
+        end
+        return highestSafe, "shard_blitz_idle"
+    end
+
     local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
@@ -543,7 +566,9 @@ local function fireFSProjectileWithPopUp(skillName, targetPos, mob, zone, isUnde
         end
     end
     markSkillUsed(skillName)
-    if armOneShotGuard and Config.get("cb_fs_oneshot_guard") == true and mob and mob.model then
+    local isBlitz = Config.get("cb_zone_mode") == "Shard Blitz (All Safe)"
+    local overgearedFs = zone and zone.bt > 0 and State.getStat("FS") >= (zone.bt * 5)
+    if armOneShotGuard and (not isBlitz) and (not overgearedFs) and Config.get("cb_fs_oneshot_guard") == true and mob and mob.model then
         pendingFsOneShot = {
             mobModel = mob.model,
             humanoid = mob.humanoid,
@@ -556,23 +581,65 @@ local function fireFSProjectileWithPopUp(skillName, targetPos, mob, zone, isUnde
     end
 end
 
-local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground)
+local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground, maxCount)
     if skipBlocked then
-        return false
+        return 0
     end
-    if isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
+    local limit = maxCount or 1
+    if limit <= 0 then
+        return 0
+    end
+    local canSphere = isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
-    then
+    local canBullet = isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
+        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
+    if not canSphere and not canBullet then
+        return 0
+    end
+    if isUnderground and canSphere and canBullet and limit >= 2 then
+        local hoverHeight = tonumber(Config.get("cb_hover_height")) or 26
+        local popHeight = math.max(16, math.min(24, hoverHeight))
+        local underDepth = tonumber(Config.get("cb_underground_depth")) or 16
+        local popPos = targetPos + Vector3.new(0, popHeight, 0)
+        local flatLook = Vector3.new(targetPos.X, popPos.Y, targetPos.Z)
+        local popCf = (flatLook - popPos).Magnitude > 0.1 and CFrame.lookAt(popPos, flatLook) or CFrame.new(popPos)
+        Movement.setNoclip(false)
+        Movement.tpTo(popCf, { skyPlatform = true })
+        task.wait(POPUP_PRE_FIRE_WAIT)
+        pcall(function()
+            State.fireRemote({ "Skill_SpherePunch", targetPos })
+            punchHand = (punchHand == "Left") and "Right" or "Left"
+            State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
+        end)
+        task.wait(POPUP_POST_FIRE_WAIT)
+        Movement.undergroundBelow(targetPos, underDepth)
+        markSkillUsed("SpherePunch")
+        markSkillUsed("BulletPunch")
+        local isBlitz = Config.get("cb_zone_mode") == "Shard Blitz (All Safe)"
+        local overgearedFs = zone and zone.bt > 0 and fs >= (zone.bt * 5)
+        if (not isBlitz) and (not overgearedFs) and Config.get("cb_fs_oneshot_guard") == true and mob and mob.model then
+            pendingFsOneShot = {
+                mobModel = mob.model,
+                humanoid = mob.humanoid,
+                zoneId = zone and zone.id or nil,
+                zoneLabel = zone and zone.label or "",
+                mobName = mob.displayName or "Mob",
+                firedAt = os.clock(),
+                checkAt = os.clock() + FS_ONESHOT_CHECK_SEC,
+            }
+        end
+        return 2
+    end
+    local fired = 0
+    if canSphere and fired < limit then
         fireFSProjectileWithPopUp("SpherePunch", targetPos, mob, zone, isUnderground, isUnderground)
-        return true
+        fired = fired + 1
     end
-    if isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
-        and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
-    then
+    if canBullet and fired < limit then
         fireFSProjectileWithPopUp("BulletPunch", targetPos, mob, zone, isUnderground, isUnderground)
-        return true
+        fired = fired + 1
     end
-    return false
+    return fired
 end
 
 local function pickBestClusterPos(mobs, radius)
@@ -651,6 +718,8 @@ local function attackMob(mob, zone, clusterPos)
         skipBlocked = false
     end
 
+    local skillsFired = 0
+
     if (bringActive or clusterPos ~= nil)
         and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
@@ -658,72 +727,87 @@ local function attackMob(mob, zone, clusterPos)
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 0.5))
     then
         fireFSProjectileWithPopUp("SpherePunch", targetPos, mob, zone, isUnderground, isUnderground)
-        return
+        skillsFired = skillsFired + 1
+        if skillsFired >= MAX_SKILLS_PER_TICK then
+            return
+        end
     end
 
-    if isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
         and (isManual or (zone.pp > 0 and pp >= zone.pp * 100))
     then
         State.fireRemote({ "Skill_SwordRain", targetPart })
         markSkillUsed("SwordRain")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
         and (isManual or (zone.bt > 0 and fs >= zone.bt * 100))
     then
         State.fireRemote({ "Skill_SlamHammer", targetPart })
         markSkillUsed("SlamHammer")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath") then
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath")
+    then
         State.fireRemote({ "Skill_DragonBreath", targetPart })
         markSkillUsed("DragonBreath")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if isSkillAllowed("QuickSlash", unlocked) and isSkillReady("QuickSlash") then
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and isSkillAllowed("QuickSlash", unlocked) and isSkillReady("QuickSlash")
+    then
         State.fireRemote({ "Skill_QuickSlash", targetPart })
         markSkillUsed("QuickSlash")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble") then
+    if skillsFired < MAX_SKILLS_PER_TICK
+        and isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble")
+    then
         State.fireRemote({ "Skill_PoisonBubble", targetPart })
         markSkillUsed("PoisonBubble")
-        return
+        skillsFired = skillsFired + 1
     end
 
-    if isSkillAllowed("SpecialSkills", unlocked) then
+    if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
         for _, skillId in ipairs(unlocked.SpecialSkills) do
+            if skillsFired >= MAX_SKILLS_PER_TICK then
+                break
+            end
             local cdKey = "Special_" .. tostring(skillId)
             local last = lastSkillAt[cdKey] or 0
             if (os.clock() - last) >= getSkillCooldown("Special") then
                 State.fireRemote({ "Skill_Special", skillId, targetPart })
                 lastSkillAt[cdKey] = os.clock()
-                return
+                skillsFired = skillsFired + 1
             end
         end
     end
 
-    if favorFS then
-        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground) then
-            return
-        end
-        if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
-            return
-        end
-    else
-        if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
-            return
-        end
-        if tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground) then
-            return
+    if skillsFired < MAX_SKILLS_PER_TICK then
+        if favorFS then
+            skillsFired = skillsFired + tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground, MAX_SKILLS_PER_TICK - skillsFired)
+            if skillsFired < MAX_SKILLS_PER_TICK and tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
+                skillsFired = skillsFired + 1
+            end
+        else
+            if tryFireSoulAttack(mob, unlocked, isManual, pp, zone) then
+                skillsFired = skillsFired + 1
+            end
+            if skillsFired < MAX_SKILLS_PER_TICK then
+                skillsFired = skillsFired + tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, skipBlocked, mob, isUnderground, MAX_SKILLS_PER_TICK - skillsFired)
+            end
         end
     end
 
-    if posMode == "Melee Dip"
+    if skillsFired == 0
+        and posMode == "Melee Dip"
         and (not soulAttacking)
         and Config.get("cb_use_punch_fallback") == true
         and isSkillAllowed("Punch", unlocked)
@@ -916,7 +1000,21 @@ function CombatService.step()
 
     local mobs = nil
     local primaryMobs = nil
-    if Config.get("cb_multi_zone_sweep") == true and reason ~= "quest" and reason ~= "index_farm" then
+    local isBlitzMode = (reason == "shard_blitz" or reason == "shard_blitz_idle")
+    if isBlitzMode then
+        sweepZoneId = nil
+        if currentZoneId ~= nil and currentZoneId ~= zone.id then
+            if canSwitchZone() then
+                markZoneSwitched(zone.id)
+            else
+                local zones = Registry.getMonsterZones()
+                local heldZone = findZoneById(zones, currentZoneId)
+                if heldZone then
+                    zone = heldZone
+                end
+            end
+        end
+    elseif Config.get("cb_multi_zone_sweep") == true and reason ~= "quest" and reason ~= "index_farm" then
         local zones = Registry.getMonsterZones()
         primaryMobs = Registry.getLiveMonsters(zone.id)
         if #primaryMobs > 0 then

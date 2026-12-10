@@ -144,7 +144,7 @@ end
 
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
-    if target == hideDropVfxApplied and ((not target) or wsDropConn ~= nil) then
+    if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and sgConn ~= nil)) then
         return
     end
     hideDropVfxApplied = target
@@ -370,8 +370,9 @@ function PerfService.stepFast()
     if Config.get("perf_vfx_nuke") == true and not effectsConn then
         PerfService.applyVfxNuke(true)
     end
-    if Config.get("perf_hide_drop_vfx") == true then
+    if Config.get("perf_hide_drop_vfx") == true and sgConn == nil then
         suppressScreenGuiPopups(true)
+        PerfService.applyHideDropVfx(true)
     end
 end
 
