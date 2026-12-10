@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "29d1884",
-    builtAt = "2026-12-10 11:03",
+    commit = "65650a2",
+    builtAt = "2026-12-10 12:14",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "65650a2", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Shard Blitz rotation" },
         { hash = "29d1884", date = "2026-12-10", message = "fix(spts): add streaming-aware round-robin rotation for Shard Blitz" },
         { hash = "2e868ac", date = "2026-12-10", message = "chore(spts): rebuild main.lua for RichText and Radar KillLog UI fix" },
         { hash = "6d37b4b", date = "2026-12-10", message = "fix(spts): escape RichText in combat summary and remove duplicate Radar KillLog box" },
@@ -38,7 +39,6 @@ return {
         { hash = "53d808a", date = "2026-12-10", message = "fix(spts): add BT retreat net-drain escalation and safe unchained regen" },
         { hash = "6f92a6f", date = "2026-12-10", message = "chore(spts): rebuild v4.13 bundle (commit 8ff5856)" },
         { hash = "8ff5856", date = "2026-12-10", message = "feat(spts): v4.13 combat v2, ultra instinct and mob auto-dodge, and bt tier-1 net-drain escalation" },
-        { hash = "d6fad99", date = "2026-12-10", message = "feat(spts): pure-ladder BT retreat, Shard Blitz burst, and remote hygiene fixes" },
     },
 }
 end
@@ -7864,17 +7864,17 @@ task.spawn(function()
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
-                local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
-                if not (okDodge and handledDodge == true) then
-                    local handledRep = false
-                    if Config.get("rep_enabled") == true then
-                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                        handledRep = okRep and resRep == true
-                    end
-                    if not handledRep then
-                        if State.isQuestTalking == true then
-                            State.setDoing("Quest: Talking to Sath", "Quest")
-                        else
+                if State.isQuestTalking == true then
+                    State.setDoing("Quest: Talking to Sath", "Quest")
+                else
+                    local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
+                    if not (okDodge and handledDodge == true) then
+                        local handledRep = false
+                        if Config.get("rep_enabled") == true then
+                            local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                            handledRep = okRep and resRep == true
+                        end
+                        if not handledRep then
                             local questOverrideActive = Config.get("tr_enabled") == true
                                 and Config.get("tr_mode") == "Main Quest Auto"
                                 and Config.get("cb_quest_override") == true
@@ -7892,8 +7892,6 @@ task.spawn(function()
                             else
                                 State.setDoing("Idle", "Idle")
                             end
-                        end
-                        if State.isQuestTalking ~= true then
                             profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                         end
                     end
@@ -12874,6 +12872,66 @@ local function clickGuiButton(btn)
     return clicked
 end
 
+local function advanceQuestDialogPage(liveFrame, nextBtn)
+    if not (liveFrame and nextBtn) then
+        return false
+    end
+    local pageVal = liveFrame:FindFirstChild("Page")
+    local beforePage = pageVal and tonumber(pageVal.Value) or nil
+
+    local function didAdvance()
+        if getQuestMsgFrame() == nil then
+            return true
+        end
+        if pageVal ~= nil and tonumber(pageVal.Value) ~= beforePage then
+            return true
+        end
+        return false
+    end
+
+    if type(firesignal) == "function" then
+        pcall(firesignal, nextBtn.Activated)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+
+        pcall(firesignal, nextBtn.MouseButton2Click)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+    end
+
+    if VirtualInputManager then
+        pcall(function()
+            local pos = nextBtn.AbsolutePosition
+            local size = nextBtn.AbsoluteSize
+            local cx = pos.X + (size.X * 0.5)
+            local cy = pos.Y + (size.Y * 0.5) + 36
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+        end)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+        end)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+    end
+
+    return didAdvance()
+end
+
 local function walkToSathNatural(sathPos)
     local walkDeadline = os.clock() + 10.0
     local nudged = false
@@ -12975,6 +13033,7 @@ function QuestService.claimMainNow(force)
 
     local beforeNo = State.getStat("MainQuestNo")
     local succeeded = false
+    local clicksSent = 0
 
     State.isQuestTalking = true
     local okRun, runErr = pcall(function()
@@ -13013,8 +13072,9 @@ function QuestService.claimMainNow(force)
             end
 
             if msgFrame then
-                local clickDeadline = os.clock() + 14.0
-                for _ = 1, 15 do
+                local clickDeadline = os.clock() + 35.0
+                local stallCount = 0
+                for _ = 1, 60 do
                     if not State.running or os.clock() >= clickDeadline then
                         break
                     end
@@ -13028,13 +13088,40 @@ function QuestService.claimMainNow(force)
                     end
                     local nextBtn = liveFrame:FindFirstChild("Btn")
                     if nextBtn then
-                        clickGuiButton(nextBtn)
+                        local advanced = advanceQuestDialogPage(liveFrame, nextBtn)
+                        clicksSent = clicksSent + 1
+                        if advanced then
+                            stallCount = 0
+                        else
+                            stallCount = stallCount + 1
+                            if stallCount >= 4 then
+                                break
+                            end
+                        end
+                    else
+                        stallCount = stallCount + 1
+                        if stallCount >= 4 then
+                            break
+                        end
                     end
-                    task.wait(0.45 + (math.random() * 0.35))
+                    if getQuestMsgFrame() == nil then
+                        break
+                    end
+                    task.wait(0.18 + (math.random() * 0.12))
                 end
             end
 
-            task.wait(0.35)
+            local settleDeadline = os.clock() + 3.5
+            while os.clock() < settleDeadline and State.running do
+                if State.getStat("MainQuestNo") > beforeNo then
+                    succeeded = true
+                    local cam = Workspace.CurrentCamera
+                    if (not cam) or cam.CameraType ~= Enum.CameraType.Scriptable then
+                        break
+                    end
+                end
+                task.wait(0.15)
+            end
             if State.getStat("MainQuestNo") > beforeNo then
                 succeeded = true
             end
@@ -13056,7 +13143,19 @@ function QuestService.claimMainNow(force)
     mainFailStreak = mainFailStreak + 1
     local backoffSec = math.min(30, mainFailStreak * 10)
     mainBackoffUntil = os.clock() + backoffSec
-    Watcher.recordAction("QUEST", string.format("Sath Quest #%d turn-in unchanged; backoff %ds", nextNo, backoffSec))
+    local remFrame = getQuestMsgFrame()
+    local remPageVal = remFrame and remFrame:FindFirstChild("Page")
+    Watcher.recordAction(
+        "QUEST",
+        string.format(
+            "Sath Quest #%d turn-in unchanged (clicks=%d, frameOpen=%s, page=%s); backoff %ds",
+            nextNo,
+            clicksSent,
+            tostring(remFrame ~= nil),
+            tostring(remPageVal and remPageVal.Value or nil),
+            backoffSec
+        )
+    )
     return false
 end
 

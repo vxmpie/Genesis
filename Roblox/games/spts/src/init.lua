@@ -120,17 +120,17 @@ task.spawn(function()
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
-                local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
-                if not (okDodge and handledDodge == true) then
-                    local handledRep = false
-                    if Config.get("rep_enabled") == true then
-                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                        handledRep = okRep and resRep == true
-                    end
-                    if not handledRep then
-                        if State.isQuestTalking == true then
-                            State.setDoing("Quest: Talking to Sath", "Quest")
-                        else
+                if State.isQuestTalking == true then
+                    State.setDoing("Quest: Talking to Sath", "Quest")
+                else
+                    local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
+                    if not (okDodge and handledDodge == true) then
+                        local handledRep = false
+                        if Config.get("rep_enabled") == true then
+                            local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                            handledRep = okRep and resRep == true
+                        end
+                        if not handledRep then
                             local questOverrideActive = Config.get("tr_enabled") == true
                                 and Config.get("tr_mode") == "Main Quest Auto"
                                 and Config.get("cb_quest_override") == true
@@ -148,8 +148,6 @@ task.spawn(function()
                             else
                                 State.setDoing("Idle", "Idle")
                             end
-                        end
-                        if State.isQuestTalking ~= true then
                             profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                         end
                     end

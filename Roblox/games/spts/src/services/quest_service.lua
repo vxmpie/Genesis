@@ -216,6 +216,66 @@ local function clickGuiButton(btn)
     return clicked
 end
 
+local function advanceQuestDialogPage(liveFrame, nextBtn)
+    if not (liveFrame and nextBtn) then
+        return false
+    end
+    local pageVal = liveFrame:FindFirstChild("Page")
+    local beforePage = pageVal and tonumber(pageVal.Value) or nil
+
+    local function didAdvance()
+        if getQuestMsgFrame() == nil then
+            return true
+        end
+        if pageVal ~= nil and tonumber(pageVal.Value) ~= beforePage then
+            return true
+        end
+        return false
+    end
+
+    if type(firesignal) == "function" then
+        pcall(firesignal, nextBtn.Activated)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+
+        pcall(firesignal, nextBtn.MouseButton2Click)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+    end
+
+    if VirtualInputManager then
+        pcall(function()
+            local pos = nextBtn.AbsolutePosition
+            local size = nextBtn.AbsoluteSize
+            local cx = pos.X + (size.X * 0.5)
+            local cy = pos.Y + (size.Y * 0.5) + 36
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+        end)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+            task.wait(0.05)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+        end)
+        task.wait(0.05)
+        if didAdvance() then
+            return true
+        end
+    end
+
+    return didAdvance()
+end
+
 local function walkToSathNatural(sathPos)
     local walkDeadline = os.clock() + 10.0
     local nudged = false
@@ -317,6 +377,7 @@ function QuestService.claimMainNow(force)
 
     local beforeNo = State.getStat("MainQuestNo")
     local succeeded = false
+    local clicksSent = 0
 
     State.isQuestTalking = true
     local okRun, runErr = pcall(function()
@@ -355,8 +416,9 @@ function QuestService.claimMainNow(force)
             end
 
             if msgFrame then
-                local clickDeadline = os.clock() + 14.0
-                for _ = 1, 15 do
+                local clickDeadline = os.clock() + 35.0
+                local stallCount = 0
+                for _ = 1, 60 do
                     if not State.running or os.clock() >= clickDeadline then
                         break
                     end
@@ -370,13 +432,40 @@ function QuestService.claimMainNow(force)
                     end
                     local nextBtn = liveFrame:FindFirstChild("Btn")
                     if nextBtn then
-                        clickGuiButton(nextBtn)
+                        local advanced = advanceQuestDialogPage(liveFrame, nextBtn)
+                        clicksSent = clicksSent + 1
+                        if advanced then
+                            stallCount = 0
+                        else
+                            stallCount = stallCount + 1
+                            if stallCount >= 4 then
+                                break
+                            end
+                        end
+                    else
+                        stallCount = stallCount + 1
+                        if stallCount >= 4 then
+                            break
+                        end
                     end
-                    task.wait(0.45 + (math.random() * 0.35))
+                    if getQuestMsgFrame() == nil then
+                        break
+                    end
+                    task.wait(0.18 + (math.random() * 0.12))
                 end
             end
 
-            task.wait(0.35)
+            local settleDeadline = os.clock() + 3.5
+            while os.clock() < settleDeadline and State.running do
+                if State.getStat("MainQuestNo") > beforeNo then
+                    succeeded = true
+                    local cam = Workspace.CurrentCamera
+                    if (not cam) or cam.CameraType ~= Enum.CameraType.Scriptable then
+                        break
+                    end
+                end
+                task.wait(0.15)
+            end
             if State.getStat("MainQuestNo") > beforeNo then
                 succeeded = true
             end
@@ -398,7 +487,19 @@ function QuestService.claimMainNow(force)
     mainFailStreak = mainFailStreak + 1
     local backoffSec = math.min(30, mainFailStreak * 10)
     mainBackoffUntil = os.clock() + backoffSec
-    Watcher.recordAction("QUEST", string.format("Sath Quest #%d turn-in unchanged; backoff %ds", nextNo, backoffSec))
+    local remFrame = getQuestMsgFrame()
+    local remPageVal = remFrame and remFrame:FindFirstChild("Page")
+    Watcher.recordAction(
+        "QUEST",
+        string.format(
+            "Sath Quest #%d turn-in unchanged (clicks=%d, frameOpen=%s, page=%s); backoff %ds",
+            nextNo,
+            clicksSent,
+            tostring(remFrame ~= nil),
+            tostring(remPageVal and remPageVal.Value or nil),
+            backoffSec
+        )
+    )
     return false
 end
 
