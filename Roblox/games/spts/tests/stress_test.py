@@ -424,6 +424,12 @@ def test_spts_contracts() -> None:
         and "cb_hold_dumbbell" in ui_src,
     )
     check(
+        "Contract: CombatService Shard Blitz uses streaming-aware round-robin rotation",
+        "BLITZ_RESPAWN_COOLDOWN" in combat_src
+        and "BLITZ_STREAM_GRACE" in combat_src
+        and "blitzZoneClearedAt" in combat_src,
+    )
+    check(
         "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & async isFriendCached",
         'Config.get("tr_dual_bt_pp_fly")' in train_src
         and "Update_Flying_Status" in train_src

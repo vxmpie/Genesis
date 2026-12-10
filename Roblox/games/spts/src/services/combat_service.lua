@@ -14,6 +14,8 @@ local Watcher = require("watcher")
 -- --- Constants ---
 local ZONE_SWITCH_COOLDOWN = 0.45
 local BLITZ_ZONE_SWITCH_COOLDOWN = 0.15
+local BLITZ_RESPAWN_COOLDOWN = 6.5
+local BLITZ_STREAM_GRACE = 0.35
 local MAX_SKILLS_PER_TICK = 3
 local POPUP_PRE_FIRE_WAIT = 0.06
 local POPUP_POST_FIRE_WAIT = 0.08
@@ -32,6 +34,8 @@ local currentZoneId = nil
 local sweepZoneId = nil
 local lastZoneSwitchAt = 0
 local zoneSwitchJitter = 0
+local blitzZoneClearedAt = {}
+local blitzZoneEnteredAt = 0
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -116,6 +120,9 @@ local function markZoneSwitched(newZoneId)
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         endSoulAttack()
         activeMob = nil
+    end
+    if currentZoneId ~= newZoneId then
+        blitzZoneEnteredAt = os.clock()
     end
     currentZoneId = newZoneId
 end
@@ -413,22 +420,53 @@ function CombatService.selectTargetZone()
 
     if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
         local minZone = math.max(1, tonumber(Config.get("cb_sweep_min_zone")) or 1)
-        local highestSafe = nil
+        local safeZones = {}
         for i = #zones, 1, -1 do
             local z = zones[i]
-            if CombatService.isZoneSafe(z) then
-                if not highestSafe then
-                    highestSafe = z
-                end
-                if z.id >= minZone and #Registry.getLiveMonsters(z.id) > 0 then
-                    return z, "shard_blitz"
+            if z.id >= minZone and CombatService.isZoneSafe(z) then
+                table.insert(safeZones, z)
+            end
+        end
+        if #safeZones == 0 then
+            return nil, "low_stats"
+        end
+        for _, z in ipairs(safeZones) do
+            if #Registry.getLiveMonsters(z.id) > 0 then
+                return z, "shard_blitz"
+            end
+        end
+        local now = os.clock()
+        local currentSafeZone = nil
+        if currentZoneId ~= nil then
+            for _, z in ipairs(safeZones) do
+                if z.id == currentZoneId then
+                    currentSafeZone = z
+                    break
                 end
             end
         end
-        if not highestSafe then
-            return nil, "low_stats"
+        if currentSafeZone and (now - blitzZoneEnteredAt) < BLITZ_STREAM_GRACE then
+            return currentSafeZone, "shard_blitz"
         end
-        return highestSafe, "shard_blitz_idle"
+        if currentSafeZone then
+            blitzZoneClearedAt[currentZoneId] = now
+        end
+        for _, z in ipairs(safeZones) do
+            if z.id ~= currentZoneId and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= BLITZ_RESPAWN_COOLDOWN) then
+                return z, "shard_blitz"
+            end
+        end
+        local oldestZone = safeZones[1]
+        local oldestCleared = blitzZoneClearedAt[oldestZone.id] or 0
+        for i = 2, #safeZones do
+            local z = safeZones[i]
+            local clearedAt = blitzZoneClearedAt[z.id] or 0
+            if clearedAt < oldestCleared then
+                oldestCleared = clearedAt
+                oldestZone = z
+            end
+        end
+        return oldestZone, "shard_blitz_idle"
     end
 
     local best = nil
@@ -1022,6 +1060,8 @@ function CombatService.step()
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
+        blitzZoneClearedAt = {}
+        blitzZoneEnteredAt = 0
         State.setCombatTarget("None")
         return false
     end
@@ -1066,6 +1106,7 @@ function CombatService.step()
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
+        blitzZoneEnteredAt = 0
         local zName = tostring(zone.monsterName or zone.name or ("Zone " .. tostring(zone.id)))
         State.setCombatTarget("Training for " .. zName)
         State.setDoing("Hunt Index: Training for " .. zName .. " (Zone " .. tostring(zone.id) .. ")", "Train")
@@ -1080,6 +1121,8 @@ function CombatService.step()
         activeMob = nil
         currentZoneId = nil
         sweepZoneId = nil
+        blitzZoneClearedAt = {}
+        blitzZoneEnteredAt = 0
         State.setCombatTarget("None")
         if reason == "low_stats" then
             State.setDoing("Combat: Stats too low for Zone 1", "Combat")
@@ -1177,6 +1220,9 @@ function CombatService.step()
         endSoulAttack()
         activeMob = nil
     end
+    if currentZoneId ~= zone.id then
+        blitzZoneEnteredAt = os.clock()
+    end
     currentZoneId = zone.id
 
     if activeMob then
@@ -1211,6 +1257,9 @@ function CombatService.step()
     if not activeMob then
         endSoulAttack()
         State.isCombatEngaged = false
+        if isBlitzMode and (os.clock() - blitzZoneEnteredAt) >= BLITZ_STREAM_GRACE then
+            blitzZoneClearedAt[zone.id] = os.clock()
+        end
         if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
             Movement.setNoclip(false)
             State.setCombatTarget("Respawning (Training)")
@@ -1265,6 +1314,8 @@ function CombatService.destroy()
     activeHuntZoneId = nil
     currentZoneId = nil
     sweepZoneId = nil
+    blitzZoneClearedAt = {}
+    blitzZoneEnteredAt = 0
     toggleSyncFn = nil
     notifier = nil
 end
