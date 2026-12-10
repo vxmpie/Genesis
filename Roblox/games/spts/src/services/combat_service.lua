@@ -40,6 +40,8 @@ local lastZoneSwitchAt = 0
 local zoneSwitchJitter = 0
 local blitzZoneClearedAt = {}
 local blitzZoneEnteredAt = 0
+local zoneArrivedAt = 0
+local zoneClearedAt = {}
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -170,6 +172,7 @@ function CombatService.cleanupIfIdle()
     State.combatStance = "Idle"
     activeMob = nil
     tracker.stallModel = nil
+    zoneArrivedAt = 0
     State.setCombatTarget("None")
 end
 
@@ -190,6 +193,7 @@ local function markZoneSwitched(newZoneId)
     if currentZoneId ~= newZoneId then
         blitzZoneEnteredAt = os.clock()
     end
+    zoneArrivedAt = 0
     currentZoneId = newZoneId
 end
 
@@ -698,15 +702,19 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
         local streamGrace = getAdaptiveStreamGrace()
-        if currentSafeZone and (now - blitzZoneEnteredAt) < streamGrace then
+        if currentSafeZone and zoneArrivedAt > 0 and (now - zoneArrivedAt) < streamGrace then
             return currentSafeZone, "shard_blitz"
         end
-        if currentSafeZone and not readOnly and blitzZoneClearedAt[currentZoneId] == nil then
+        if currentSafeZone and not readOnly and zoneArrivedAt > 0 and (now - zoneArrivedAt) >= streamGrace and blitzZoneClearedAt[currentZoneId] == nil then
             blitzZoneClearedAt[currentZoneId] = now
         end
+        local hrp = State.getHRP()
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
-            if z.id ~= currentZoneId and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= zoneCd) then
+            local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+            if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
+                and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= zoneCd)
+            then
                 return z, "shard_blitz"
             end
         end
@@ -1485,6 +1493,8 @@ function CombatService.step()
         sweepZoneId = nil
         blitzZoneClearedAt = {}
         blitzZoneEnteredAt = 0
+        zoneArrivedAt = 0
+        zoneClearedAt = {}
         return false
     end
 
@@ -1508,6 +1518,7 @@ function CombatService.step()
             State.combatStance = "Idle"
             activeMob = nil
             tracker.stallModel = nil
+            zoneArrivedAt = 0
             if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
                 State.setCombatTarget(string.format("FS Retreat (%.0f%%)", hpPct))
                 TrainService.stepDumbbellFallback(true)
@@ -1564,6 +1575,8 @@ function CombatService.step()
         sweepZoneId = nil
         blitzZoneClearedAt = {}
         blitzZoneEnteredAt = 0
+        zoneArrivedAt = 0
+        zoneClearedAt = {}
         State.setCombatTarget("None")
         if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
             TrainService.stepDumbbellFallback(false)
@@ -1595,6 +1608,7 @@ function CombatService.step()
         State.combatStance = "Idle"
         activeMob = nil
         tracker.stallModel = nil
+        zoneArrivedAt = 0
         State.setCombatTarget("Blitz Cooldown (Dumbbell FS)")
         TrainService.stepDumbbellFallback(false)
         return true
@@ -1681,6 +1695,7 @@ function CombatService.step()
     end
     if currentZoneId ~= zone.id then
         blitzZoneEnteredAt = os.clock()
+        zoneArrivedAt = 0
     end
     currentZoneId = zone.id
 
@@ -1752,20 +1767,59 @@ function CombatService.step()
         resetPopup()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
-        if isBlitzMode and (os.clock() - blitzZoneEnteredAt) >= getAdaptiveStreamGrace() then
-            blitzZoneClearedAt[zone.id] = os.clock()
+        local now = os.clock()
+        local hrp = State.getHRP()
+        local distToZone = hrp and (hrp.Position - zone.position).Magnitude or math.huge
+        local respawnCd = tracker.respawnIntervals[zone.id] or BLITZ_RESPAWN_COOLDOWN
+        if zoneClearedAt[zone.id] ~= nil and (now - zoneClearedAt[zone.id]) >= respawnCd then
+            zoneClearedAt[zone.id] = nil
         end
-        if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
-            Movement.setNoclip(false)
-            State.setCombatTarget("Respawning (Dumbbell FS)")
-            TrainService.stepDumbbellFallback(false)
-            return true
+        local isZoneConfirmedCooling = (zoneClearedAt[zone.id] ~= nil) and ((now - zoneClearedAt[zone.id]) < respawnCd)
+        if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
+            if distToZone > 140 then
+                positionNearTarget(zone.position, nil, stance)
+                zoneArrivedAt = 0
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Streaming " .. tostring(zone.name))
+                State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                return true
+            end
+            local streamGrace = getAdaptiveStreamGrace()
+            if zoneArrivedAt == 0 then
+                zoneArrivedAt = now
+            end
+            if (now - zoneArrivedAt) < streamGrace then
+                positionNearTarget(zone.position, nil, stance)
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Streaming " .. tostring(zone.name))
+                State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                return true
+            end
+            zoneClearedAt[zone.id] = now
+            if isBlitzMode then
+                blitzZoneClearedAt[zone.id] = now
+            end
+            zoneArrivedAt = 0
+            if isBlitzMode then
+                return true
+            end
+            isZoneConfirmedCooling = true
         end
-        if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
-            Movement.setNoclip(false)
-            State.setCombatTarget("Respawning (Training)")
-            TrainService.step()
-            return true
+        if reason == "shard_blitz_idle" or isZoneConfirmedCooling then
+            if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
+                Movement.setNoclip(false)
+                zoneArrivedAt = 0
+                State.setCombatTarget("Respawning (Dumbbell FS)")
+                TrainService.stepDumbbellFallback(false)
+                return true
+            end
+            if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
+                Movement.setNoclip(false)
+                zoneArrivedAt = 0
+                State.setCombatTarget("Respawning (Training)")
+                TrainService.step()
+                return true
+            end
         end
         positionNearTarget(zone.position, nil, stance)
         State.setCurrentZone(zone.label)
@@ -1773,6 +1827,9 @@ function CombatService.step()
         State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
         return true
     end
+
+    zoneClearedAt[zone.id] = nil
+    blitzZoneClearedAt[zone.id] = nil
 
     State.isCombatEngaged = true
     State.combatStance = stance
@@ -1827,6 +1884,8 @@ function CombatService.destroy()
     sweepZoneId = nil
     blitzZoneClearedAt = {}
     blitzZoneEnteredAt = 0
+    zoneArrivedAt = 0
+    zoneClearedAt = {}
     for _, c in ipairs(tracker.conns) do
         pcall(function()
             c:Disconnect()

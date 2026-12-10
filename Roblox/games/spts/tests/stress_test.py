@@ -799,6 +799,19 @@ def test_spts_contracts() -> None:
         and "huntIndexTargetOpts" in ui_src
         and '"pause_all", "cb_hunt_index_enabled"' in ui_src,
     )
+    check(
+        "Contract v4.14.3: Streaming-Aware Combat Probe, Body-Chain Weight Guard & Non-Blocking Equip",
+        "local zoneArrivedAt = 0" in combat_src
+        and "local zoneClearedAt = {}" in combat_src
+        and "distToZone > 140" in combat_src
+        and "isZoneConfirmedCooling" in combat_src
+        and "isBodyChainActive" in train_src
+        and "function TrainService.resetWeightSessionCap()" in train_src
+        and "gearState.chainEquipAt" in train_src
+        and "gearState.dumbbellEquipAt" in train_src
+        and "task.wait(0.08)" not in train_src.split("function TrainService.applyDumbbellNow")[1].split("function TrainService.unequipChainIfNeeded")[0]
+        and "TrainService.resetWeightSessionCap()" in ui_src,
+    )
 
 
 def test_dumper_v2() -> None:

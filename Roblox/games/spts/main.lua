@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "122c74a",
-    builtAt = "2026-12-10 13:53",
+    commit = "2db5629",
+    builtAt = "2026-12-10 14:12",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2db5629", date = "2026-12-10", message = "fix(spts): v4.14.2 wave 2 hardening for BT ladder, registry, quest, gear, rep, and UI sync" },
         { hash = "122c74a", date = "2026-12-10", message = "fix(spts): v4.14.1 wave 1 hotfix for UI dodge, dumbbell spam, speed-first combat, and survival perf" },
         { hash = "295dfd1", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for v4.14 (8bf7e9a)" },
         { hash = "8bf7e9a", date = "2026-12-10", message = "feat(spts): implement v4.14 dumbbell mob sync, UI v2, combat v2.5, and pvp auto-counter" },
@@ -38,7 +39,6 @@ return {
         { hash = "043187d", date = "2026-12-10", message = "fix(spts): use getconnections for Sath dialogue advance and restore camera on abort" },
         { hash = "2f1df0e", date = "2026-12-10", message = "fix(spts): fix Sath dialogue cut-off and SafeZone talk lock" },
         { hash = "65650a2", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Shard Blitz rotation" },
-        { hash = "29d1884", date = "2026-12-10", message = "fix(spts): add streaming-aware round-robin rotation for Shard Blitz" },
     },
 }
 end
@@ -9566,6 +9566,8 @@ local lastZoneSwitchAt = 0
 local zoneSwitchJitter = 0
 local blitzZoneClearedAt = {}
 local blitzZoneEnteredAt = 0
+local zoneArrivedAt = 0
+local zoneClearedAt = {}
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -9696,6 +9698,7 @@ function CombatService.cleanupIfIdle()
     State.combatStance = "Idle"
     activeMob = nil
     tracker.stallModel = nil
+    zoneArrivedAt = 0
     State.setCombatTarget("None")
 end
 
@@ -9716,6 +9719,7 @@ local function markZoneSwitched(newZoneId)
     if currentZoneId ~= newZoneId then
         blitzZoneEnteredAt = os.clock()
     end
+    zoneArrivedAt = 0
     currentZoneId = newZoneId
 end
 
@@ -10224,15 +10228,19 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
         local streamGrace = getAdaptiveStreamGrace()
-        if currentSafeZone and (now - blitzZoneEnteredAt) < streamGrace then
+        if currentSafeZone and zoneArrivedAt > 0 and (now - zoneArrivedAt) < streamGrace then
             return currentSafeZone, "shard_blitz"
         end
-        if currentSafeZone and not readOnly and blitzZoneClearedAt[currentZoneId] == nil then
+        if currentSafeZone and not readOnly and zoneArrivedAt > 0 and (now - zoneArrivedAt) >= streamGrace and blitzZoneClearedAt[currentZoneId] == nil then
             blitzZoneClearedAt[currentZoneId] = now
         end
+        local hrp = State.getHRP()
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
-            if z.id ~= currentZoneId and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= zoneCd) then
+            local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+            if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
+                and (blitzZoneClearedAt[z.id] == nil or (now - blitzZoneClearedAt[z.id]) >= zoneCd)
+            then
                 return z, "shard_blitz"
             end
         end
@@ -11011,6 +11019,8 @@ function CombatService.step()
         sweepZoneId = nil
         blitzZoneClearedAt = {}
         blitzZoneEnteredAt = 0
+        zoneArrivedAt = 0
+        zoneClearedAt = {}
         return false
     end
 
@@ -11034,6 +11044,7 @@ function CombatService.step()
             State.combatStance = "Idle"
             activeMob = nil
             tracker.stallModel = nil
+            zoneArrivedAt = 0
             if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
                 State.setCombatTarget(string.format("FS Retreat (%.0f%%)", hpPct))
                 TrainService.stepDumbbellFallback(true)
@@ -11090,6 +11101,8 @@ function CombatService.step()
         sweepZoneId = nil
         blitzZoneClearedAt = {}
         blitzZoneEnteredAt = 0
+        zoneArrivedAt = 0
+        zoneClearedAt = {}
         State.setCombatTarget("None")
         if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
             TrainService.stepDumbbellFallback(false)
@@ -11121,6 +11134,7 @@ function CombatService.step()
         State.combatStance = "Idle"
         activeMob = nil
         tracker.stallModel = nil
+        zoneArrivedAt = 0
         State.setCombatTarget("Blitz Cooldown (Dumbbell FS)")
         TrainService.stepDumbbellFallback(false)
         return true
@@ -11207,6 +11221,7 @@ function CombatService.step()
     end
     if currentZoneId ~= zone.id then
         blitzZoneEnteredAt = os.clock()
+        zoneArrivedAt = 0
     end
     currentZoneId = zone.id
 
@@ -11278,20 +11293,59 @@ function CombatService.step()
         resetPopup()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
-        if isBlitzMode and (os.clock() - blitzZoneEnteredAt) >= getAdaptiveStreamGrace() then
-            blitzZoneClearedAt[zone.id] = os.clock()
+        local now = os.clock()
+        local hrp = State.getHRP()
+        local distToZone = hrp and (hrp.Position - zone.position).Magnitude or math.huge
+        local respawnCd = tracker.respawnIntervals[zone.id] or BLITZ_RESPAWN_COOLDOWN
+        if zoneClearedAt[zone.id] ~= nil and (now - zoneClearedAt[zone.id]) >= respawnCd then
+            zoneClearedAt[zone.id] = nil
         end
-        if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
-            Movement.setNoclip(false)
-            State.setCombatTarget("Respawning (Dumbbell FS)")
-            TrainService.stepDumbbellFallback(false)
-            return true
+        local isZoneConfirmedCooling = (zoneClearedAt[zone.id] ~= nil) and ((now - zoneClearedAt[zone.id]) < respawnCd)
+        if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
+            if distToZone > 140 then
+                positionNearTarget(zone.position, nil, stance)
+                zoneArrivedAt = 0
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Streaming " .. tostring(zone.name))
+                State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                return true
+            end
+            local streamGrace = getAdaptiveStreamGrace()
+            if zoneArrivedAt == 0 then
+                zoneArrivedAt = now
+            end
+            if (now - zoneArrivedAt) < streamGrace then
+                positionNearTarget(zone.position, nil, stance)
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Streaming " .. tostring(zone.name))
+                State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                return true
+            end
+            zoneClearedAt[zone.id] = now
+            if isBlitzMode then
+                blitzZoneClearedAt[zone.id] = now
+            end
+            zoneArrivedAt = 0
+            if isBlitzMode then
+                return true
+            end
+            isZoneConfirmedCooling = true
         end
-        if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
-            Movement.setNoclip(false)
-            State.setCombatTarget("Respawning (Training)")
-            TrainService.step()
-            return true
+        if reason == "shard_blitz_idle" or isZoneConfirmedCooling then
+            if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
+                Movement.setNoclip(false)
+                zoneArrivedAt = 0
+                State.setCombatTarget("Respawning (Dumbbell FS)")
+                TrainService.stepDumbbellFallback(false)
+                return true
+            end
+            if Config.get("cb_train_during_respawn") == true and Config.get("tr_enabled") == true then
+                Movement.setNoclip(false)
+                zoneArrivedAt = 0
+                State.setCombatTarget("Respawning (Training)")
+                TrainService.step()
+                return true
+            end
         end
         positionNearTarget(zone.position, nil, stance)
         State.setCurrentZone(zone.label)
@@ -11299,6 +11353,9 @@ function CombatService.step()
         State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
         return true
     end
+
+    zoneClearedAt[zone.id] = nil
+    blitzZoneClearedAt[zone.id] = nil
 
     State.isCombatEngaged = true
     State.combatStance = stance
@@ -11353,6 +11410,8 @@ function CombatService.destroy()
     sweepZoneId = nil
     blitzZoneClearedAt = {}
     blitzZoneEnteredAt = 0
+    zoneArrivedAt = 0
+    zoneClearedAt = {}
     for _, c in ipairs(tracker.conns) do
         pcall(function()
             c:Disconnect()
@@ -15492,6 +15551,8 @@ local appliedDumbbellIdx = -1
 local gearState = {
     lastDumbbellFireAt = 0,
     combatEquipAt = 0,
+    chainEquipAt = 0,
+    dumbbellEquipAt = 0,
 }
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
@@ -15762,7 +15823,35 @@ function TrainService.unequipTrainingLocks()
 end
 
 -- --- WarnTxt & Live Server Weight Guard ---
+local isBodyChainActive
+
+local function isLegWeightCheckBlocked()
+    if (isBodyChainActive and isBodyChainActive() == true) or State.isDead == true then
+        return true
+    end
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if (not hrp) or hrp.Anchored == true or (hum and hum.Sit == true) then
+        return true
+    end
+    return false
+end
+
+function TrainService.resetWeightSessionCap()
+    sessionMaxWeightTier = nil
+    sessionCapStatLevel = 0
+    weightVerifyPending = nil
+end
+
 local function stepDownWeight(currentTier, reason)
+    local reqMS, reqJF = Registry.getLegWeightReq(currentTier)
+    if reason == "WarnTxt 'too heavy'"
+        and reqMS and reqJF
+        and State.getStat("MS") >= reqMS * 2
+        and State.getStat("JF") >= reqJF * 2
+    then
+        return
+    end
     local steppedDown = math.max(0, (tonumber(currentTier) or 1) - 1)
     sessionMaxWeightTier = steppedDown
     sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
@@ -15775,6 +15864,9 @@ end
 
 local function verifyPendingLegWeight()
     if not weightVerifyPending then
+        return
+    end
+    if isLegWeightCheckBlocked() then
         return
     end
     if os.clock() < weightVerifyPending.checkAt then
@@ -15794,6 +15886,9 @@ end
 
 local function handleWarnText(txt)
     if type(txt) ~= "string" or #txt == 0 then
+        return
+    end
+    if isLegWeightCheckBlocked() then
         return
     end
     if string.find(string.lower(txt), "too heavy", 1, true) then
@@ -15914,6 +16009,11 @@ local function getLiveBTChainTier()
     return type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
 end
 
+isBodyChainActive = function()
+    local char = State.getCharacter()
+    return getLiveBTChainTier() > 0 or appliedChainIdx > 0 or (char ~= nil and char:FindFirstChild("BTWeight") ~= nil)
+end
+
 local function getLiveDumbbellTier()
     local char = State.getCharacter()
     if (not char) or char:FindFirstChild("Fist Training2") == nil then
@@ -15994,11 +16094,11 @@ function TrainService.applyDumbbellNow(idx, force)
         end
         if char:FindFirstChild("Fist Training2") == nil then
             TrainService.equipToolNow("Fist Training2")
-            task.wait(0.08)
-            char = State.getCharacter()
-            if (not char) or char:FindFirstChild("Fist Training2") == nil then
-                return false
-            end
+            gearState.dumbbellEquipAt = now
+            return false
+        end
+        if gearState.dumbbellEquipAt > 0 and (now - gearState.dumbbellEquipAt) < 0.08 then
+            return false
         end
         if getLiveDumbbellTier() ~= target then
             local ok = State.fireRemote({ "FistWeight_Request", target })
@@ -16010,6 +16110,7 @@ function TrainService.applyDumbbellNow(idx, force)
             gearState.lastDumbbellFireAt = tNow
             Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
         end
+        gearState.dumbbellEquipAt = 0
         appliedDumbbellIdx = target
         hideWeightFrame("FistUpgradeFrame")
         return true
@@ -16034,6 +16135,7 @@ function TrainService.applyDumbbellNow(idx, force)
     if firedOk or liveTier == 0 then
         appliedDumbbellIdx = 0
         gearState.lastDumbbellFireAt = 0
+        gearState.dumbbellEquipAt = 0
     end
     hideWeightFrame("FistUpgradeFrame")
     return firedOk or liveTier == 0
@@ -16060,16 +16162,17 @@ function TrainService.applyBodyChainNow(idx, force)
             hideWeightFrame("BTWeightFrame")
             return true
         end
-        if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
+        local now = os.clock()
+        if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
         end
         if char:FindFirstChild("BTWeight") == nil then
             TrainService.equipToolNow("BTWeight")
-            task.wait(0.08)
-            char = State.getCharacter()
-            if (not char) or char:FindFirstChild("BTWeight") == nil then
-                return false
-            end
+            gearState.chainEquipAt = now
+            return false
+        end
+        if gearState.chainEquipAt > 0 and (now - gearState.chainEquipAt) < 0.08 then
+            return false
         end
         if getLiveBTChainTier() ~= target then
             local ok = State.fireRemote({ "BTWeight_Request", target })
@@ -16079,6 +16182,7 @@ function TrainService.applyBodyChainNow(idx, force)
             State.lastSwapAt = os.clock()
             Watcher.recordAction("CHAIN", "Equipped Body Chain tier " .. tostring(target))
         end
+        gearState.chainEquipAt = 0
         appliedChainIdx = target
         hideWeightFrame("BTWeightFrame")
         return true
@@ -16102,6 +16206,7 @@ function TrainService.applyBodyChainNow(idx, force)
     end
     if firedOk or liveTier == 0 then
         appliedChainIdx = 0
+        gearState.chainEquipAt = 0
     end
     hideWeightFrame("BTWeightFrame")
     return firedOk or liveTier == 0
@@ -17848,6 +17953,8 @@ function TrainService.stepSurvival()
         appliedDumbbellIdx = -1
         gearState.lastDumbbellFireAt = 0
         gearState.combatEquipAt = 0
+        gearState.chainEquipAt = 0
+        gearState.dumbbellEquipAt = 0
         weightVerifyPending = nil
         auraConcealAttempts = 0
         auraBackoffUntil = 0
@@ -20089,7 +20196,9 @@ local function buildWeightsGearTab(ctx)
         DoesWrap = true,
     })
 
-    addToggle(wBox, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down")
+    addToggle(wBox, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
+        TrainService.resetWeightSessionCap()
+    end)
     local legOpts = { "0 - None" }
     for _, w in ipairs(Registry.getLegWeights()) do
         table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
@@ -20109,6 +20218,7 @@ local function buildWeightsGearTab(ctx)
     wBox:AddButton({
         Text = "Apply Manual Weight",
         Func = function()
+            TrainService.resetWeightSessionCap()
             local id = tonumber(Config.get("tr_manual_weight")) or 0
             TrainService.applyLegWeightNow(id)
             hub:notify("Leg Weight", "Applied Leg Weight tier " .. tostring(id), 2, "check")

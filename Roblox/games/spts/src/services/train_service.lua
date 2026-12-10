@@ -66,6 +66,8 @@ local appliedDumbbellIdx = -1
 local gearState = {
     lastDumbbellFireAt = 0,
     combatEquipAt = 0,
+    chainEquipAt = 0,
+    dumbbellEquipAt = 0,
 }
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
@@ -336,7 +338,35 @@ function TrainService.unequipTrainingLocks()
 end
 
 -- --- WarnTxt & Live Server Weight Guard ---
+local isBodyChainActive
+
+local function isLegWeightCheckBlocked()
+    if (isBodyChainActive and isBodyChainActive() == true) or State.isDead == true then
+        return true
+    end
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if (not hrp) or hrp.Anchored == true or (hum and hum.Sit == true) then
+        return true
+    end
+    return false
+end
+
+function TrainService.resetWeightSessionCap()
+    sessionMaxWeightTier = nil
+    sessionCapStatLevel = 0
+    weightVerifyPending = nil
+end
+
 local function stepDownWeight(currentTier, reason)
+    local reqMS, reqJF = Registry.getLegWeightReq(currentTier)
+    if reason == "WarnTxt 'too heavy'"
+        and reqMS and reqJF
+        and State.getStat("MS") >= reqMS * 2
+        and State.getStat("JF") >= reqJF * 2
+    then
+        return
+    end
     local steppedDown = math.max(0, (tonumber(currentTier) or 1) - 1)
     sessionMaxWeightTier = steppedDown
     sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
@@ -349,6 +379,9 @@ end
 
 local function verifyPendingLegWeight()
     if not weightVerifyPending then
+        return
+    end
+    if isLegWeightCheckBlocked() then
         return
     end
     if os.clock() < weightVerifyPending.checkAt then
@@ -368,6 +401,9 @@ end
 
 local function handleWarnText(txt)
     if type(txt) ~= "string" or #txt == 0 then
+        return
+    end
+    if isLegWeightCheckBlocked() then
         return
     end
     if string.find(string.lower(txt), "too heavy", 1, true) then
@@ -488,6 +524,11 @@ local function getLiveBTChainTier()
     return type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
 end
 
+isBodyChainActive = function()
+    local char = State.getCharacter()
+    return getLiveBTChainTier() > 0 or appliedChainIdx > 0 or (char ~= nil and char:FindFirstChild("BTWeight") ~= nil)
+end
+
 local function getLiveDumbbellTier()
     local char = State.getCharacter()
     if (not char) or char:FindFirstChild("Fist Training2") == nil then
@@ -568,11 +609,11 @@ function TrainService.applyDumbbellNow(idx, force)
         end
         if char:FindFirstChild("Fist Training2") == nil then
             TrainService.equipToolNow("Fist Training2")
-            task.wait(0.08)
-            char = State.getCharacter()
-            if (not char) or char:FindFirstChild("Fist Training2") == nil then
-                return false
-            end
+            gearState.dumbbellEquipAt = now
+            return false
+        end
+        if gearState.dumbbellEquipAt > 0 and (now - gearState.dumbbellEquipAt) < 0.08 then
+            return false
         end
         if getLiveDumbbellTier() ~= target then
             local ok = State.fireRemote({ "FistWeight_Request", target })
@@ -584,6 +625,7 @@ function TrainService.applyDumbbellNow(idx, force)
             gearState.lastDumbbellFireAt = tNow
             Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
         end
+        gearState.dumbbellEquipAt = 0
         appliedDumbbellIdx = target
         hideWeightFrame("FistUpgradeFrame")
         return true
@@ -608,6 +650,7 @@ function TrainService.applyDumbbellNow(idx, force)
     if firedOk or liveTier == 0 then
         appliedDumbbellIdx = 0
         gearState.lastDumbbellFireAt = 0
+        gearState.dumbbellEquipAt = 0
     end
     hideWeightFrame("FistUpgradeFrame")
     return firedOk or liveTier == 0
@@ -634,16 +677,17 @@ function TrainService.applyBodyChainNow(idx, force)
             hideWeightFrame("BTWeightFrame")
             return true
         end
-        if (os.clock() - State.lastSwapAt) < SWAP_COOLDOWN then
+        local now = os.clock()
+        if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
         end
         if char:FindFirstChild("BTWeight") == nil then
             TrainService.equipToolNow("BTWeight")
-            task.wait(0.08)
-            char = State.getCharacter()
-            if (not char) or char:FindFirstChild("BTWeight") == nil then
-                return false
-            end
+            gearState.chainEquipAt = now
+            return false
+        end
+        if gearState.chainEquipAt > 0 and (now - gearState.chainEquipAt) < 0.08 then
+            return false
         end
         if getLiveBTChainTier() ~= target then
             local ok = State.fireRemote({ "BTWeight_Request", target })
@@ -653,6 +697,7 @@ function TrainService.applyBodyChainNow(idx, force)
             State.lastSwapAt = os.clock()
             Watcher.recordAction("CHAIN", "Equipped Body Chain tier " .. tostring(target))
         end
+        gearState.chainEquipAt = 0
         appliedChainIdx = target
         hideWeightFrame("BTWeightFrame")
         return true
@@ -676,6 +721,7 @@ function TrainService.applyBodyChainNow(idx, force)
     end
     if firedOk or liveTier == 0 then
         appliedChainIdx = 0
+        gearState.chainEquipAt = 0
     end
     hideWeightFrame("BTWeightFrame")
     return firedOk or liveTier == 0
@@ -2422,6 +2468,8 @@ function TrainService.stepSurvival()
         appliedDumbbellIdx = -1
         gearState.lastDumbbellFireAt = 0
         gearState.combatEquipAt = 0
+        gearState.chainEquipAt = 0
+        gearState.dumbbellEquipAt = 0
         weightVerifyPending = nil
         auraConcealAttempts = 0
         auraBackoffUntil = 0

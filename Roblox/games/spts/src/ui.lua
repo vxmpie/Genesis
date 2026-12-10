@@ -525,7 +525,9 @@ local function buildWeightsGearTab(ctx)
         DoesWrap = true,
     })
 
-    addToggle(wBox, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down")
+    addToggle(wBox, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
+        TrainService.resetWeightSessionCap()
+    end)
     local legOpts = { "0 - None" }
     for _, w in ipairs(Registry.getLegWeights()) do
         table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
@@ -545,6 +547,7 @@ local function buildWeightsGearTab(ctx)
     wBox:AddButton({
         Text = "Apply Manual Weight",
         Func = function()
+            TrainService.resetWeightSessionCap()
             local id = tonumber(Config.get("tr_manual_weight")) or 0
             TrainService.applyLegWeightNow(id)
             hub:notify("Leg Weight", "Applied Leg Weight tier " .. tostring(id), 2, "check")
