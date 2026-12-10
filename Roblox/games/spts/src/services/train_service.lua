@@ -68,6 +68,8 @@ local currentDeathTrainActive = false
 local btRetreatActive = false
 local btDeepRetreat = false
 local btEmergencyRetreat = false
+local btTier1EnteredAt = 0
+local btTier1EntryHpPct = 100
 local wasDead = false
 local warnConn = nil
 local friendCache = {}
@@ -887,6 +889,7 @@ function TrainService.warpToTrainingArea(statKey, label)
 end
 
 local function trainFS()
+    State.isBtDamaging = false
     exitRealFly(true)
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
@@ -1105,12 +1108,15 @@ local function trainBT()
     currentDeathTrainActive = isDeath
 
     if bestArea then
+        State.isBtDamaging = (tonumber(bestArea.damage) or 0) > 0
         if Config.get("tr_bt_hp_retreat") == true then
             local hum = State.getHumanoid()
             if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
                 btRetreatActive = false
                 btDeepRetreat = false
                 btEmergencyRetreat = false
+                btTier1EnteredAt = 0
+                btTier1EntryHpPct = 100
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
@@ -1121,12 +1127,16 @@ local function trainBT()
                     btRetreatActive = false
                     btDeepRetreat = false
                     btEmergencyRetreat = false
+                    btTier1EnteredAt = 0
+                    btTier1EntryHpPct = 100
                 end
             end
         else
             btRetreatActive = false
             btDeepRetreat = false
             btEmergencyRetreat = false
+            btTier1EnteredAt = 0
+            btTier1EntryHpPct = 100
         end
 
         local wantDualFlyBT = (not btRetreatActive)
@@ -1146,6 +1156,17 @@ local function trainBT()
             local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
             local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
             local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
+            if (not btDeepRetreat) and (not btEmergencyRetreat) then
+                if btTier1EnteredAt == 0 then
+                    btTier1EnteredAt = os.clock()
+                    btTier1EntryHpPct = hpPct
+                elseif (os.clock() - btTier1EnteredAt) >= 5.0 and hpPct < (btTier1EntryHpPct - 2.0) then
+                    btDeepRetreat = true
+                    Watcher.recordAction("BT_RETREAT", string.format("Tier-1 net-drain %.1f%% -> %.1f%%, escalating to Tier-2", btTier1EntryHpPct, hpPct))
+                end
+            else
+                btTier1EnteredAt = 0
+            end
             if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
                 TrainService.applyBodyChainNow(0, true)
@@ -1239,10 +1260,13 @@ local function trainBT()
             end
         end
     else
+        State.isBtDamaging = false
         exitRealFly(true)
         btRetreatActive = false
         btDeepRetreat = false
         btEmergencyRetreat = false
+        btTier1EnteredAt = 0
+        btTier1EntryHpPct = 100
         TrainService.equipToolNow("Push Up")
         State.setCurrentZone("Open Air (Push Up)")
         State.setDoing("Training BT (Push Up)", "Train BT")
@@ -1255,6 +1279,7 @@ local function trainBT()
 end
 
 local function trainPP()
+    State.isBtDamaging = false
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
     local pp = State.getStat("PP")
@@ -2082,9 +2107,12 @@ function TrainService.stepSurvival()
     local isCurrentlyDead = State.isDead or (not hum) or (hum.Health <= 0)
 
     if isCurrentlyDead then
+        State.isBtDamaging = false
         btRetreatActive = false
         btDeepRetreat = false
         btEmergencyRetreat = false
+        btTier1EnteredAt = 0
+        btTier1EntryHpPct = 100
         if not wasDead then
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
@@ -2149,7 +2177,9 @@ function TrainService.stepSurvival()
     local btStepDownOwnsHp = Config.get("tr_enabled") == true
         and Config.get("tr_bt_hp_retreat") == true
         and State.activeTrainStat == "BT"
-    if Config.get("surv_low_hp_evade") == true and not currentDeathTrainActive and not btStepDownOwnsHp then
+    local combatOwnsHp = Config.get("cb_hp_retreat_enabled") == true
+        and (State.isCombatEngaged == true or State.isCombatRetreating == true)
+    if Config.get("surv_low_hp_evade") == true and not currentDeathTrainActive and not btStepDownOwnsHp and not combatOwnsHp then
         local thresh = tonumber(Config.get("surv_low_hp_pct")) or 35
         if not State.isEvading and hpPct <= thresh then
             State.isEvading = true
@@ -2270,20 +2300,26 @@ end
 function TrainService.step()
     if Config.get("tr_enabled") ~= true then
         if btFlyManaged then exitRealFly() end
+        State.isBtDamaging = false
         currentDeathTrainActive = false
         btRetreatActive = false
         btDeepRetreat = false
         btEmergencyRetreat = false
+        btTier1EnteredAt = 0
+        btTier1EntryHpPct = 100
         State.setActiveTrainStats(nil, nil)
         return
     end
     local stat, reason = TrainService.resolveTargetStat()
     if not stat then
         if btFlyManaged then exitRealFly() end
+        State.isBtDamaging = false
         currentDeathTrainActive = false
         btRetreatActive = false
         btDeepRetreat = false
         btEmergencyRetreat = false
+        btTier1EnteredAt = 0
+        btTier1EntryHpPct = 100
         State.setActiveTrainStats(nil, nil)
         if reason == "quest_mob" then
             State.setDoing("Quest requires Mob Kills", "Combat")
@@ -2334,10 +2370,13 @@ function TrainService.destroy()
     notifier = nil
     toggleSyncFn = nil
     if btFlyManaged then exitRealFly() end
+    State.isBtDamaging = false
     currentDeathTrainActive = false
     btRetreatActive = false
     btDeepRetreat = false
     btEmergencyRetreat = false
+    btTier1EnteredAt = 0
+    btTier1EntryHpPct = 100
     friendCache = {}
     friendPending = {}
     staffCache = {}

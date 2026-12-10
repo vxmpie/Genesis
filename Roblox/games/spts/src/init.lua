@@ -9,6 +9,7 @@ local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
+local DodgeService = require("services/dodge_service")
 local GearService = require("services/gear_service")
 local KillLogService = require("services/killlog_service")
 local PerfService = require("services/perf_service")
@@ -30,6 +31,7 @@ local function unload()
     State.destroy()
     TrainService.destroy()
     CombatService.destroy()
+    DodgeService.destroy()
     RepService.destroy()
     QuestService.destroy()
     UpgradeService.destroy()
@@ -55,6 +57,7 @@ Registry.ensurePopulated()
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
 PerfService.init()
 KillLogService.init()
+DodgeService.init()
 TrainService.ensureWarnWatcher()
 
 GearService.setRareDropCallback(function(addedCount)
@@ -110,39 +113,49 @@ task.spawn(function()
     end
 end)
 
--- --- Action & World Loop (0.35s) ---
+-- --- Action & World Loop (0.12s combat / 0.35s idle) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if not (okSurv and handledSurv == true) then
-                local handledRep = false
-                if Config.get("rep_enabled") == true then
-                    local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                    handledRep = okRep and resRep == true
-                end
-                if not handledRep then
-                    if State.isQuestTalking == true then
-                        State.setDoing("Quest: Talking to Sath", "Quest")
-                    elseif CombatService.hasActiveWork() then
-                        local okCb, handledCb = profileCall("combat", CombatService.step)
-                        if Config.get("tr_enabled") == true
-                            and ((not okCb) or (handledCb ~= true) or Config.get("cb_pause_train_when_mob") ~= true)
-                        then
-                            profileCall("train", TrainService.step)
-                        end
-                    elseif Config.get("tr_enabled") == true then
-                        profileCall("train", TrainService.step)
-                    else
-                        State.setDoing("Idle", "Idle")
+                local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
+                if not (okDodge and handledDodge == true) then
+                    local handledRep = false
+                    if Config.get("rep_enabled") == true then
+                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                        handledRep = okRep and resRep == true
                     end
-                    if State.isQuestTalking ~= true then
-                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                    if not handledRep then
+                        if State.isQuestTalking == true then
+                            State.setDoing("Quest: Talking to Sath", "Quest")
+                        else
+                            local questOverrideActive = Config.get("tr_enabled") == true
+                                and Config.get("tr_mode") == "Main Quest Auto"
+                                and Config.get("cb_quest_override") == true
+                                and CombatService.getQuestMobZoneId() ~= nil
+                            local mobTakesPriority = (Config.get("tr_enabled") ~= true)
+                                or (Config.get("cb_prioritize_mob_over_train") == true)
+                                or questOverrideActive
+                            if CombatService.hasActiveWork() and mobTakesPriority then
+                                local okCb, handledCb = profileCall("combat", CombatService.step)
+                                if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
+                                    profileCall("train", TrainService.step)
+                                end
+                            elseif Config.get("tr_enabled") == true then
+                                profileCall("train", TrainService.step)
+                            else
+                                State.setDoing("Idle", "Idle")
+                            end
+                        end
+                        if State.isQuestTalking ~= true then
+                            profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                        end
                     end
                 end
             end
         end
-        task.wait(0.35)
+        task.wait((State.isCombatEngaged == true) and 0.12 or 0.35)
     end
 end)

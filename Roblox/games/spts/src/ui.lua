@@ -773,12 +773,13 @@ local function buildCombatTab(ctx)
         addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
         addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones underground when primary zone is empty and snap back on respawn")
         addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
+        addToggle(cbBox, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
     end)
 
     safeSection("Positioning & Skill Rotation", function()
         local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
         posBox:AddDropdown("cb_position_mode", {
-            Values = { "Hover Above", "Underground Hide", "Melee Dip" },
+            Values = { "Auto Smart (PP Hide / FS Orbit)", "FS Orbit (Close)", "Bullet Kite (Far)", "Underground Hide", "Hover Above", "Melee Dip" },
             Default = Config.get("cb_position_mode"),
             Text = "Positioning Mode",
             Callback = function(val)
@@ -805,10 +806,12 @@ local function buildCombatTab(ctx)
             end,
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
-        addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
+        addToggle(posBox, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
+        addToggle(posBox, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
+        addSlider(posBox, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
+        addSlider(posBox, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
         addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
-        addToggle(posBox, "cb_fs_oneshot_guard", "FS 1-Shot Safety Guard", "If first FS Pop-Up hit does not kill the mob, stop farming and switch to Auto-Train")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()
@@ -889,6 +892,9 @@ local function buildSurvivalTab(ctx)
     addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
     addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to High Sky or SafeZone when HP drops below threshold")
     addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
+    addToggle(survBox, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
+    addSlider(survBox, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
+    addSlider(survBox, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
     survBox:AddDropdown("surv_evade_dest", {
         Values = { "High Sky", "SafeZone" },
         Default = Config.get("surv_evade_dest"),

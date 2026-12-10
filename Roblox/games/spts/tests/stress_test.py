@@ -477,7 +477,7 @@ def test_spts_contracts() -> None:
         and "cb_sweep_min_zone = 1" in cfg_src
         and '"cb_multi_zone_sweep"' in ui_src
         and '"cb_sweep_min_zone"' in ui_src
-        and '"cb_pause_train_when_mob"' in ui_src
+        and '"cb_prioritize_mob_over_train"' in ui_src
         and '"SpecialSkills"' in ui_src,
     )
     check(
@@ -516,12 +516,12 @@ def test_spts_contracts() -> None:
 
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     check(
-        "Contract v4.10: Combat Pop-Up Cast, FS 1-Shot Guard, & ForceField/Range SoulAttack checks",
-        "cb_fs_oneshot_guard = true" in cfg_src
-        and '"cb_fs_oneshot_guard"' in ui_src
+        "Contract v4.10: Combat Pop-Up Cast, HP Retreat, & ForceField/Range SoulAttack checks",
+        "cb_hp_retreat_enabled = true" in cfg_src
+        and '"cb_hp_retreat_enabled"' in ui_src
         and "canUseUndergroundSkillInZone" in combat_src
         and "fireFSProjectileWithPopUp" in combat_src
-        and "pendingFsOneShot" in combat_src
+        and "combatRetreating" in combat_src
         and 'FindFirstChildOfClass("ForceField")' in combat_src
         and "function CombatService.setNotifier(fn)" in combat_src
         and "CombatService.setNotifier(" in ui_src,
@@ -578,6 +578,7 @@ def test_spts_contracts() -> None:
         and "KillLogService.RemoteAvailable" in watcher_src
         and "killLogSummary =" in watcher_src,
     )
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
     check(
         "Contract v4.12: BTWeight/Dumbbell tool-before-remote order, 40-step 2.65^ ladder, 2-way UI toggle exclusion, & Natural Cluster SpherePunch",
         "local function isCharAlive()" in train_src
@@ -592,7 +593,34 @@ def test_spts_contracts() -> None:
         and "reqMainQuest" in reg_src
         and "syncMutuallyExclusiveToggles(" in ui_src
         and "local function pickBestClusterPos(" in combat_src
-        and "pickBestClusterPos(liveMobs, 20)" in combat_src,
+        and "pickBestClusterPos(liveMobs, 12)" in combat_src,
+    )
+    check(
+        "Contract v4.13: Combat v2, Ultra Instinct & Mob Auto-Dodge, & BT Tier-1 Net-Drain Escalation",
+        "BulletPunch = 0.52" in combat_src
+        and "SpherePunch = 1.02" in combat_src
+        and "Punch = 0.52" in combat_src
+        and "zone.bt * 0.4" in combat_src
+        and '"Auto Smart (PP Hide / FS Orbit)"' in combat_src
+        and '"FS Orbit (Close)"' in combat_src
+        and '"Bullet Kite (Far)"' in combat_src
+        and "cb_hp_retreat_pct" in cfg_src
+        and "cb_hp_return_pct" in cfg_src
+        and "cb_prioritize_mob_over_train" in cfg_src
+        and "0.12 or 0.35" in init_src
+        and "combatOwnsHp" in train_src
+        and "State.isBtDamaging" in train_src
+        and "btTier1EnteredAt" in train_src
+        and "btTier1EntryHpPct" in train_src
+        and "CurrentAction" in dodge_src
+        and "CreateNPCBeam_Client" in dodge_src
+        and "UseSkill" in dodge_src
+        and "Effects" in dodge_src
+        and "canEndurePlayerAttack" in dodge_src
+        and "triggerMobMicroBlink" in dodge_src
+        and "triggerPlayerSkyBlink" in dodge_src
+        and "function DodgeService.destroy()" in dodge_src
+        and "DodgeService.Status" in watcher_src,
     )
 
 
@@ -716,6 +744,7 @@ def test_bundle_builds() -> None:
     check("Bundle Build: SPTS build.py exits 0", spts_res.returncode == 0, spts_res.stderr.strip() or spts_res.stdout.strip())
     main_lua = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
     expected_mods = [
+        '__modules["services/dodge_service"]',
         '__modules["services/killlog_service"]',
         '__modules["services/rep_service"]',
         '__modules["universal_dumper"]',

@@ -1,0 +1,583 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local State = require("state")
+local Watcher = require("watcher")
+local KillLogService = require("services/killlog_service")
+
+-- --- Constants ---
+local LocalPlayer = Players.LocalPlayer
+local IGNORED_MOB_ACTIONS = {
+    Idle = true,
+    Walk = true,
+    Wandering = true,
+    NPCHitAnim = true,
+}
+
+-- --- State ---
+local DodgeService = {}
+local initialized = false
+local connections = {}
+local mobConns = {}
+local heartbeatConn = nil
+local charHealthConn = nil
+local trackedProjectiles = {}
+local friendCache = {}
+local friendPending = {}
+
+local lastMobBlinkAt = 0
+local mobBlinkUntil = 0
+local savedReturnCFrame = nil
+local dodgeReturnAt = 0
+local dodgeHardCapAt = 0
+local trackedThreatPart = nil
+local lastReason = "None"
+local lastHealth = nil
+
+-- --- Helpers ---
+local function disconnectList(list)
+    for _, conn in ipairs(list) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+end
+
+local function getInstancePos(inst)
+    if not inst or not inst.Parent then
+        return nil
+    end
+    if inst:IsA("BasePart") then
+        return inst.Position
+    end
+    if inst:IsA("Model") then
+        local hrp = inst:FindFirstChild("HumanoidRootPart") or inst.PrimaryPart
+        if hrp and hrp:IsA("BasePart") then
+            return hrp.Position
+        end
+        local part = inst:FindFirstChildWhichIsA("BasePart", true)
+        return part and part.Position or nil
+    end
+    return nil
+end
+
+local function isFriendCached(plr)
+    if not plr or not LocalPlayer then
+        return false
+    end
+    if plr == LocalPlayer then
+        return true
+    end
+    local uid = plr.UserId
+    if friendCache[uid] ~= nil then
+        return friendCache[uid]
+    end
+    if not friendPending[uid] then
+        friendPending[uid] = true
+        task.spawn(function()
+            local ok, res = pcall(function()
+                return LocalPlayer:IsFriendsWith(uid)
+            end)
+            friendCache[uid] = (ok and res == true)
+            friendPending[uid] = nil
+        end)
+    end
+    return false
+end
+
+local function canEndurePlayerAttack(attackerPlr, projSizeMag)
+    if attackerPlr == LocalPlayer then
+        return true
+    end
+    if attackerPlr ~= nil then
+        if isFriendCached(attackerPlr) or KillLogService.isAllySquadMember(attackerPlr) then
+            return true
+        end
+        if KillLogService.isBlackListed(attackerPlr)
+            or KillLogService.isEnemySquadMember(attackerPlr)
+            or KillLogService.isRevengeTarget(attackerPlr)
+        then
+            return false
+        end
+    end
+    if (tonumber(projSizeMag) or 0) >= 18 then
+        return false
+    end
+    if attackerPlr == nil then
+        return false
+    end
+    local myHum = State.getHumanoid()
+    local myMaxHp = (myHum and myHum.MaxHealth > 0) and myHum.MaxHealth or 100
+    local theirChar = attackerPlr.Character
+    local theirHum = theirChar and theirChar:FindFirstChildOfClass("Humanoid")
+    local theirMaxHp = (theirHum and theirHum.MaxHealth > 0) and theirHum.MaxHealth or 0
+    if theirMaxHp <= 0 then
+        return false
+    end
+    local endurancePct = tonumber(Config.get("surv_ui_endurance_pct")) or 50
+    if theirMaxHp >= myMaxHp * (endurancePct / 100) then
+        return false
+    end
+    return true
+end
+
+local function resolveProjectileAttacker(originPos, dirUnit)
+    local myHrp = State.getHRP()
+    local bestPlr = nil
+    local bestScore = math.huge
+    local expectedOrigin = dirUnit and (originPos - dirUnit * 15) or originPos
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local distOrigin = (hrp.Position - expectedOrigin).Magnitude
+                local distMe = myHrp and (hrp.Position - myHrp.Position).Magnitude or distOrigin
+                if distMe <= 220 and distOrigin < bestScore then
+                    bestScore = distOrigin
+                    bestPlr = plr
+                end
+            end
+        end
+    end
+    return bestPlr
+end
+
+local function isNearLiveMob(pos, maxDist)
+    local monsters = Workspace:FindFirstChild("Monsters")
+    if not monsters then
+        return false, nil
+    end
+    for _, mob in ipairs(monsters:GetChildren()) do
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local hrp = mob:FindFirstChild("HumanoidRootPart")
+        if hum and hum.Health > 0 and hrp and (hrp.Position - pos).Magnitude <= maxDist then
+            return true, hrp.Position
+        end
+    end
+    return false, nil
+end
+
+local function readPartVelocity(obj, part, prevPos, dt)
+    local vel = part.AssemblyLinearVelocity
+    if vel and vel.Magnitude >= 1 then
+        return vel
+    end
+    local bv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity")
+    if bv then
+        return bv.Velocity
+    end
+    local lv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity")
+    if lv then
+        return lv.VectorVelocity
+    end
+    if prevPos and dt > 0.001 then
+        return (part.Position - prevPos) / dt
+    end
+    return Vector3.new(0, 0, 0)
+end
+
+-- --- Dodge Triggers ---
+local function triggerMobMicroBlink(threatPos, reason)
+    if Config.get("cb_mob_auto_dodge") ~= true then
+        return
+    end
+    if State.isCombatEngaged ~= true or State.isDead or State.isUltraInstinctDodging then
+        return
+    end
+    if Movement.isInSafeZone() then
+        return
+    end
+    local now = os.clock()
+    if (now - lastMobBlinkAt) < 0.25 then
+        return
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return
+    end
+    lastMobBlinkAt = now
+    mobBlinkUntil = now + 0.35
+    lastReason = tostring(reason or "MobAttack")
+    State.recordMobDodge()
+
+    local evadePos = myHrp.Position + Vector3.new(0, 16, 0)
+    local lookTarget = threatPos and Vector3.new(threatPos.X, evadePos.Y, threatPos.Z) or (evadePos + myHrp.CFrame.LookVector)
+    local evadeCf = (evadePos - lookTarget).Magnitude > 0.05
+        and CFrame.lookAt(evadePos, lookTarget)
+        or CFrame.new(evadePos)
+    Movement.tpTo(evadeCf, { skyPlatform = true })
+end
+
+local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
+    if Config.get("surv_ui_dodge") ~= true or State.isDead then
+        return
+    end
+    if Movement.isInSafeZone() then
+        return
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return
+    end
+    local now = os.clock()
+    local returnDelay = math.clamp(tonumber(Config.get("surv_ui_return_delay")) or 1.8, 0.5, 5.0)
+    lastReason = string.format("%s:%s", tostring(attackerName or "Unknown"), tostring(reason or "Attack"))
+
+    if not State.isUltraInstinctDodging then
+        savedReturnCFrame = myHrp.CFrame
+        State.isUltraInstinctDodging = true
+        dodgeReturnAt = now + returnDelay
+        dodgeHardCapAt = now + math.max(returnDelay + 1.5, 3.5)
+        trackedThreatPart = threatPart
+        State.recordUiDodge()
+        Watcher.recordAction("UI_DODGE", lastReason)
+        if Config.get("surv_evade_dest") == "SafeZone" then
+            Movement.tpToSafeZone()
+        else
+            Movement.tpToHighSky()
+        end
+    else
+        if threatPart then
+            trackedThreatPart = threatPart
+        end
+        dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
+    end
+end
+
+-- --- Projectile Heartbeat ---
+local function stepProjectiles(dt)
+    local now = os.clock()
+    local myHrp = State.getHRP()
+    for i = #trackedProjectiles, 1, -1 do
+        local entry = trackedProjectiles[i]
+        if not entry.obj.Parent or not entry.part.Parent or (now - entry.bornAt) > 3.0 or entry.triggered then
+            table.remove(trackedProjectiles, i)
+        elseif myHrp then
+            local pos = entry.part.Position
+            local vel = readPartVelocity(entry.obj, entry.part, entry.prevPos, dt)
+            entry.prevPos = pos
+            local speed = vel.Magnitude
+            local toMe = myHrp.Position - pos
+            local dist = toMe.Magnitude
+            if dist > 0.01 and speed >= 8 then
+                local dir = vel.Unit
+                local dot = dir:Dot(toMe.Unit)
+                if dot > 0.60 then
+                    local projDist = toMe:Dot(dir)
+                    local eta = projDist / speed
+                    local closestPt = pos + dir * projDist
+                    local cpa = (myHrp.Position - closestPt).Magnitude
+                    local sz = entry.part.Size
+                    local radius = math.max(sz.X, sz.Y, sz.Z) * 0.5
+                    if eta >= 0 and eta <= 1.2 and cpa <= (radius + 12) then
+                        entry.triggered = true
+                        if entry.fromMob then
+                            triggerMobMicroBlink(pos, "MobProjectile")
+                        elseif Config.get("surv_ui_dodge") == true then
+                            local attacker = resolveProjectileAttacker(pos, dir)
+                            if not canEndurePlayerAttack(attacker, sz.Magnitude) then
+                                triggerPlayerSkyBlink(entry.part, attacker and attacker.Name or "Unknown", "Projectile")
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if #trackedProjectiles == 0 and heartbeatConn then
+        heartbeatConn:Disconnect()
+        heartbeatConn = nil
+    end
+end
+
+local function ensureHeartbeat()
+    if heartbeatConn then
+        return
+    end
+    heartbeatConn = RunService.Heartbeat:Connect(stepProjectiles)
+end
+
+-- --- Event Hooks ---
+local function hookMob(mob)
+    if not mob or mobConns[mob] then
+        return
+    end
+    local attrConn = mob:GetAttributeChangedSignal("CurrentAction"):Connect(function()
+        if Config.get("cb_mob_auto_dodge") ~= true or State.isCombatEngaged ~= true then
+            return
+        end
+        local action = mob:GetAttribute("CurrentAction")
+        if type(action) ~= "string" or #action == 0 or IGNORED_MOB_ACTIONS[action] then
+            return
+        end
+        local mobHum = mob:FindFirstChildOfClass("Humanoid")
+        local mobHrp = mob:FindFirstChild("HumanoidRootPart")
+        local myHrp = State.getHRP()
+        if mobHum and mobHum.Health > 0 and mobHrp and myHrp and (mobHrp.Position - myHrp.Position).Magnitude <= 26 then
+            triggerMobMicroBlink(mobHrp.Position, "MobAction:" .. action)
+        end
+    end)
+    local ancConn = mob.AncestryChanged:Connect(function(_, parent)
+        if not parent and mobConns[mob] then
+            disconnectList(mobConns[mob])
+            mobConns[mob] = nil
+        end
+    end)
+    mobConns[mob] = { attrConn, ancConn }
+end
+
+local function hookMonstersFolder(monsters)
+    for _, mob in ipairs(monsters:GetChildren()) do
+        hookMob(mob)
+    end
+    table.insert(connections, monsters.ChildAdded:Connect(function(mob)
+        hookMob(mob)
+    end))
+end
+
+local function hookEffectsFolder(effects)
+    table.insert(connections, effects.ChildAdded:Connect(function(obj)
+        local myHrp = State.getHRP()
+        if not myHrp then
+            return
+        end
+        local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+        if not part then
+            return
+        end
+        local distToMe = (part.Position - myHrp.Position).Magnitude
+        local now = os.clock()
+        if distToMe <= 12 and (now - (State.lastSelfProjectileAt or 0)) <= 0.25 then
+            return
+        end
+        local vel = readPartVelocity(obj, part, nil, 0)
+        if distToMe <= 12 and vel.Magnitude >= 8 then
+            local toMe = myHrp.Position - part.Position
+            if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
+                return
+            end
+        end
+        local fromMob, mobPos = isNearLiveMob(part.Position, 18)
+        table.insert(trackedProjectiles, {
+            obj = obj,
+            part = part,
+            prevPos = part.Position,
+            bornAt = now,
+            fromMob = fromMob,
+            mobPos = mobPos,
+            triggered = false,
+        })
+        ensureHeartbeat()
+    end))
+end
+
+local function handleRemoteClientEvent(...)
+    local args = { ... }
+    local evt = args[1]
+    local myChar = State.getCharacter()
+    local myHrp = State.getHRP()
+    if not myChar or not myHrp then
+        return
+    end
+    if evt == "CreateNPCBeam_Client" and type(args[2]) == "table" then
+        local data = args[2]
+        local startPos = data.startPosition
+        local dir = data.direction
+        local maxDist = tonumber(data.maxDistance) or 60
+        if typeof(startPos) == "Vector3" and typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
+            local seg = dir.Unit * maxDist
+            local lenSq = seg:Dot(seg)
+            local t = lenSq > 0 and math.clamp((myHrp.Position - startPos):Dot(seg) / lenSq, 0, 1) or 0
+            local closest = startPos + seg * t
+            if (myHrp.Position - closest).Magnitude <= 12 then
+                triggerMobMicroBlink(startPos, "MobBeam")
+            end
+        end
+    elseif evt == "UseSkill" and args[4] == myChar then
+        local attackerObj = args[3]
+        local monsters = Workspace:FindFirstChild("Monsters")
+        if attackerObj and monsters and attackerObj:IsDescendantOf(monsters) then
+            triggerMobMicroBlink(myHrp.Position, "MobSkill")
+        elseif attackerObj then
+            local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
+            if attackerPlr and attackerPlr ~= LocalPlayer and Config.get("surv_ui_dodge") == true then
+                if not canEndurePlayerAttack(attackerPlr, 0) then
+                    triggerPlayerSkyBlink(nil, attackerPlr.Name, tostring(args[2] or "Skill"))
+                end
+            end
+        end
+    end
+end
+
+local function bindCharacterHealth(char)
+    if charHealthConn then
+        pcall(function()
+            charHealthConn:Disconnect()
+        end)
+        charHealthConn = nil
+    end
+    lastHealth = nil
+    if not char then
+        return
+    end
+    local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
+    if not hum then
+        return
+    end
+    lastHealth = hum.Health
+    charHealthConn = hum.HealthChanged:Connect(function(newHp)
+        local prevHp = lastHealth
+        lastHealth = newHp
+        if not prevHp or newHp >= prevHp or hum.MaxHealth <= 0 then
+            return
+        end
+        if Config.get("surv_ui_dodge") ~= true or State.isBtDamaging or State.isCombatEngaged or State.isDead or State.isUltraInstinctDodging then
+            return
+        end
+        local dropPct = ((prevHp - newHp) / hum.MaxHealth) * 100
+        if dropPct < 15 then
+            return
+        end
+        local myHrp = State.getHRP()
+        if not myHrp then
+            return
+        end
+        local nearestThreat = nil
+        local bestDist = 160
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer and plr.Character then
+                local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                if pHrp then
+                    local d = (pHrp.Position - myHrp.Position).Magnitude
+                    if d <= bestDist and not canEndurePlayerAttack(plr, 0) then
+                        bestDist = d
+                        nearestThreat = plr
+                    end
+                end
+            end
+        end
+        if nearestThreat then
+            triggerPlayerSkyBlink(nil, nearestThreat.Name, "BurstDamage")
+        end
+    end)
+end
+
+-- --- Public API ---
+function DodgeService.init()
+    if initialized then
+        return
+    end
+    initialized = true
+
+    local monsters = Workspace:FindFirstChild("Monsters")
+    if monsters then
+        hookMonstersFolder(monsters)
+    end
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        hookEffectsFolder(effects)
+    end
+    table.insert(connections, Workspace.ChildAdded:Connect(function(child)
+        if child.Name == "Monsters" then
+            hookMonstersFolder(child)
+        elseif child.Name == "Effects" then
+            hookEffectsFolder(child)
+        end
+    end))
+
+    local remote = State.getRemote()
+    if remote then
+        table.insert(connections, remote.OnClientEvent:Connect(handleRemoteClientEvent))
+    end
+
+    if LocalPlayer then
+        if LocalPlayer.Character then
+            bindCharacterHealth(LocalPlayer.Character)
+        end
+        table.insert(connections, LocalPlayer.CharacterAdded:Connect(bindCharacterHealth))
+    end
+end
+
+function DodgeService.step()
+    if not State.isUltraInstinctDodging then
+        return false
+    end
+    if State.isDead then
+        State.isUltraInstinctDodging = false
+        savedReturnCFrame = nil
+        trackedThreatPart = nil
+        return false
+    end
+    local now = os.clock()
+    if trackedThreatPart and trackedThreatPart.Parent and savedReturnCFrame then
+        local partPos = getInstancePos(trackedThreatPart)
+        if partPos and (partPos - savedReturnCFrame.Position).Magnitude <= 40 and now < dodgeHardCapAt then
+            dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + 0.20))
+        end
+    end
+    if now >= dodgeReturnAt or now >= dodgeHardCapAt then
+        local retCf = savedReturnCFrame
+        State.isUltraInstinctDodging = false
+        savedReturnCFrame = nil
+        trackedThreatPart = nil
+        if retCf then
+            Movement.tpTo(retCf, { skyPlatform = true })
+        end
+        return false
+    end
+    return true
+end
+
+function DodgeService.isDodging()
+    return State.isUltraInstinctDodging == true
+end
+
+function DodgeService.isMobBlinking()
+    return os.clock() < mobBlinkUntil
+end
+
+function DodgeService.getStats()
+    return {
+        uiDodgeCount = State.uiDodgeCount,
+        mobDodgeCount = State.mobDodgeCount,
+        activeUiDodge = State.isUltraInstinctDodging == true,
+        activeMobBlink = os.clock() < mobBlinkUntil,
+        lastReason = lastReason,
+    }
+end
+
+function DodgeService.destroy()
+    initialized = false
+    disconnectList(connections)
+    connections = {}
+    for _, list in pairs(mobConns) do
+        disconnectList(list)
+    end
+    mobConns = {}
+    if heartbeatConn then
+        pcall(function()
+            heartbeatConn:Disconnect()
+        end)
+        heartbeatConn = nil
+    end
+    if charHealthConn then
+        pcall(function()
+            charHealthConn:Disconnect()
+        end)
+        charHealthConn = nil
+    end
+    trackedProjectiles = {}
+    State.isUltraInstinctDodging = false
+    mobBlinkUntil = 0
+    savedReturnCFrame = nil
+    trackedThreatPart = nil
+    lastHealth = nil
+end
+
+return DodgeService

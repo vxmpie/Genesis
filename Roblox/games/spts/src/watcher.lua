@@ -199,6 +199,9 @@ function Watcher.dumpNow()
         deaths = State.deaths,
         griefDeaths = State.griefDeaths,
         proxDodgeCount = State.proxDodgeCount,
+        uiDodgeCount = State.uiDodgeCount,
+        mobDodgeCount = State.mobDodgeCount,
+        combatRetreating = State.isCombatRetreating == true,
         evading = State.isEvading,
         updateGuard = {
             paused = State.updateGuardPaused == true,
@@ -409,6 +412,12 @@ function Watcher.runSelfTest(services)
 
     if svc.PerfService and type(svc.PerfService.getStats) == "function" then
         record("PerfService.State", true, svc.PerfService.getStats())
+    end
+
+    local okDodgeMod, reqDodge = pcall(require, "services/dodge_service")
+    local dodgeSvc = svc.DodgeService or (okDodgeMod and reqDodge or nil)
+    if type(dodgeSvc) == "table" and type(dodgeSvc.getStats) == "function" then
+        record("DodgeService.Status", true, dodgeSvc.getStats())
     end
 
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))

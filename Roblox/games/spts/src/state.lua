@@ -40,16 +40,22 @@ local State = {
     isDead = false,
     isEvading = false,
     isCombatEngaged = false,
+    isCombatRetreating = false,
+    isUltraInstinctDodging = false,
+    isBtDamaging = false,
     isSoulAttacking = false,
     isQuestTalking = false,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
+    lastSelfProjectileAt = 0,
     remoteCount = 0,
     mobKills = 0,
     repKills = 0,
     deaths = 0,
     griefDeaths = 0,
     proxDodgeCount = 0,
+    uiDodgeCount = 0,
+    mobDodgeCount = 0,
     visitedJobIds = {},
     startedAt = os.clock(),
     baseline = nil,
@@ -753,6 +759,14 @@ function State.recordProxDodge()
     State.proxDodgeCount = State.proxDodgeCount + 1
 end
 
+function State.recordUiDodge()
+    State.uiDodgeCount = State.uiDodgeCount + 1
+end
+
+function State.recordMobDodge()
+    State.mobDodgeCount = State.mobDodgeCount + 1
+end
+
 function State.recordDeath(isDeathTrain)
     State.deaths = State.deaths + 1
     if not isDeathTrain then
@@ -848,13 +862,19 @@ function State.init()
     State.isDead = false
     State.isEvading = false
     State.isCombatEngaged = false
+    State.isCombatRetreating = false
+    State.isUltraInstinctDodging = false
+    State.isBtDamaging = false
     State.isSoulAttacking = false
     State.isQuestTalking = false
+    State.lastSelfProjectileAt = 0
     State.mobKills = 0
     State.repKills = 0
     State.deaths = 0
     State.griefDeaths = 0
     State.proxDodgeCount = 0
+    State.uiDodgeCount = 0
+    State.mobDodgeCount = 0
     State.loadVisitedServers()
     deathTimestamps = {}
     remoteCooldowns = {}
