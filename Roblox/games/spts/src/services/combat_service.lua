@@ -575,6 +575,38 @@ local function tryFireFSProjectiles(targetPos, unlocked, isManual, fs, zone, ski
     return false
 end
 
+local function pickBestClusterPos(mobs, radius)
+    if type(mobs) ~= "table" or #mobs == 0 then
+        return nil
+    end
+    local r = tonumber(radius) or 20
+    local bestCount = 0
+    local bestSum = nil
+    for _, m in ipairs(mobs) do
+        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
+            local p = m.hrp.Position
+            local count = 0
+            local sum = Vector3.zero
+            for _, other in ipairs(mobs) do
+                if other.hrp and other.hrp.Parent and other.humanoid and other.humanoid.Health > 0 then
+                    if (other.hrp.Position - p).Magnitude <= r then
+                        count = count + 1
+                        sum = sum + other.hrp.Position
+                    end
+                end
+            end
+            if count > bestCount then
+                bestCount = count
+                bestSum = sum
+            end
+        end
+    end
+    if bestCount > 0 and bestSum then
+        return bestSum / bestCount
+    end
+    return nil
+end
+
 local function bringZoneMobs(zone, mobs)
     if Config.get("cb_bring_mobs") ~= true or type(mobs) ~= "table" or #mobs == 0 then
         return nil
@@ -613,8 +645,13 @@ local function attackMob(mob, zone, clusterPos)
     local hasUndergroundDamage = canUseUndergroundSkillInZone(zone, unlocked, isManual, fs, pp)
     local skipBlocked = isUnderground and hasUndergroundDamage
     local favorFS = (not isManual) and ((fs >= pp * 2) or (fs > 0 and pp <= 0))
+    if isUnderground and favorFS and zone.bt > 0 and fs >= zone.bt * 0.5
+        and (isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked))
+    then
+        skipBlocked = false
+    end
 
-    if bringActive
+    if (bringActive or clusterPos ~= nil)
         and (not skipBlocked)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
@@ -1022,9 +1059,12 @@ function CombatService.step()
         TrainService.pulseDumbbellLift()
     end
 
+    local liveMobs = mobs or Registry.getLiveMonsters(zone.id)
     local clusterPos = nil
     if Config.get("cb_bring_mobs") == true then
-        clusterPos = bringZoneMobs(zone, mobs or Registry.getLiveMonsters(zone.id))
+        clusterPos = bringZoneMobs(zone, liveMobs)
+    else
+        clusterPos = pickBestClusterPos(liveMobs, 20)
     end
     local aimPos = clusterPos or activeMob.hrp.Position
     local _, anchorCf = positionNearTarget(aimPos)

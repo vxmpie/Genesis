@@ -578,6 +578,22 @@ def test_spts_contracts() -> None:
         and "KillLogService.RemoteAvailable" in watcher_src
         and "killLogSummary =" in watcher_src,
     )
+    check(
+        "Contract v4.12: BTWeight/Dumbbell tool-before-remote order, 40-step 2.65^ ladder, 2-way UI toggle exclusion, & Natural Cluster SpherePunch",
+        "local function isCharAlive()" in train_src
+        and "local function getLiveBTChainTier()" in train_src
+        and "local function getLiveDumbbellTier()" in train_src
+        and "local function hideWeightFrame(" in train_src
+        and train_src.index('equipToolNow("BTWeight")') < train_src.index('"BTWeight_Request"')
+        and train_src.index('equipToolNow("Fist Training2")') < train_src.index('"FistWeight_Request"')
+        and "2.65 ^" in train_src
+        and "area.give * chGive" not in train_src
+        and "btEmergencyRetreat" in train_src
+        and "reqMainQuest" in reg_src
+        and "syncMutuallyExclusiveToggles(" in ui_src
+        and "local function pickBestClusterPos(" in combat_src
+        and "pickBestClusterPos(liveMobs, 20)" in combat_src,
+    )
 
 
 def test_dumper_v2() -> None:

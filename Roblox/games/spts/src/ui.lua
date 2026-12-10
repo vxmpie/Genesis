@@ -106,6 +106,23 @@ local function copyText(str)
     return pcall(fn, tostring(str or ""))
 end
 
+local toggleSyncGuard = false
+
+local function syncMutuallyExclusiveToggles(hub, activeKey, conflictKeys)
+    if toggleSyncGuard then
+        return
+    end
+    toggleSyncGuard = true
+    for _, k in ipairs(conflictKeys) do
+        Config.set(k, false)
+        local t = hub and hub.Toggles and hub.Toggles[k]
+        if t and type(t.SetValue) == "function" then
+            pcall(t.SetValue, t, false)
+        end
+    end
+    toggleSyncGuard = false
+end
+
 local function addToggle(box, idx, text, tooltip, onChange)
     if not box then
         return nil
@@ -406,8 +423,18 @@ local function buildTrainingTab(ctx)
     addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Retreat to previous BT zone when HP drops below threshold and return when healed")
     addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
     addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
-    addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool")
-    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT")
+    addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
+        if val then
+            syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
+    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT (auto-disables Body Chain)", function(val)
+        if val then
+            syncMutuallyExclusiveToggles(hub, "tr_dual_bt_pp_fly", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
     addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     autoBox:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
@@ -525,7 +552,11 @@ local function buildWeightsGearTab(ctx)
         end,
     })
 
-    addToggle(wBox, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically")
+    addToggle(wBox, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically (auto-disables Dual-Train modes)", function(val)
+        if val then
+            syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
+        end
+    end)
     local chOpts = { "0 - None" }
     for _, c in ipairs(Registry.getBodyChains()) do
         table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
@@ -768,7 +799,7 @@ local function buildCombatTab(ctx)
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
         addToggle(posBox, "cb_pause_train_when_mob", "Pause Train When Mob Spawns", "Pause training immediately when target mob respawns")
-        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Pull all live mobs in the target zone into one pile for AoE skills")
+        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
         addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs")
         addToggle(posBox, "cb_fs_oneshot_guard", "FS 1-Shot Safety Guard", "If first FS Pop-Up hit does not kill the mob, stop farming and switch to Auto-Train")
         local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
