@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "3a61cad",
-    builtAt = "2026-12-11 16:52",
+    commit = "32dec55",
+    builtAt = "2026-12-11 16:54",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "32dec55", date = "2026-12-11", message = "fix(spts): keep Match Active Training stat for 20s grace when active train stat is momentarily cleared" },
+        { hash = "0ed0e76", date = "2026-12-11", message = "build(spts): rebuild main.lua for self-test and upgrade fixes" },
         { hash = "3a61cad", date = "2026-12-11", message = "fix(spts): remove nonexistent Registry.getCFM call and stop Match Active Training buying fallback stats" },
         { hash = "a8158ab", date = "2026-12-11", message = "build(spts): rebuild main.lua with self-test pcall guard" },
         { hash = "22002f7", date = "2026-12-11", message = "fix(spts): wrap Run Live Self-Test in pcall with SELFTEST_ERR banner" },
         { hash = "4ef8cec", date = "2026-12-11", message = "build(spts): rebuild main.lua for wave 2 (87f9fe0)" },
         { hash = "87f9fe0", date = "2026-12-11", message = "fix(spts): wave 2 P0 HP/RichText/Dodge/Gear hotfixes and Update 1.26 combat/AFK upgrades" },
         { hash = "2f8bf33", date = "2026-12-11", message = "build(spts): rebuild main.lua for Wave 1 (a4ee71f)" },
-        { hash = "a4ee71f", date = "2026-12-11", message = "feat(spts): implement Wave 1 3-layer data engine and v1475/1.26 compatibility" },
-        { hash = "3f3f02f", date = "2026-12-10", message = "build(spts): rebuild main.lua for v1.25.1 friend/squad and proximity anti-pingpong fix" },
     },
 }
 end
@@ -18630,8 +18630,7 @@ function UpgradeService.getAllowedStats()
     local allowed = {}
     if buyMode == "Match Active Training" then
         local seen = {}
-        local primary = State.activeTrainStat
-        local dual = State.activeTrainDualStat
+        local primary, dual = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
         if VALID_STAT_SET[primary] then
             seen[primary] = true
@@ -20050,6 +20049,21 @@ end
 function State.setActiveTrainStats(primaryStat, dualStat)
     State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
+    if State.activeTrainStat then
+        State.lastTrainStat = State.activeTrainStat
+        State.lastTrainDualStat = State.activeTrainDualStat
+        State.lastTrainStatAt = os.clock()
+    end
+end
+
+function State.getRecentTrainStats(graceSec)
+    if State.activeTrainStat then
+        return State.activeTrainStat, State.activeTrainDualStat
+    end
+    if State.lastTrainStat and (os.clock() - (State.lastTrainStatAt or 0)) <= (tonumber(graceSec) or 20) then
+        return State.lastTrainStat, State.lastTrainDualStat
+    end
+    return nil, nil
 end
 
 function State.setCurrentZone(label)
