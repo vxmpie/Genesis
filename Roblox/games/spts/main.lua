@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "32dec55",
-    builtAt = "2026-12-11 16:54",
+    commit = "554c2d6",
+    builtAt = "2026-12-11 17:11",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "554c2d6", date = "2026-12-11", message = "feat: add Auto-Pause on Update toggle to Update Guard" },
+        { hash = "8c724f3", date = "2026-12-11", message = "build(spts): rebuild main.lua for upgrade grace" },
         { hash = "32dec55", date = "2026-12-11", message = "fix(spts): keep Match Active Training stat for 20s grace when active train stat is momentarily cleared" },
         { hash = "0ed0e76", date = "2026-12-11", message = "build(spts): rebuild main.lua for self-test and upgrade fixes" },
         { hash = "3a61cad", date = "2026-12-11", message = "fix(spts): remove nonexistent Registry.getCFM call and stop Match Active Training buying fallback stats" },
         { hash = "a8158ab", date = "2026-12-11", message = "build(spts): rebuild main.lua with self-test pcall guard" },
         { hash = "22002f7", date = "2026-12-11", message = "fix(spts): wrap Run Live Self-Test in pcall with SELFTEST_ERR banner" },
         { hash = "4ef8cec", date = "2026-12-11", message = "build(spts): rebuild main.lua for wave 2 (87f9fe0)" },
-        { hash = "87f9fe0", date = "2026-12-11", message = "fix(spts): wave 2 P0 HP/RichText/Dodge/Gear hotfixes and Update 1.26 combat/AFK upgrades" },
-        { hash = "2f8bf33", date = "2026-12-11", message = "build(spts): rebuild main.lua for Wave 1 (a4ee71f)" },
     },
 }
 end
@@ -3365,6 +3365,9 @@ function UniversalDumper.loadGuardConfig()
     if type(cfg.autoDump) ~= "boolean" then
         cfg.autoDump = true
     end
+    if type(cfg.autoPause) ~= "boolean" then
+        cfg.autoPause = true
+    end
     cfg.keepVersions = tonumber(cfg.keepVersions) or DEFAULT_KEEP_VERSIONS
     cfg.globalWebhookUrl = type(cfg.globalWebhookUrl) == "string" and cfg.globalWebhookUrl or ""
     if type(cfg.places) ~= "table" then
@@ -3388,6 +3391,7 @@ function UniversalDumper.getGuardStatus()
     return {
         enabled = cfg.enabled,
         autoDump = cfg.autoDump,
+        autoPause = cfg.autoPause,
         keepVersions = cfg.keepVersions,
         globalWebhookUrl = cfg.globalWebhookUrl,
         placeVersion = info.placeVersion,
@@ -3406,6 +3410,9 @@ function UniversalDumper.setGuardSettings(partial)
         end
         if type(partial.autoDump) == "boolean" then
             cfg.autoDump = partial.autoDump
+        end
+        if type(partial.autoPause) == "boolean" then
+            cfg.autoPause = partial.autoPause
         end
         if tonumber(partial.keepVersions) then
             cfg.keepVersions = math.max(1, math.floor(tonumber(partial.keepVersions)))
@@ -3515,6 +3522,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
+            autoPause = cfg.autoPause == true,
             placeVersion = curVer,
             lastPlaceVersion = curVer,
             updated = false,
@@ -3532,6 +3540,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
+            autoPause = cfg.autoPause == true,
             placeVersion = curVer,
             lastPlaceVersion = prevVer,
             updated = false,
@@ -3549,6 +3558,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         prevVersion = prevVer,
         newVersion = curVer,
         updatedIso = info.updatedIso,
+        autoPause = cfg.autoPause == true,
     }
 
     if type(opts.onUpdateDetected) == "function" then
@@ -3565,6 +3575,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     lastGuardStatus = {
         enabled = cfg.enabled,
         autoDump = cfg.autoDump,
+        autoPause = cfg.autoPause == true,
         placeVersion = curVer,
         prevVersion = prevVer,
         lastPlaceVersion = curVer,
@@ -4762,6 +4773,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     local cfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or {
         enabled = true,
         autoDump = true,
+        autoPause = true,
         globalWebhookUrl = "",
     }
     local placeVer = tonumber(game.PlaceVersion) or 0
@@ -4771,6 +4783,13 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     end
 
     local guardStatusLabel = nil
+    local function armedText(enabled, autoPause)
+        return string.format(
+            "PlaceVersion v%d | Guard: %s",
+            placeVer,
+            enabled and ("Armed (Auto-Pause: " .. (autoPause and "On" or "Off") .. ")") or "Off"
+        )
+    end
     local function setGuardLabel(text)
         if guardStatusLabel and type(guardStatusLabel.SetText) == "function" then
             pcall(guardStatusLabel.SetText, guardStatusLabel, text)
@@ -4785,7 +4804,8 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             if Dumper.setGuardSettings then
                 Dumper.setGuardSettings({ enabled = val == true })
             end
-            setGuardLabel(string.format("PlaceVersion v%d | Guard: %s", placeVer, val == true and "Armed" or "Off"))
+            local latest = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            setGuardLabel(armedText(val == true, latest.autoPause ~= false))
         end,
     })
 
@@ -4797,6 +4817,19 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             if Dumper.setGuardSettings then
                 Dumper.setGuardSettings({ autoDump = val == true })
             end
+        end,
+    })
+
+    inspBox:AddToggle("u_update_guard_autopause", {
+        Text = "Auto-Pause on Update",
+        Default = cfg.autoPause ~= false,
+        Tooltip = "Pause automation when PlaceVersion changes (turn off to silently dump and keep farming)",
+        Callback = function(val)
+            if Dumper.setGuardSettings then
+                Dumper.setGuardSettings({ autoPause = val == true })
+            end
+            local latest = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            setGuardLabel(armedText(latest.enabled ~= false, val == true))
         end,
     })
 
@@ -4814,7 +4847,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     })
 
     guardStatusLabel = inspBox:AddLabel({
-        Text = string.format("PlaceVersion v%d | Guard: %s", placeVer, cfg.enabled ~= false and "Armed" or "Off"),
+        Text = armedText(cfg.enabled ~= false, cfg.autoPause ~= false),
         DoesWrap = true,
     })
 
@@ -22166,6 +22199,27 @@ function UI.init(onUnload)
                 return tostring(Config.get("wh_url") or "")
             end,
             onUpdateDetected = function(ev)
+                if type(ev) == "table" and ev.autoPause == false then
+                    Watcher.recordAction(
+                        "UPDATE_GUARD",
+                        string.format(
+                            "PlaceVersion changed v%s -> v%s, automation continued (Auto-Pause off)",
+                            tostring(ev.prevVersion or "?"),
+                            tostring(ev.newVersion or "?")
+                        )
+                    )
+                    hub:notify(
+                        "Update Guard",
+                        string.format(
+                            "Game updated v%s -> v%s. Auto-dump running (if enabled), training continuing.",
+                            tostring(ev.prevVersion or "?"),
+                            tostring(ev.newVersion or "?")
+                        ),
+                        8,
+                        "alert-triangle"
+                    )
+                    return
+                end
                 State.setUpdateGuardPaused(true, ev)
                 Watcher.recordAction(
                     "UPDATE_GUARD",
