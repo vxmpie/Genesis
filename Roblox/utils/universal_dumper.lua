@@ -1666,6 +1666,9 @@ function UniversalDumper.loadGuardConfig()
     if type(cfg.autoDump) ~= "boolean" then
         cfg.autoDump = true
     end
+    if type(cfg.autoPause) ~= "boolean" then
+        cfg.autoPause = true
+    end
     cfg.keepVersions = tonumber(cfg.keepVersions) or DEFAULT_KEEP_VERSIONS
     cfg.globalWebhookUrl = type(cfg.globalWebhookUrl) == "string" and cfg.globalWebhookUrl or ""
     if type(cfg.places) ~= "table" then
@@ -1689,6 +1692,7 @@ function UniversalDumper.getGuardStatus()
     return {
         enabled = cfg.enabled,
         autoDump = cfg.autoDump,
+        autoPause = cfg.autoPause,
         keepVersions = cfg.keepVersions,
         globalWebhookUrl = cfg.globalWebhookUrl,
         placeVersion = info.placeVersion,
@@ -1707,6 +1711,9 @@ function UniversalDumper.setGuardSettings(partial)
         end
         if type(partial.autoDump) == "boolean" then
             cfg.autoDump = partial.autoDump
+        end
+        if type(partial.autoPause) == "boolean" then
+            cfg.autoPause = partial.autoPause
         end
         if tonumber(partial.keepVersions) then
             cfg.keepVersions = math.max(1, math.floor(tonumber(partial.keepVersions)))
@@ -1816,6 +1823,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
+            autoPause = cfg.autoPause == true,
             placeVersion = curVer,
             lastPlaceVersion = curVer,
             updated = false,
@@ -1833,6 +1841,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
+            autoPause = cfg.autoPause == true,
             placeVersion = curVer,
             lastPlaceVersion = prevVer,
             updated = false,
@@ -1850,6 +1859,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         prevVersion = prevVer,
         newVersion = curVer,
         updatedIso = info.updatedIso,
+        autoPause = cfg.autoPause == true,
     }
 
     if type(opts.onUpdateDetected) == "function" then
@@ -1866,6 +1876,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     lastGuardStatus = {
         enabled = cfg.enabled,
         autoDump = cfg.autoDump,
+        autoPause = cfg.autoPause == true,
         placeVersion = curVer,
         prevVersion = prevVer,
         lastPlaceVersion = curVer,

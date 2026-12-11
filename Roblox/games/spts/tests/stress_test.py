@@ -959,6 +959,12 @@ def test_update_guard_v4_5() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
 
+    check(
+        "Update Guard: autoPause toggle contract",
+        "autoPause" in dumper_src and "autoPause" in ui_src and "u_update_guard_autopause" in utab_src,
+        "autoPause wired in dumper, tab, ui",
+    )
+
     dumper_v3_tokens = [
         'DUMP_SCHEMA_VERSION = "v3"',
         "UPDATE_GUARD_PATH",

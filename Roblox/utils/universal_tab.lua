@@ -1115,6 +1115,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     local cfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or {
         enabled = true,
         autoDump = true,
+        autoPause = true,
         globalWebhookUrl = "",
     }
     local placeVer = tonumber(game.PlaceVersion) or 0
@@ -1124,6 +1125,13 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     end
 
     local guardStatusLabel = nil
+    local function armedText(enabled, autoPause)
+        return string.format(
+            "PlaceVersion v%d | Guard: %s",
+            placeVer,
+            enabled and ("Armed (Auto-Pause: " .. (autoPause and "On" or "Off") .. ")") or "Off"
+        )
+    end
     local function setGuardLabel(text)
         if guardStatusLabel and type(guardStatusLabel.SetText) == "function" then
             pcall(guardStatusLabel.SetText, guardStatusLabel, text)
@@ -1138,7 +1146,8 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             if Dumper.setGuardSettings then
                 Dumper.setGuardSettings({ enabled = val == true })
             end
-            setGuardLabel(string.format("PlaceVersion v%d | Guard: %s", placeVer, val == true and "Armed" or "Off"))
+            local latest = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            setGuardLabel(armedText(val == true, latest.autoPause ~= false))
         end,
     })
 
@@ -1150,6 +1159,19 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             if Dumper.setGuardSettings then
                 Dumper.setGuardSettings({ autoDump = val == true })
             end
+        end,
+    })
+
+    inspBox:AddToggle("u_update_guard_autopause", {
+        Text = "Auto-Pause on Update",
+        Default = cfg.autoPause ~= false,
+        Tooltip = "Pause automation when PlaceVersion changes (turn off to silently dump and keep farming)",
+        Callback = function(val)
+            if Dumper.setGuardSettings then
+                Dumper.setGuardSettings({ autoPause = val == true })
+            end
+            local latest = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            setGuardLabel(armedText(latest.enabled ~= false, val == true))
         end,
     })
 
@@ -1167,7 +1189,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     })
 
     guardStatusLabel = inspBox:AddLabel({
-        Text = string.format("PlaceVersion v%d | Guard: %s", placeVer, cfg.enabled ~= false and "Armed" or "Off"),
+        Text = armedText(cfg.enabled ~= false, cfg.autoPause ~= false),
         DoesWrap = true,
     })
 

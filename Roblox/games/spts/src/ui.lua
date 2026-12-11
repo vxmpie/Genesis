@@ -1760,6 +1760,27 @@ function UI.init(onUnload)
                 return tostring(Config.get("wh_url") or "")
             end,
             onUpdateDetected = function(ev)
+                if type(ev) == "table" and ev.autoPause == false then
+                    Watcher.recordAction(
+                        "UPDATE_GUARD",
+                        string.format(
+                            "PlaceVersion changed v%s -> v%s, automation continued (Auto-Pause off)",
+                            tostring(ev.prevVersion or "?"),
+                            tostring(ev.newVersion or "?")
+                        )
+                    )
+                    hub:notify(
+                        "Update Guard",
+                        string.format(
+                            "Game updated v%s -> v%s. Auto-dump running (if enabled), training continuing.",
+                            tostring(ev.prevVersion or "?"),
+                            tostring(ev.newVersion or "?")
+                        ),
+                        8,
+                        "alert-triangle"
+                    )
+                    return
+                end
                 State.setUpdateGuardPaused(true, ev)
                 Watcher.recordAction(
                     "UPDATE_GUARD",
