@@ -877,6 +877,44 @@ def test_spts_contracts() -> None:
         and '"[SQUAD]"' in radar_src,
     )
 
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    check(
+        "Contract Wave1: state.lua supports scientific/letter/standard parsing via extractTrailingNumberToken",
+        "local function extractTrailingNumberToken(text)" in state_src
+        and "([%d%.]+[A-Za-z]*)$" not in state_src
+        and "([%+%-]?%d+%.?%d*[eE][%+%-]?%d+)$" in state_src,
+    )
+    check(
+        "Contract Wave1: state.lua 3-layer mirror, complete GUI fallback, & ValueBase/Attr helpers",
+        "local mirroredData = {}" in state_src
+        and "function State.getMirroredSkins()" in state_src
+        and "onMirroredClientEvent" in state_src
+        and "function State.isDataDesynced()" in state_src
+        and "function State.getEffectiveMaxHp()" in state_src
+        and 'FindFirstChild("MaxHP", true)' in state_src
+        and "function State.getDamageMultiplier()" in state_src
+        and 'GetAttribute("GuideDamageBonus")' in state_src
+        and "Multi_FS" in state_src
+        and "KilledTxt" in state_src,
+    )
+    check(
+        "Contract Wave1: quest_service.lua guards Quest #1 against desync/high-stat false trigger",
+        "if State.isDataDesynced() then" in quest_src
+        and 'State.getStat("FS") > 1000' in quest_src
+        and 'rank ~= "Innocent" and rank ~= "Unknown"' in quest_src,
+    )
+    check(
+        "Contract Wave1: watcher.lua cross-source self-test & universal_dumper.lua metatable capture",
+        "dataDesynced = State.isDataDesynced()" in watcher_src
+        and "damageMult = State.getDamageMultiplier()" in watcher_src
+        and "zeroStatsWithTokens" in watcher_src
+        and "q1FalseTrigger" in watcher_src
+        and "missingHighTpSkills" in watcher_src
+        and "clientPlrDataHasMeta" in dumper_src
+        and "clientPlrDataMetaIndexKeys" in dumper_src,
+    )
+
 
 def test_dumper_v2() -> None:
     dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")

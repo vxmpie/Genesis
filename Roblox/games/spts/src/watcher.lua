@@ -186,6 +186,8 @@ function Watcher.dumpNow()
         placeId = game.PlaceId,
         gameId = game.GameId,
         stats = State.getAllStats(),
+        dataDesynced = State.isDataDesynced(),
+        damageMult = State.getDamageMultiplier(),
         rankName = State.getRankName(),
         nextQuestSummary = nextQuestSummary,
         rates = State.getSessionRates(),
@@ -273,8 +275,18 @@ function Watcher.runSelfTest(services)
     end
 
     local stats = State.getAllStats()
-    record("State.ClientPlrData", State.getClientData() ~= nil, {
+    local desynced = State.isDataDesynced()
+    local dmgMult = State.getDamageMultiplier()
+    local zeroStatsWithTokens = (stats.FS == 0 and stats.BT == 0 and stats.PP == 0 and stats.Tokens > 0)
+    local clientDataOk = (State.getClientData() ~= nil) and (not desynced) and (not zeroStatsWithTokens)
+    record("State.ClientPlrData", clientDataOk, {
         saveLoaded = State.isSaveLoaded(),
+        dataDesynced = desynced,
+        damageMult = dmgMult,
+        fs = stats.FS,
+        bt = stats.BT,
+        pp = stats.PP,
+        mainQuestNo = stats.MainQuestNo,
         rank = stats.Rank,
         reputation = stats.Reputation,
         status = stats.Status,
@@ -284,9 +296,13 @@ function Watcher.runSelfTest(services)
 
     local counts = Registry.getDiscoveredCounts()
     local skills = Registry.getUnlockedSkills()
-    record("Registry.Discovery", counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0, {
+    local missingHighTpSkills = (stats.TP > 1e9)
+        and (skills.Fly == false and skills.SoulAttack == false and skills.BulletPunch == false)
+    local discOk = counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0 and (not missingHighTpSkills)
+    record("Registry.Discovery", discOk, {
         counts = counts,
         unlockedSkills = skills,
+        missingHighTpSkills = missingHighTpSkills,
     })
 
     local ppAreas = Registry.getTrainingAreas("PP")
@@ -365,10 +381,13 @@ function Watcher.runSelfTest(services)
     if svc.QuestService and type(svc.QuestService.isMainQuestReady) == "function" then
         local curNo = State.getStat("MainQuestNo")
         local ready = svc.QuestService.isMainQuestReady()
-        local okQ1 = (curNo ~= 0) or (ready == true)
+        local q1FalseTrigger = (curNo == 0)
+            and (stats.TP > 1e6 or (stats.Rank ~= "Innocent" and stats.Rank ~= "Unknown"))
+        local okQ1 = (not q1FalseTrigger) and ((curNo ~= 0) or (ready == true))
         record("QuestService.Quest1Ready", okQ1, {
             mainQuestNo = curNo,
             isReady = ready,
+            q1FalseTrigger = q1FalseTrigger,
         })
     end
 

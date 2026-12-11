@@ -48,6 +48,16 @@ local function isMainQuestReady(q)
         return false
     end
     if State.getStat("MainQuestNo") == 0 then
+        if State.isDataDesynced() then
+            return false
+        end
+        if State.getStat("FS") > 1000 or State.getStat("BT") > 1000 or State.getStat("PP") > 1000 then
+            return false
+        end
+        local rank = State.getStat("Rank")
+        if rank ~= "Innocent" and rank ~= "Unknown" then
+            return false
+        end
         return true
     end
     local data = State.getClientData()

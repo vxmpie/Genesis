@@ -787,6 +787,24 @@ local function collectRuntimeGlobals()
                         out.renv_G[ks] = deepSerialize(v, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN)
                     end
                 end
+                local cpd = renv._G.ClientPlrData
+                if type(cpd) == "table" and type(getrawmetatable) == "function" then
+                    local okMt, mt = pcall(getrawmetatable, cpd)
+                    if okMt and type(mt) == "table" then
+                        out.clientPlrDataHasMeta = true
+                        if type(mt.__index) == "table" then
+                            local idxKeys = {}
+                            for mk, _ in pairs(mt.__index) do
+                                table.insert(idxKeys, tostring(mk))
+                                if #idxKeys >= 64 then
+                                    break
+                                end
+                            end
+                            table.sort(idxKeys)
+                            out.clientPlrDataMetaIndexKeys = idxKeys
+                        end
+                    end
+                end
             end
             if type(renv) == "table" and type(renv.shared) == "table" then
                 for k, v in pairs(renv.shared) do
