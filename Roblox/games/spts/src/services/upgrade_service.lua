@@ -92,7 +92,9 @@ function UpgradeService.getAllowedStats()
                 syncLabel = primary
             end
         end
-        appendPriorityStats(allowed, seen)
+        if not VALID_STAT_SET[primary] then
+            appendPriorityStats(allowed, seen)
+        end
         return allowed, buyMode, syncLabel
     end
     if buyMode == "Priority Order" then

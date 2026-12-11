@@ -979,12 +979,10 @@ function Registry.getUnlockedSkills()
         unlocked.KillingIntent = true
     end
     if not unlocked.KillingIntent and pp >= 100000000 then
-        local cfm = Registry.getCFM()
-        if type(cfm) == "table" and type(cfm.IsThisSkillUnlocked) == "function" then
-            local okKi, resKi = pcall(cfm.IsThisSkillUnlocked, "KillingIntentAura")
-            if okKi and resKi == true then
-                unlocked.KillingIntent = true
-            end
+        local kiInfo = type(uInfo) == "table" and uInfo.KillingIntentAura or nil
+        local kiQuest = type(kiInfo) == "table" and tonumber(kiInfo.QuestNo) or 0
+        if mq >= kiQuest then
+            unlocked.KillingIntent = true
         end
     end
     if not seenInInfo.DragonBreath and mq >= 40 then
