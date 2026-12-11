@@ -78,8 +78,7 @@ function UpgradeService.getAllowedStats()
     local allowed = {}
     if buyMode == "Match Active Training" then
         local seen = {}
-        local primary = State.activeTrainStat
-        local dual = State.activeTrainDualStat
+        local primary, dual = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
         if VALID_STAT_SET[primary] then
             seen[primary] = true

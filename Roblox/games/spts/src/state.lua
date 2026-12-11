@@ -1015,6 +1015,21 @@ end
 function State.setActiveTrainStats(primaryStat, dualStat)
     State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
+    if State.activeTrainStat then
+        State.lastTrainStat = State.activeTrainStat
+        State.lastTrainDualStat = State.activeTrainDualStat
+        State.lastTrainStatAt = os.clock()
+    end
+end
+
+function State.getRecentTrainStats(graceSec)
+    if State.activeTrainStat then
+        return State.activeTrainStat, State.activeTrainDualStat
+    end
+    if State.lastTrainStat and (os.clock() - (State.lastTrainStatAt or 0)) <= (tonumber(graceSec) or 20) then
+        return State.lastTrainStat, State.lastTrainDualStat
+    end
+    return nil, nil
 end
 
 function State.setCurrentZone(label)
