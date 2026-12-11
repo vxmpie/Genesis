@@ -366,6 +366,7 @@ function CombatService.isZoneSafe(zone)
     local fs = State.getStat("FS")
     local bt = State.getStat("BT")
     local pp = State.getStat("PP")
+    local dmgMult = State.getDamageMultiplier()
     local unlocked = Registry.getUnlockedSkills()
     local hasUsableFS = unlocked.SlamHammer
         or unlocked.SpherePunch
@@ -373,10 +374,16 @@ function CombatService.isZoneSafe(zone)
         or unlocked.Punch
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
     local zoneFs = tonumber(zone.fs) or 0
+    local zonePp = tonumber(zone.pp) or 0
+    local zoneHp = tonumber(zone.hp) or 0
+    local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
+        or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
+    local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
+        or (unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs)) and hasUsableFS
+    local protectAlive = Config.get("cb_protect_alive_time") ~= false
     local safePP
     local safeFS
     if zoneFs > 0 then
-        local hum = State.getHumanoid()
         local mobDmg
         if bt > zoneFs * 10 then
             mobDmg = 0
@@ -385,13 +392,23 @@ function CombatService.isZoneSafe(zone)
         else
             mobDmg = zoneFs
         end
-        local myMaxHp = (hum and hum.MaxHealth > 0 and hum.MaxHealth) or (bt * 10)
+        local myMaxHp = State.getEffectiveMaxHp()
         local hitsToDie = (mobDmg <= 0) and math.huge or (myMaxHp / mobDmg)
-        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10) and (hitsToDie >= 6)
-        safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= 10) and hasUsableFS
+        if protectAlive then
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and hasUsableFS
+        else
+            local minHitsPP = canOneHitPP and 6 or 12
+            local minHitsFS = canOneHitFS and 6 or 15
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and hasUsableFS
+        end
     else
-        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
+        safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10)
         safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
+    end
+    if safeFS and (not canOneHitFS) and zoneHp > 0 and (zoneHp / math.max(fs * dmgMult, 1)) > 10 then
+        safeFS = false
     end
     return safePP or safeFS
 end

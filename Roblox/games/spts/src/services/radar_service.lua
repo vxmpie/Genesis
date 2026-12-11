@@ -92,7 +92,13 @@ function RadarService.inspectPlayer(plr)
     local repNum = tonumber(rawRep)
 
     local hp = hum and hum.Health or 0
-    local maxHp = hum and hum.MaxHealth or 0
+    local maxHpVal = hum and hum:FindFirstChild("MaxHP", true)
+    local maxHp = 0
+    if maxHpVal and maxHpVal:IsA("ValueBase") and tonumber(maxHpVal.Value) and tonumber(maxHpVal.Value) > 0 then
+        maxHp = tonumber(maxHpVal.Value)
+    elseif hum and hum.MaxHealth > 0 then
+        maxHp = hum.MaxHealth
+    end
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false
@@ -111,8 +117,9 @@ function RadarService.inspectPlayer(plr)
         end
     end
 
-    local localFS = State.getStat("FS")
-    local localPP = State.getStat("PP")
+    local dmgMult = State.getDamageMultiplier()
+    local localFS = State.getStat("FS") * dmgMult
+    local localPP = State.getStat("PP") * dmgMult
     local unlocked = Registry.getUnlockedSkills()
     local hasSoul = unlocked and unlocked.SoulAttack == true
     local effectiveOffense = hasSoul and math.max(localFS, localPP * 0.5) or localFS

@@ -95,21 +95,37 @@ local function suppressEffectVisuals(inst)
     end
 end
 
-local function cleanEffectsFolder()
-    local effects = Workspace:FindFirstChild("Effects")
-    if not effects then
+local function cleanSpecialFolder(folderName)
+    local folder = Workspace:FindFirstChild(folderName)
+    if not folder then
         return
     end
-    local dodgeActive = isDodgeTrackingActive()
-    for _, child in ipairs(effects:GetChildren()) do
-        if dodgeActive then
-            suppressEffectVisuals(child)
-        else
-            pcall(function()
-                child:Destroy()
-                nukedCount = nukedCount + 1
-            end)
+    for _, child in ipairs(folder:GetChildren()) do
+        pcall(function()
+            child:Destroy()
+            nukedCount = nukedCount + 1
+        end)
+    end
+end
+
+local function cleanEffectsFolder()
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        local dodgeActive = isDodgeTrackingActive()
+        for _, child in ipairs(effects:GetChildren()) do
+            if dodgeActive then
+                suppressEffectVisuals(child)
+            else
+                pcall(function()
+                    child:Destroy()
+                    nukedCount = nukedCount + 1
+                end)
+            end
         end
+    end
+    if Config.get("perf_vfx_nuke") == true or Config.get("perf_extreme_afk") == true then
+        cleanSpecialFolder("SpecialSkillVFX_Local")
+        cleanSpecialFolder("SpecialChainLinks")
     end
 end
 
@@ -163,12 +179,35 @@ function PerfService.applyVfxNuke(enabled)
 end
 
 -- --- Workspace DropVFX & Real XP Popup Suppressor ---
+local DROP_LOOT_NAMES = {
+    Helmet = true,
+    Body = true,
+    Shoulder = true,
+    Hand = true,
+    Leg = true,
+    Wing = true,
+    Aura = true,
+    Shard = true,
+}
+
 local function isDropVfxInstance(inst)
     if not inst then
         return false
     end
     local n = inst.Name
-    return n == "DropVFX" or string.find(n, "DropVFX", 1, true) ~= nil
+    if n == "DropVFX" or n == "GroundCrack" or string.find(n, "DropVFX", 1, true) ~= nil then
+        return true
+    end
+    if DROP_LOOT_NAMES[n] and inst:IsA("Model") then
+        if inst:FindFirstChild("LootDropVFXSound", true) ~= nil then
+            return true
+        end
+        local pp = inst.PrimaryPart
+        if pp and pp.Anchored == true and pp.CanCollide == false then
+            return true
+        end
+    end
+    return false
 end
 
 local function cleanWorkspaceDropVfx()

@@ -890,7 +890,9 @@ function Registry.getUnlockedSkills()
         for name, req in pairs(uInfo) do
             if type(req) == "table" then
                 local cat = req.catagory or req.category
-                if cat == nil or tostring(cat) == "Skill" then
+                local lname = string.lower(tostring(name))
+                local exactKey = EXACT_SKILL_MAP[lname]
+                if cat == nil or tostring(cat) == "Skill" or exactKey ~= nil then
                     local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
                     local okMq = (qReq <= 0) or (mq >= qReq)
                     local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
@@ -900,8 +902,6 @@ function Registry.getUnlockedSkills()
                     local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
                     local isMet = okMq and okFs and okBt and okPp and okMs and okJf
 
-                    local lname = string.lower(tostring(name))
-                    local exactKey = EXACT_SKILL_MAP[lname]
                     local targetKey = exactKey
                     if not targetKey and lname ~= "hideaura" then
                         if string.find(lname, "sphere", 1, true) then
@@ -977,6 +977,15 @@ function Registry.getUnlockedSkills()
     end
     if not seenInInfo.KillingIntent and mq >= 30 then
         unlocked.KillingIntent = true
+    end
+    if not unlocked.KillingIntent and pp >= 100000000 then
+        local cfm = Registry.getCFM()
+        if type(cfm) == "table" and type(cfm.IsThisSkillUnlocked) == "function" then
+            local okKi, resKi = pcall(cfm.IsThisSkillUnlocked, "KillingIntentAura")
+            if okKi and resKi == true then
+                unlocked.KillingIntent = true
+            end
+        end
     end
     if not seenInInfo.DragonBreath and mq >= 40 then
         unlocked.DragonBreath = true

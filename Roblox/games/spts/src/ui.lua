@@ -164,17 +164,25 @@ local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onCha
     })
 end
 
+local function escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
 local function formatStatsRichText()
     local s = State.getAllStats()
     return string.format(
-        '<font color="#F5B82E"><b>Power, Currency & Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTP: %s | Rank: %s\nTokens: %s | Shards: %s | MQ: #%d',
+        '<font color="#F5B82E"><b>Power, Currency &amp; Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTP: %s | Rank: %s\nTokens: %s | Shards: %s | MQ: #%d',
         State.formatNumber(s.FS),
         State.formatNumber(s.BT),
         State.formatNumber(s.PP),
         State.formatNumber(s.MS),
         State.formatNumber(s.JF),
         State.formatNumber(s.TP),
-        tostring(s.Rank),
+        escapeRichText(s.Rank),
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
         tonumber(s.MainQuestNo) or 0
@@ -186,7 +194,7 @@ local function formatRatesEtaRichText()
     local perf = Watcher.getPerfSnapshot()
     local targetStat = select(1, TrainService.resolveTargetStat()) or "PP"
     return string.format(
-        '<font color="#4ADE80"><b>Session Gains / hr & ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s',
+        '<font color="#4ADE80"><b>Session Gains / hr &amp; ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s',
         State.formatNumber(r.FS),
         State.formatNumber(r.BT),
         State.formatNumber(r.PP),
@@ -198,8 +206,8 @@ local function formatRatesEtaRichText()
         State.deaths,
         perf.fps,
         perf.ramMB,
-        TrainService.getNextZoneETA(targetStat),
-        TrainService.getNextRankETA()
+        escapeRichText(TrainService.getNextZoneETA(targetStat)),
+        escapeRichText(TrainService.getNextRankETA())
     )
 end
 
@@ -207,9 +215,9 @@ local function formatStatusRichText()
     local counts = Registry.getDiscoveredCounts()
     return string.format(
         '<font color="#60A5FA"><b>Live Activity</b></font>\nAction: %s\nZone: %s | Target: %s\nDiscovered: FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d)',
-        tostring(State.doing),
-        tostring(State.currentZone),
-        tostring(State.combatTarget),
+        escapeRichText(State.doing),
+        escapeRichText(State.currentZone),
+        escapeRichText(State.combatTarget),
         counts.fsAreas,
         counts.btAreas,
         counts.ppAreas,
@@ -224,9 +232,9 @@ end
 local function formatAutoStartRichText()
     local st = State.getAutoStartStatus()
     if st.activeForSPTS then
-        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', escapeRichText(st.mode), escapeRichText(st.detail))
     end
-    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', escapeRichText(st.mode), escapeRichText(st.detail))
 end
 
 local function formatRankProgressRichText()
@@ -235,14 +243,14 @@ local function formatRankProgressRichText()
     local sq = State.getSquadPointsInfo()
     local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#4ADE80">Outside SafeZone (Active)</font>'
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad & Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
-        tostring(s.Rank),
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
+        escapeRichText(s.Rank),
         State.getRankNumber(),
         aliveMin,
         State.formatNumber(s.TP),
-        tostring(sq.gangName),
+        escapeRichText(sq.gangName),
         zoneState,
-        TrainService.getNextRankETA()
+        escapeRichText(TrainService.getNextRankETA())
     )
 end
 
@@ -870,6 +878,7 @@ local function buildCombatTab(ctx)
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
         addToggle(posBox, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
+        addToggle(posBox, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
         addToggle(posBox, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
         addSlider(posBox, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
         addSlider(posBox, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")

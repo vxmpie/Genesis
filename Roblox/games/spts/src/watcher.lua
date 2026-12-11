@@ -210,6 +210,8 @@ function Watcher.dumpNow()
         fastSkillSpeed = State.hasFastSkillSpeed(),
         combatRetreating = State.isCombatRetreating == true,
         evading = State.isEvading,
+        hpPct = State.getHpPercent(),
+        isDead = State.isDead == true,
         updateGuard = {
             paused = State.updateGuardPaused == true,
             placeVersion = tonumber(game.PlaceVersion) or 0,
@@ -292,6 +294,18 @@ function Watcher.runSelfTest(services)
         status = stats.Status,
         shards = stats.Shards,
         tokens = stats.Tokens,
+    })
+
+    local hpHum = State.getHumanoid()
+    local hpPct = State.getHpPercent()
+    local effMaxHp = State.getEffectiveMaxHp()
+    local hpSanityOk = (not hpHum) or (hpHum.Health <= 0) or (hpPct > 0)
+    record("State.HpSanity", hpSanityOk, {
+        health = hpHum and hpHum.Health or 0,
+        maxHealth = hpHum and hpHum.MaxHealth or 0,
+        effectiveMaxHp = effMaxHp,
+        hpPct = hpPct,
+        isDead = State.isDead == true,
     })
 
     local counts = Registry.getDiscoveredCounts()

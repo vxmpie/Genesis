@@ -241,22 +241,24 @@ function GearService.getEquippableSkinItems()
     end
     local itemCfg = Registry.getItemConfig()
     local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
-    local inv = type(data.Inventory) == "table" and data.Inventory or {}
+    local items = type(data.Items) == "table" and data.Items or {}
+    local activeSkins = State.getMirroredSkins()
     local out = {}
 
-    for k, entry in pairs(inv) do
-        if type(entry) == "table" then
-            local uid = entry.UID or entry.Uid or entry.Id or k
-            local itemId = entry.ItemId or entry.ItemName or entry.Name or entry.Id
-            local meta = (type(cfgItems) == "table" and itemId) and cfgItems[itemId] or nil
-            if uid ~= nil and isSkinEntry(entry, meta) then
-                local slotName = entry.SkinSlot or entry.SlotName or (type(meta) == "table" and (meta.SkinSlot or meta.SlotName or meta.Type)) or "Skin"
+    for itemId, rawQty in pairs(items) do
+        local qty = type(rawQty) == "number" and rawQty or (type(rawQty) == "table" and tonumber(rawQty.Amount or rawQty.Count or rawQty.Value) or 0)
+        if qty > 0 then
+            local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
+            local itemType = type(meta) == "table" and meta.Type or nil
+            if itemType == "Armor" or itemType == "Wing" or itemType == "Aura" then
+                local slotName = (itemType == "Armor" and meta.Category) or itemType
+                local eqId = activeSkins[slotName]
                 table.insert(out, {
-                    uid = uid,
-                    name = tostring(entry.Name or (type(meta) == "table" and meta.Name) or itemId or uid),
-                    slotName = tostring(slotName),
+                    uid = itemId,
+                    name = tostring(meta.Name or itemId),
+                    slotName = tostring(slotName or itemType),
                     itemId = itemId,
-                    equipped = entry.Equipped == true,
+                    equipped = (eqId ~= nil and tostring(eqId) == tostring(itemId)),
                 })
             end
         end
@@ -298,16 +300,28 @@ function GearService.unequipAllSkinsNow()
 end
 
 function GearService.saveSkinPreset()
-    local data = State.getClientData()
     local preset = {}
-    if type(data) == "table" then
-        local eqSkins = data.EquippedSkins or data.SkinSlots
-        if type(eqSkins) == "table" then
-            for slotName, val in pairs(eqSkins) do
-                if type(val) == "table" and val.UID then
-                    preset[tostring(slotName)] = val.UID
-                elseif val ~= nil and val ~= false then
-                    preset[tostring(slotName)] = val
+    local mirrored = State.getMirroredSkins()
+    if type(mirrored) == "table" then
+        for slotName, val in pairs(mirrored) do
+            if type(val) == "table" and (val.UID or val.itemID or val.ItemId) then
+                preset[tostring(slotName)] = val.UID or val.itemID or val.ItemId
+            elseif val ~= nil and val ~= false and val ~= "" then
+                preset[tostring(slotName)] = val
+            end
+        end
+    end
+    if next(preset) == nil then
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local eqFrame = pg and pg:FindFirstChild("EquipItemFrame", true)
+        if eqFrame then
+            for _, child in ipairs(eqFrame:GetDescendants()) do
+                if child:IsA("TextLabel") or child:IsA("StringValue") then
+                    local slotAttr = child:GetAttribute("SlotName") or child:GetAttribute("Category")
+                    local itemAttr = child:GetAttribute("ItemId") or child:GetAttribute("ItemID")
+                    if slotAttr and itemAttr and tostring(itemAttr) ~= "" then
+                        preset[tostring(slotAttr)] = itemAttr
+                    end
                 end
             end
         end

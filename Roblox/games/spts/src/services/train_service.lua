@@ -217,8 +217,27 @@ local function ensureRealFly()
         hum:ChangeState(Enum.HumanoidStateType.Freefall)
     end)
     task.wait(0.06)
-    fireJumpRequest()
-    task.wait(0.10)
+    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+    local tg = pg and pg:FindFirstChild("TouchGui")
+    local tcf = tg and tg:FindFirstChild("TouchControlFrame")
+    local jumpBtn = tcf and tcf:FindFirstChild("JumpButton")
+    if jumpBtn and type(firesignal) == "function" then
+        fireJumpRequest()
+        task.wait(0.10)
+    else
+        pcall(function()
+            hum.Jump = true
+        end)
+        fireJumpRequest()
+        task.wait(0.15)
+        if not isGameFlying() then
+            pcall(function()
+                hum.Jump = true
+            end)
+            fireJumpRequest()
+            task.wait(0.12)
+        end
+    end
 
     if isGameFlying() then
         btFlyManaged = true
@@ -1970,7 +1989,7 @@ local function checkProximityThreat()
                 end
                 if isThreat then
                     local now = os.clock()
-                    if (now - proxLoopWindowStart) > 30 then
+                    if (now - proxLoopWindowStart) > 90 then
                         proxLoopWindowStart = now
                         proxLoopCount = 0
                     end

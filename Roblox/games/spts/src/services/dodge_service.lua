@@ -87,11 +87,16 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag)
     if attackerPlr == nil then
         return false
     end
-    local myHum = State.getHumanoid()
-    local myMaxHp = (myHum and myHum.MaxHealth > 0) and myHum.MaxHealth or 100
+    local myMaxHp = State.getEffectiveMaxHp()
     local theirChar = attackerPlr.Character
     local theirHum = theirChar and theirChar:FindFirstChildOfClass("Humanoid")
-    local theirMaxHp = (theirHum and theirHum.MaxHealth > 0) and theirHum.MaxHealth or 0
+    local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
+    local theirMaxHp = 0
+    if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") and tonumber(theirMaxHpVal.Value) and tonumber(theirMaxHpVal.Value) > 0 then
+        theirMaxHp = tonumber(theirMaxHpVal.Value)
+    elseif theirHum and theirHum.MaxHealth > 0 then
+        theirMaxHp = theirHum.MaxHealth
+    end
     if theirMaxHp <= 0 then
         return false
     end
@@ -505,6 +510,9 @@ local function handleRemoteClientEvent(...)
         return
     end
     local args = { ... }
+    if type(args[1]) == "table" then
+        args = args[1]
+    end
     local evt = args[1]
     local myChar = State.getCharacter()
     local myHrp = State.getHRP()
@@ -534,6 +542,39 @@ local function handleRemoteClientEvent(...)
             local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
             if attackerPlr and attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+            end
+        end
+    elseif evt == "SpecialVFX" then
+        local vfxTag = tostring(args[2] or "")
+        local subTag = tostring(args[3] or "")
+        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or subTag == "GatePull" or subTag == "ReapAppear")
+        if not isPullOrReap then
+            return
+        end
+        local targetsMe = false
+        local attackerPlr = nil
+        for i = 3, 6 do
+            local v = args[i]
+            if typeof(v) == "Instance" then
+                if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
+                    targetsMe = true
+                elseif v:IsA("Player") and v ~= LocalPlayer then
+                    attackerPlr = v
+                elseif v:IsA("Model") then
+                    local plr = Players:GetPlayerFromCharacter(v)
+                    if plr and plr ~= LocalPlayer then
+                        attackerPlr = plr
+                    end
+                end
+            end
+        end
+        if targetsMe then
+            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear") and subTag or vfxTag
+            if not attackerPlr then
+                attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+            end
+            if attackerPlr and attackerPlr ~= LocalPlayer then
+                tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
             end
         end
     end
@@ -650,6 +691,12 @@ function DodgeService.init()
 end
 
 function DodgeService.step()
+    local myHrp = State.getHRP()
+    if myHrp and myHrp.Anchored == true and not State.paused and not State.isDead and not State.isQuestTalking and not Movement.isInSafeZone() then
+        pcall(function()
+            myHrp.Anchored = false
+        end)
+    end
     if not State.isUltraInstinctDodging then
         return false
     end

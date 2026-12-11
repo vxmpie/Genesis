@@ -914,6 +914,25 @@ def test_spts_contracts() -> None:
         and "clientPlrDataHasMeta" in dumper_src
         and "clientPlrDataMetaIndexKeys" in dumper_src,
     )
+    check(
+        "Contract Wave2: HP same-scale sanity, RichText escape, Dodge unwrap, Gear Skins, Combat Protect Alive Time, Perf DropVFX, & 90s Fly/Prox",
+        "hum.MaxHealth" in state_src
+        and "State.HpSanity" in watcher_src
+        and "hpPct = State.getHpPercent()" in watcher_src
+        and "local function escapeRichText(str)" in ui_src
+        and 'type(args[1]) == "table"' in dodge_src
+        and '"SpecialVFX"' in dodge_src
+        and "data.Items" in gear_src
+        and "State.getMirroredSkins()" in gear_src
+        and "cb_protect_alive_time" in cfg_src
+        and "cb_protect_alive_time" in combat_src
+        and "State.getDamageMultiplier()" in combat_src
+        and "State.getEffectiveMaxHp()" in combat_src
+        and "State.getDamageMultiplier()" in radar_src
+        and "LootDropVFXSound" in perf_src
+        and "SpecialSkillVFX_Local" in perf_src
+        and "(now - proxLoopWindowStart) > 90" in train_src,
+    )
 
 
 def test_dumper_v2() -> None:

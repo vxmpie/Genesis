@@ -313,11 +313,32 @@ function State.getHpPercent()
         return 0
     end
     local hum = State.getHumanoid()
-    local maxHp = State.getEffectiveMaxHp()
-    if not hum or maxHp <= 0 then
+    if not hum then
         return 100
     end
-    return (hum.Health / maxHp) * 100
+    local curHpVal = hum:FindFirstChild("HP", true) or hum:FindFirstChild("CurrentHP", true)
+    local maxHpVal = hum:FindFirstChild("MaxHP", true)
+    if curHpVal and curHpVal:IsA("ValueBase") and maxHpVal and maxHpVal:IsA("ValueBase") then
+        local c = tonumber(curHpVal.Value)
+        local m = tonumber(maxHpVal.Value)
+        if c and m and m > 0 and c == c and m == m then
+            local pct = (c / m) * 100
+            if pct ~= pct or pct == math.huge or pct == -math.huge then
+                return 100
+            end
+            return math.clamp(pct, 0, 100)
+        end
+    end
+    local h = tonumber(hum.Health)
+    local mh = tonumber(hum.MaxHealth)
+    if not h or not mh or mh <= 0 or h ~= h or mh ~= mh then
+        return 100
+    end
+    local pct = (h / mh) * 100
+    if pct ~= pct or pct == math.huge or pct == -math.huge then
+        return 100
+    end
+    return math.clamp(pct, 0, 100)
 end
 
 function State.getEffectiveMaxHp()
@@ -1065,7 +1086,7 @@ end
 
 function State.getSessionRates()
     local nowStats = State.getAllStats()
-    if not State.baseline then
+    if not State.baseline or ((tonumber(State.baseline.TP) or 0) == 0 and (tonumber(nowStats.TP) or 0) > 0) then
         State.baseline = nowStats
         State.startedAt = os.clock()
     end
@@ -1144,6 +1165,8 @@ local function bindCharacter(char)
         end
         if hum.Health <= 0 then
             State.isDead = true
+        else
+            State.isDead = false
         end
         activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
