@@ -1590,7 +1590,7 @@ local function buildSettingsTab(ctx, onUnload)
             }, {
                 Text = "Run Live Self-Test",
                 Func = function()
-                    local ok, summary = Watcher.runSelfTest({
+                    local okCall, ok, summary = pcall(Watcher.runSelfTest, {
                         State = State,
                         Registry = Registry,
                         Config = Config,
@@ -1604,6 +1604,11 @@ local function buildSettingsTab(ctx, onUnload)
                         RadarService = RadarService,
                         PerfService = PerfService,
                     })
+                    if not okCall then
+                        Watcher.recordAction("SELFTEST_ERR", tostring(ok))
+                        hub:notify("Self-Test Error", tostring(ok), 5, "alert-triangle")
+                        return
+                    end
                     hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
                 end,
             })
