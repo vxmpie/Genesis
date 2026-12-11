@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "a4ee71f",
-    builtAt = "2026-12-11 15:44",
+    commit = "87f9fe0",
+    builtAt = "2026-12-11 16:17",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "87f9fe0", date = "2026-12-11", message = "fix(spts): wave 2 P0 HP/RichText/Dodge/Gear hotfixes and Update 1.26 combat/AFK upgrades" },
+        { hash = "2f8bf33", date = "2026-12-11", message = "build(spts): rebuild main.lua for Wave 1 (a4ee71f)" },
         { hash = "a4ee71f", date = "2026-12-11", message = "feat(spts): implement Wave 1 3-layer data engine and v1475/1.26 compatibility" },
         { hash = "3f3f02f", date = "2026-12-10", message = "build(spts): rebuild main.lua for v1.25.1 friend/squad and proximity anti-pingpong fix" },
         { hash = "6f0bd6e", date = "2026-12-10", message = "fix(spts): centralize retry-safe friend cache, squad detection, and proximity anti-pingpong" },
         { hash = "7c0396e", date = "2026-12-10", message = "build(spts): rebuild main.lua for 1.25 Wave 2 (e36e3a5)" },
         { hash = "e36e3a5", date = "2026-12-10", message = "feat(spts): implement 1.25 Wave 2 QoL, perf, and inventory upgrades" },
         { hash = "e7a85e9", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Update 1.25 Wave 1" },
-        { hash = "8b8c289", date = "2026-12-10", message = "fix(spts): implement Update 1.25 Wave 1 world-edge, combat, and rep safety fixes" },
-        { hash = "0820f03", date = "2026-12-10", message = "fix(spts): use blitzLastVisitedAt true round-robin in Shard Blitz" },
     },
 }
 end
@@ -7547,6 +7547,7 @@ local DEFAULTS = {
     cb_hp_retreat_pct = 25,
     cb_hp_return_pct = 95,
     cb_mob_auto_dodge = true,
+    cb_protect_alive_time = true,
     cb_bring_mobs = false,
     cb_hold_dumbbell = false,
 
@@ -9135,7 +9136,9 @@ function Registry.getUnlockedSkills()
         for name, req in pairs(uInfo) do
             if type(req) == "table" then
                 local cat = req.catagory or req.category
-                if cat == nil or tostring(cat) == "Skill" then
+                local lname = string.lower(tostring(name))
+                local exactKey = EXACT_SKILL_MAP[lname]
+                if cat == nil or tostring(cat) == "Skill" or exactKey ~= nil then
                     local qReq = tonumber(req.QuestNo or req.MainQuest) or 0
                     local okMq = (qReq <= 0) or (mq >= qReq)
                     local okFs = (not req.FistStrength) or (fs >= (tonumber(req.FistStrength) or 0))
@@ -9145,8 +9148,6 @@ function Registry.getUnlockedSkills()
                     local okJf = (not req.JumpForce) or (jf >= (tonumber(req.JumpForce) or 0))
                     local isMet = okMq and okFs and okBt and okPp and okMs and okJf
 
-                    local lname = string.lower(tostring(name))
-                    local exactKey = EXACT_SKILL_MAP[lname]
                     local targetKey = exactKey
                     if not targetKey and lname ~= "hideaura" then
                         if string.find(lname, "sphere", 1, true) then
@@ -9222,6 +9223,15 @@ function Registry.getUnlockedSkills()
     end
     if not seenInInfo.KillingIntent and mq >= 30 then
         unlocked.KillingIntent = true
+    end
+    if not unlocked.KillingIntent and pp >= 100000000 then
+        local cfm = Registry.getCFM()
+        if type(cfm) == "table" and type(cfm.IsThisSkillUnlocked) == "function" then
+            local okKi, resKi = pcall(cfm.IsThisSkillUnlocked, "KillingIntentAura")
+            if okKi and resKi == true then
+                unlocked.KillingIntent = true
+            end
+        end
     end
     if not seenInInfo.DragonBreath and mq >= 40 then
         unlocked.DragonBreath = true
@@ -10005,6 +10015,7 @@ function CombatService.isZoneSafe(zone)
     local fs = State.getStat("FS")
     local bt = State.getStat("BT")
     local pp = State.getStat("PP")
+    local dmgMult = State.getDamageMultiplier()
     local unlocked = Registry.getUnlockedSkills()
     local hasUsableFS = unlocked.SlamHammer
         or unlocked.SpherePunch
@@ -10012,10 +10023,16 @@ function CombatService.isZoneSafe(zone)
         or unlocked.Punch
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
     local zoneFs = tonumber(zone.fs) or 0
+    local zonePp = tonumber(zone.pp) or 0
+    local zoneHp = tonumber(zone.hp) or 0
+    local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
+        or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
+    local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
+        or (unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs)) and hasUsableFS
+    local protectAlive = Config.get("cb_protect_alive_time") ~= false
     local safePP
     local safeFS
     if zoneFs > 0 then
-        local hum = State.getHumanoid()
         local mobDmg
         if bt > zoneFs * 10 then
             mobDmg = 0
@@ -10024,13 +10041,23 @@ function CombatService.isZoneSafe(zone)
         else
             mobDmg = zoneFs
         end
-        local myMaxHp = (hum and hum.MaxHealth > 0 and hum.MaxHealth) or (bt * 10)
+        local myMaxHp = State.getEffectiveMaxHp()
         local hitsToDie = (mobDmg <= 0) and math.huge or (myMaxHp / mobDmg)
-        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10) and (hitsToDie >= 6)
-        safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= 10) and hasUsableFS
+        if protectAlive then
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and hasUsableFS
+        else
+            local minHitsPP = canOneHitPP and 6 or 12
+            local minHitsFS = canOneHitFS and 6 or 15
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and hasUsableFS
+        end
     else
-        safePP = unlocked.SoulAttack and (zone.pp > 0) and (pp >= zone.pp * 10)
+        safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10)
         safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
+    end
+    if safeFS and (not canOneHitFS) and zoneHp > 0 and (zoneHp / math.max(fs * dmgMult, 1)) > 10 then
+        safeFS = false
     end
     return safePP or safeFS
 end
@@ -11526,11 +11553,16 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag)
     if attackerPlr == nil then
         return false
     end
-    local myHum = State.getHumanoid()
-    local myMaxHp = (myHum and myHum.MaxHealth > 0) and myHum.MaxHealth or 100
+    local myMaxHp = State.getEffectiveMaxHp()
     local theirChar = attackerPlr.Character
     local theirHum = theirChar and theirChar:FindFirstChildOfClass("Humanoid")
-    local theirMaxHp = (theirHum and theirHum.MaxHealth > 0) and theirHum.MaxHealth or 0
+    local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
+    local theirMaxHp = 0
+    if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") and tonumber(theirMaxHpVal.Value) and tonumber(theirMaxHpVal.Value) > 0 then
+        theirMaxHp = tonumber(theirMaxHpVal.Value)
+    elseif theirHum and theirHum.MaxHealth > 0 then
+        theirMaxHp = theirHum.MaxHealth
+    end
     if theirMaxHp <= 0 then
         return false
     end
@@ -11944,6 +11976,9 @@ local function handleRemoteClientEvent(...)
         return
     end
     local args = { ... }
+    if type(args[1]) == "table" then
+        args = args[1]
+    end
     local evt = args[1]
     local myChar = State.getCharacter()
     local myHrp = State.getHRP()
@@ -11973,6 +12008,39 @@ local function handleRemoteClientEvent(...)
             local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
             if attackerPlr and attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+            end
+        end
+    elseif evt == "SpecialVFX" then
+        local vfxTag = tostring(args[2] or "")
+        local subTag = tostring(args[3] or "")
+        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or subTag == "GatePull" or subTag == "ReapAppear")
+        if not isPullOrReap then
+            return
+        end
+        local targetsMe = false
+        local attackerPlr = nil
+        for i = 3, 6 do
+            local v = args[i]
+            if typeof(v) == "Instance" then
+                if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
+                    targetsMe = true
+                elseif v:IsA("Player") and v ~= LocalPlayer then
+                    attackerPlr = v
+                elseif v:IsA("Model") then
+                    local plr = Players:GetPlayerFromCharacter(v)
+                    if plr and plr ~= LocalPlayer then
+                        attackerPlr = plr
+                    end
+                end
+            end
+        end
+        if targetsMe then
+            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear") and subTag or vfxTag
+            if not attackerPlr then
+                attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+            end
+            if attackerPlr and attackerPlr ~= LocalPlayer then
+                tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
             end
         end
     end
@@ -12089,6 +12157,12 @@ function DodgeService.init()
 end
 
 function DodgeService.step()
+    local myHrp = State.getHRP()
+    if myHrp and myHrp.Anchored == true and not State.paused and not State.isDead and not State.isQuestTalking and not Movement.isInSafeZone() then
+        pcall(function()
+            myHrp.Anchored = false
+        end)
+    end
     if not State.isUltraInstinctDodging then
         return false
     end
@@ -12419,22 +12493,24 @@ function GearService.getEquippableSkinItems()
     end
     local itemCfg = Registry.getItemConfig()
     local cfgItems = type(itemCfg) == "table" and itemCfg.Items or nil
-    local inv = type(data.Inventory) == "table" and data.Inventory or {}
+    local items = type(data.Items) == "table" and data.Items or {}
+    local activeSkins = State.getMirroredSkins()
     local out = {}
 
-    for k, entry in pairs(inv) do
-        if type(entry) == "table" then
-            local uid = entry.UID or entry.Uid or entry.Id or k
-            local itemId = entry.ItemId or entry.ItemName or entry.Name or entry.Id
-            local meta = (type(cfgItems) == "table" and itemId) and cfgItems[itemId] or nil
-            if uid ~= nil and isSkinEntry(entry, meta) then
-                local slotName = entry.SkinSlot or entry.SlotName or (type(meta) == "table" and (meta.SkinSlot or meta.SlotName or meta.Type)) or "Skin"
+    for itemId, rawQty in pairs(items) do
+        local qty = type(rawQty) == "number" and rawQty or (type(rawQty) == "table" and tonumber(rawQty.Amount or rawQty.Count or rawQty.Value) or 0)
+        if qty > 0 then
+            local meta = type(cfgItems) == "table" and cfgItems[itemId] or nil
+            local itemType = type(meta) == "table" and meta.Type or nil
+            if itemType == "Armor" or itemType == "Wing" or itemType == "Aura" then
+                local slotName = (itemType == "Armor" and meta.Category) or itemType
+                local eqId = activeSkins[slotName]
                 table.insert(out, {
-                    uid = uid,
-                    name = tostring(entry.Name or (type(meta) == "table" and meta.Name) or itemId or uid),
-                    slotName = tostring(slotName),
+                    uid = itemId,
+                    name = tostring(meta.Name or itemId),
+                    slotName = tostring(slotName or itemType),
                     itemId = itemId,
-                    equipped = entry.Equipped == true,
+                    equipped = (eqId ~= nil and tostring(eqId) == tostring(itemId)),
                 })
             end
         end
@@ -12476,16 +12552,28 @@ function GearService.unequipAllSkinsNow()
 end
 
 function GearService.saveSkinPreset()
-    local data = State.getClientData()
     local preset = {}
-    if type(data) == "table" then
-        local eqSkins = data.EquippedSkins or data.SkinSlots
-        if type(eqSkins) == "table" then
-            for slotName, val in pairs(eqSkins) do
-                if type(val) == "table" and val.UID then
-                    preset[tostring(slotName)] = val.UID
-                elseif val ~= nil and val ~= false then
-                    preset[tostring(slotName)] = val
+    local mirrored = State.getMirroredSkins()
+    if type(mirrored) == "table" then
+        for slotName, val in pairs(mirrored) do
+            if type(val) == "table" and (val.UID or val.itemID or val.ItemId) then
+                preset[tostring(slotName)] = val.UID or val.itemID or val.ItemId
+            elseif val ~= nil and val ~= false and val ~= "" then
+                preset[tostring(slotName)] = val
+            end
+        end
+    end
+    if next(preset) == nil then
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local eqFrame = pg and pg:FindFirstChild("EquipItemFrame", true)
+        if eqFrame then
+            for _, child in ipairs(eqFrame:GetDescendants()) do
+                if child:IsA("TextLabel") or child:IsA("StringValue") then
+                    local slotAttr = child:GetAttribute("SlotName") or child:GetAttribute("Category")
+                    local itemAttr = child:GetAttribute("ItemId") or child:GetAttribute("ItemID")
+                    if slotAttr and itemAttr and tostring(itemAttr) ~= "" then
+                        preset[tostring(slotAttr)] = itemAttr
+                    end
                 end
             end
         end
@@ -13257,21 +13345,37 @@ local function suppressEffectVisuals(inst)
     end
 end
 
-local function cleanEffectsFolder()
-    local effects = Workspace:FindFirstChild("Effects")
-    if not effects then
+local function cleanSpecialFolder(folderName)
+    local folder = Workspace:FindFirstChild(folderName)
+    if not folder then
         return
     end
-    local dodgeActive = isDodgeTrackingActive()
-    for _, child in ipairs(effects:GetChildren()) do
-        if dodgeActive then
-            suppressEffectVisuals(child)
-        else
-            pcall(function()
-                child:Destroy()
-                nukedCount = nukedCount + 1
-            end)
+    for _, child in ipairs(folder:GetChildren()) do
+        pcall(function()
+            child:Destroy()
+            nukedCount = nukedCount + 1
+        end)
+    end
+end
+
+local function cleanEffectsFolder()
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        local dodgeActive = isDodgeTrackingActive()
+        for _, child in ipairs(effects:GetChildren()) do
+            if dodgeActive then
+                suppressEffectVisuals(child)
+            else
+                pcall(function()
+                    child:Destroy()
+                    nukedCount = nukedCount + 1
+                end)
+            end
         end
+    end
+    if Config.get("perf_vfx_nuke") == true or Config.get("perf_extreme_afk") == true then
+        cleanSpecialFolder("SpecialSkillVFX_Local")
+        cleanSpecialFolder("SpecialChainLinks")
     end
 end
 
@@ -13325,12 +13429,35 @@ function PerfService.applyVfxNuke(enabled)
 end
 
 -- --- Workspace DropVFX & Real XP Popup Suppressor ---
+local DROP_LOOT_NAMES = {
+    Helmet = true,
+    Body = true,
+    Shoulder = true,
+    Hand = true,
+    Leg = true,
+    Wing = true,
+    Aura = true,
+    Shard = true,
+}
+
 local function isDropVfxInstance(inst)
     if not inst then
         return false
     end
     local n = inst.Name
-    return n == "DropVFX" or string.find(n, "DropVFX", 1, true) ~= nil
+    if n == "DropVFX" or n == "GroundCrack" or string.find(n, "DropVFX", 1, true) ~= nil then
+        return true
+    end
+    if DROP_LOOT_NAMES[n] and inst:IsA("Model") then
+        if inst:FindFirstChild("LootDropVFXSound", true) ~= nil then
+            return true
+        end
+        local pp = inst.PrimaryPart
+        if pp and pp.Anchored == true and pp.CanCollide == false then
+            return true
+        end
+    end
+    return false
 end
 
 local function cleanWorkspaceDropVfx()
@@ -14759,7 +14886,13 @@ function RadarService.inspectPlayer(plr)
     local repNum = tonumber(rawRep)
 
     local hp = hum and hum.Health or 0
-    local maxHp = hum and hum.MaxHealth or 0
+    local maxHpVal = hum and hum:FindFirstChild("MaxHP", true)
+    local maxHp = 0
+    if maxHpVal and maxHpVal:IsA("ValueBase") and tonumber(maxHpVal.Value) and tonumber(maxHpVal.Value) > 0 then
+        maxHp = tonumber(maxHpVal.Value)
+    elseif hum and hum.MaxHealth > 0 then
+        maxHp = hum.MaxHealth
+    end
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false
@@ -14778,8 +14911,9 @@ function RadarService.inspectPlayer(plr)
         end
     end
 
-    local localFS = State.getStat("FS")
-    local localPP = State.getStat("PP")
+    local dmgMult = State.getDamageMultiplier()
+    local localFS = State.getStat("FS") * dmgMult
+    local localPP = State.getStat("PP") * dmgMult
     local unlocked = Registry.getUnlockedSkills()
     local hasSoul = unlocked and unlocked.SoulAttack == true
     local effectiveOffense = hasSoul and math.max(localFS, localPP * 0.5) or localFS
@@ -15834,8 +15968,27 @@ local function ensureRealFly()
         hum:ChangeState(Enum.HumanoidStateType.Freefall)
     end)
     task.wait(0.06)
-    fireJumpRequest()
-    task.wait(0.10)
+    local pg = Players.LocalPlayer and Players.LocalPlayer:FindFirstChild("PlayerGui")
+    local tg = pg and pg:FindFirstChild("TouchGui")
+    local tcf = tg and tg:FindFirstChild("TouchControlFrame")
+    local jumpBtn = tcf and tcf:FindFirstChild("JumpButton")
+    if jumpBtn and type(firesignal) == "function" then
+        fireJumpRequest()
+        task.wait(0.10)
+    else
+        pcall(function()
+            hum.Jump = true
+        end)
+        fireJumpRequest()
+        task.wait(0.15)
+        if not isGameFlying() then
+            pcall(function()
+                hum.Jump = true
+            end)
+            fireJumpRequest()
+            task.wait(0.12)
+        end
+    end
 
     if isGameFlying() then
         btFlyManaged = true
@@ -17587,7 +17740,7 @@ local function checkProximityThreat()
                 end
                 if isThreat then
                     local now = os.clock()
-                    if (now - proxLoopWindowStart) > 30 then
+                    if (now - proxLoopWindowStart) > 90 then
                         proxLoopWindowStart = now
                         proxLoopCount = 0
                     end
@@ -19195,11 +19348,32 @@ function State.getHpPercent()
         return 0
     end
     local hum = State.getHumanoid()
-    local maxHp = State.getEffectiveMaxHp()
-    if not hum or maxHp <= 0 then
+    if not hum then
         return 100
     end
-    return (hum.Health / maxHp) * 100
+    local curHpVal = hum:FindFirstChild("HP", true) or hum:FindFirstChild("CurrentHP", true)
+    local maxHpVal = hum:FindFirstChild("MaxHP", true)
+    if curHpVal and curHpVal:IsA("ValueBase") and maxHpVal and maxHpVal:IsA("ValueBase") then
+        local c = tonumber(curHpVal.Value)
+        local m = tonumber(maxHpVal.Value)
+        if c and m and m > 0 and c == c and m == m then
+            local pct = (c / m) * 100
+            if pct ~= pct or pct == math.huge or pct == -math.huge then
+                return 100
+            end
+            return math.clamp(pct, 0, 100)
+        end
+    end
+    local h = tonumber(hum.Health)
+    local mh = tonumber(hum.MaxHealth)
+    if not h or not mh or mh <= 0 or h ~= h or mh ~= mh then
+        return 100
+    end
+    local pct = (h / mh) * 100
+    if pct ~= pct or pct == math.huge or pct == -math.huge then
+        return 100
+    end
+    return math.clamp(pct, 0, 100)
 end
 
 function State.getEffectiveMaxHp()
@@ -19947,7 +20121,7 @@ end
 
 function State.getSessionRates()
     local nowStats = State.getAllStats()
-    if not State.baseline then
+    if not State.baseline or ((tonumber(State.baseline.TP) or 0) == 0 and (tonumber(nowStats.TP) or 0) > 0) then
         State.baseline = nowStats
         State.startedAt = os.clock()
     end
@@ -20026,6 +20200,8 @@ local function bindCharacter(char)
         end
         if hum.Health <= 0 then
             State.isDead = true
+        else
+            State.isDead = false
         end
         activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
@@ -20380,17 +20556,25 @@ local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onCha
     })
 end
 
+local function escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
 local function formatStatsRichText()
     local s = State.getAllStats()
     return string.format(
-        '<font color="#F5B82E"><b>Power, Currency & Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTP: %s | Rank: %s\nTokens: %s | Shards: %s | MQ: #%d',
+        '<font color="#F5B82E"><b>Power, Currency &amp; Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTP: %s | Rank: %s\nTokens: %s | Shards: %s | MQ: #%d',
         State.formatNumber(s.FS),
         State.formatNumber(s.BT),
         State.formatNumber(s.PP),
         State.formatNumber(s.MS),
         State.formatNumber(s.JF),
         State.formatNumber(s.TP),
-        tostring(s.Rank),
+        escapeRichText(s.Rank),
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
         tonumber(s.MainQuestNo) or 0
@@ -20402,7 +20586,7 @@ local function formatRatesEtaRichText()
     local perf = Watcher.getPerfSnapshot()
     local targetStat = select(1, TrainService.resolveTargetStat()) or "PP"
     return string.format(
-        '<font color="#4ADE80"><b>Session Gains / hr & ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s',
+        '<font color="#4ADE80"><b>Session Gains / hr &amp; ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s',
         State.formatNumber(r.FS),
         State.formatNumber(r.BT),
         State.formatNumber(r.PP),
@@ -20414,8 +20598,8 @@ local function formatRatesEtaRichText()
         State.deaths,
         perf.fps,
         perf.ramMB,
-        TrainService.getNextZoneETA(targetStat),
-        TrainService.getNextRankETA()
+        escapeRichText(TrainService.getNextZoneETA(targetStat)),
+        escapeRichText(TrainService.getNextRankETA())
     )
 end
 
@@ -20423,9 +20607,9 @@ local function formatStatusRichText()
     local counts = Registry.getDiscoveredCounts()
     return string.format(
         '<font color="#60A5FA"><b>Live Activity</b></font>\nAction: %s\nZone: %s | Target: %s\nDiscovered: FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d)',
-        tostring(State.doing),
-        tostring(State.currentZone),
-        tostring(State.combatTarget),
+        escapeRichText(State.doing),
+        escapeRichText(State.currentZone),
+        escapeRichText(State.combatTarget),
         counts.fsAreas,
         counts.btAreas,
         counts.ppAreas,
@@ -20440,9 +20624,9 @@ end
 local function formatAutoStartRichText()
     local st = State.getAutoStartStatus()
     if st.activeForSPTS then
-        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', escapeRichText(st.mode), escapeRichText(st.detail))
     end
-    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', tostring(st.mode), tostring(st.detail))
+    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', escapeRichText(st.mode), escapeRichText(st.detail))
 end
 
 local function formatRankProgressRichText()
@@ -20451,14 +20635,14 @@ local function formatRankProgressRichText()
     local sq = State.getSquadPointsInfo()
     local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#4ADE80">Outside SafeZone (Active)</font>'
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad & Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
-        tostring(s.Rank),
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
+        escapeRichText(s.Rank),
         State.getRankNumber(),
         aliveMin,
         State.formatNumber(s.TP),
-        tostring(sq.gangName),
+        escapeRichText(sq.gangName),
         zoneState,
-        TrainService.getNextRankETA()
+        escapeRichText(TrainService.getNextRankETA())
     )
 end
 
@@ -21086,6 +21270,7 @@ local function buildCombatTab(ctx)
         })
         addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
         addToggle(posBox, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
+        addToggle(posBox, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
         addToggle(posBox, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
         addSlider(posBox, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
         addSlider(posBox, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
@@ -22320,6 +22505,8 @@ function Watcher.dumpNow()
         fastSkillSpeed = State.hasFastSkillSpeed(),
         combatRetreating = State.isCombatRetreating == true,
         evading = State.isEvading,
+        hpPct = State.getHpPercent(),
+        isDead = State.isDead == true,
         updateGuard = {
             paused = State.updateGuardPaused == true,
             placeVersion = tonumber(game.PlaceVersion) or 0,
@@ -22402,6 +22589,18 @@ function Watcher.runSelfTest(services)
         status = stats.Status,
         shards = stats.Shards,
         tokens = stats.Tokens,
+    })
+
+    local hpHum = State.getHumanoid()
+    local hpPct = State.getHpPercent()
+    local effMaxHp = State.getEffectiveMaxHp()
+    local hpSanityOk = (not hpHum) or (hpHum.Health <= 0) or (hpPct > 0)
+    record("State.HpSanity", hpSanityOk, {
+        health = hpHum and hpHum.Health or 0,
+        maxHealth = hpHum and hpHum.MaxHealth or 0,
+        effectiveMaxHp = effMaxHp,
+        hpPct = hpPct,
+        isDead = State.isDead == true,
     })
 
     local counts = Registry.getDiscoveredCounts()
