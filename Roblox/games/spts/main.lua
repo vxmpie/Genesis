@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "87f9fe0",
-    builtAt = "2026-12-11 16:17",
+    commit = "22002f7",
+    builtAt = "2026-12-11 16:41",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "22002f7", date = "2026-12-11", message = "fix(spts): wrap Run Live Self-Test in pcall with SELFTEST_ERR banner" },
+        { hash = "4ef8cec", date = "2026-12-11", message = "build(spts): rebuild main.lua for wave 2 (87f9fe0)" },
         { hash = "87f9fe0", date = "2026-12-11", message = "fix(spts): wave 2 P0 HP/RichText/Dodge/Gear hotfixes and Update 1.26 combat/AFK upgrades" },
         { hash = "2f8bf33", date = "2026-12-11", message = "build(spts): rebuild main.lua for Wave 1 (a4ee71f)" },
         { hash = "a4ee71f", date = "2026-12-11", message = "feat(spts): implement Wave 1 3-layer data engine and v1475/1.26 compatibility" },
         { hash = "3f3f02f", date = "2026-12-10", message = "build(spts): rebuild main.lua for v1.25.1 friend/squad and proximity anti-pingpong fix" },
         { hash = "6f0bd6e", date = "2026-12-10", message = "fix(spts): centralize retry-safe friend cache, squad detection, and proximity anti-pingpong" },
         { hash = "7c0396e", date = "2026-12-10", message = "build(spts): rebuild main.lua for 1.25 Wave 2 (e36e3a5)" },
-        { hash = "e36e3a5", date = "2026-12-10", message = "feat(spts): implement 1.25 Wave 2 QoL, perf, and inventory upgrades" },
-        { hash = "e7a85e9", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Update 1.25 Wave 1" },
     },
 }
 end
@@ -21982,7 +21982,7 @@ local function buildSettingsTab(ctx, onUnload)
             }, {
                 Text = "Run Live Self-Test",
                 Func = function()
-                    local ok, summary = Watcher.runSelfTest({
+                    local okCall, ok, summary = pcall(Watcher.runSelfTest, {
                         State = State,
                         Registry = Registry,
                         Config = Config,
@@ -21996,6 +21996,11 @@ local function buildSettingsTab(ctx, onUnload)
                         RadarService = RadarService,
                         PerfService = PerfService,
                     })
+                    if not okCall then
+                        Watcher.recordAction("SELFTEST_ERR", tostring(ok))
+                        hub:notify("Self-Test Error", tostring(ok), 5, "alert-triangle")
+                        return
+                    end
                     hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
                 end,
             })
