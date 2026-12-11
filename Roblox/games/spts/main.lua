@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "6f0bd6e",
-    builtAt = "2026-12-10 23:31",
+    commit = "a4ee71f",
+    builtAt = "2026-12-11 15:44",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a4ee71f", date = "2026-12-11", message = "feat(spts): implement Wave 1 3-layer data engine and v1475/1.26 compatibility" },
+        { hash = "3f3f02f", date = "2026-12-10", message = "build(spts): rebuild main.lua for v1.25.1 friend/squad and proximity anti-pingpong fix" },
         { hash = "6f0bd6e", date = "2026-12-10", message = "fix(spts): centralize retry-safe friend cache, squad detection, and proximity anti-pingpong" },
         { hash = "7c0396e", date = "2026-12-10", message = "build(spts): rebuild main.lua for 1.25 Wave 2 (e36e3a5)" },
         { hash = "e36e3a5", date = "2026-12-10", message = "feat(spts): implement 1.25 Wave 2 QoL, perf, and inventory upgrades" },
         { hash = "e7a85e9", date = "2026-12-10", message = "chore(spts): rebuild main.lua bundle for Update 1.25 Wave 1" },
         { hash = "8b8c289", date = "2026-12-10", message = "fix(spts): implement Update 1.25 Wave 1 world-edge, combat, and rep safety fixes" },
         { hash = "0820f03", date = "2026-12-10", message = "fix(spts): use blitzLastVisitedAt true round-robin in Shard Blitz" },
-        { hash = "a7086ca", date = "2026-12-10", message = "fix(spts): prevent streaming-range Zone 5/4 hijack in Shard Blitz rotation" },
-        { hash = "7991cee", date = "2026-12-10", message = "fix(spts): rotate Shard Blitz least-recently-cleared across all safe zones" },
     },
 }
 end
@@ -2484,6 +2484,24 @@ local function collectRuntimeGlobals()
                     local ks = tostring(k)
                     if string.sub(ks, 1, 7) ~= "Genesis" then
                         out.renv_G[ks] = deepSerialize(v, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN)
+                    end
+                end
+                local cpd = renv._G.ClientPlrData
+                if type(cpd) == "table" and type(getrawmetatable) == "function" then
+                    local okMt, mt = pcall(getrawmetatable, cpd)
+                    if okMt and type(mt) == "table" then
+                        out.clientPlrDataHasMeta = true
+                        if type(mt.__index) == "table" then
+                            local idxKeys = {}
+                            for mk, _ in pairs(mt.__index) do
+                                table.insert(idxKeys, tostring(mk))
+                                if #idxKeys >= 64 then
+                                    break
+                                end
+                            end
+                            table.sort(idxKeys)
+                            out.clientPlrDataMetaIndexKeys = idxKeys
+                        end
                     end
                 end
             end
@@ -13782,6 +13800,16 @@ local function isMainQuestReady(q)
         return false
     end
     if State.getStat("MainQuestNo") == 0 then
+        if State.isDataDesynced() then
+            return false
+        end
+        if State.getStat("FS") > 1000 or State.getStat("BT") > 1000 or State.getStat("PP") > 1000 then
+            return false
+        end
+        local rank = State.getStat("Rank")
+        if rank ~= "Innocent" and rank ~= "Unknown" then
+            return false
+        end
         return true
     end
     local data = State.getClientData()
@@ -18928,6 +18956,8 @@ local remoteCooldowns = {}
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
+local mirroredData = {}
+local mirroredSkins = {}
 local VISITED_CACHE_TTL = 1800
 local friendCache = {}
 local friendPending = {}
@@ -19120,6 +19150,31 @@ function State.parseShorthand(str, opts)
     return 0
 end
 
+local function extractTrailingNumberToken(text)
+    if type(text) ~= "string" or #text == 0 then
+        return nil
+    end
+    local afterColon = string.match(text, ".*:(.+)$") or text
+    local trimmed = string.match(afterColon, "^%s*(.-)%s*$") or ""
+    if #trimmed == 0 then
+        return nil
+    end
+    local token = string.match(trimmed, "([^%s]+)$") or trimmed
+    token = string.gsub(token, ",", "")
+    local sci = string.match(token, "([%+%-]?%d+%.?%d*[eE][%+%-]?%d+)$")
+    if sci then
+        local num = tonumber(sci)
+        if num then
+            return num
+        end
+    end
+    local std = string.match(token, "([%+%-]?%d*%.?%d+[A-Za-z]*)$")
+    if std and string.match(std, "%d") then
+        return State.parseShorthand(std)
+    end
+    return nil
+end
+
 -- --- Player & Character Helpers ---
 function State.getCharacter()
     return LocalPlayer and LocalPlayer.Character or nil
@@ -19140,13 +19195,61 @@ function State.getHpPercent()
         return 0
     end
     local hum = State.getHumanoid()
-    if not hum or hum.MaxHealth <= 0 then
+    local maxHp = State.getEffectiveMaxHp()
+    if not hum or maxHp <= 0 then
         return 100
     end
-    return (hum.Health / hum.MaxHealth) * 100
+    return (hum.Health / maxHp) * 100
+end
+
+function State.getEffectiveMaxHp()
+    local hum = State.getHumanoid()
+    if hum then
+        local maxHpVal = hum:FindFirstChild("MaxHP", true)
+        if maxHpVal and maxHpVal:IsA("ValueBase") then
+            local v = tonumber(maxHpVal.Value)
+            if v and v > 0 then
+                return v
+            end
+        end
+        if hum.MaxHealth and hum.MaxHealth > 0 then
+            return hum.MaxHealth
+        end
+    end
+    return State.getStat("BT") * 10
+end
+
+function State.getDamageMultiplier()
+    local ok, raw = pcall(function()
+        return LocalPlayer and LocalPlayer:GetAttribute("GuideDamageBonus")
+    end)
+    local bonus = (ok and tonumber(raw)) or 0
+    return (math.max(bonus, 0) / 100) + 1
+end
+
+function State.getMirroredSkins()
+    local copy = {}
+    for k, v in pairs(mirroredSkins) do
+        copy[k] = v
+    end
+    return copy
 end
 
 -- --- Live ClientPlrData Resolution ---
+local function parseGuiLabelNumber(obj, stripPrefixPattern)
+    if not obj then
+        return nil
+    end
+    local text = obj.Text
+    if type(text) ~= "string" or #text == 0 then
+        return nil
+    end
+    if stripPrefixPattern then
+        text = string.gsub(text, stripPrefixPattern, "")
+    end
+    return extractTrailingNumberToken(text)
+end
+
 local function readGuiFallback()
     local now = os.clock()
     if (now - lastGuiFallbackAt) < 1.0 then
@@ -19159,12 +19262,9 @@ local function readGuiFallback()
         local gemBtn = sg:FindFirstChild("CurrentGemImgBtn")
         if gemBtn then
             local gemLbl = gemBtn:IsA("TextLabel") and gemBtn or gemBtn:FindFirstChildWhichIsA("TextLabel", true)
-            if gemLbl and gemLbl.Text and #gemLbl.Text > 0 then
-                local tail = string.match(gemLbl.Text, "([%d%.]+[A-Za-z]*)$") or gemLbl.Text
-                local parsed = State.parseShorthand(tail)
-                if parsed and parsed > 0 then
-                    cachedGuiStats.Tokens = parsed
-                end
+            local parsed = parseGuiLabelNumber(gemLbl)
+            if parsed and parsed >= 0 then
+                cachedGuiStats.Tokens = parsed
             end
         end
         local shardBtn = sg:FindFirstChild("CurrentShardImgBtn")
@@ -19173,16 +19273,30 @@ local function readGuiFallback()
                 or shardBtn:FindFirstChildWhichIsA("TextLabel", true)
                 or shardBtn:FindFirstChildWhichIsA("TextButton", true)
                 or (shardBtn:IsA("TextButton") and shardBtn)
-            if shardLbl and shardLbl.Text and #shardLbl.Text > 0 then
-                local tail = string.match(shardLbl.Text, "([%d%.]+[A-Za-z]*)$") or shardLbl.Text
-                local parsed = State.parseShorthand(tail)
-                if parsed and parsed > 0 then
-                    cachedGuiStats.Shards = parsed
-                end
+            local parsed = parseGuiLabelNumber(shardLbl)
+            if parsed and parsed >= 0 then
+                cachedGuiStats.Shards = parsed
+            end
+        end
+        local mqf = sg:FindFirstChild("MainQuestFrame")
+        if mqf then
+            cachedGuiStats.MainQuestVisible = mqf.Visible == true
+            local titleLbl = mqf:FindFirstChild("TitleTxt", true) or mqf:FindFirstChildWhichIsA("TextLabel", true)
+            if titleLbl and type(titleLbl.Text) == "string" and #titleLbl.Text > 0 then
+                cachedGuiStats.MainQuestText = titleLbl.Text
             end
         end
     end
     local mf = sg and sg:FindFirstChild("MenuFrame")
+    if mf then
+        local invFrame = mf:FindFirstChild("InventoryFrame")
+        local shardFrame = invFrame and invFrame:FindFirstChild("ShardFrame")
+        local amtTxt = shardFrame and shardFrame:FindFirstChild("Amount_txt")
+        local parsedInvShard = parseGuiLabelNumber(amtTxt)
+        if parsedInvShard and parsedInvShard >= 0 and (cachedGuiStats.Shards == nil or parsedInvShard > 0) then
+            cachedGuiStats.Shards = parsedInvShard
+        end
+    end
     local info = mf and mf:FindFirstChild("InfoFrame")
     if not info then
         return cachedGuiStats
@@ -19199,14 +19313,60 @@ local function readGuiFallback()
         for _, childName in ipairs(names) do
             local obj = info:FindFirstChild(childName, true)
             if obj and obj:IsA("TextLabel") then
-                local text = obj.Text or ""
-                local tail = string.match(text, "([%d%.]+[A-Za-z]*)$") or text
-                local parsed = State.parseShorthand(tail)
-                if parsed and parsed > 0 then
+                local parsed = parseGuiLabelNumber(obj)
+                if parsed and parsed >= 0 then
                     cachedGuiStats[statKey] = parsed
                     break
                 end
             end
+        end
+    end
+    local multiMap = {
+        Multi_FS = "FSMultiplierTxt",
+        Multi_BT = "BTMultiplierTxt",
+        Multi_PP = "PPMultiplierTxt",
+        Multi_MS = "MSMultiplierTxt",
+        Multi_JF = "JFMultiplierTxt",
+    }
+    for multiKey, childName in pairs(multiMap) do
+        local obj = info:FindFirstChild(childName, true)
+        if obj and obj:IsA("TextLabel") then
+            local parsed = parseGuiLabelNumber(obj, "^%s*[xX]")
+            if parsed and parsed > 0 then
+                cachedGuiStats[multiKey] = parsed
+            end
+        end
+    end
+    local rankObj = info:FindFirstChild("RankTxt", true)
+    if rankObj and rankObj:IsA("TextLabel") and type(rankObj.Text) == "string" then
+        local rText = string.match(string.gsub(rankObj.Text, "^%s*Rank%s*:%s*", ""), "^%s*(.-)%s*$")
+        if rText and #rText > 0 then
+            cachedGuiStats.Rank = rText
+        end
+    end
+    local statusObj = info:FindFirstChild("StatusTxt", true)
+    if statusObj and statusObj:IsA("TextLabel") and type(statusObj.Text) == "string" then
+        local sText = string.match(string.gsub(statusObj.Text, "^%s*Status%s*:%s*", ""), "^%s*(.-)%s*$")
+        if sText and #sText > 0 then
+            cachedGuiStats.Status = sText
+        end
+    end
+    local killedObj = info:FindFirstChild("KilledTxt", true)
+    if killedObj and killedObj:IsA("TextLabel") and type(killedObj.Text) == "string" then
+        local innoStr = string.match(killedObj.Text, "Innocents?%s+Killed%s*:%s*([^,]+)")
+        local vilStr = string.match(killedObj.Text, "Villains?%s+Killed%s*:%s*([^,]+)")
+        local heroStr = string.match(killedObj.Text, "Heroes?%s+Killed%s*:%s*([^,]+)")
+        local innoNum = innoStr and extractTrailingNumberToken(innoStr) or nil
+        local vilNum = vilStr and extractTrailingNumberToken(vilStr) or nil
+        local heroNum = heroStr and extractTrailingNumberToken(heroStr) or nil
+        if innoNum then
+            cachedGuiStats.InnocentKilled = innoNum
+        end
+        if vilNum then
+            cachedGuiStats.VillainKilled = vilNum
+        end
+        if heroNum then
+            cachedGuiStats.HeroKilled = heroNum
         end
     end
     return cachedGuiStats
@@ -19256,14 +19416,37 @@ function State.hasFastSkillSpeed()
     return data.x2SkillSpeed == true
 end
 
+function State.isDataDesynced()
+    local data = State.getClientData()
+    local fb = readGuiFallback()
+    local guiHasProgress = (fb.FS or 0) > 0
+        or (fb.BT or 0) > 0
+        or (fb.Rank ~= nil and fb.Rank ~= "Innocent" and fb.Rank ~= "Unknown")
+    if not guiHasProgress then
+        return false
+    end
+    if type(data) ~= "table" then
+        return true
+    end
+    return data.FistStrength == nil and data.BodyToughness == nil and data.QuestData == nil
+end
+
 function State.getServerMovementStats()
     local data = State.getClientData()
-    if type(data) ~= "table" then
-        return 0, 16, 50
-    end
-    return tonumber(data.EquippedWeight) or 0,
-        tonumber(data.WalkSpeed) or 16,
-        tonumber(data.JumpPower) or 50
+    local m = mirroredData
+    local hum = State.getHumanoid()
+    local eqW = (type(data) == "table" and tonumber(data.EquippedWeight))
+        or tonumber(m.EquippedWeight)
+        or 0
+    local ws = (type(data) == "table" and tonumber(data.WalkSpeed))
+        or tonumber(m.WalkSpeed)
+        or (hum and tonumber(hum.WalkSpeed))
+        or 16
+    local jp = (type(data) == "table" and tonumber(data.JumpPower))
+        or tonumber(m.JumpPower)
+        or (hum and tonumber(hum.JumpPower))
+        or 50
+    return eqW, ws, jp
 end
 
 function State.getAutoStartStatus()
@@ -19384,18 +19567,19 @@ end
 
 function State.getRankNumber()
     local data = State.getClientData()
-    if type(data) == "table" then
+    if type(data) == "table" and data.Rank ~= nil then
         return tonumber(data.Rank) or 0
+    end
+    if mirroredData.Rank ~= nil then
+        return tonumber(mirroredData.Rank) or 0
     end
     return 0
 end
 
-function State.getRankName()
-    local data = State.getClientData()
-    if type(data) ~= "table" then
-        return "Unknown"
+local function resolveRankFromValue(rawRank)
+    if rawRank == nil then
+        return nil
     end
-    local rawRank = data.Rank
     local rankNum = tonumber(rawRank)
     local rankInfo = resolveRankInfoTable()
     if rankNum and type(rankInfo) == "table" then
@@ -19410,7 +19594,21 @@ function State.getRankName()
     if rankNum then
         return "Rank #" .. tostring(rankNum)
     end
-    return "Innocent"
+    return nil
+end
+
+function State.getRankName()
+    local data = State.getClientData()
+    local resolved = (type(data) == "table" and resolveRankFromValue(data.Rank))
+        or resolveRankFromValue(mirroredData.Rank)
+    if resolved then
+        return resolved
+    end
+    local fb = readGuiFallback()
+    if type(fb.Rank) == "string" and #fb.Rank > 0 then
+        return fb.Rank
+    end
+    return type(data) == "table" and "Innocent" or "Unknown"
 end
 
 function State.getNextRankReqs()
@@ -19433,19 +19631,21 @@ function State.getNextRankReqs()
 end
 
 function State.getMultiplier(statCode)
-    local data = State.getClientData()
-    if type(data) ~= "table" then
-        return 1
-    end
     local key = tostring(statCode) .. "Multiplier"
-    local inv = type(data.Inventory) == "table" and data.Inventory or nil
-    if inv and inv[key] ~= nil then
-        return tonumber(inv[key]) or 1
+    for _, src in ipairs({ State.getClientData(), mirroredData }) do
+        if type(src) == "table" then
+            local inv = type(src.Inventory) == "table" and src.Inventory or nil
+            if inv and inv[key] ~= nil then
+                return tonumber(inv[key]) or 1
+            end
+            if src[key] ~= nil then
+                return tonumber(src[key]) or 1
+            end
+        end
     end
-    if data[key] ~= nil then
-        return tonumber(data[key]) or 1
-    end
-    return 1
+    local fb = readGuiFallback()
+    local fbVal = fb["Multi_" .. tostring(statCode)]
+    return tonumber(fbVal) or 1
 end
 
 function State.computeETA(currentVal, targetVal, ratePerHour)
@@ -19476,90 +19676,109 @@ function State.computeETA(currentVal, targetVal, ratePerHour)
     return string.format("~%dd %dh", days, remH)
 end
 
+local STAT_FIELD_MAP = {
+    FS = "FistStrength",
+    BT = "BodyToughness",
+    PP = "PsychicPower",
+    MS = "MovementSpeed",
+    JF = "JumpForce",
+}
+
+local function extractShardCount(src)
+    if type(src) ~= "table" then
+        return nil
+    end
+    local items = src.Items
+    if type(items) == "table" then
+        local sh = items.Shard or items.Shards
+        if type(sh) == "number" then
+            return sh
+        elseif type(sh) == "table" then
+            return tonumber(sh.Amount or sh.Count or sh.Value)
+        end
+    end
+    return tonumber(src.Shards)
+end
+
+local function extractFromSource(src, key)
+    if type(src) ~= "table" then
+        return nil
+    end
+    local mapped = STAT_FIELD_MAP[key]
+    if mapped then
+        return tonumber(src[mapped])
+    end
+    if key == "Tokens" then
+        local rawTok = src.Token
+        if rawTok == nil then
+            rawTok = src.Tokens
+        end
+        return rawTok ~= nil and tonumber(rawTok) or nil
+    elseif key == "Shards" then
+        return extractShardCount(src)
+    elseif key == "MainQuestNo" then
+        local qd = src.QuestData
+        local mq = type(qd) == "table" and qd.MainQuest or nil
+        return type(mq) == "table" and tonumber(mq.No) or nil
+    elseif key == "AliveTime" then
+        return tonumber(src.AliveTime)
+    elseif key == "Reputation" then
+        return tonumber(src.Reputation)
+    elseif key == "Status" then
+        return (type(src.Status) == "string" and #src.Status > 0) and src.Status or nil
+    elseif key == "HeroKilled" then
+        return tonumber(src.HeroKilled or src.HerosKilled)
+    elseif key == "VillainKilled" then
+        return tonumber(src.VillainKilled or src.VillainsKilled)
+    elseif key == "InnocentKilled" then
+        return tonumber(src.InnocentKilled or src.InnocentsKilled)
+    end
+    return nil
+end
+
 function State.getStat(key)
-    local data = State.getClientData()
-    if data then
-        if key == "FS" then
-            return tonumber(data.FistStrength) or 0
-        elseif key == "BT" then
-            return tonumber(data.BodyToughness) or 0
-        elseif key == "PP" then
-            return tonumber(data.PsychicPower) or 0
-        elseif key == "MS" then
-            return tonumber(data.MovementSpeed) or 0
-        elseif key == "JF" then
-            return tonumber(data.JumpForce) or 0
-        elseif key == "TP" then
-            local tp = tonumber(data.TotalPower)
-            if tp and tp > 0 then
-                return tp
-            end
-            return (tonumber(data.FistStrength) or 0)
-                + (tonumber(data.BodyToughness) or 0)
-                + (tonumber(data.PsychicPower) or 0)
-                + (tonumber(data.MovementSpeed) or 0)
-                + (tonumber(data.JumpForce) or 0)
-        elseif key == "Tokens" then
-            local rawTok = data.Token
-            if rawTok == nil then
-                rawTok = data.Tokens
-            end
-            if rawTok ~= nil then
-                return tonumber(rawTok) or 0
-            end
-            local fb = readGuiFallback()
-            return tonumber(fb.Tokens) or 0
-        elseif key == "Shards" then
-            local items = data.Items
-            if type(items) == "table" then
-                local sh = items.Shard or items.Shards
-                if type(sh) == "number" then
-                    return sh
-                elseif type(sh) == "table" then
-                    return tonumber(sh.Amount or sh.Count or sh.Value) or 0
-                end
-            end
-            return tonumber(data.Shards) or 0
-        elseif key == "MainQuestNo" then
-            local qd = data.QuestData
-            local mq = type(qd) == "table" and qd.MainQuest or nil
-            return (type(mq) == "table" and tonumber(mq.No)) or 0
-        elseif key == "Rank" then
-            return State.getRankName()
-        elseif key == "AliveTime" then
-            return tonumber(data.AliveTime) or 0
-        elseif key == "Reputation" then
-            local rep = tonumber(data.Reputation)
-            if rep ~= nil then
-                return rep
-            end
-            local okAttr, attr = pcall(function()
-                return LocalPlayer and LocalPlayer:GetAttribute("Reputation")
-            end)
-            return (okAttr and tonumber(attr)) or 0
-        elseif key == "Status" then
-            if type(data.Status) == "string" and #data.Status > 0 then
-                return data.Status
-            end
-            local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
-            local st = ls and ls:FindFirstChild("Status")
-            return (st and tostring(st.Value)) or "Innocent"
-        elseif key == "HeroKilled" then
-            return tonumber(data.HeroKilled or data.HerosKilled) or 0
-        elseif key == "VillainKilled" then
-            return tonumber(data.VillainKilled or data.VillainsKilled) or 0
-        elseif key == "InnocentKilled" then
-            return tonumber(data.InnocentKilled or data.InnocentsKilled) or 0
+    local live = State.getClientData()
+    if key == "TP" then
+        local liveTp = type(live) == "table" and tonumber(live.TotalPower) or nil
+        if liveTp and liveTp > 0 then
+            return liveTp
+        end
+        local mirTp = tonumber(mirroredData.TotalPower)
+        if mirTp and mirTp > 0 then
+            return mirTp
+        end
+        return State.getStat("FS") + State.getStat("BT") + State.getStat("PP") + State.getStat("MS") + State.getStat("JF")
+    elseif key == "Rank" then
+        return State.getRankName()
+    end
+
+    local v = extractFromSource(live, key)
+    if v ~= nil then
+        return v
+    end
+    v = extractFromSource(mirroredData, key)
+    if v ~= nil then
+        return v
+    end
+
+    if key == "Reputation" then
+        local okAttr, attr = pcall(function()
+            return LocalPlayer and LocalPlayer:GetAttribute("Reputation")
+        end)
+        if okAttr and tonumber(attr) ~= nil then
+            return tonumber(attr)
+        end
+    elseif key == "Status" then
+        local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+        local st = ls and ls:FindFirstChild("Status")
+        if st and tostring(st.Value) ~= "" then
+            return tostring(st.Value)
         end
     end
 
     local fb = readGuiFallback()
-    if key == "TP" then
-        return (fb.FS or 0) + (fb.BT or 0) + (fb.PP or 0) + (fb.MS or 0) + (fb.JF or 0)
-    elseif key == "Rank" then
-        return "Unknown"
-    elseif key == "Status" then
-        return "Innocent"
+    if key == "Status" then
+        return (type(fb.Status) == "string" and #fb.Status > 0) and fb.Status or "Innocent"
     end
     return tonumber(fb[key]) or 0
 end
@@ -19814,6 +20033,83 @@ local function bindCharacter(char)
     end)
 end
 
+-- --- Read-Only Remote Mirror ---
+local function shallowCopyTable(tbl)
+    local out = {}
+    if type(tbl) == "table" then
+        for k, v in pairs(tbl) do
+            out[k] = v
+        end
+    end
+    return out
+end
+
+local GAIN_MIRROR_KEYS = {
+    FS_Gained_Handler = "FistStrength",
+    BT_Gained_Handler = "BodyToughness",
+    MS_Gained_Handler = "MovementSpeed",
+    JF_Gained_Handler = "JumpForce",
+    PP_Gained_Handler = "PsychicPower",
+    UpdateToken_Handler = "Token",
+}
+
+local function onMirroredClientEvent(...)
+    local args = { ... }
+    if type(args[1]) == "table" then
+        args = args[1]
+    end
+    local ev = args[1]
+    if type(ev) ~= "string" then
+        return
+    end
+    if ev == "SetUpGuiInfo" then
+        if type(args[2]) == "table" and args[2].Settings ~= nil then
+            mirroredData.Settings = args[2].Settings
+        end
+        if type(args[3]) == "table" then
+            for k, v in pairs(args[3]) do
+                mirroredData[k] = v
+            end
+            mirroredData.Finished_SetUpGuiInfo = true
+        end
+    elseif ev == "UpdateBasicStats" and type(args[2]) == "table" then
+        for k, v in pairs(args[2]) do
+            mirroredData[k] = v
+        end
+    elseif GAIN_MIRROR_KEYS[ev] and args[2] ~= nil then
+        mirroredData[GAIN_MIRROR_KEYS[ev]] = args[2]
+    elseif ev == "Inv_Handler" then
+        local action = args[2]
+        local payload = args[3]
+        local extra = args[4]
+        if action == "Full" and type(payload) == "table" then
+            if payload.Equipment ~= nil then
+                mirroredData.Equipment = payload.Equipment
+            end
+            if payload.Items ~= nil then
+                mirroredData.Items = payload.Items
+            end
+            if type(payload.Skins) == "table" then
+                mirroredSkins = shallowCopyTable(payload.Skins)
+            end
+        elseif action == "EquipmentUpdated" then
+            if payload ~= nil then
+                mirroredData.Equipment = payload
+            end
+            if type(extra) == "table" and type(extra.Skins) == "table" then
+                mirroredSkins = shallowCopyTable(extra.Skins)
+            end
+        elseif (action == "ItemAdded" or action == "ItemUpdated") and type(payload) == "table" and payload.itemID ~= nil then
+            if type(mirroredData.Items) ~= "table" then
+                mirroredData.Items = {}
+            end
+            mirroredData.Items[payload.itemID] = payload.amount
+        elseif action == "ItemRemoved" and type(payload) == "string" and type(mirroredData.Items) == "table" then
+            mirroredData.Items[payload] = nil
+        end
+    end
+end
+
 -- --- Lifecycle ---
 function State.init()
     State.running = true
@@ -19846,7 +20142,19 @@ function State.init()
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}
+    mirroredData = {}
+    mirroredSkins = {}
     State.captureBaseline()
+
+    local remote = State.getRemote()
+    if remote and remote:IsA("RemoteEvent") then
+        local okConn, rConn = pcall(function()
+            return remote.OnClientEvent:Connect(onMirroredClientEvent)
+        end)
+        if okConn and rConn then
+            table.insert(connections, rConn)
+        end
+    end
 
     for _, plr in ipairs(Players:GetPlayers()) do
         State.isFriendCached(plr, false)
@@ -19893,6 +20201,8 @@ function State.destroy()
         end)
     end
     connections = {}
+    mirroredData = {}
+    mirroredSkins = {}
     remoteCooldowns = {}
     friendCache = {}
     friendPending = {}
@@ -21986,6 +22296,8 @@ function Watcher.dumpNow()
         placeId = game.PlaceId,
         gameId = game.GameId,
         stats = State.getAllStats(),
+        dataDesynced = State.isDataDesynced(),
+        damageMult = State.getDamageMultiplier(),
         rankName = State.getRankName(),
         nextQuestSummary = nextQuestSummary,
         rates = State.getSessionRates(),
@@ -22073,8 +22385,18 @@ function Watcher.runSelfTest(services)
     end
 
     local stats = State.getAllStats()
-    record("State.ClientPlrData", State.getClientData() ~= nil, {
+    local desynced = State.isDataDesynced()
+    local dmgMult = State.getDamageMultiplier()
+    local zeroStatsWithTokens = (stats.FS == 0 and stats.BT == 0 and stats.PP == 0 and stats.Tokens > 0)
+    local clientDataOk = (State.getClientData() ~= nil) and (not desynced) and (not zeroStatsWithTokens)
+    record("State.ClientPlrData", clientDataOk, {
         saveLoaded = State.isSaveLoaded(),
+        dataDesynced = desynced,
+        damageMult = dmgMult,
+        fs = stats.FS,
+        bt = stats.BT,
+        pp = stats.PP,
+        mainQuestNo = stats.MainQuestNo,
         rank = stats.Rank,
         reputation = stats.Reputation,
         status = stats.Status,
@@ -22084,9 +22406,13 @@ function Watcher.runSelfTest(services)
 
     local counts = Registry.getDiscoveredCounts()
     local skills = Registry.getUnlockedSkills()
-    record("Registry.Discovery", counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0, {
+    local missingHighTpSkills = (stats.TP > 1e9)
+        and (skills.Fly == false and skills.SoulAttack == false and skills.BulletPunch == false)
+    local discOk = counts.fsAreas > 0 and counts.btAreas > 0 and counts.ppAreas > 0 and (not missingHighTpSkills)
+    record("Registry.Discovery", discOk, {
         counts = counts,
         unlockedSkills = skills,
+        missingHighTpSkills = missingHighTpSkills,
     })
 
     local ppAreas = Registry.getTrainingAreas("PP")
@@ -22165,10 +22491,13 @@ function Watcher.runSelfTest(services)
     if svc.QuestService and type(svc.QuestService.isMainQuestReady) == "function" then
         local curNo = State.getStat("MainQuestNo")
         local ready = svc.QuestService.isMainQuestReady()
-        local okQ1 = (curNo ~= 0) or (ready == true)
+        local q1FalseTrigger = (curNo == 0)
+            and (stats.TP > 1e6 or (stats.Rank ~= "Innocent" and stats.Rank ~= "Unknown"))
+        local okQ1 = (not q1FalseTrigger) and ((curNo ~= 0) or (ready == true))
         record("QuestService.Quest1Ready", okQ1, {
             mainQuestNo = curNo,
             isReady = ready,
+            q1FalseTrigger = q1FalseTrigger,
         })
     end
 
