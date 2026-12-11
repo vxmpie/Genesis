@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "22002f7",
-    builtAt = "2026-12-11 16:41",
+    commit = "3a61cad",
+    builtAt = "2026-12-11 16:52",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "3a61cad", date = "2026-12-11", message = "fix(spts): remove nonexistent Registry.getCFM call and stop Match Active Training buying fallback stats" },
+        { hash = "a8158ab", date = "2026-12-11", message = "build(spts): rebuild main.lua with self-test pcall guard" },
         { hash = "22002f7", date = "2026-12-11", message = "fix(spts): wrap Run Live Self-Test in pcall with SELFTEST_ERR banner" },
         { hash = "4ef8cec", date = "2026-12-11", message = "build(spts): rebuild main.lua for wave 2 (87f9fe0)" },
         { hash = "87f9fe0", date = "2026-12-11", message = "fix(spts): wave 2 P0 HP/RichText/Dodge/Gear hotfixes and Update 1.26 combat/AFK upgrades" },
         { hash = "2f8bf33", date = "2026-12-11", message = "build(spts): rebuild main.lua for Wave 1 (a4ee71f)" },
         { hash = "a4ee71f", date = "2026-12-11", message = "feat(spts): implement Wave 1 3-layer data engine and v1475/1.26 compatibility" },
         { hash = "3f3f02f", date = "2026-12-10", message = "build(spts): rebuild main.lua for v1.25.1 friend/squad and proximity anti-pingpong fix" },
-        { hash = "6f0bd6e", date = "2026-12-10", message = "fix(spts): centralize retry-safe friend cache, squad detection, and proximity anti-pingpong" },
-        { hash = "7c0396e", date = "2026-12-10", message = "build(spts): rebuild main.lua for 1.25 Wave 2 (e36e3a5)" },
     },
 }
 end
@@ -9225,12 +9225,10 @@ function Registry.getUnlockedSkills()
         unlocked.KillingIntent = true
     end
     if not unlocked.KillingIntent and pp >= 100000000 then
-        local cfm = Registry.getCFM()
-        if type(cfm) == "table" and type(cfm.IsThisSkillUnlocked) == "function" then
-            local okKi, resKi = pcall(cfm.IsThisSkillUnlocked, "KillingIntentAura")
-            if okKi and resKi == true then
-                unlocked.KillingIntent = true
-            end
+        local kiInfo = type(uInfo) == "table" and uInfo.KillingIntentAura or nil
+        local kiQuest = type(kiInfo) == "table" and tonumber(kiInfo.QuestNo) or 0
+        if mq >= kiQuest then
+            unlocked.KillingIntent = true
         end
     end
     if not seenInInfo.DragonBreath and mq >= 40 then
@@ -18646,7 +18644,9 @@ function UpgradeService.getAllowedStats()
                 syncLabel = primary
             end
         end
-        appendPriorityStats(allowed, seen)
+        if not VALID_STAT_SET[primary] then
+            appendPriorityStats(allowed, seen)
+        end
         return allowed, buyMode, syncLabel
     end
     if buyMode == "Priority Order" then
