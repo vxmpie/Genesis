@@ -1174,6 +1174,40 @@ def test_phase2_combat_v3_contracts() -> None:
     )
 
 
+def test_phase2_2_hotfix_contracts() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    step_src = combat_src.split("function CombatService.step()")[1].split("function CombatService.destroy()")[0]
+    tier3_src = combat_src.split('Config.get("cb_blitz_autofill_lower") == true and minZone > 1')[1].split("local oldestZone = safeZones[1]")[0]
+
+    check(
+        "Phase 2.2 Respawn Clamp: combat_service.lua clamps respawnIntervals to 9.0 (not 15.0) and guards currentZoneId",
+        "math.clamp(elapsed, 2.0, 9.0)" in combat_src
+        and "math.clamp(now - lastDeath, 2.0, 15.0)" not in combat_src
+        and "math.clamp(tNow - lastDeath, 2.0, 15.0)" not in combat_src
+        and ("currentZoneId ~= zid" in combat_src or "currentZoneId == zoneId" in combat_src)
+        and "currentZoneId == zid" in combat_src,
+    )
+    check(
+        "Phase 2.2 Empty Confirm: CombatService.step() refreshes zoneArrivedAt and enforces EMPTY_CONFIRM_SEC before blitzZoneClearedAt",
+        "zoneArrivedAt = os.clock()" in step_src
+        and "(now - v3State.emptyConfirmSinceAt) < EMPTY_CONFIRM_SEC" in step_src
+        and step_src.index("EMPTY_CONFIRM_SEC") < step_src.index("blitzZoneClearedAt[zone.id] = now")
+        and 'reason == "shard_blitz_fill"' in step_src,
+    )
+    check(
+        "Phase 2.2 Lower Autofill: Tier 3 shard_blitz_fill probes cooldown-ready lower zones",
+        "(clearedAt == nil or (now - clearedAt) >= zoneCd)" in tier3_src
+        and 'return bestLower, "shard_blitz_fill"' in tier3_src,
+    )
+    check(
+        "Phase 2.2 AoE Kill Deduplication: v3State.countedDeaths and v3State.recentEngagedMobs exist",
+        "recentEngagedMobs = {}" in combat_src
+        and "countedDeaths = {}" in combat_src
+        and "v3State.recentEngagedMobs[" in combat_src
+        and "v3State.countedDeaths[" in combat_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1185,6 +1219,7 @@ def main() -> int:
     test_update_guard_v4_5()
     test_phase1_contracts()
     test_phase2_combat_v3_contracts()
+    test_phase2_2_hotfix_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
