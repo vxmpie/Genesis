@@ -151,6 +151,18 @@ function QuestService.getDetailedMainQuestText()
 end
 
 function QuestService.getSpecialQuestText()
+    local snap = Registry.getLiveEventsSnapshot()
+    local quests = type(snap) == "table" and snap.quests or nil
+    local lines = {}
+    if type(quests) == "table" and #quests > 0 then
+        for _, q in ipairs(quests) do
+            local status = q.done == true and "[DONE]" or (q.allMet == true and "[READY]" or "[Locked]")
+            local pct = tonumber(q.readinessPct) or 0
+            table.insert(lines, string.format("%s: %.1f%% %s", tostring(q.name or q.id), pct, status))
+        end
+        return table.concat(lines, "\n")
+    end
+
     local data = State.getClientData()
     local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
     local sqData = qd and qd.SpecialQuest or nil
@@ -158,7 +170,6 @@ function QuestService.getSpecialQuestText()
     if type(sqData) ~= "table" then
         return "Special Quest: None active"
     end
-    local lines = {}
     for qId, entry in pairs(sqData) do
         if type(entry) == "table" then
             local title = tostring(entry.Name or entry.Title or qId)
@@ -170,11 +181,11 @@ function QuestService.getSpecialQuestText()
             end
             local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
             local req = tonumber(entry.Req or entry.Goal or entry.Max) or 0
-            local status = entry.Claim == true and "[CLAIMED]" or (req > 0 and prog >= req and "[READY]" or "")
+            local status = entry.Claim == true and " [DONE]" or (req > 0 and prog >= req and " [READY]" or "")
             if req > 0 then
-                table.insert(lines, string.format("%s: %s/%s %s", title, State.formatNumber(prog), State.formatNumber(req), status))
+                table.insert(lines, string.format("%s: %s/%s%s", title, State.formatNumber(prog), State.formatNumber(req), status))
             else
-                table.insert(lines, string.format("%s %s", title, status))
+                table.insert(lines, string.format("%s%s", title, status))
             end
         end
     end
@@ -838,7 +849,7 @@ function QuestService.getSpecialQuestTargets()
     return out
 end
 
-function QuestService.getNextPrioritizedTarget()
+local function findPrioritizedTarget(filterStat)
     local order = {
         tostring(Config.get("q_priority_1") or "Daily"),
         tostring(Config.get("q_priority_2") or "Main"),
@@ -856,7 +867,7 @@ function QuestService.getNextPrioritizedTarget()
         if getter then
             local targets = getter()
             for _, t in ipairs(targets) do
-                if t.eligible == true then
+                if t.eligible == true and (filterStat == nil or t.statCode == filterStat) then
                     return t
                 end
             end
@@ -865,15 +876,22 @@ function QuestService.getNextPrioritizedTarget()
     return nil
 end
 
+function QuestService.getNextPrioritizedTarget()
+    return findPrioritizedTarget(nil)
+end
+
 function QuestService.getActiveTrainingEta(activeStat)
-    local target = QuestService.getNextPrioritizedTarget()
+    local target = nil
+    if activeStat ~= nil then
+        target = findPrioritizedTarget(activeStat)
+    end
+    if not target then
+        target = QuestService.getNextPrioritizedTarget()
+    end
     if not target then
         return nil
     end
-    local statCode = activeStat or target.statCode
-    if activeStat and target.statCode ~= activeStat then
-        statCode = target.statCode or activeStat
-    end
+    local statCode = target.statCode
     if not statCode then
         return {
             stat = nil,
@@ -957,6 +975,7 @@ function QuestService.claimSpecialQuestNow()
     if (now - lastSpecialClaimAt) < 10.0 or State.isCombatEngaged == true then
         return false
     end
+    lastSpecialClaimAt = now
     local snap = Registry.getLiveEventsSnapshot()
     local readyNpc = nil
     for _, q in ipairs(snap.quests or {}) do
@@ -975,7 +994,6 @@ function QuestService.claimSpecialQuestNow()
     if not readyNpc then
         return false
     end
-    lastSpecialClaimAt = now
     local okTalk = QuestService.talkToSpecialNpc(readyNpc)
     if okTalk then
         task.wait(0.25)
@@ -1196,9 +1214,12 @@ end
 function QuestService.destroy()
     mainFailStreak = 0
     mainBackoffUntil = 0
+    isClaimingMain = false
     tutorialAllDone = false
     tutorialInFlight = false
-    periodicCooldowns = {}
+    periodicClaimAttemptAt = {}
+    lastSpecialNpcTalkAt = 0
+    lastSpecialClaimAt = 0
 end
 
 return QuestService

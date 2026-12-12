@@ -1268,6 +1268,63 @@ def test_phase3_contracts() -> None:
     )
 
 
+def test_phase3_1_contracts() -> None:
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 3.1 CPU Fix: registry.lua caches detectWeekendStatsStatus (30s) & getLiveEventsSnapshot (2s)",
+        "weekendStatusAt" in reg_src
+        and "liveEventsAt" in reg_src
+        and "< 30.0" in reg_src
+        and "< 2.0" in reg_src
+        and "cache.weekendStatus = nil" in reg_src
+        and "cache.liveEvents = nil" in reg_src,
+    )
+
+    claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow()")[1].split("function QuestService.claimDailyNow()")[0]
+    destroy_src = quest_src.split("function QuestService.destroy()")[1]
+    special_txt_src = quest_src.split("function QuestService.getSpecialQuestText()")[1].split("-- --- Natural Sath Dialog Helpers ---")[0]
+    check(
+        "Phase 3.1 QuestService: destroy() resets periodicClaimAttemptAt, claimSpecialQuestNow stamps lastSpecialClaimAt early, & getSpecialQuestText uses snapshot",
+        "periodicCooldowns" not in quest_src
+        and "periodicClaimAttemptAt = {}" in destroy_src
+        and "isClaimingMain = false" in destroy_src
+        and "lastSpecialNpcTalkAt = 0" in destroy_src
+        and "lastSpecialClaimAt = 0" in destroy_src
+        and claim_special_src.index("lastSpecialClaimAt = now") < claim_special_src.index("Registry.getLiveEventsSnapshot()")
+        and "findPrioritizedTarget(activeStat)" in quest_src
+        and "Registry.getLiveEventsSnapshot()" in special_txt_src,
+    )
+
+    check(
+        "Phase 3.1 Fast Death Train: train_service.lua skips Chain unequip on same-tier BT warps without oscillation lockout",
+        "desiredTier > 0 and desiredTier == liveTier" in train_src
+        and "forceUnequipForDeepRetreat" in train_src
+        and "oscillation" not in train_src.lower(),
+    )
+
+    dash_builders = [
+        "buildDashStatusBox",
+        "buildDashQuestBox",
+        "buildDashCharacterBox",
+        "buildDashSessionEventBox",
+        "buildDashSystemActivityBox",
+    ]
+    ui_locals = dict(analyze_luau_function_locals(SPTS_SRC / "ui.lua"))
+    builders_ok = all((b in ui_locals and ui_locals[b] < 100) for b in dash_builders)
+    check(
+        "Phase 3.1 Dashboard: 2-column helper builders < 100 locals, escapeRichText across cards, & synced Quick Controls",
+        builders_ok
+        and "dash_tr_enabled" in ui_src
+        and "dash_cb_enabled" in ui_src
+        and ui_src.count("escapeRichText(") >= 12,
+        ", ".join(f"{b}={ui_locals.get(b, -1)}" for b in dash_builders),
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1281,6 +1338,7 @@ def main() -> int:
     test_phase2_combat_v3_contracts()
     test_phase2_2_hotfix_contracts()
     test_phase3_contracts()
+    test_phase3_1_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

@@ -675,7 +675,8 @@ function TrainService.applyBodyChainNow(idx, force)
             return false
         end
         local liveTier = getLiveBTChainTier()
-        if appliedChainIdx == target and char:FindFirstChild("BTWeight") ~= nil and (liveTier == 0 or liveTier == target) then
+        if char:FindFirstChild("BTWeight") ~= nil and (liveTier == target or (appliedChainIdx == target and liveTier == 0)) then
+            appliedChainIdx = target
             hideWeightFrame("BTWeightFrame")
             return true
         end
@@ -1316,19 +1317,24 @@ local function trainBT()
     local ladder = {}
     local bestStepIdx = 0
 
-    local function ensureChainUnequippedBeforeWarp(targetArea)
+    local function ensureChainUnequippedBeforeWarp(targetArea, targetChainIdx, forceUnequipForDeepRetreat)
         if not targetArea or not targetArea.part then
+            return
+        end
+        local desiredTier = tonumber(targetChainIdx) or 0
+        local liveTier = getLiveBTChainTier()
+        if (not forceUnequipForDeepRetreat) and desiredTier > 0 and desiredTier == liveTier then
             return
         end
         local hrp = State.getHRP()
         local inside = hrp and Movement.isInsideBox(hrp.Position, targetArea.part, -0.5)
-        if (not inside) and (getLiveBTChainTier() > 0 or appliedChainIdx > 0) then
+        if (not inside) and (liveTier > 0 or appliedChainIdx > 0) then
             TrainService.applyBodyChainNow(0, true)
         end
     end
 
-    local function applyLadderStep(step)
-        ensureChainUnequippedBeforeWarp(step.area)
+    local function applyLadderStep(step, isDeepRetreat)
+        ensureChainUnequippedBeforeWarp(step.area, step.chainIdx, isDeepRetreat == true)
         ensureInsideArea(step.area, "BT")
         if step.chainIdx > 0 then
             TrainService.applyBodyChainNow(step.chainIdx)
@@ -1511,7 +1517,7 @@ local function trainBT()
                 btDeepRetreat = true
                 local deepStep = (bestStepIdx > 2) and ladder[bestStepIdx - 2] or nil
                 if deepStep and deepStep.area then
-                    applyLadderStep(deepStep)
+                    applyLadderStep(deepStep, true)
                     State.setDoing(
                         string.format("BT Tier-2 Step-Down (%s + Chain #%s)", deepStep.area.label, tostring(deepStep.chainIdx)),
                         "Train BT"
@@ -1522,7 +1528,7 @@ local function trainBT()
             else
                 local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
                 if retreatStep and retreatStep.area then
-                    applyLadderStep(retreatStep)
+                    applyLadderStep(retreatStep, false)
                     State.setDoing(
                         string.format("BT Step-Down (%s + Chain #%s)", retreatStep.area.label, tostring(retreatStep.chainIdx)),
                         "Train BT"
@@ -1532,7 +1538,7 @@ local function trainBT()
                 end
             end
         else
-            ensureChainUnequippedBeforeWarp(bestArea)
+            ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)
             ensureInsideArea(bestArea, "BT")
             if bestChainIdx > 0 then
                 TrainService.applyBodyChainNow(bestChainIdx)

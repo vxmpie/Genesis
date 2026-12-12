@@ -27,6 +27,10 @@ local cache = {
     skills = nil,
     skillsAt = 0,
     skillsKey = nil,
+    weekendStatus = nil,
+    weekendStatusAt = 0,
+    liveEvents = nil,
+    liveEventsAt = 0,
 }
 
 -- --- Safe Native Module Loader ---
@@ -188,6 +192,10 @@ function Registry.refresh()
     cache.shopItems = nil
     cache.npcs = nil
     cache.afkPads = nil
+    cache.weekendStatus = nil
+    cache.weekendStatusAt = 0
+    cache.liveEvents = nil
+    cache.liveEventsAt = 0
     Registry.invalidateSkillCache()
     Registry.ensurePopulated()
 end
@@ -1543,6 +1551,11 @@ function Registry.findSpecialNpcModel(npcKey)
 end
 
 local function detectWeekendStatsStatus()
+    local now = os.clock()
+    if cache.weekendStatus ~= nil and (now - (cache.weekendStatusAt or 0)) < 30.0 then
+        return cache.weekendStatus
+    end
+    local result = "Unknown"
     local attrs = {
         Workspace:GetAttribute("WeekendEvent"),
         Workspace:GetAttribute("Weekend2x"),
@@ -1551,27 +1564,38 @@ local function detectWeekendStatsStatus()
     }
     for _, v in ipairs(attrs) do
         if v == true then
-            return "Active (x2)"
+            result = "Active (x2)"
+            break
         elseif v == false then
-            return "Inactive"
+            result = "Inactive"
+            break
         end
     end
-    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    local sg = pg and pg:FindFirstChild("ScreenGui")
-    if sg then
-        for _, child in ipairs(sg:GetDescendants()) do
-            if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
-                local low = string.lower(child.Text)
-                if string.find(low, "weekend", 1, true) and (string.find(low, "2x", 1, true) or string.find(low, "x2", 1, true)) then
-                    return "Active (x2)"
+    if result == "Unknown" then
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local sg = pg and pg:FindFirstChild("ScreenGui")
+        if sg then
+            for _, child in ipairs(sg:GetDescendants()) do
+                if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
+                    local low = string.lower(child.Text)
+                    if string.find(low, "weekend", 1, true) and (string.find(low, "2x", 1, true) or string.find(low, "x2", 1, true)) then
+                        result = "Active (x2)"
+                        break
+                    end
                 end
             end
         end
     end
-    return "Unknown"
+    cache.weekendStatus = result
+    cache.weekendStatusAt = now
+    return result
 end
 
 function Registry.getLiveEventsSnapshot()
+    local now = os.clock()
+    if cache.liveEvents ~= nil and (now - (cache.liveEventsAt or 0)) < 2.0 then
+        return cache.liveEvents
+    end
     local liveLock = Registry.getSpecialLiveLock()
     local setsMod = Registry.getSpecialSets()
     local npcCfg = Registry.getSpecialNpcConfig()
@@ -1695,13 +1719,16 @@ function Registry.getLiveEventsSnapshot()
         return a.id < b.id
     end)
 
-    return {
+    local snap = {
         activeEvents = activeEvents,
         activeSets = activeSets,
         npcs = npcs,
         quests = quests,
         weekendStatus = detectWeekendStatsStatus(),
     }
+    cache.liveEvents = snap
+    cache.liveEventsAt = now
+    return snap
 end
 
 function Registry.getDiscoveredCounts()
