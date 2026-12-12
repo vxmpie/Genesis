@@ -1158,7 +1158,12 @@ def test_phase2_combat_v3_contracts() -> None:
         and "SpecialCastOk" in combat_src
         and "pickDensestClusterMob" in combat_src
         and "function CombatService.hasLiveTarget()" in combat_src
-        and "Workspace.StreamingEnabled" in combat_src,
+        and "getZoneLiveMonstersByRadius" in combat_src
+        and "blitzZoneClearedAt[currentZone.id] == nil" in combat_src
+        and "if Workspace.StreamingEnabled" not in combat_src
+        and "distToZone > 140" in combat_src
+        and 'reason == "shard_blitz_idle"' in combat_src
+        and "currentZoneId = nil" in combat_src.split('if reason == "shard_blitz_idle"')[1].split("return true")[0],
     )
     check(
         "Phase 2 Cadence & Watcher: init.lua 0.05s active-combat tick & watcher.lua 640/480 RemoteRate",
