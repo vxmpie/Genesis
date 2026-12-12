@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "938fb42",
-    builtAt = "2026-12-12 13:17",
+    commit = "91d2d3d",
+    builtAt = "2026-12-12 13:38",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "91d2d3d", date = "2026-12-12", message = "fix(spts): phase 2.2 shard blitz cooldowns, empty confirm, lower autofill, and aoe kill dedup" },
+        { hash = "0ec34e8", date = "2026-12-12", message = "fix(spts): restore proximity-aware Shard Blitz probing and fix 10T BT deadlock" },
         { hash = "938fb42", date = "2026-12-12", message = "feat(spts): implement Combat v3 zero-miss zone sweep, safe max-DPS burst, and Phase 1 micro-fixes" },
         { hash = "5ba1829", date = "2026-12-12", message = "feat(spts): upgrade dumper v3.1, audit cli v2, and p0 killlog/specialskill hotfixes" },
         { hash = "5015ada", date = "2026-12-11", message = "build: rebuild spts main.lua with Auto-Pause on Update" },
         { hash = "554c2d6", date = "2026-12-11", message = "feat: add Auto-Pause on Update toggle to Update Guard" },
         { hash = "8c724f3", date = "2026-12-11", message = "build(spts): rebuild main.lua for upgrade grace" },
         { hash = "32dec55", date = "2026-12-11", message = "fix(spts): keep Match Active Training stat for 20s grace when active train stat is momentarily cleared" },
-        { hash = "0ed0e76", date = "2026-12-11", message = "build(spts): rebuild main.lua for self-test and upgrade fixes" },
-        { hash = "3a61cad", date = "2026-12-11", message = "fix(spts): remove nonexistent Registry.getCFM call and stop Match Active Training buying fallback stats" },
     },
 }
 end
@@ -10024,6 +10024,8 @@ local v3State = {
     lastSpecialKey = nil,
     remoteConn = nil,
     closeInActive = false,
+    recentEngagedMobs = {},
+    countedDeaths = {},
 }
 local tracker = {
     initialized = false,
@@ -10168,6 +10170,7 @@ function CombatService.cleanupIfIdle()
     zoneArrivedAt = 0
     zoneClearedAt = {}
     blitzZoneClearedAt = {}
+    tracker.lastDeathAt = {}
     State.setCombatTarget("None")
 end
 
@@ -10184,6 +10187,7 @@ local function markZoneSwitched(newZoneId)
     lastZoneSwitchAt = os.clock()
     zoneSwitchJitter = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and 0 or (0.05 + (math.random() * 0.10))
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
+        tracker.lastDeathAt[currentZoneId] = nil
         endSoulAttack()
         activeMob = nil
         tracker.stallModel = nil
@@ -10276,9 +10280,16 @@ local function attachMobDied(mob, hum, knownZoneId)
         return
     end
     table.insert(conns, hum.Died:Connect(function()
+        local nowDied = os.clock()
         local zid = knownZoneId or resolveMobZoneId(mob)
-        if zid then
-            tracker.lastDeathAt[zid] = os.clock()
+        if zid and currentZoneId == zid then
+            tracker.lastDeathAt[zid] = nowDied
+        end
+        local engagedAt = v3State.recentEngagedMobs[mob]
+        if engagedAt and (nowDied - engagedAt) <= 5.0 and not v3State.countedDeaths[mob] then
+            v3State.countedDeaths[mob] = true
+            State.recordKill()
+            Watcher.recordAction("KILL", "Defeated " .. tostring(hum.DisplayName ~= "" and hum.DisplayName or mob.Name))
         end
     end))
 end
@@ -10287,14 +10298,38 @@ local function hookTrackedMob(mob)
     if not mob or tracker.mobConns[mob] then
         return
     end
+    local function recordRespawnInterval(zid, tNow)
+        if not zid or currentZoneId ~= zid then
+            return
+        end
+        local lastDeath = tracker.lastDeathAt[zid]
+        if not lastDeath then
+            return
+        end
+        local elapsed = tNow - lastDeath
+        if elapsed < 1.5 or elapsed > 10.0 then
+            return
+        end
+        local hrp = State.getHRP()
+        if not hrp then
+            return
+        end
+        local zonePos = nil
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            if z.id == zid then
+                zonePos = z.position
+                break
+            end
+        end
+        if zonePos and (hrp.Position - zonePos).Magnitude <= 140 then
+            tracker.respawnIntervals[zid] = math.clamp(elapsed, 2.0, 9.0)
+        end
+    end
     local now = os.clock()
     local zoneId = resolveMobZoneId(mob)
     if zoneId then
         blitzZoneClearedAt[zoneId] = nil
-        local lastDeath = tracker.lastDeathAt[zoneId]
-        if lastDeath and (now - lastDeath) >= 1.0 and (now - lastDeath) <= 30.0 then
-            tracker.respawnIntervals[zoneId] = math.clamp(now - lastDeath, 2.0, 15.0)
-        end
+        recordRespawnInterval(zoneId, now)
     end
     local conns = {}
     table.insert(conns, mob.AncestryChanged:Connect(function(_, parent)
@@ -10305,6 +10340,8 @@ local function hookTrackedMob(mob)
                 end)
             end
             tracker.mobConns[mob] = nil
+            v3State.recentEngagedMobs[mob] = nil
+            v3State.countedDeaths[mob] = nil
         end
     end))
     tracker.mobConns[mob] = conns
@@ -10321,11 +10358,7 @@ local function hookTrackedMob(mob)
                     zoneId = resolveMobZoneId(mob)
                     if zoneId then
                         blitzZoneClearedAt[zoneId] = nil
-                        local tNow = os.clock()
-                        local lastDeath = tracker.lastDeathAt[zoneId]
-                        if lastDeath and (tNow - lastDeath) >= 1.0 and (tNow - lastDeath) <= 30.0 then
-                            tracker.respawnIntervals[zoneId] = math.clamp(tNow - lastDeath, 2.0, 15.0)
-                        end
+                        recordRespawnInterval(zoneId, os.clock())
                     end
                 end
             end
@@ -10852,6 +10885,28 @@ function CombatService.selectTargetZone(readOnly)
                     return z, "shard_blitz_fill"
                 end
             end
+            local bestLower = nil
+            local bestLowerVisitedAt = math.huge
+            for i = #zones, 1, -1 do
+                local z = zones[i]
+                if z.id < minZone and CombatService.isZoneSafe(z) then
+                    local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
+                    local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+                    local clearedAt = blitzZoneClearedAt[z.id]
+                    if (z.id ~= currentZoneId or awayFromZone)
+                        and (clearedAt == nil or (now - clearedAt) >= zoneCd)
+                    then
+                        local ts = blitzLastVisitedAt[z.id] or 0
+                        if ts < bestLowerVisitedAt then
+                            bestLowerVisitedAt = ts
+                            bestLower = z
+                        end
+                    end
+                end
+            end
+            if bestLower then
+                return bestLower, "shard_blitz_fill"
+            end
         end
 
         local oldestZone = safeZones[1]
@@ -11259,6 +11314,17 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
 end
 
 local function attackMob(mob, zone, clusterPos, stance, liveMobs)
+    local engagedNow = os.clock()
+    if mob and mob.model then
+        v3State.recentEngagedMobs[mob.model] = engagedNow
+    end
+    if type(liveMobs) == "table" then
+        for _, m in ipairs(liveMobs) do
+            if m and m.model then
+                v3State.recentEngagedMobs[m.model] = engagedNow
+            end
+        end
+    end
     local unlocked = Registry.getUnlockedSkills()
     local fs = State.getStat("FS")
     local pp = State.getStat("PP")
@@ -11630,6 +11696,9 @@ function CombatService.step()
         State.combatStance = "Idle"
         activeMob = nil
         tracker.stallModel = nil
+        if currentZoneId ~= nil then
+            tracker.lastDeathAt[currentZoneId] = nil
+        end
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneEnteredAt = 0
@@ -11651,6 +11720,9 @@ function CombatService.step()
         State.combatStance = "Idle"
         activeMob = nil
         tracker.stallModel = nil
+        if currentZoneId ~= nil then
+            tracker.lastDeathAt[currentZoneId] = nil
+        end
         currentZoneId = nil
         sweepZoneId = nil
         blitzZoneClearedAt = {}
@@ -11688,6 +11760,9 @@ function CombatService.step()
         State.combatStance = "Idle"
         activeMob = nil
         tracker.stallModel = nil
+        if currentZoneId ~= nil then
+            tracker.lastDeathAt[currentZoneId] = nil
+        end
         currentZoneId = nil
         v3State.emptyConfirmSinceAt = 0
         zoneArrivedAt = 0
@@ -11792,7 +11867,8 @@ function CombatService.step()
                 activeMob.humanoid.Health <= 0
                 or activeMob.humanoid:GetState() == Enum.HumanoidStateType.Dead
             )
-            if isDead then
+            if isDead and activeMob.model and not v3State.countedDeaths[activeMob.model] then
+                v3State.countedDeaths[activeMob.model] = true
                 State.recordKill()
                 Watcher.recordAction("KILL", "Defeated " .. tostring(activeMob.displayName))
             end
@@ -11859,7 +11935,7 @@ function CombatService.step()
         if zoneClearedAt[zone.id] ~= nil and (now - zoneClearedAt[zone.id]) >= respawnCd then
             zoneClearedAt[zone.id] = nil
         end
-        if isBlitzMode and reason == "shard_blitz" and blitzZoneClearedAt[zone.id] ~= nil then
+        if isBlitzMode and (reason == "shard_blitz" or reason == "shard_blitz_fill") and blitzZoneClearedAt[zone.id] ~= nil then
             if (now - blitzZoneClearedAt[zone.id]) >= respawnCd then
                 blitzZoneClearedAt[zone.id] = nil
                 zoneClearedAt[zone.id] = nil
@@ -11869,6 +11945,7 @@ function CombatService.step()
         if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
             if distToZone > 140 then
                 positionNearTarget(zone.position, nil, stance)
+                v3State.emptyConfirmSinceAt = 0
                 zoneArrivedAt = 0
                 State.setCurrentZone(zone.label)
                 State.setCombatTarget("Streaming " .. tostring(zone.name))
@@ -11881,9 +11958,25 @@ function CombatService.step()
             end
             if (now - zoneArrivedAt) < streamGrace then
                 positionNearTarget(zone.position, nil, stance)
+                v3State.emptyConfirmSinceAt = 0
                 State.setCurrentZone(zone.label)
                 State.setCombatTarget("Streaming " .. tostring(zone.name))
                 State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                return true
+            end
+            if v3State.emptyConfirmSinceAt == 0 then
+                v3State.emptyConfirmSinceAt = now
+                positionNearTarget(zone.position, nil, stance)
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Confirming clear")
+                State.setDoing("Combat: Confirming " .. zone.label, "Combat")
+                return true
+            end
+            if (now - v3State.emptyConfirmSinceAt) < EMPTY_CONFIRM_SEC then
+                positionNearTarget(zone.position, nil, stance)
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Confirming clear")
+                State.setDoing("Combat: Confirming " .. zone.label, "Combat")
                 return true
             end
             zoneClearedAt[zone.id] = now
@@ -11891,6 +11984,7 @@ function CombatService.step()
                 blitzZoneClearedAt[zone.id] = now
                 blitzLastVisitedAt[zone.id] = now
             end
+            v3State.emptyConfirmSinceAt = 0
             zoneArrivedAt = 0
             if isBlitzMode then
                 return true
@@ -11922,6 +12016,8 @@ function CombatService.step()
 
     zoneClearedAt[zone.id] = nil
     blitzZoneClearedAt[zone.id] = nil
+    zoneArrivedAt = os.clock()
+    v3State.emptyConfirmSinceAt = 0
 
     State.isCombatEngaged = true
     State.combatStance = stance
@@ -12011,6 +12107,8 @@ function CombatService.destroy()
     v3State.lastSpecialCastAt = 0
     v3State.lastSpecialKey = nil
     v3State.closeInActive = false
+    v3State.recentEngagedMobs = {}
+    v3State.countedDeaths = {}
     toggleSyncFn = nil
     notifier = nil
 end
