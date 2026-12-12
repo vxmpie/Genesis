@@ -1988,8 +1988,12 @@ local function checkProximityThreat()
         return false
     end
     local radius = tonumber(Config.get("surv_prox_radius")) or 120
-    local smartOnly = Config.get("surv_prox_smart_only") == true
-    local myHum = smartOnly and State.getHumanoid() or nil
+    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
+    if action == "High Sky" then
+        action = "SafeZone"
+    end
+    local smartOnly = (action ~= "Server Hop") and (Config.get("surv_prox_smart_only") == true)
+    local myMaxHp = smartOnly and State.getEffectiveMaxHp() or 0
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
             local char = plr.Character
@@ -2002,10 +2006,19 @@ local function checkProximityThreat()
                         or KillLogService.isRevengeTarget(plr)
                     if not isHostile then
                         local theirHum = char:FindFirstChildOfClass("Humanoid")
-                        isThreat = theirHum ~= nil
-                            and myHum ~= nil
-                            and myHum.MaxHealth > 0
-                            and theirHum.MaxHealth >= (myHum.MaxHealth * 0.5)
+                        local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
+                        local theirMaxHp = 0
+                        if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") then
+                            local parsed = tonumber(theirMaxHpVal.Value)
+                            if parsed and parsed > 0 then
+                                theirMaxHp = parsed
+                            end
+                        end
+                        if theirMaxHp <= 0 or myMaxHp <= 0 then
+                            isThreat = true
+                        else
+                            isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                        end
                     end
                 end
                 if isThreat then
@@ -2017,13 +2030,16 @@ local function checkProximityThreat()
                     proxLoopCount = proxLoopCount + 1
                     proxLastThreatPlr = plr
                     State.recordProxDodge()
-                    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
-                    if action == "High Sky" then
-                        action = "SafeZone"
-                    end
                     Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
                     if action == "Server Hop" then
-                        TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
+                        local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                            isCrowdHop = true,
+                            fallbackMode = "Smart (Lower Only)",
+                        })
+                        if not hopped then
+                            Movement.tpToSafeZone()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        end
                     elseif action == "Sky Perch (In-Bounds)" then
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
@@ -2298,28 +2314,27 @@ local function checkAdminGuard()
 end
 
 local function stepCrowdAutoHop()
-    if Config.get("surv_crowd_hop_enabled") ~= true or State.paused or State.isDead then
-        crowdOverSince = 0
-        return false
-    end
-    if State.combatTarget ~= "None" or (os.clock() - lastRespawnAt) < 10 then
+    if Config.get("surv_crowd_hop_enabled") ~= true then
         crowdOverSince = 0
         return false
     end
     local count = #Players:GetPlayers()
     local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
-    if count > maxPlayersCap then
-        local now = os.clock()
-        if crowdOverSince == 0 then
-            crowdOverSince = now
-        end
-        local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
-        if (now - crowdOverSince) >= graceSec and now >= hopScanCooldownUntil and (now - lastHopAt) >= 15 then
-            crowdOverSince = 0
-            return TrainService.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
-        end
-    else
+    if count <= maxPlayersCap then
         crowdOverSince = 0
+        return false
+    end
+    local now = os.clock()
+    if crowdOverSince == 0 then
+        crowdOverSince = now
+    end
+    if State.paused or State.isDead or (now - lastRespawnAt) < 10 then
+        return false
+    end
+    local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
+    if (now - crowdOverSince) >= graceSec and now >= hopScanCooldownUntil and (now - lastHopAt) >= 15 then
+        crowdOverSince = 0
+        return TrainService.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
     end
     return false
 end
@@ -2632,15 +2647,15 @@ function TrainService.stepSurvival()
         State.isEvading = false
     end
 
+    if not State.isQuestTalking and stepCrowdAutoHop() then
+        return true
+    end
+
     if checkProximityThreat() then
         return true
     end
 
     if not State.isQuestTalking and checkKillLogThreat() then
-        return true
-    end
-
-    if not State.isQuestTalking and stepCrowdAutoHop() then
         return true
     end
 

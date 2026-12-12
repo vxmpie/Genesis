@@ -1357,6 +1357,48 @@ def test_phase3_2_contracts() -> None:
     )
 
 
+def test_crowd_and_prox_hop_contracts() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    crowd_fn = train_src.split("local function stepCrowdAutoHop()")[1].split("local function ensureRejoinBlocker()")[0]
+    check(
+        "Crowd Auto-Hop: no combatTarget reset and defer-only paused/dead/respawn guards",
+        'State.combatTarget ~= "None"' not in crowd_fn
+        and "if count <= maxPlayersCap then" in crowd_fn
+        and "if State.paused or State.isDead or (now - lastRespawnAt) < 10 then" in crowd_fn,
+    )
+
+    step_survival = train_src.split("function TrainService.stepSurvival()")[1].split("enforceBloxyStealthGuard()")[0]
+    crowd_idx = step_survival.find("stepCrowdAutoHop()")
+    prox_idx = step_survival.find("checkProximityThreat()")
+    check(
+        "Survival Order: stepCrowdAutoHop runs before checkProximityThreat",
+        crowd_idx != -1 and prox_idx != -1 and crowd_idx < prox_idx,
+        f"crowd_idx={crowd_idx}, prox_idx={prox_idx}",
+    )
+
+    prox_fn = train_src.split("local function checkProximityThreat()")[1].split("function TrainService.stepBootAndNotices()")[0]
+    check(
+        "Proximity Threat: smart-only uses MaxHP ValueBase + getEffectiveMaxHp; Server Hop uses lower-server hop + SafeZone fallback",
+        "State.getEffectiveMaxHp()" in prox_fn
+        and 'theirHum:FindFirstChild("MaxHP", true)' in prox_fn
+        and "theirHum.MaxHealth" not in prox_fn
+        and 'Witness Hop (" .. plr.Name .. ")"' in prox_fn
+        and "isCrowdHop = true" in prox_fn
+        and 'fallbackMode = "Smart (Lower Only)"' in prox_fn
+        and "if not hopped then" in prox_fn
+        and "Movement.tpToSafeZone()" in prox_fn,
+    )
+
+    check(
+        "UI Proximity Action: exposes SafeZone, Server Hop, Sky Perch (In-Bounds) with clear label/tooltip",
+        'Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" }' in ui_src
+        and 'Text = "When Player In Radius"' in ui_src
+        and "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server" in ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1372,6 +1414,7 @@ def main() -> int:
     test_phase3_contracts()
     test_phase3_1_contracts()
     test_phase3_2_contracts()
+    test_crowd_and_prox_hop_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

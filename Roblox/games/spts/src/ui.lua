@@ -1272,9 +1272,10 @@ local function buildSurvivalTab(ctx)
     addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
-        Values = { "SafeZone", "Sky Perch (In-Bounds)", "Server Hop" },
+        Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
         Default = Config.get("surv_prox_action"),
-        Text = "Proximity Action",
+        Text = "When Player In Radius",
+        Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
         Callback = function(val)
             Config.set("surv_prox_action", tostring(val))
         end,

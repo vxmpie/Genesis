@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "6486c36",
-    builtAt = "2026-12-12 15:20",
+    commit = "8b8783b",
+    builtAt = "2026-12-12 23:32",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
         { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
         { hash = "6381df2", date = "2026-12-12", message = "feat(spts): Phase 3.1 quest CPU fix, same-chain BT warp, QuestService fixes, and Dashboard redesign" },
         { hash = "b657000", date = "2026-12-12", message = "feat(spts): Phase 3 Dashboard audit, rolling ETA, Quest Priority Router, Live Events & TimeCoin HUD" },
@@ -38,7 +39,6 @@ return {
         { hash = "91d2d3d", date = "2026-12-12", message = "fix(spts): phase 2.2 shard blitz cooldowns, empty confirm, lower autofill, and aoe kill dedup" },
         { hash = "0ec34e8", date = "2026-12-12", message = "fix(spts): restore proximity-aware Shard Blitz probing and fix 10T BT deadlock" },
         { hash = "938fb42", date = "2026-12-12", message = "feat(spts): implement Combat v3 zero-miss zone sweep, safe max-DPS burst, and Phase 1 micro-fixes" },
-        { hash = "5ba1829", date = "2026-12-12", message = "feat(spts): upgrade dumper v3.1, audit cli v2, and p0 killlog/specialskill hotfixes" },
     },
 }
 end
@@ -18987,8 +18987,12 @@ local function checkProximityThreat()
         return false
     end
     local radius = tonumber(Config.get("surv_prox_radius")) or 120
-    local smartOnly = Config.get("surv_prox_smart_only") == true
-    local myHum = smartOnly and State.getHumanoid() or nil
+    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
+    if action == "High Sky" then
+        action = "SafeZone"
+    end
+    local smartOnly = (action ~= "Server Hop") and (Config.get("surv_prox_smart_only") == true)
+    local myMaxHp = smartOnly and State.getEffectiveMaxHp() or 0
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
             local char = plr.Character
@@ -19001,10 +19005,19 @@ local function checkProximityThreat()
                         or KillLogService.isRevengeTarget(plr)
                     if not isHostile then
                         local theirHum = char:FindFirstChildOfClass("Humanoid")
-                        isThreat = theirHum ~= nil
-                            and myHum ~= nil
-                            and myHum.MaxHealth > 0
-                            and theirHum.MaxHealth >= (myHum.MaxHealth * 0.5)
+                        local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
+                        local theirMaxHp = 0
+                        if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") then
+                            local parsed = tonumber(theirMaxHpVal.Value)
+                            if parsed and parsed > 0 then
+                                theirMaxHp = parsed
+                            end
+                        end
+                        if theirMaxHp <= 0 or myMaxHp <= 0 then
+                            isThreat = true
+                        else
+                            isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                        end
                     end
                 end
                 if isThreat then
@@ -19016,13 +19029,16 @@ local function checkProximityThreat()
                     proxLoopCount = proxLoopCount + 1
                     proxLastThreatPlr = plr
                     State.recordProxDodge()
-                    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
-                    if action == "High Sky" then
-                        action = "SafeZone"
-                    end
                     Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
                     if action == "Server Hop" then
-                        TrainService.triggerServerHop("Proximity Dodge (" .. plr.Name .. ")")
+                        local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                            isCrowdHop = true,
+                            fallbackMode = "Smart (Lower Only)",
+                        })
+                        if not hopped then
+                            Movement.tpToSafeZone()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        end
                     elseif action == "Sky Perch (In-Bounds)" then
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
@@ -19297,28 +19313,27 @@ local function checkAdminGuard()
 end
 
 local function stepCrowdAutoHop()
-    if Config.get("surv_crowd_hop_enabled") ~= true or State.paused or State.isDead then
-        crowdOverSince = 0
-        return false
-    end
-    if State.combatTarget ~= "None" or (os.clock() - lastRespawnAt) < 10 then
+    if Config.get("surv_crowd_hop_enabled") ~= true then
         crowdOverSince = 0
         return false
     end
     local count = #Players:GetPlayers()
     local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
-    if count > maxPlayersCap then
-        local now = os.clock()
-        if crowdOverSince == 0 then
-            crowdOverSince = now
-        end
-        local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
-        if (now - crowdOverSince) >= graceSec and now >= hopScanCooldownUntil and (now - lastHopAt) >= 15 then
-            crowdOverSince = 0
-            return TrainService.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
-        end
-    else
+    if count <= maxPlayersCap then
         crowdOverSince = 0
+        return false
+    end
+    local now = os.clock()
+    if crowdOverSince == 0 then
+        crowdOverSince = now
+    end
+    if State.paused or State.isDead or (now - lastRespawnAt) < 10 then
+        return false
+    end
+    local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
+    if (now - crowdOverSince) >= graceSec and now >= hopScanCooldownUntil and (now - lastHopAt) >= 15 then
+        crowdOverSince = 0
+        return TrainService.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
     end
     return false
 end
@@ -19631,15 +19646,15 @@ function TrainService.stepSurvival()
         State.isEvading = false
     end
 
+    if not State.isQuestTalking and stepCrowdAutoHop() then
+        return true
+    end
+
     if checkProximityThreat() then
         return true
     end
 
     if not State.isQuestTalking and checkKillLogThreat() then
-        return true
-    end
-
-    if not State.isQuestTalking and stepCrowdAutoHop() then
         return true
     end
 
@@ -23105,9 +23120,10 @@ local function buildSurvivalTab(ctx)
     addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
     addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
     proxBox:AddDropdown("surv_prox_action", {
-        Values = { "SafeZone", "Sky Perch (In-Bounds)", "Server Hop" },
+        Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
         Default = Config.get("surv_prox_action"),
-        Text = "Proximity Action",
+        Text = "When Player In Radius",
+        Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
         Callback = function(val)
             Config.set("surv_prox_action", tostring(val))
         end,
