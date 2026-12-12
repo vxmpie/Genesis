@@ -172,10 +172,35 @@ local function escapeRichText(str)
     return s
 end
 
+local function formatQuestEtaLine()
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    if not okEta or type(eta) ~= "table" then
+        return "Quest Goal: All active prioritized goals met"
+    end
+    local qType = escapeRichText(eta.questLabel or eta.questType or "Quest")
+    if not eta.stat then
+        return string.format("Quest Goal: [%s] %s", qType, escapeRichText(eta.etaText or "Mob Kills"))
+    end
+    local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+    return string.format(
+        "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
+        qType,
+        escapeRichText(eta.stat),
+        State.formatNumber(eta.current),
+        State.formatNumber(eta.req),
+        State.formatNumber(rateHr),
+        escapeRichText(eta.etaText or "Calculating...")
+    )
+end
+
 local function formatStatsRichText()
     local s = State.getAllStats()
+    local tc = State.getTimeCoinInfo()
+    local tcLine = tc.loaded
+        and string.format("Time Coins: %s (%d/hr, next ~%dm)", State.formatNumber(tc.coins), tc.coinsPerHour, tc.nextCoinMin)
+        or "Time Coins: Syncing..."
     return string.format(
-        '<font color="#F5B82E"><b>Power, Currency &amp; Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTP: %s | Rank: %s\nTokens: %s | Shards: %s | MQ: #%d',
+        '<font color="#F5B82E"><b>Power, Currency &amp; Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s | TP: %s\nRank: %s | MQ: #%d\nTokens: %s | Shards: %s\n%s',
         State.formatNumber(s.FS),
         State.formatNumber(s.BT),
         State.formatNumber(s.PP),
@@ -183,18 +208,21 @@ local function formatStatsRichText()
         State.formatNumber(s.JF),
         State.formatNumber(s.TP),
         escapeRichText(s.Rank),
+        tonumber(s.MainQuestNo) or 0,
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
-        tonumber(s.MainQuestNo) or 0
+        escapeRichText(tcLine)
     )
 end
 
 local function formatRatesEtaRichText()
-    local r = State.getSessionRates()
-    local perf = Watcher.getPerfSnapshot()
+    local r = State.getSessionRates() or {}
+    local perf = Watcher.getPerfSnapshot() or {}
     local targetStat = select(1, TrainService.resolveTargetStat()) or "PP"
+    local fps = tonumber(perf.fps) or 0
+    local ram = tonumber(perf.ramMB) or 0
     return string.format(
-        '<font color="#4ADE80"><b>Session Gains / hr &amp; ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s',
+        '<font color="#4ADE80"><b>Session Gains / hr &amp; ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s\n%s',
         State.formatNumber(r.FS),
         State.formatNumber(r.BT),
         State.formatNumber(r.PP),
@@ -202,10 +230,11 @@ local function formatRatesEtaRichText()
         State.formatNumber(r.JF),
         State.formatNumber(r.Tokens),
         State.formatNumber(r.Shards),
-        State.mobKills,
-        State.deaths,
-        perf.fps,
-        perf.ramMB,
+        tonumber(State.mobKills) or 0,
+        tonumber(State.deaths) or 0,
+        fps,
+        ram,
+        formatQuestEtaLine(),
         escapeRichText(TrainService.getNextZoneETA(targetStat)),
         escapeRichText(TrainService.getNextRankETA())
     )
@@ -214,18 +243,17 @@ end
 local function formatStatusRichText()
     local counts = Registry.getDiscoveredCounts()
     return string.format(
-        '<font color="#60A5FA"><b>Live Activity</b></font>\nAction: %s\nZone: %s | Target: %s\nDiscovered: FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d)',
+        '<font color="#60A5FA"><b>Live Activity</b></font>\nAction: %s\nZone: %s | Target: %s\nDiscovered: FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d)',
         escapeRichText(State.doing),
         escapeRichText(State.currentZone),
         escapeRichText(State.combatTarget),
-        counts.fsAreas,
-        counts.btAreas,
-        counts.ppAreas,
-        counts.monsterZones,
-        counts.legWeights,
-        counts.dumbbells,
-        counts.chains,
-        counts.packs
+        tonumber(counts.fsAreas) or 0,
+        tonumber(counts.btAreas) or 0,
+        tonumber(counts.ppAreas) or 0,
+        tonumber(counts.monsterZones) or 0,
+        tonumber(counts.legWeights) or 0,
+        tonumber(counts.dumbbells) or 0,
+        tonumber(counts.chains) or 0
     )
 end
 
@@ -314,6 +342,7 @@ local function buildDashboardTab(ctx)
         Func = function()
             State.setUpdateGuardPaused(false, nil)
             State.setPaused(Config.get("pause_all") == true)
+            ctx.setLabelIfChanged("status", ctx.statusLabel, formatStatusRichText())
             Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
             hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
         end,
@@ -336,7 +365,11 @@ local function buildDashboardTab(ctx)
         Func = function()
             State.captureBaseline()
             State.mobKills = 0
+            State.repKills = 0
+            State.counterKills = 0
             State.deaths = 0
+            ctx.setLabelIfChanged("stats", ctx.statsLabel, formatStatsRichText())
+            ctx.setLabelIfChanged("rates", ctx.ratesLabel, formatRatesEtaRichText())
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
         end,
     })
@@ -399,18 +432,19 @@ local function buildTrainingTab(ctx)
     local autoBox = hub:addLeftGroupbox(tab, "Auto Training & Quest Pilot", "zap")
     addToggle(autoBox, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
     autoBox:AddDropdown("tr_mode", {
-        Values = { "Main Quest Auto", "Single Stat", "Smart Balanced", "Target Queue" },
+        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
         Default = Config.get("tr_mode"),
         Text = "Training Mode",
-        Tooltip = "Main Quest Auto strictly farms active Sath quest stat; Single Stat uses Single Stat Target",
+        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
         Callback = function(val)
             Config.set("tr_mode", tostring(val))
         end,
     })
-    autoBox:AddLabel({
-        Text = "Mode Hint: Main Quest Auto ignores Single Stat Target until all Main Quests finish.",
+    addToggle(autoBox, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
+    ctx.trainEtaLabel = enableRichText(autoBox:AddLabel({
+        Text = formatQuestEtaLine(),
         DoesWrap = true,
-    })
+    }))
     autoBox:AddDropdown("tr_stat", {
         Values = { "FS", "BT", "PP", "MS", "JF" },
         Default = Config.get("tr_stat"),
@@ -1050,6 +1084,166 @@ local function buildSurvivalTab(ctx)
 end
 
 -- --- Tab 7: Quests & Ranks ---
+local function formatQuestPriorityRichText()
+    local line = formatQuestEtaLine()
+    local nextTarget = QuestService.getNextPrioritizedTarget()
+    if not nextTarget then
+        return '<font color="#4ADE80"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
+    end
+    return string.format(
+        '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',
+        escapeRichText(nextTarget.questType),
+        escapeRichText(nextTarget.name),
+        escapeRichText(nextTarget.statCode or "Mob"),
+        line
+    )
+end
+
+local function formatLiveEventsRichText()
+    local snap = Registry.getLiveEventsSnapshot()
+    local evList = snap.activeEvents or {}
+    local evBanner = #evList > 0 and (table.concat(evList, ", ") .. " Event: LIVE") or "No Active Live Events"
+    local lines = {
+        string.format('<font color="#F87171"><b>%s</b></font>', escapeRichText(evBanner)),
+        string.format("Weekend x2 Stats: %s", escapeRichText(snap.weekendStatus or "Unknown")),
+    }
+    local npcs = snap.npcs or {}
+    if #npcs > 0 then
+        local npcNames = {}
+        for _, n in ipairs(npcs) do
+            table.insert(npcNames, string.format("%s (%s)", n.name, n.kind))
+        end
+        table.insert(lines, "Event NPCs: " .. escapeRichText(table.concat(npcNames, ", ")))
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    for _, q in ipairs(snap.quests or {}) do
+        local statusTxt = q.done and "Completed"
+            or (q.allMet and "Ready to Claim" or ((q.readinessPct >= minReady) and "Eligible to Farm" or "Locked - Need More Power"))
+        table.insert(lines, string.format(
+            "<b>%s</b> [%s] (Readiness: %.2f%%)",
+            escapeRichText(q.name),
+            escapeRichText(statusTxt),
+            tonumber(q.readinessPct) or 0
+        ))
+        for _, g in ipairs(q.goals or {}) do
+            table.insert(lines, string.format(
+                "  %s: %s / %s (%.2f%%)",
+                escapeRichText(g.statCode),
+                State.formatNumber(g.current),
+                State.formatNumber(g.req),
+                tonumber(g.pct) or 0
+            ))
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+local function buildQuestPriorityBox(ctx, tab)
+    local hub = ctx.hub
+    local prioBox = hub:addRightGroupbox(tab, "Quest Priority Router", "list-ordered")
+    if not prioBox then
+        return
+    end
+    ctx.questPriorityLabel = enableRichText(prioBox:AddLabel({
+        Text = formatQuestPriorityRichText(),
+        DoesWrap = true,
+    }))
+    local choices = { "Daily", "Main", "Weekly", "Special", "None" }
+    for idx = 1, 4 do
+        local key = "q_priority_" .. tostring(idx)
+        prioBox:AddDropdown(key, {
+            Values = choices,
+            Default = Config.get(key),
+            Text = "Quest Priority #" .. tostring(idx),
+            Callback = function(val)
+                Config.set(key, tostring(val))
+                if ctx.questPriorityLabel then
+                    ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText())
+                end
+            end,
+        })
+    end
+end
+
+local function buildLiveEventsBox(ctx, tab)
+    local hub = ctx.hub
+    local evBox = hub:addRightGroupbox(tab, "Live Events & Special Skills", "flame")
+    if not evBox then
+        return
+    end
+    ctx.liveEventsLabel = enableRichText(evBox:AddLabel({
+        Text = formatLiveEventsRichText(),
+        DoesWrap = true,
+    }))
+    addToggle(evBox, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
+    addSlider(evBox, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
+    addToggle(evBox, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
+    hub:addPairedButtons(evBox, {
+        Text = "TP to Frost Wraith",
+        Func = function()
+            local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
+            hub:notify("Live Event", ok and "Warped to Frost Wraith" or tostring(err), 2, ok and "compass" or "alert-triangle")
+        end,
+    }, {
+        Text = "TP to Demon Broker",
+        Func = function()
+            local ok, err = QuestService.tpToSpecialNpc("DemonBroker")
+            hub:notify("Live Event", ok and "Warped to Demon Broker" or tostring(err), 2, ok and "compass" or "alert-triangle")
+        end,
+    })
+
+    local skills = Registry.getUnlockedSkills()
+    local specialList = type(skills) == "table" and skills.SpecialSkills or {}
+    if type(specialList) == "table" and #specialList > 0 then
+        local modeOpts = {}
+        local modeLookup = {}
+        local sCfg = Registry.getSpecialSkillConfig()
+        for _, skillId in ipairs(specialList) do
+            local modes = nil
+            if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
+                local okM, resM = pcall(sCfg.GetModes, skillId)
+                if okM and type(resM) == "table" then
+                    modes = resM
+                end
+            end
+            if type(modes) == "table" then
+                for k, v in pairs(modes) do
+                    local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
+                    if mName then
+                        local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
+                        table.insert(modeOpts, opt)
+                        modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                    end
+                end
+            end
+        end
+        table.sort(modeOpts)
+        if #modeOpts > 0 then
+            evBox:AddDropdown("special_skill_mode_dd", {
+                Values = modeOpts,
+                Default = modeOpts[1],
+                Text = "Special Skill Mode",
+                Callback = function(val)
+                    local item = modeLookup[tostring(val)]
+                    if item then
+                        State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+                    end
+                end,
+            })
+        else
+            evBox:AddLabel({
+                Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
+                DoesWrap = true,
+            })
+        end
+    else
+        evBox:AddLabel({
+            Text = "Special Skill Mode: No Special Skills unlocked yet",
+            DoesWrap = true,
+        })
+    end
+end
+
 local function buildQuestsRanksTab(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Quests & Ranks", "award")
@@ -1099,6 +1293,9 @@ local function buildQuestsRanksTab(ctx)
         Text = formatRankProgressRichText(),
         DoesWrap = true,
     }))
+
+    pcall(buildQuestPriorityBox, ctx, tab)
+    pcall(buildLiveEventsBox, ctx, tab)
 end
 
 -- --- Tab 8: Upgrades & Shop ---
@@ -1624,55 +1821,41 @@ local function startLiveRefreshLoop(ctx)
             local perf = Watcher.getPerfSnapshot()
             if ctx.miniHudPill and Config.get("ui_mini_hud") == true then
                 pcall(function()
-                    ctx.miniHudPill:setText(string.format("FPS %d | %s | %s", perf.fps, State.activeMode, State.currentZone))
+                    local fpsVal = tonumber(perf and perf.fps) or 0
+                    ctx.miniHudPill:setText(string.format("FPS %d | %s | %s", fpsVal, tostring(State.activeMode or "Idle"), tostring(State.currentZone or "None")))
                 end)
             end
             if ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() then
-                if isLabelVisible(ctx.statsLabel) then
-                    ctx.setLabelIfChanged("stats", ctx.statsLabel, formatStatsRichText())
+                local function safeRefresh(key, lbl, fn)
+                    if lbl and isLabelVisible(lbl) then
+                        local ok, txt = pcall(fn)
+                        if ok and type(txt) == "string" then
+                            ctx.setLabelIfChanged(key, lbl, txt)
+                        end
+                    end
                 end
-                if isLabelVisible(ctx.ratesLabel) then
-                    ctx.setLabelIfChanged("rates", ctx.ratesLabel, formatRatesEtaRichText())
-                end
-                if isLabelVisible(ctx.statusLabel) then
-                    ctx.setLabelIfChanged("status", ctx.statusLabel, formatStatusRichText())
-                end
-                if isLabelVisible(ctx.autoStartLabel) then
-                    ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
-                end
-                if isLabelVisible(ctx.actionLogLabel) then
-                    ctx.setLabelIfChanged("actionLog", ctx.actionLogLabel, Watcher.getRecentActionsText(8))
-                end
-                if isLabelVisible(ctx.weightCapLabel) then
-                    ctx.setLabelIfChanged("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus())
-                end
-                if isLabelVisible(ctx.chainDbStatusLabel) then
-                    ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus())
-                end
-                if isLabelVisible(ctx.questLabel) then
-                    ctx.setLabelIfChanged("quest", ctx.questLabel, QuestService.getDetailedMainQuestText())
-                end
-                if isLabelVisible(ctx.rankLabel) then
-                    ctx.setLabelIfChanged("rank", ctx.rankLabel, formatRankProgressRichText())
-                end
-                if isLabelVisible(ctx.radarLabel) then
-                    ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-                end
-                if isLabelVisible(ctx.killLogLabel) then
-                    ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
-                end
-                if isLabelVisible(ctx.repLabel) then
-                    ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())
-                end
-                if isLabelVisible(ctx.huntIndexLabel) then
-                    ctx.setLabelIfChanged("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText())
-                end
-                if isLabelVisible(ctx.combatStrategyLabel) then
-                    ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary())
-                end
-                if isLabelVisible(ctx.upgradeStatusLabel) then
-                    ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText())
-                end
+                safeRefresh("stats", ctx.statsLabel, formatStatsRichText)
+                safeRefresh("rates", ctx.ratesLabel, formatRatesEtaRichText)
+                safeRefresh("status", ctx.statusLabel, formatStatusRichText)
+                safeRefresh("autoStart", ctx.autoStartLabel, formatAutoStartRichText)
+                safeRefresh("actionLog", ctx.actionLogLabel, function()
+                    return Watcher.getRecentActionsText(8)
+                end)
+                safeRefresh("trainEta", ctx.trainEtaLabel, formatQuestEtaLine)
+                safeRefresh("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus)
+                safeRefresh("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus)
+                safeRefresh("quest", ctx.questLabel, QuestService.getDetailedMainQuestText)
+                safeRefresh("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText)
+                safeRefresh("liveEvents", ctx.liveEventsLabel, formatLiveEventsRichText)
+                safeRefresh("rank", ctx.rankLabel, formatRankProgressRichText)
+                safeRefresh("radar", ctx.radarLabel, function()
+                    return RadarService.formatInspectText(ctx.selectedRadarPlayer)
+                end)
+                safeRefresh("killlog", ctx.killLogLabel, KillLogService.getSummaryText)
+                safeRefresh("rep", ctx.repLabel, RepService.getTelemetryText)
+                safeRefresh("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText)
+                safeRefresh("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary)
+                safeRefresh("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText)
                 if ctx.hub and ctx.hub.Toggles then
                     for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
                         local tog = ctx.hub.Toggles[syncKey]

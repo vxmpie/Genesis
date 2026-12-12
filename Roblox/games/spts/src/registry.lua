@@ -119,6 +119,33 @@ function Registry.getSpecialQuestConfig()
     end)
 end
 
+function Registry.getSpecialLiveLock()
+    return safeRequire("SpecialLiveLock", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local ss = mods and mods:FindFirstChild("SpecialSkill")
+        return (ss and ss:FindFirstChild("SpecialLiveLock"))
+            or ReplicatedStorage:FindFirstChild("SpecialLiveLock", true)
+    end)
+end
+
+function Registry.getSpecialSets()
+    return safeRequire("SpecialSets", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local ss = mods and mods:FindFirstChild("SpecialSkill")
+        return (ss and ss:FindFirstChild("SpecialSets"))
+            or ReplicatedStorage:FindFirstChild("SpecialSets", true)
+    end)
+end
+
+function Registry.getSpecialNpcConfig()
+    return safeRequire("SpecialNpcConfig", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local sn = mods and mods:FindFirstChild("SpecialNpc")
+        return (sn and sn:FindFirstChild("SpecialNpcConfig"))
+            or ReplicatedStorage:FindFirstChild("SpecialNpcConfig", true)
+    end)
+end
+
 function Registry.getRemoteController()
     return safeRequire("RemoteController", function()
         local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
@@ -136,6 +163,9 @@ function Registry.ensurePopulated()
     Registry.getItemConfig()
     Registry.getItemShopConfig()
     Registry.getSpecialQuestConfig()
+    Registry.getSpecialLiveLock()
+    Registry.getSpecialSets()
+    Registry.getSpecialNpcConfig()
     if not cds or not cds.FS_Training then
         State.fireRemote({ "RequestTrainingData" })
     end
@@ -1494,6 +1524,184 @@ function Registry.getSafeZonePart()
     local map = Workspace:FindFirstChild("Map")
     local dec = map and map:FindFirstChild("Decorations")
     return dec and dec:FindFirstChild("SafeZoneEffectPart") or nil
+end
+
+function Registry.findSpecialNpcModel(npcKey)
+    if type(npcKey) ~= "string" or #npcKey == 0 then
+        return nil, nil
+    end
+    local target = Workspace:FindFirstChild(npcKey, true)
+    if target then
+        local part = target:IsA("BasePart") and target
+            or target:FindFirstChild("HumanoidRootPart")
+            or target:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return target, part
+        end
+    end
+    return nil, nil
+end
+
+local function detectWeekendStatsStatus()
+    local attrs = {
+        Workspace:GetAttribute("WeekendEvent"),
+        Workspace:GetAttribute("Weekend2x"),
+        ReplicatedStorage:GetAttribute("WeekendEvent"),
+        ReplicatedStorage:GetAttribute("Weekend2x"),
+    }
+    for _, v in ipairs(attrs) do
+        if v == true then
+            return "Active (x2)"
+        elseif v == false then
+            return "Inactive"
+        end
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg then
+        for _, child in ipairs(sg:GetDescendants()) do
+            if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
+                local low = string.lower(child.Text)
+                if string.find(low, "weekend", 1, true) and (string.find(low, "2x", 1, true) or string.find(low, "x2", 1, true)) then
+                    return "Active (x2)"
+                end
+            end
+        end
+    end
+    return "Unknown"
+end
+
+function Registry.getLiveEventsSnapshot()
+    local liveLock = Registry.getSpecialLiveLock()
+    local setsMod = Registry.getSpecialSets()
+    local npcCfg = Registry.getSpecialNpcConfig()
+    local sqCfg = Registry.getSpecialQuestConfig()
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sqData = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or {}
+
+    local activeEvents = {}
+    if type(liveLock) == "table" and type(liveLock.Events) == "table" then
+        for evName, isLive in pairs(liveLock.Events) do
+            if isLive == true then
+                table.insert(activeEvents, tostring(evName))
+            end
+        end
+        table.sort(activeEvents)
+    end
+
+    local activeSets = {}
+    if type(setsMod) == "table" and type(setsMod.Sets) == "table" then
+        for setName, setTbl in pairs(setsMod.Sets) do
+            if type(setTbl) == "table" and setTbl.Released == true then
+                local evName = tostring(setTbl.Event or "")
+                local evLive = (evName == "") or (type(liveLock) == "table" and type(liveLock.Events) == "table" and liveLock.Events[evName] == true)
+                if evLive then
+                    table.insert(activeSets, {
+                        name = tostring(setName),
+                        event = evName,
+                    })
+                end
+            end
+        end
+        table.sort(activeSets, function(a, b)
+            return a.name < b.name
+        end)
+    end
+
+    local npcs = {}
+    local rawNpcs = type(npcCfg) == "table" and type(npcCfg.Npcs) == "table" and npcCfg.Npcs or {}
+    for npcKey, meta in pairs(rawNpcs) do
+        if type(meta) == "table" then
+            local released = true
+            if type(npcCfg.IsReleased) == "function" then
+                local okR, resR = pcall(npcCfg.IsReleased, npcKey)
+                released = okR and resR == true
+            end
+            if released then
+                table.insert(npcs, {
+                    key = tostring(npcKey),
+                    name = tostring(meta.Name or npcKey),
+                    kind = tostring(meta.Kind or "NPC"),
+                    questId = meta.Quest and tostring(meta.Quest) or nil,
+                    talkDistance = tonumber(meta.TalkDistance) or tonumber(npcCfg.TalkRange) or 25,
+                })
+            end
+        end
+    end
+    table.sort(npcs, function(a, b)
+        return a.key < b.key
+    end)
+
+    local quests = {}
+    local rawQuests = type(sqCfg) == "table" and type(sqCfg.Quests) == "table" and sqCfg.Quests or {}
+    for qId, qMeta in pairs(rawQuests) do
+        if type(qMeta) == "table" and type(qMeta.Goals) == "table" then
+            local released = true
+            if type(sqCfg.IsReleased) == "function" then
+                local okR, resR = pcall(sqCfg.IsReleased, qId)
+                released = okR and resR == true
+            end
+            if released then
+                local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
+                local done = qEntry.Done == true
+                local goals = {}
+                local minPct = 100
+                local allMet = true
+                for _, g in ipairs(qMeta.Goals) do
+                    if type(g) == "table" and g.Type == "Stat" and g.Stat then
+                        local statCode = STAT_FIELD_TO_CODE[g.Stat] or tostring(g.Stat)
+                        local req = tonumber(g.Amount) or 0
+                        local cur = State.getStat(statCode)
+                        if g.FromStart == true and type(qEntry.Start) == "table" then
+                            cur = math.max(0, cur - (tonumber(qEntry.Start[g.Stat]) or 0))
+                        end
+                        local pct = (req > 0) and math.min(100, (cur / req) * 100) or 100
+                        local met = (req <= 0) or (cur >= req)
+                        if not met then
+                            allMet = false
+                        end
+                        if pct < minPct then
+                            minPct = pct
+                        end
+                        table.insert(goals, {
+                            statField = tostring(g.Stat),
+                            statCode = statCode,
+                            current = cur,
+                            req = req,
+                            pct = pct,
+                            met = met,
+                        })
+                    end
+                end
+                if #goals == 0 then
+                    minPct = 0
+                    allMet = false
+                end
+                table.insert(quests, {
+                    id = tostring(qId),
+                    name = tostring(qMeta.Name or qId),
+                    done = done,
+                    started = (tonumber(qEntry.No) or 0) > 0,
+                    allMet = allMet,
+                    readinessPct = math.floor(minPct * 100) / 100,
+                    goals = goals,
+                    reward = qMeta.Reward,
+                })
+            end
+        end
+    end
+    table.sort(quests, function(a, b)
+        return a.id < b.id
+    end)
+
+    return {
+        activeEvents = activeEvents,
+        activeSets = activeSets,
+        npcs = npcs,
+        quests = quests,
+        weekendStatus = detectWeekendStatsStatus(),
+    }
 end
 
 function Registry.getDiscoveredCounts()

@@ -41,11 +41,16 @@ WORKSPACE_CHILD_RE = re.compile(r"^Workspace\.([^.]+)\.")
 
 ROBLOX_ROOT = Path(__file__).resolve().parent.parent
 WITH_CODE_FILES = [
+    ROBLOX_ROOT / "games" / "spts" / "src" / "config.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "init.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "registry.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "state.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "combat_service.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "killlog_service.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "quest_service.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "rep_service.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "train_service.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "ui.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "watcher.lua",
     ROBLOX_ROOT / "utils" / "universal_dumper.lua",
     ROBLOX_ROOT / "tools" / "pull_and_audit.py",

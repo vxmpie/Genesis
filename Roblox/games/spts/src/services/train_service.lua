@@ -13,6 +13,7 @@ end)
 local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
+local QuestService = require("services/quest_service")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -971,7 +972,21 @@ function TrainService.resolveTargetStat()
             end
         end
         return lowestStat, "balanced"
-    elseif mode == "Main Quest Auto" then
+    elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
+        if mode == "Quest Priority Auto" or Config.get("q_follow_priority_in_train") == true then
+            local target = QuestService.getNextPrioritizedTarget()
+            if target then
+                if target.statCode then
+                    return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
+                elseif target.kind == "extra" then
+                    return nil, "quest_mob"
+                end
+            end
+            if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
+                return nil, "quest_ready"
+            end
+            return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
+        end
         return resolveMainQuestStat()
     elseif mode == "Target Queue" then
         local queue = {

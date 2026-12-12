@@ -672,7 +672,7 @@ def test_spts_contracts() -> None:
         and "CombatService.init()" in init_src
         and "getAdaptiveStreamGrace" in combat_src
         and "shard_blitz_fill" in combat_src
-        and "cb_blitz_autofill_lower = true" in cfg_src
+        and "cb_blitz_autofill_lower = false" in cfg_src
         and '"cb_blitz_autofill_lower"' in ui_src
         and "STALL_WATCHDOG_SEC" in combat_src
         and "zone.pp * 10" in combat_src
@@ -1208,6 +1208,66 @@ def test_phase2_2_hotfix_contracts() -> None:
     )
 
 
+def test_phase3_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    pull_src = (ROBLOX_DIR / "tools" / "pull_and_audit.py").read_text(encoding="utf-8")
+
+    check(
+        "Phase 3 Config: Quest Priority, Event defaults, & cb_blitz_autofill_lower = false",
+        'q_priority_1 = "Daily"' in cfg_src
+        and 'q_priority_2 = "Main"' in cfg_src
+        and 'q_priority_3 = "Weekly"' in cfg_src
+        and 'q_priority_4 = "Special"' in cfg_src
+        and "q_follow_priority_in_train = true" in cfg_src
+        and "event_auto_farm_enabled = false" in cfg_src
+        and "event_auto_claim_enabled = true" in cfg_src
+        and "event_min_readiness_pct = 1" in cfg_src
+        and "cb_blitz_autofill_lower = false" in cfg_src,
+    )
+    check(
+        "Phase 3 State: formatDuration, rolling rate tracker, & read-only TimeCoinRemote",
+        "function State.formatDuration(seconds)" in state_src
+        and "function State.getRollingRatePerSec(statCode)" in state_src
+        and "function State.getTimeCoinInfo()" in state_src
+        and "TimeCoinRemote" in state_src
+        and "onTimeCoinClientEvent" in state_src
+        and '"Buy"' not in state_src,
+    )
+    check(
+        "Phase 3 Quest & Registry: Priority Router, Training ETA, Live Events, & SpecialNpcRemote",
+        "function Registry.getLiveEventsSnapshot()" in reg_src
+        and "SpecialLiveLock" in reg_src
+        and "function QuestService.getDailyQuestTargets()" in quest_src
+        and "function QuestService.getWeeklyQuestTargets()" in quest_src
+        and "function QuestService.getMainQuestTargets()" in quest_src
+        and "function QuestService.getSpecialQuestTargets()" in quest_src
+        and "function QuestService.getNextPrioritizedTarget()" in quest_src
+        and "function QuestService.getActiveTrainingEta(" in quest_src
+        and "SpecialNpcRemote" in quest_src
+        and "QuestService.getNextPrioritizedTarget()" in train_src
+        and "trainingEta = trainingEta" in watcher_src
+        and "timeCoins = State.getTimeCoinInfo()" in watcher_src,
+    )
+    check(
+        "Phase 3 UI & Audit CLI: Dashboard RichText/pcall fixes, Quest Priority/Live Events builders, & expanded WITH_CODE_FILES",
+        "local function buildQuestPriorityBox(ctx, tab)" in ui_src
+        and "local function buildLiveEventsBox(ctx, tab)" in ui_src
+        and "local function safeRefresh(" in ui_src
+        and "escapeRichText(" in ui_src
+        and "config.lua" in pull_src
+        and "state.lua" in pull_src
+        and "quest_service.lua" in pull_src
+        and "train_service.lua" in pull_src
+        and "ui.lua" in pull_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1220,6 +1280,7 @@ def main() -> int:
     test_phase1_contracts()
     test_phase2_combat_v3_contracts()
     test_phase2_2_hotfix_contracts()
+    test_phase3_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

@@ -33,6 +33,16 @@ local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
 local periodicClaimAttemptAt = {}
+local lastSpecialNpcTalkAt = 0
+local lastSpecialClaimAt = 0
+
+local function escapeRichTextLocal(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
 
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
@@ -126,7 +136,7 @@ function QuestService.getDetailedMainQuestText()
             local tag = r.met and "[DONE]" or "[IN PROGRESS]"
             table.insert(lines, string.format(
                 "%s: %s / %s (%d%%) %s",
-                name,
+                escapeRichTextLocal(name),
                 State.formatNumber(r.current),
                 State.formatNumber(r.req),
                 pct,
@@ -702,6 +712,286 @@ local function claimPeriodic(remoteTag, dataKey)
     return claimed
 end
 
+local function extractPeriodicStatCode(qKey)
+    local prefix = string.match(tostring(qKey or ""), "^([A-Z]+)")
+    if prefix == "FS" or prefix == "BT" or prefix == "PP" or prefix == "MS" or prefix == "JF" then
+        return prefix
+    end
+    return nil
+end
+
+local function collectPeriodicTargets(questType, dataKey)
+    local out = {}
+    local data = State.getClientData()
+    local qd = type(data) == "table" and data.QuestData or nil
+    local bag = type(qd) == "table" and qd[dataKey] or nil
+    if type(bag) ~= "table" then
+        return out
+    end
+    local info = Registry.getDailyWeeklyInfo()
+    for qKey, entry in pairs(bag) do
+        if type(entry) == "table" and entry.Claim ~= true then
+            local statCode = extractPeriodicStatCode(qKey)
+            if statCode then
+                local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
+                local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
+                if req <= 0 then
+                    req = findPeriodicReq(info, dataKey, qKey)
+                end
+                if req > 0 then
+                    local met = prog >= req
+                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    table.insert(out, {
+                        questType = questType,
+                        kind = "stat",
+                        name = string.format("%s (%s)", questType, tostring(qKey)),
+                        statCode = statCode,
+                        current = prog,
+                        req = req,
+                        remaining = math.max(0, req - prog),
+                        met = met,
+                        eligible = not met,
+                        readinessPct = pct,
+                    })
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.remaining ~= b.remaining then
+            return a.remaining < b.remaining
+        end
+        if a.req ~= b.req then
+            return a.req < b.req
+        end
+        return a.name < b.name
+    end)
+    return out
+end
+
+function QuestService.getDailyQuestTargets()
+    return collectPeriodicTargets("Daily", "DailyQuest")
+end
+
+function QuestService.getWeeklyQuestTargets()
+    return collectPeriodicTargets("Weekly", "WeeklyQuest")
+end
+
+function QuestService.getMainQuestTargets()
+    local out = {}
+    local curNo = State.getStat("MainQuestNo")
+    local nextNo, q = getNextMainQuest()
+    if not q or curNo == 0 then
+        return out
+    end
+    local reqs = Registry.parseMainQuestReqs(q)
+    for _, r in ipairs(reqs) do
+        local reqVal = tonumber(r.req) or 0
+        local curVal = tonumber(r.current) or 0
+        local pct = reqVal > 0 and math.min(100, math.floor((curVal / reqVal) * 1000) / 10) or 100
+        table.insert(out, {
+            questType = "Main",
+            kind = r.kind,
+            name = string.format("Main #%d", nextNo),
+            statCode = r.statCode,
+            current = curVal,
+            req = reqVal,
+            remaining = math.max(0, reqVal - curVal),
+            met = r.met == true,
+            eligible = r.met ~= true,
+            readinessPct = pct,
+        })
+    end
+    return out
+end
+
+function QuestService.getSpecialQuestTargets()
+    local out = {}
+    if Config.get("event_auto_farm_enabled") ~= true then
+        return out
+    end
+    local snap = Registry.getLiveEventsSnapshot()
+    if type(snap) ~= "table" or #(snap.activeEvents or {}) == 0 then
+        return out
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    for _, q in ipairs(snap.quests or {}) do
+        if q.done ~= true and (q.readinessPct or 0) >= minReady then
+            for _, g in ipairs(q.goals or {}) do
+                if g.met ~= true then
+                    table.insert(out, {
+                        questType = "Special",
+                        kind = "stat",
+                        name = tostring(q.name or q.id),
+                        statCode = g.statCode,
+                        current = g.current,
+                        req = g.req,
+                        remaining = math.max(0, (g.req or 0) - (g.current or 0)),
+                        met = false,
+                        eligible = true,
+                        readinessPct = q.readinessPct or 0,
+                    })
+                end
+            end
+        end
+    end
+    return out
+end
+
+function QuestService.getNextPrioritizedTarget()
+    local order = {
+        tostring(Config.get("q_priority_1") or "Daily"),
+        tostring(Config.get("q_priority_2") or "Main"),
+        tostring(Config.get("q_priority_3") or "Weekly"),
+        tostring(Config.get("q_priority_4") or "Special"),
+    }
+    local getterMap = {
+        Daily = QuestService.getDailyQuestTargets,
+        Main = QuestService.getMainQuestTargets,
+        Weekly = QuestService.getWeeklyQuestTargets,
+        Special = QuestService.getSpecialQuestTargets,
+    }
+    for _, bucket in ipairs(order) do
+        local getter = getterMap[bucket]
+        if getter then
+            local targets = getter()
+            for _, t in ipairs(targets) do
+                if t.eligible == true then
+                    return t
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function QuestService.getActiveTrainingEta(activeStat)
+    local target = QuestService.getNextPrioritizedTarget()
+    if not target then
+        return nil
+    end
+    local statCode = activeStat or target.statCode
+    if activeStat and target.statCode ~= activeStat then
+        statCode = target.statCode or activeStat
+    end
+    if not statCode then
+        return {
+            stat = nil,
+            questType = target.questType,
+            questLabel = target.name,
+            current = target.current or 0,
+            req = target.req or 0,
+            remaining = target.remaining or 0,
+            ratePerSec = 0,
+            etaSec = nil,
+            etaText = "Mob Kills",
+        }
+    end
+    local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
+    local ratePerSec = State.getRollingRatePerSec(statCode)
+    local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    return {
+        stat = statCode,
+        questType = target.questType,
+        questLabel = target.name,
+        current = target.current or 0,
+        req = target.req or 0,
+        remaining = remaining,
+        ratePerSec = ratePerSec,
+        etaSec = etaSec,
+        etaText = etaText,
+    }
+end
+
+-- --- Special NPC Interaction ---
+local function getSpecialNpcRemote()
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local sn = mods and mods:FindFirstChild("SpecialNpc")
+    local rem = sn and sn:FindFirstChild("SpecialNpcRemote")
+    if rem and rem:IsA("RemoteEvent") then
+        return rem
+    end
+    return nil
+end
+
+function QuestService.tpToSpecialNpc(npcKey)
+    local _, part = Registry.findSpecialNpcModel(npcKey)
+    if not part then
+        return false, "NPC model not found in Workspace"
+    end
+    Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+    return true
+end
+
+function QuestService.talkToSpecialNpc(npcKey)
+    local now = os.clock()
+    if (now - lastSpecialNpcTalkAt) < 3.0 then
+        return false, "throttled"
+    end
+    local rem = getSpecialNpcRemote()
+    if not rem then
+        return false, "SpecialNpcRemote not found"
+    end
+    local _, part = Registry.findSpecialNpcModel(npcKey)
+    if part then
+        local hrp = State.getHRP()
+        if not hrp or (hrp.Position - part.Position).Magnitude > 16 then
+            Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+            task.wait(0.20)
+        end
+    end
+    lastSpecialNpcTalkAt = os.clock()
+    local ok = pcall(function()
+        rem:FireServer({ "Talk", tostring(npcKey) })
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+        Watcher.recordAction("EVENT_NPC", "Talked to " .. tostring(npcKey))
+    end
+    return ok
+end
+
+function QuestService.claimSpecialQuestNow()
+    local now = os.clock()
+    if (now - lastSpecialClaimAt) < 10.0 or State.isCombatEngaged == true then
+        return false
+    end
+    local snap = Registry.getLiveEventsSnapshot()
+    local readyNpc = nil
+    for _, q in ipairs(snap.quests or {}) do
+        if q.done ~= true and q.allMet == true then
+            for _, npc in ipairs(snap.npcs or {}) do
+                if npc.questId == q.id then
+                    readyNpc = npc.key
+                    break
+                end
+            end
+        end
+        if readyNpc then
+            break
+        end
+    end
+    if not readyNpc then
+        return false
+    end
+    lastSpecialClaimAt = now
+    local okTalk = QuestService.talkToSpecialNpc(readyNpc)
+    if okTalk then
+        task.wait(0.25)
+        local rem = getSpecialNpcRemote()
+        if rem then
+            pcall(function()
+                rem:FireServer({ "TalkEnd", readyNpc })
+            end)
+            State.remoteCount = State.remoteCount + 1
+        end
+        Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc))
+        return true
+    end
+    return false
+end
+
 function QuestService.claimDailyNow()
     return claimPeriodic("DLQ", "DailyQuest")
 end
@@ -897,6 +1187,9 @@ function QuestService.stepAuto()
     if Config.get("q_auto_index") == true and (now - lastIndexAttemptAt) >= 15.0 then
         lastIndexAttemptAt = now
         QuestService.claimIndexSetsNow()
+    end
+    if Config.get("event_auto_claim_enabled") == true and (now - lastSpecialClaimAt) >= 15.0 then
+        QuestService.claimSpecialQuestNow()
     end
 end
 

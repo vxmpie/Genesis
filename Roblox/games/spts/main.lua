@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "91d2d3d",
-    builtAt = "2026-12-12 13:38",
+    commit = "f0f41b9",
+    builtAt = "2026-12-12 14:30",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f0f41b9", date = "2026-12-12", message = "build(spts): rebuild main.lua for phase 2.2 hotfix" },
         { hash = "91d2d3d", date = "2026-12-12", message = "fix(spts): phase 2.2 shard blitz cooldowns, empty confirm, lower autofill, and aoe kill dedup" },
         { hash = "0ec34e8", date = "2026-12-12", message = "fix(spts): restore proximity-aware Shard Blitz probing and fix 10T BT deadlock" },
         { hash = "938fb42", date = "2026-12-12", message = "feat(spts): implement Combat v3 zero-miss zone sweep, safe max-DPS burst, and Phase 1 micro-fixes" },
@@ -38,7 +39,6 @@ return {
         { hash = "5015ada", date = "2026-12-11", message = "build: rebuild spts main.lua with Auto-Pause on Update" },
         { hash = "554c2d6", date = "2026-12-11", message = "feat: add Auto-Pause on Update toggle to Update Guard" },
         { hash = "8c724f3", date = "2026-12-11", message = "build(spts): rebuild main.lua for upgrade grace" },
-        { hash = "32dec55", date = "2026-12-11", message = "fix(spts): keep Match Active Training stat for 20s grace when active train stat is momentarily cleared" },
     },
 }
 end
@@ -7715,7 +7715,7 @@ local DEFAULTS = {
     cb_hover_height = 26,
     cb_multi_zone_sweep = true,
     cb_sweep_min_zone = 1,
-    cb_blitz_autofill_lower = true,
+    cb_blitz_autofill_lower = false,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {
@@ -7761,6 +7761,14 @@ local DEFAULTS = {
     q_auto_weekly = true,
     q_auto_collection = true,
     q_auto_index = true,
+    q_priority_1 = "Daily",
+    q_priority_2 = "Main",
+    q_priority_3 = "Weekly",
+    q_priority_4 = "Special",
+    q_follow_priority_in_train = true,
+    event_auto_farm_enabled = false,
+    event_auto_claim_enabled = true,
+    event_min_readiness_pct = 1,
     up_auto_multi = false,
     up_buy_mode = "Match Active Training",
     up_strict_priority = false,
@@ -8561,6 +8569,33 @@ function Registry.getSpecialQuestConfig()
     end)
 end
 
+function Registry.getSpecialLiveLock()
+    return safeRequire("SpecialLiveLock", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local ss = mods and mods:FindFirstChild("SpecialSkill")
+        return (ss and ss:FindFirstChild("SpecialLiveLock"))
+            or ReplicatedStorage:FindFirstChild("SpecialLiveLock", true)
+    end)
+end
+
+function Registry.getSpecialSets()
+    return safeRequire("SpecialSets", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local ss = mods and mods:FindFirstChild("SpecialSkill")
+        return (ss and ss:FindFirstChild("SpecialSets"))
+            or ReplicatedStorage:FindFirstChild("SpecialSets", true)
+    end)
+end
+
+function Registry.getSpecialNpcConfig()
+    return safeRequire("SpecialNpcConfig", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local sn = mods and mods:FindFirstChild("SpecialNpc")
+        return (sn and sn:FindFirstChild("SpecialNpcConfig"))
+            or ReplicatedStorage:FindFirstChild("SpecialNpcConfig", true)
+    end)
+end
+
 function Registry.getRemoteController()
     return safeRequire("RemoteController", function()
         local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
@@ -8578,6 +8613,9 @@ function Registry.ensurePopulated()
     Registry.getItemConfig()
     Registry.getItemShopConfig()
     Registry.getSpecialQuestConfig()
+    Registry.getSpecialLiveLock()
+    Registry.getSpecialSets()
+    Registry.getSpecialNpcConfig()
     if not cds or not cds.FS_Training then
         State.fireRemote({ "RequestTrainingData" })
     end
@@ -9936,6 +9974,184 @@ function Registry.getSafeZonePart()
     local map = Workspace:FindFirstChild("Map")
     local dec = map and map:FindFirstChild("Decorations")
     return dec and dec:FindFirstChild("SafeZoneEffectPart") or nil
+end
+
+function Registry.findSpecialNpcModel(npcKey)
+    if type(npcKey) ~= "string" or #npcKey == 0 then
+        return nil, nil
+    end
+    local target = Workspace:FindFirstChild(npcKey, true)
+    if target then
+        local part = target:IsA("BasePart") and target
+            or target:FindFirstChild("HumanoidRootPart")
+            or target:FindFirstChildWhichIsA("BasePart", true)
+        if part then
+            return target, part
+        end
+    end
+    return nil, nil
+end
+
+local function detectWeekendStatsStatus()
+    local attrs = {
+        Workspace:GetAttribute("WeekendEvent"),
+        Workspace:GetAttribute("Weekend2x"),
+        ReplicatedStorage:GetAttribute("WeekendEvent"),
+        ReplicatedStorage:GetAttribute("Weekend2x"),
+    }
+    for _, v in ipairs(attrs) do
+        if v == true then
+            return "Active (x2)"
+        elseif v == false then
+            return "Inactive"
+        end
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg then
+        for _, child in ipairs(sg:GetDescendants()) do
+            if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
+                local low = string.lower(child.Text)
+                if string.find(low, "weekend", 1, true) and (string.find(low, "2x", 1, true) or string.find(low, "x2", 1, true)) then
+                    return "Active (x2)"
+                end
+            end
+        end
+    end
+    return "Unknown"
+end
+
+function Registry.getLiveEventsSnapshot()
+    local liveLock = Registry.getSpecialLiveLock()
+    local setsMod = Registry.getSpecialSets()
+    local npcCfg = Registry.getSpecialNpcConfig()
+    local sqCfg = Registry.getSpecialQuestConfig()
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sqData = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or {}
+
+    local activeEvents = {}
+    if type(liveLock) == "table" and type(liveLock.Events) == "table" then
+        for evName, isLive in pairs(liveLock.Events) do
+            if isLive == true then
+                table.insert(activeEvents, tostring(evName))
+            end
+        end
+        table.sort(activeEvents)
+    end
+
+    local activeSets = {}
+    if type(setsMod) == "table" and type(setsMod.Sets) == "table" then
+        for setName, setTbl in pairs(setsMod.Sets) do
+            if type(setTbl) == "table" and setTbl.Released == true then
+                local evName = tostring(setTbl.Event or "")
+                local evLive = (evName == "") or (type(liveLock) == "table" and type(liveLock.Events) == "table" and liveLock.Events[evName] == true)
+                if evLive then
+                    table.insert(activeSets, {
+                        name = tostring(setName),
+                        event = evName,
+                    })
+                end
+            end
+        end
+        table.sort(activeSets, function(a, b)
+            return a.name < b.name
+        end)
+    end
+
+    local npcs = {}
+    local rawNpcs = type(npcCfg) == "table" and type(npcCfg.Npcs) == "table" and npcCfg.Npcs or {}
+    for npcKey, meta in pairs(rawNpcs) do
+        if type(meta) == "table" then
+            local released = true
+            if type(npcCfg.IsReleased) == "function" then
+                local okR, resR = pcall(npcCfg.IsReleased, npcKey)
+                released = okR and resR == true
+            end
+            if released then
+                table.insert(npcs, {
+                    key = tostring(npcKey),
+                    name = tostring(meta.Name or npcKey),
+                    kind = tostring(meta.Kind or "NPC"),
+                    questId = meta.Quest and tostring(meta.Quest) or nil,
+                    talkDistance = tonumber(meta.TalkDistance) or tonumber(npcCfg.TalkRange) or 25,
+                })
+            end
+        end
+    end
+    table.sort(npcs, function(a, b)
+        return a.key < b.key
+    end)
+
+    local quests = {}
+    local rawQuests = type(sqCfg) == "table" and type(sqCfg.Quests) == "table" and sqCfg.Quests or {}
+    for qId, qMeta in pairs(rawQuests) do
+        if type(qMeta) == "table" and type(qMeta.Goals) == "table" then
+            local released = true
+            if type(sqCfg.IsReleased) == "function" then
+                local okR, resR = pcall(sqCfg.IsReleased, qId)
+                released = okR and resR == true
+            end
+            if released then
+                local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
+                local done = qEntry.Done == true
+                local goals = {}
+                local minPct = 100
+                local allMet = true
+                for _, g in ipairs(qMeta.Goals) do
+                    if type(g) == "table" and g.Type == "Stat" and g.Stat then
+                        local statCode = STAT_FIELD_TO_CODE[g.Stat] or tostring(g.Stat)
+                        local req = tonumber(g.Amount) or 0
+                        local cur = State.getStat(statCode)
+                        if g.FromStart == true and type(qEntry.Start) == "table" then
+                            cur = math.max(0, cur - (tonumber(qEntry.Start[g.Stat]) or 0))
+                        end
+                        local pct = (req > 0) and math.min(100, (cur / req) * 100) or 100
+                        local met = (req <= 0) or (cur >= req)
+                        if not met then
+                            allMet = false
+                        end
+                        if pct < minPct then
+                            minPct = pct
+                        end
+                        table.insert(goals, {
+                            statField = tostring(g.Stat),
+                            statCode = statCode,
+                            current = cur,
+                            req = req,
+                            pct = pct,
+                            met = met,
+                        })
+                    end
+                end
+                if #goals == 0 then
+                    minPct = 0
+                    allMet = false
+                end
+                table.insert(quests, {
+                    id = tostring(qId),
+                    name = tostring(qMeta.Name or qId),
+                    done = done,
+                    started = (tonumber(qEntry.No) or 0) > 0,
+                    allMet = allMet,
+                    readinessPct = math.floor(minPct * 100) / 100,
+                    goals = goals,
+                    reward = qMeta.Reward,
+                })
+            end
+        end
+    end
+    table.sort(quests, function(a, b)
+        return a.id < b.id
+    end)
+
+    return {
+        activeEvents = activeEvents,
+        activeSets = activeSets,
+        npcs = npcs,
+        quests = quests,
+        weekendStatus = detectWeekendStatsStatus(),
+    }
 end
 
 function Registry.getDiscoveredCounts()
@@ -14592,6 +14808,16 @@ local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
 local periodicClaimAttemptAt = {}
+local lastSpecialNpcTalkAt = 0
+local lastSpecialClaimAt = 0
+
+local function escapeRichTextLocal(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
 
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
@@ -14685,7 +14911,7 @@ function QuestService.getDetailedMainQuestText()
             local tag = r.met and "[DONE]" or "[IN PROGRESS]"
             table.insert(lines, string.format(
                 "%s: %s / %s (%d%%) %s",
-                name,
+                escapeRichTextLocal(name),
                 State.formatNumber(r.current),
                 State.formatNumber(r.req),
                 pct,
@@ -15261,6 +15487,286 @@ local function claimPeriodic(remoteTag, dataKey)
     return claimed
 end
 
+local function extractPeriodicStatCode(qKey)
+    local prefix = string.match(tostring(qKey or ""), "^([A-Z]+)")
+    if prefix == "FS" or prefix == "BT" or prefix == "PP" or prefix == "MS" or prefix == "JF" then
+        return prefix
+    end
+    return nil
+end
+
+local function collectPeriodicTargets(questType, dataKey)
+    local out = {}
+    local data = State.getClientData()
+    local qd = type(data) == "table" and data.QuestData or nil
+    local bag = type(qd) == "table" and qd[dataKey] or nil
+    if type(bag) ~= "table" then
+        return out
+    end
+    local info = Registry.getDailyWeeklyInfo()
+    for qKey, entry in pairs(bag) do
+        if type(entry) == "table" and entry.Claim ~= true then
+            local statCode = extractPeriodicStatCode(qKey)
+            if statCode then
+                local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
+                local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
+                if req <= 0 then
+                    req = findPeriodicReq(info, dataKey, qKey)
+                end
+                if req > 0 then
+                    local met = prog >= req
+                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    table.insert(out, {
+                        questType = questType,
+                        kind = "stat",
+                        name = string.format("%s (%s)", questType, tostring(qKey)),
+                        statCode = statCode,
+                        current = prog,
+                        req = req,
+                        remaining = math.max(0, req - prog),
+                        met = met,
+                        eligible = not met,
+                        readinessPct = pct,
+                    })
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.remaining ~= b.remaining then
+            return a.remaining < b.remaining
+        end
+        if a.req ~= b.req then
+            return a.req < b.req
+        end
+        return a.name < b.name
+    end)
+    return out
+end
+
+function QuestService.getDailyQuestTargets()
+    return collectPeriodicTargets("Daily", "DailyQuest")
+end
+
+function QuestService.getWeeklyQuestTargets()
+    return collectPeriodicTargets("Weekly", "WeeklyQuest")
+end
+
+function QuestService.getMainQuestTargets()
+    local out = {}
+    local curNo = State.getStat("MainQuestNo")
+    local nextNo, q = getNextMainQuest()
+    if not q or curNo == 0 then
+        return out
+    end
+    local reqs = Registry.parseMainQuestReqs(q)
+    for _, r in ipairs(reqs) do
+        local reqVal = tonumber(r.req) or 0
+        local curVal = tonumber(r.current) or 0
+        local pct = reqVal > 0 and math.min(100, math.floor((curVal / reqVal) * 1000) / 10) or 100
+        table.insert(out, {
+            questType = "Main",
+            kind = r.kind,
+            name = string.format("Main #%d", nextNo),
+            statCode = r.statCode,
+            current = curVal,
+            req = reqVal,
+            remaining = math.max(0, reqVal - curVal),
+            met = r.met == true,
+            eligible = r.met ~= true,
+            readinessPct = pct,
+        })
+    end
+    return out
+end
+
+function QuestService.getSpecialQuestTargets()
+    local out = {}
+    if Config.get("event_auto_farm_enabled") ~= true then
+        return out
+    end
+    local snap = Registry.getLiveEventsSnapshot()
+    if type(snap) ~= "table" or #(snap.activeEvents or {}) == 0 then
+        return out
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    for _, q in ipairs(snap.quests or {}) do
+        if q.done ~= true and (q.readinessPct or 0) >= minReady then
+            for _, g in ipairs(q.goals or {}) do
+                if g.met ~= true then
+                    table.insert(out, {
+                        questType = "Special",
+                        kind = "stat",
+                        name = tostring(q.name or q.id),
+                        statCode = g.statCode,
+                        current = g.current,
+                        req = g.req,
+                        remaining = math.max(0, (g.req or 0) - (g.current or 0)),
+                        met = false,
+                        eligible = true,
+                        readinessPct = q.readinessPct or 0,
+                    })
+                end
+            end
+        end
+    end
+    return out
+end
+
+function QuestService.getNextPrioritizedTarget()
+    local order = {
+        tostring(Config.get("q_priority_1") or "Daily"),
+        tostring(Config.get("q_priority_2") or "Main"),
+        tostring(Config.get("q_priority_3") or "Weekly"),
+        tostring(Config.get("q_priority_4") or "Special"),
+    }
+    local getterMap = {
+        Daily = QuestService.getDailyQuestTargets,
+        Main = QuestService.getMainQuestTargets,
+        Weekly = QuestService.getWeeklyQuestTargets,
+        Special = QuestService.getSpecialQuestTargets,
+    }
+    for _, bucket in ipairs(order) do
+        local getter = getterMap[bucket]
+        if getter then
+            local targets = getter()
+            for _, t in ipairs(targets) do
+                if t.eligible == true then
+                    return t
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function QuestService.getActiveTrainingEta(activeStat)
+    local target = QuestService.getNextPrioritizedTarget()
+    if not target then
+        return nil
+    end
+    local statCode = activeStat or target.statCode
+    if activeStat and target.statCode ~= activeStat then
+        statCode = target.statCode or activeStat
+    end
+    if not statCode then
+        return {
+            stat = nil,
+            questType = target.questType,
+            questLabel = target.name,
+            current = target.current or 0,
+            req = target.req or 0,
+            remaining = target.remaining or 0,
+            ratePerSec = 0,
+            etaSec = nil,
+            etaText = "Mob Kills",
+        }
+    end
+    local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
+    local ratePerSec = State.getRollingRatePerSec(statCode)
+    local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    return {
+        stat = statCode,
+        questType = target.questType,
+        questLabel = target.name,
+        current = target.current or 0,
+        req = target.req or 0,
+        remaining = remaining,
+        ratePerSec = ratePerSec,
+        etaSec = etaSec,
+        etaText = etaText,
+    }
+end
+
+-- --- Special NPC Interaction ---
+local function getSpecialNpcRemote()
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local sn = mods and mods:FindFirstChild("SpecialNpc")
+    local rem = sn and sn:FindFirstChild("SpecialNpcRemote")
+    if rem and rem:IsA("RemoteEvent") then
+        return rem
+    end
+    return nil
+end
+
+function QuestService.tpToSpecialNpc(npcKey)
+    local _, part = Registry.findSpecialNpcModel(npcKey)
+    if not part then
+        return false, "NPC model not found in Workspace"
+    end
+    Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+    return true
+end
+
+function QuestService.talkToSpecialNpc(npcKey)
+    local now = os.clock()
+    if (now - lastSpecialNpcTalkAt) < 3.0 then
+        return false, "throttled"
+    end
+    local rem = getSpecialNpcRemote()
+    if not rem then
+        return false, "SpecialNpcRemote not found"
+    end
+    local _, part = Registry.findSpecialNpcModel(npcKey)
+    if part then
+        local hrp = State.getHRP()
+        if not hrp or (hrp.Position - part.Position).Magnitude > 16 then
+            Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+            task.wait(0.20)
+        end
+    end
+    lastSpecialNpcTalkAt = os.clock()
+    local ok = pcall(function()
+        rem:FireServer({ "Talk", tostring(npcKey) })
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+        Watcher.recordAction("EVENT_NPC", "Talked to " .. tostring(npcKey))
+    end
+    return ok
+end
+
+function QuestService.claimSpecialQuestNow()
+    local now = os.clock()
+    if (now - lastSpecialClaimAt) < 10.0 or State.isCombatEngaged == true then
+        return false
+    end
+    local snap = Registry.getLiveEventsSnapshot()
+    local readyNpc = nil
+    for _, q in ipairs(snap.quests or {}) do
+        if q.done ~= true and q.allMet == true then
+            for _, npc in ipairs(snap.npcs or {}) do
+                if npc.questId == q.id then
+                    readyNpc = npc.key
+                    break
+                end
+            end
+        end
+        if readyNpc then
+            break
+        end
+    end
+    if not readyNpc then
+        return false
+    end
+    lastSpecialClaimAt = now
+    local okTalk = QuestService.talkToSpecialNpc(readyNpc)
+    if okTalk then
+        task.wait(0.25)
+        local rem = getSpecialNpcRemote()
+        if rem then
+            pcall(function()
+                rem:FireServer({ "TalkEnd", readyNpc })
+            end)
+            State.remoteCount = State.remoteCount + 1
+        end
+        Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc))
+        return true
+    end
+    return false
+end
+
 function QuestService.claimDailyNow()
     return claimPeriodic("DLQ", "DailyQuest")
 end
@@ -15456,6 +15962,9 @@ function QuestService.stepAuto()
     if Config.get("q_auto_index") == true and (now - lastIndexAttemptAt) >= 15.0 then
         lastIndexAttemptAt = now
         QuestService.claimIndexSetsNow()
+    end
+    if Config.get("event_auto_claim_enabled") == true and (now - lastSpecialClaimAt) >= 15.0 then
+        QuestService.claimSpecialQuestNow()
     end
 end
 
@@ -16452,6 +16961,7 @@ end)
 local Config = require("config")
 local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
+local QuestService = require("services/quest_service")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -17410,7 +17920,21 @@ function TrainService.resolveTargetStat()
             end
         end
         return lowestStat, "balanced"
-    elseif mode == "Main Quest Auto" then
+    elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
+        if mode == "Quest Priority Auto" or Config.get("q_follow_priority_in_train") == true then
+            local target = QuestService.getNextPrioritizedTarget()
+            if target then
+                if target.statCode then
+                    return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
+                elseif target.kind == "extra" then
+                    return nil, "quest_mob"
+                end
+            end
+            if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
+                return nil, "quest_ready"
+            end
+            return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
+        end
         return resolveMainQuestStat()
     elseif mode == "Target Queue" then
         local queue = {
@@ -19804,6 +20328,17 @@ local VISITED_CACHE_TTL = 1800
 local friendCache = {}
 local friendPending = {}
 local friendRetryAt = {}
+local rollingSamples = {}
+local lastRollingSampleAt = 0
+local ROLLING_WINDOW_SEC = 45
+local ROLLING_MIN_SPAN_SEC = 3
+local timeCoinState = {
+    coins = 0,
+    perCoin = 3600,
+    seconds = 0,
+    updatedAt = 0,
+    loaded = false,
+}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -19908,10 +20443,7 @@ end
 -- --- Number Formatting & Parsing ---
 function State.formatNumber(n)
     local num = tonumber(n)
-    if not num then
-        return "0"
-    end
-    if num ~= num then
+    if not num or num ~= num or num == math.huge or num == -math.huge then
         return "0"
     end
     local absNum = math.abs(num)
@@ -20511,6 +21043,39 @@ function State.getMultiplier(statCode)
     return tonumber(fbVal) or 1
 end
 
+function State.formatDuration(seconds)
+    local sec = tonumber(seconds)
+    if not sec or sec ~= sec or sec == math.huge or sec == -math.huge then
+        return "Calculating..."
+    end
+    if sec < 0 then
+        sec = 0
+    end
+    if sec < 60 then
+        return "<1m"
+    end
+    local totalSec = math.floor(sec + 0.5)
+    local mins = math.floor(totalSec / 60)
+    local remSec = totalSec % 60
+    if mins < 60 then
+        if remSec > 0 then
+            return string.format("%dm %ds", mins, remSec)
+        end
+        return string.format("%dm", mins)
+    end
+    local hours = math.floor(mins / 60)
+    local remMin = mins % 60
+    if hours < 24 then
+        return string.format("%dh %dm", hours, remMin)
+    end
+    local days = math.floor(hours / 24)
+    local remH = hours % 24
+    if days > 99 then
+        return ">99d"
+    end
+    return string.format("%dd %dh", days, remH)
+end
+
 function State.computeETA(currentVal, targetVal, ratePerHour)
     local cur = tonumber(currentVal) or 0
     local tgt = tonumber(targetVal) or 0
@@ -20518,25 +21083,15 @@ function State.computeETA(currentVal, targetVal, ratePerHour)
         return "Done"
     end
     local rate = tonumber(ratePerHour) or 0
-    if rate <= 0 then
+    if rate <= 0 or rate ~= rate or rate == math.huge or rate == -math.huge then
         return "Calculating..."
     end
-    local remHours = (tgt - cur) / rate
-    local totalMin = math.floor((remHours * 60) + 0.5)
-    if totalMin < 1 then
-        return "<1m"
+    local remSec = ((tgt - cur) / rate) * 3600
+    local formatted = State.formatDuration(remSec)
+    if formatted == "<1m" or formatted == "Calculating..." or formatted == ">99d" then
+        return formatted
     end
-    if totalMin < 60 then
-        return string.format("~%dm", totalMin)
-    end
-    local hours = math.floor(totalMin / 60)
-    local mins = totalMin % 60
-    if hours < 24 then
-        return string.format("~%dh %dm", hours, mins)
-    end
-    local days = math.floor(hours / 24)
-    local remH = hours % 24
-    return string.format("~%dd %dh", days, remH)
+    return "~" .. formatted
 end
 
 local STAT_FIELD_MAP = {
@@ -20818,9 +21373,81 @@ function State.getRecentGriefDeaths(windowSec)
     return count
 end
 
+function State.resetRollingSamples()
+    rollingSamples = {}
+    lastRollingSampleAt = 0
+end
+
+function State.sampleRollingStats(force)
+    local now = os.clock()
+    if (not force) and (now - lastRollingSampleAt) < 1.5 then
+        return
+    end
+    lastRollingSampleAt = now
+    local cutoff = now - ROLLING_WINDOW_SEC
+    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+        local list = rollingSamples[statCode]
+        if not list then
+            list = {}
+            rollingSamples[statCode] = list
+        end
+        local val = tonumber(State.getStat(statCode)) or 0
+        table.insert(list, { t = now, v = val })
+        while #list > 2 and list[1].t < cutoff do
+            table.remove(list, 1)
+        end
+        while #list > 45 do
+            table.remove(list, 1)
+        end
+    end
+end
+
+function State.getRollingRatePerSec(statCode)
+    State.sampleRollingStats(false)
+    local list = rollingSamples[statCode]
+    if type(list) == "table" and #list >= 2 then
+        local first = list[1]
+        local last = list[#list]
+        local dt = last.t - first.t
+        local dv = last.v - first.v
+        if dt >= ROLLING_MIN_SPAN_SEC and dv > 0 then
+            local rate = dv / dt
+            if rate == rate and rate ~= math.huge and rate ~= -math.huge and rate > 0 then
+                return rate
+            end
+        end
+    end
+    local sessionRates = State.getSessionRates()
+    local perHour = tonumber(sessionRates and sessionRates[statCode]) or 0
+    if perHour > 0 and perHour == perHour and perHour ~= math.huge then
+        return perHour / 3600
+    end
+    return 0
+end
+
+function State.getTimeCoinInfo()
+    local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
+    local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
+    local nextCoinMin = 0
+    if timeCoinState.loaded == true then
+        local elapsed = math.max(0, os.clock() - (timeCoinState.updatedAt or os.clock()))
+        local remSec = perCoin - (tonumber(timeCoinState.seconds) or 0) - elapsed
+        nextCoinMin = math.clamp(math.ceil(remSec / 60), 1, 60)
+    end
+    return {
+        loaded = timeCoinState.loaded == true,
+        coins = coins,
+        perCoin = perCoin,
+        coinsPerHour = coinsPerHour,
+        nextCoinMin = nextCoinMin,
+    }
+end
+
 function State.captureBaseline()
     State.startedAt = os.clock()
     State.baseline = State.getAllStats()
+    State.resetRollingSamples()
 end
 
 function State.getSessionRates()
@@ -20990,6 +21617,20 @@ local function onMirroredClientEvent(...)
     end
 end
 
+local function onTimeCoinClientEvent(ev, payload)
+    if ev == "State" and type(payload) == "table" then
+        timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
+        timeCoinState.perCoin = math.max(1, tonumber(payload.PerCoin) or timeCoinState.perCoin or 3600)
+        timeCoinState.seconds = tonumber(payload.Seconds) or 0
+        timeCoinState.updatedAt = os.clock()
+        timeCoinState.loaded = true
+    elseif ev == "Bought" and type(payload) == "table" and payload.Coins ~= nil then
+        timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
+        timeCoinState.updatedAt = os.clock()
+        timeCoinState.loaded = true
+    end
+end
+
 -- --- Lifecycle ---
 function State.init()
     State.running = true
@@ -21024,6 +21665,14 @@ function State.init()
     friendRetryAt = {}
     mirroredData = {}
     mirroredSkins = {}
+    State.resetRollingSamples()
+    timeCoinState = {
+        coins = 0,
+        perCoin = 3600,
+        seconds = 0,
+        updatedAt = 0,
+        loaded = false,
+    }
     State.captureBaseline()
 
     local remote = State.getRemote()
@@ -21034,6 +21683,21 @@ function State.init()
         if okConn and rConn then
             table.insert(connections, rConn)
         end
+    end
+
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if tcRemote and tcRemote:IsA("RemoteEvent") then
+        local okTcConn, tcConn = pcall(function()
+            return tcRemote.OnClientEvent:Connect(onTimeCoinClientEvent)
+        end)
+        if okTcConn and tcConn then
+            table.insert(connections, tcConn)
+        end
+        task.defer(function()
+            pcall(function()
+                tcRemote:FireServer("State")
+            end)
+        end)
     end
 
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -21087,6 +21751,7 @@ function State.destroy()
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}
+    State.resetRollingSamples()
 end
 
 return State
@@ -21268,10 +21933,35 @@ local function escapeRichText(str)
     return s
 end
 
+local function formatQuestEtaLine()
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    if not okEta or type(eta) ~= "table" then
+        return "Quest Goal: All active prioritized goals met"
+    end
+    local qType = escapeRichText(eta.questLabel or eta.questType or "Quest")
+    if not eta.stat then
+        return string.format("Quest Goal: [%s] %s", qType, escapeRichText(eta.etaText or "Mob Kills"))
+    end
+    local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+    return string.format(
+        "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
+        qType,
+        escapeRichText(eta.stat),
+        State.formatNumber(eta.current),
+        State.formatNumber(eta.req),
+        State.formatNumber(rateHr),
+        escapeRichText(eta.etaText or "Calculating...")
+    )
+end
+
 local function formatStatsRichText()
     local s = State.getAllStats()
+    local tc = State.getTimeCoinInfo()
+    local tcLine = tc.loaded
+        and string.format("Time Coins: %s (%d/hr, next ~%dm)", State.formatNumber(tc.coins), tc.coinsPerHour, tc.nextCoinMin)
+        or "Time Coins: Syncing..."
     return string.format(
-        '<font color="#F5B82E"><b>Power, Currency &amp; Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTP: %s | Rank: %s\nTokens: %s | Shards: %s | MQ: #%d',
+        '<font color="#F5B82E"><b>Power, Currency &amp; Rank</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s | TP: %s\nRank: %s | MQ: #%d\nTokens: %s | Shards: %s\n%s',
         State.formatNumber(s.FS),
         State.formatNumber(s.BT),
         State.formatNumber(s.PP),
@@ -21279,18 +21969,21 @@ local function formatStatsRichText()
         State.formatNumber(s.JF),
         State.formatNumber(s.TP),
         escapeRichText(s.Rank),
+        tonumber(s.MainQuestNo) or 0,
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
-        tonumber(s.MainQuestNo) or 0
+        escapeRichText(tcLine)
     )
 end
 
 local function formatRatesEtaRichText()
-    local r = State.getSessionRates()
-    local perf = Watcher.getPerfSnapshot()
+    local r = State.getSessionRates() or {}
+    local perf = Watcher.getPerfSnapshot() or {}
     local targetStat = select(1, TrainService.resolveTargetStat()) or "PP"
+    local fps = tonumber(perf.fps) or 0
+    local ram = tonumber(perf.ramMB) or 0
     return string.format(
-        '<font color="#4ADE80"><b>Session Gains / hr &amp; ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s',
+        '<font color="#4ADE80"><b>Session Gains / hr &amp; ETA</b></font>\nFS: +%s | BT: +%s | PP: +%s\nMS: +%s | JF: +%s\nTokens: +%s | Shards: +%s\nKills: %d | Deaths: %d | FPS: %d | RAM: %.1fMB\n%s\n%s\n%s',
         State.formatNumber(r.FS),
         State.formatNumber(r.BT),
         State.formatNumber(r.PP),
@@ -21298,10 +21991,11 @@ local function formatRatesEtaRichText()
         State.formatNumber(r.JF),
         State.formatNumber(r.Tokens),
         State.formatNumber(r.Shards),
-        State.mobKills,
-        State.deaths,
-        perf.fps,
-        perf.ramMB,
+        tonumber(State.mobKills) or 0,
+        tonumber(State.deaths) or 0,
+        fps,
+        ram,
+        formatQuestEtaLine(),
         escapeRichText(TrainService.getNextZoneETA(targetStat)),
         escapeRichText(TrainService.getNextRankETA())
     )
@@ -21310,18 +22004,17 @@ end
 local function formatStatusRichText()
     local counts = Registry.getDiscoveredCounts()
     return string.format(
-        '<font color="#60A5FA"><b>Live Activity</b></font>\nAction: %s\nZone: %s | Target: %s\nDiscovered: FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d)',
+        '<font color="#60A5FA"><b>Live Activity</b></font>\nAction: %s\nZone: %s | Target: %s\nDiscovered: FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d)',
         escapeRichText(State.doing),
         escapeRichText(State.currentZone),
         escapeRichText(State.combatTarget),
-        counts.fsAreas,
-        counts.btAreas,
-        counts.ppAreas,
-        counts.monsterZones,
-        counts.legWeights,
-        counts.dumbbells,
-        counts.chains,
-        counts.packs
+        tonumber(counts.fsAreas) or 0,
+        tonumber(counts.btAreas) or 0,
+        tonumber(counts.ppAreas) or 0,
+        tonumber(counts.monsterZones) or 0,
+        tonumber(counts.legWeights) or 0,
+        tonumber(counts.dumbbells) or 0,
+        tonumber(counts.chains) or 0
     )
 end
 
@@ -21410,6 +22103,7 @@ local function buildDashboardTab(ctx)
         Func = function()
             State.setUpdateGuardPaused(false, nil)
             State.setPaused(Config.get("pause_all") == true)
+            ctx.setLabelIfChanged("status", ctx.statusLabel, formatStatusRichText())
             Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
             hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
         end,
@@ -21432,7 +22126,11 @@ local function buildDashboardTab(ctx)
         Func = function()
             State.captureBaseline()
             State.mobKills = 0
+            State.repKills = 0
+            State.counterKills = 0
             State.deaths = 0
+            ctx.setLabelIfChanged("stats", ctx.statsLabel, formatStatsRichText())
+            ctx.setLabelIfChanged("rates", ctx.ratesLabel, formatRatesEtaRichText())
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
         end,
     })
@@ -21495,18 +22193,19 @@ local function buildTrainingTab(ctx)
     local autoBox = hub:addLeftGroupbox(tab, "Auto Training & Quest Pilot", "zap")
     addToggle(autoBox, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
     autoBox:AddDropdown("tr_mode", {
-        Values = { "Main Quest Auto", "Single Stat", "Smart Balanced", "Target Queue" },
+        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
         Default = Config.get("tr_mode"),
         Text = "Training Mode",
-        Tooltip = "Main Quest Auto strictly farms active Sath quest stat; Single Stat uses Single Stat Target",
+        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
         Callback = function(val)
             Config.set("tr_mode", tostring(val))
         end,
     })
-    autoBox:AddLabel({
-        Text = "Mode Hint: Main Quest Auto ignores Single Stat Target until all Main Quests finish.",
+    addToggle(autoBox, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
+    ctx.trainEtaLabel = enableRichText(autoBox:AddLabel({
+        Text = formatQuestEtaLine(),
         DoesWrap = true,
-    })
+    }))
     autoBox:AddDropdown("tr_stat", {
         Values = { "FS", "BT", "PP", "MS", "JF" },
         Default = Config.get("tr_stat"),
@@ -22146,6 +22845,166 @@ local function buildSurvivalTab(ctx)
 end
 
 -- --- Tab 7: Quests & Ranks ---
+local function formatQuestPriorityRichText()
+    local line = formatQuestEtaLine()
+    local nextTarget = QuestService.getNextPrioritizedTarget()
+    if not nextTarget then
+        return '<font color="#4ADE80"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
+    end
+    return string.format(
+        '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',
+        escapeRichText(nextTarget.questType),
+        escapeRichText(nextTarget.name),
+        escapeRichText(nextTarget.statCode or "Mob"),
+        line
+    )
+end
+
+local function formatLiveEventsRichText()
+    local snap = Registry.getLiveEventsSnapshot()
+    local evList = snap.activeEvents or {}
+    local evBanner = #evList > 0 and (table.concat(evList, ", ") .. " Event: LIVE") or "No Active Live Events"
+    local lines = {
+        string.format('<font color="#F87171"><b>%s</b></font>', escapeRichText(evBanner)),
+        string.format("Weekend x2 Stats: %s", escapeRichText(snap.weekendStatus or "Unknown")),
+    }
+    local npcs = snap.npcs or {}
+    if #npcs > 0 then
+        local npcNames = {}
+        for _, n in ipairs(npcs) do
+            table.insert(npcNames, string.format("%s (%s)", n.name, n.kind))
+        end
+        table.insert(lines, "Event NPCs: " .. escapeRichText(table.concat(npcNames, ", ")))
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    for _, q in ipairs(snap.quests or {}) do
+        local statusTxt = q.done and "Completed"
+            or (q.allMet and "Ready to Claim" or ((q.readinessPct >= minReady) and "Eligible to Farm" or "Locked - Need More Power"))
+        table.insert(lines, string.format(
+            "<b>%s</b> [%s] (Readiness: %.2f%%)",
+            escapeRichText(q.name),
+            escapeRichText(statusTxt),
+            tonumber(q.readinessPct) or 0
+        ))
+        for _, g in ipairs(q.goals or {}) do
+            table.insert(lines, string.format(
+                "  %s: %s / %s (%.2f%%)",
+                escapeRichText(g.statCode),
+                State.formatNumber(g.current),
+                State.formatNumber(g.req),
+                tonumber(g.pct) or 0
+            ))
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+local function buildQuestPriorityBox(ctx, tab)
+    local hub = ctx.hub
+    local prioBox = hub:addRightGroupbox(tab, "Quest Priority Router", "list-ordered")
+    if not prioBox then
+        return
+    end
+    ctx.questPriorityLabel = enableRichText(prioBox:AddLabel({
+        Text = formatQuestPriorityRichText(),
+        DoesWrap = true,
+    }))
+    local choices = { "Daily", "Main", "Weekly", "Special", "None" }
+    for idx = 1, 4 do
+        local key = "q_priority_" .. tostring(idx)
+        prioBox:AddDropdown(key, {
+            Values = choices,
+            Default = Config.get(key),
+            Text = "Quest Priority #" .. tostring(idx),
+            Callback = function(val)
+                Config.set(key, tostring(val))
+                if ctx.questPriorityLabel then
+                    ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText())
+                end
+            end,
+        })
+    end
+end
+
+local function buildLiveEventsBox(ctx, tab)
+    local hub = ctx.hub
+    local evBox = hub:addRightGroupbox(tab, "Live Events & Special Skills", "flame")
+    if not evBox then
+        return
+    end
+    ctx.liveEventsLabel = enableRichText(evBox:AddLabel({
+        Text = formatLiveEventsRichText(),
+        DoesWrap = true,
+    }))
+    addToggle(evBox, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
+    addSlider(evBox, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
+    addToggle(evBox, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
+    hub:addPairedButtons(evBox, {
+        Text = "TP to Frost Wraith",
+        Func = function()
+            local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
+            hub:notify("Live Event", ok and "Warped to Frost Wraith" or tostring(err), 2, ok and "compass" or "alert-triangle")
+        end,
+    }, {
+        Text = "TP to Demon Broker",
+        Func = function()
+            local ok, err = QuestService.tpToSpecialNpc("DemonBroker")
+            hub:notify("Live Event", ok and "Warped to Demon Broker" or tostring(err), 2, ok and "compass" or "alert-triangle")
+        end,
+    })
+
+    local skills = Registry.getUnlockedSkills()
+    local specialList = type(skills) == "table" and skills.SpecialSkills or {}
+    if type(specialList) == "table" and #specialList > 0 then
+        local modeOpts = {}
+        local modeLookup = {}
+        local sCfg = Registry.getSpecialSkillConfig()
+        for _, skillId in ipairs(specialList) do
+            local modes = nil
+            if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
+                local okM, resM = pcall(sCfg.GetModes, skillId)
+                if okM and type(resM) == "table" then
+                    modes = resM
+                end
+            end
+            if type(modes) == "table" then
+                for k, v in pairs(modes) do
+                    local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
+                    if mName then
+                        local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
+                        table.insert(modeOpts, opt)
+                        modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                    end
+                end
+            end
+        end
+        table.sort(modeOpts)
+        if #modeOpts > 0 then
+            evBox:AddDropdown("special_skill_mode_dd", {
+                Values = modeOpts,
+                Default = modeOpts[1],
+                Text = "Special Skill Mode",
+                Callback = function(val)
+                    local item = modeLookup[tostring(val)]
+                    if item then
+                        State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+                    end
+                end,
+            })
+        else
+            evBox:AddLabel({
+                Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
+                DoesWrap = true,
+            })
+        end
+    else
+        evBox:AddLabel({
+            Text = "Special Skill Mode: No Special Skills unlocked yet",
+            DoesWrap = true,
+        })
+    end
+end
+
 local function buildQuestsRanksTab(ctx)
     local hub = ctx.hub
     local tab = hub:addTab("Quests & Ranks", "award")
@@ -22195,6 +23054,9 @@ local function buildQuestsRanksTab(ctx)
         Text = formatRankProgressRichText(),
         DoesWrap = true,
     }))
+
+    pcall(buildQuestPriorityBox, ctx, tab)
+    pcall(buildLiveEventsBox, ctx, tab)
 end
 
 -- --- Tab 8: Upgrades & Shop ---
@@ -22720,55 +23582,41 @@ local function startLiveRefreshLoop(ctx)
             local perf = Watcher.getPerfSnapshot()
             if ctx.miniHudPill and Config.get("ui_mini_hud") == true then
                 pcall(function()
-                    ctx.miniHudPill:setText(string.format("FPS %d | %s | %s", perf.fps, State.activeMode, State.currentZone))
+                    local fpsVal = tonumber(perf and perf.fps) or 0
+                    ctx.miniHudPill:setText(string.format("FPS %d | %s | %s", fpsVal, tostring(State.activeMode or "Idle"), tostring(State.currentZone or "None")))
                 end)
             end
             if ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() then
-                if isLabelVisible(ctx.statsLabel) then
-                    ctx.setLabelIfChanged("stats", ctx.statsLabel, formatStatsRichText())
+                local function safeRefresh(key, lbl, fn)
+                    if lbl and isLabelVisible(lbl) then
+                        local ok, txt = pcall(fn)
+                        if ok and type(txt) == "string" then
+                            ctx.setLabelIfChanged(key, lbl, txt)
+                        end
+                    end
                 end
-                if isLabelVisible(ctx.ratesLabel) then
-                    ctx.setLabelIfChanged("rates", ctx.ratesLabel, formatRatesEtaRichText())
-                end
-                if isLabelVisible(ctx.statusLabel) then
-                    ctx.setLabelIfChanged("status", ctx.statusLabel, formatStatusRichText())
-                end
-                if isLabelVisible(ctx.autoStartLabel) then
-                    ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
-                end
-                if isLabelVisible(ctx.actionLogLabel) then
-                    ctx.setLabelIfChanged("actionLog", ctx.actionLogLabel, Watcher.getRecentActionsText(8))
-                end
-                if isLabelVisible(ctx.weightCapLabel) then
-                    ctx.setLabelIfChanged("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus())
-                end
-                if isLabelVisible(ctx.chainDbStatusLabel) then
-                    ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus())
-                end
-                if isLabelVisible(ctx.questLabel) then
-                    ctx.setLabelIfChanged("quest", ctx.questLabel, QuestService.getDetailedMainQuestText())
-                end
-                if isLabelVisible(ctx.rankLabel) then
-                    ctx.setLabelIfChanged("rank", ctx.rankLabel, formatRankProgressRichText())
-                end
-                if isLabelVisible(ctx.radarLabel) then
-                    ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-                end
-                if isLabelVisible(ctx.killLogLabel) then
-                    ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
-                end
-                if isLabelVisible(ctx.repLabel) then
-                    ctx.setLabelIfChanged("rep", ctx.repLabel, RepService.getTelemetryText())
-                end
-                if isLabelVisible(ctx.huntIndexLabel) then
-                    ctx.setLabelIfChanged("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText())
-                end
-                if isLabelVisible(ctx.combatStrategyLabel) then
-                    ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary())
-                end
-                if isLabelVisible(ctx.upgradeStatusLabel) then
-                    ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText())
-                end
+                safeRefresh("stats", ctx.statsLabel, formatStatsRichText)
+                safeRefresh("rates", ctx.ratesLabel, formatRatesEtaRichText)
+                safeRefresh("status", ctx.statusLabel, formatStatusRichText)
+                safeRefresh("autoStart", ctx.autoStartLabel, formatAutoStartRichText)
+                safeRefresh("actionLog", ctx.actionLogLabel, function()
+                    return Watcher.getRecentActionsText(8)
+                end)
+                safeRefresh("trainEta", ctx.trainEtaLabel, formatQuestEtaLine)
+                safeRefresh("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus)
+                safeRefresh("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus)
+                safeRefresh("quest", ctx.questLabel, QuestService.getDetailedMainQuestText)
+                safeRefresh("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText)
+                safeRefresh("liveEvents", ctx.liveEventsLabel, formatLiveEventsRichText)
+                safeRefresh("rank", ctx.rankLabel, formatRankProgressRichText)
+                safeRefresh("radar", ctx.radarLabel, function()
+                    return RadarService.formatInspectText(ctx.selectedRadarPlayer)
+                end)
+                safeRefresh("killlog", ctx.killLogLabel, KillLogService.getSummaryText)
+                safeRefresh("rep", ctx.repLabel, RepService.getTelemetryText)
+                safeRefresh("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText)
+                safeRefresh("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary)
+                safeRefresh("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText)
                 if ctx.hub and ctx.hub.Toggles then
                     for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
                         local tog = ctx.hub.Toggles[syncKey]
@@ -23201,6 +24049,14 @@ function Watcher.dumpNow()
             btRetreat = st
         end
     end
+    local trainingEta = nil
+    local okQs, qs = pcall(require, "services/quest_service")
+    if okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
+        local okEta, etaRes = pcall(qs.getActiveTrainingEta)
+        if okEta then
+            trainingEta = etaRes
+        end
+    end
 
     local klSummary = KillLogService.getThreatSummary()
     local payload = {
@@ -23215,6 +24071,8 @@ function Watcher.dumpNow()
         damageMult = State.getDamageMultiplier(),
         rankName = State.getRankName(),
         nextQuestSummary = nextQuestSummary,
+        trainingEta = trainingEta,
+        timeCoins = State.getTimeCoinInfo(),
         rates = State.getSessionRates(),
         activeMode = State.activeMode,
         doing = State.doing,

@@ -80,6 +80,17 @@ local VISITED_CACHE_TTL = 1800
 local friendCache = {}
 local friendPending = {}
 local friendRetryAt = {}
+local rollingSamples = {}
+local lastRollingSampleAt = 0
+local ROLLING_WINDOW_SEC = 45
+local ROLLING_MIN_SPAN_SEC = 3
+local timeCoinState = {
+    coins = 0,
+    perCoin = 3600,
+    seconds = 0,
+    updatedAt = 0,
+    loaded = false,
+}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -184,10 +195,7 @@ end
 -- --- Number Formatting & Parsing ---
 function State.formatNumber(n)
     local num = tonumber(n)
-    if not num then
-        return "0"
-    end
-    if num ~= num then
+    if not num or num ~= num or num == math.huge or num == -math.huge then
         return "0"
     end
     local absNum = math.abs(num)
@@ -787,6 +795,39 @@ function State.getMultiplier(statCode)
     return tonumber(fbVal) or 1
 end
 
+function State.formatDuration(seconds)
+    local sec = tonumber(seconds)
+    if not sec or sec ~= sec or sec == math.huge or sec == -math.huge then
+        return "Calculating..."
+    end
+    if sec < 0 then
+        sec = 0
+    end
+    if sec < 60 then
+        return "<1m"
+    end
+    local totalSec = math.floor(sec + 0.5)
+    local mins = math.floor(totalSec / 60)
+    local remSec = totalSec % 60
+    if mins < 60 then
+        if remSec > 0 then
+            return string.format("%dm %ds", mins, remSec)
+        end
+        return string.format("%dm", mins)
+    end
+    local hours = math.floor(mins / 60)
+    local remMin = mins % 60
+    if hours < 24 then
+        return string.format("%dh %dm", hours, remMin)
+    end
+    local days = math.floor(hours / 24)
+    local remH = hours % 24
+    if days > 99 then
+        return ">99d"
+    end
+    return string.format("%dd %dh", days, remH)
+end
+
 function State.computeETA(currentVal, targetVal, ratePerHour)
     local cur = tonumber(currentVal) or 0
     local tgt = tonumber(targetVal) or 0
@@ -794,25 +835,15 @@ function State.computeETA(currentVal, targetVal, ratePerHour)
         return "Done"
     end
     local rate = tonumber(ratePerHour) or 0
-    if rate <= 0 then
+    if rate <= 0 or rate ~= rate or rate == math.huge or rate == -math.huge then
         return "Calculating..."
     end
-    local remHours = (tgt - cur) / rate
-    local totalMin = math.floor((remHours * 60) + 0.5)
-    if totalMin < 1 then
-        return "<1m"
+    local remSec = ((tgt - cur) / rate) * 3600
+    local formatted = State.formatDuration(remSec)
+    if formatted == "<1m" or formatted == "Calculating..." or formatted == ">99d" then
+        return formatted
     end
-    if totalMin < 60 then
-        return string.format("~%dm", totalMin)
-    end
-    local hours = math.floor(totalMin / 60)
-    local mins = totalMin % 60
-    if hours < 24 then
-        return string.format("~%dh %dm", hours, mins)
-    end
-    local days = math.floor(hours / 24)
-    local remH = hours % 24
-    return string.format("~%dd %dh", days, remH)
+    return "~" .. formatted
 end
 
 local STAT_FIELD_MAP = {
@@ -1094,9 +1125,81 @@ function State.getRecentGriefDeaths(windowSec)
     return count
 end
 
+function State.resetRollingSamples()
+    rollingSamples = {}
+    lastRollingSampleAt = 0
+end
+
+function State.sampleRollingStats(force)
+    local now = os.clock()
+    if (not force) and (now - lastRollingSampleAt) < 1.5 then
+        return
+    end
+    lastRollingSampleAt = now
+    local cutoff = now - ROLLING_WINDOW_SEC
+    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+        local list = rollingSamples[statCode]
+        if not list then
+            list = {}
+            rollingSamples[statCode] = list
+        end
+        local val = tonumber(State.getStat(statCode)) or 0
+        table.insert(list, { t = now, v = val })
+        while #list > 2 and list[1].t < cutoff do
+            table.remove(list, 1)
+        end
+        while #list > 45 do
+            table.remove(list, 1)
+        end
+    end
+end
+
+function State.getRollingRatePerSec(statCode)
+    State.sampleRollingStats(false)
+    local list = rollingSamples[statCode]
+    if type(list) == "table" and #list >= 2 then
+        local first = list[1]
+        local last = list[#list]
+        local dt = last.t - first.t
+        local dv = last.v - first.v
+        if dt >= ROLLING_MIN_SPAN_SEC and dv > 0 then
+            local rate = dv / dt
+            if rate == rate and rate ~= math.huge and rate ~= -math.huge and rate > 0 then
+                return rate
+            end
+        end
+    end
+    local sessionRates = State.getSessionRates()
+    local perHour = tonumber(sessionRates and sessionRates[statCode]) or 0
+    if perHour > 0 and perHour == perHour and perHour ~= math.huge then
+        return perHour / 3600
+    end
+    return 0
+end
+
+function State.getTimeCoinInfo()
+    local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
+    local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
+    local nextCoinMin = 0
+    if timeCoinState.loaded == true then
+        local elapsed = math.max(0, os.clock() - (timeCoinState.updatedAt or os.clock()))
+        local remSec = perCoin - (tonumber(timeCoinState.seconds) or 0) - elapsed
+        nextCoinMin = math.clamp(math.ceil(remSec / 60), 1, 60)
+    end
+    return {
+        loaded = timeCoinState.loaded == true,
+        coins = coins,
+        perCoin = perCoin,
+        coinsPerHour = coinsPerHour,
+        nextCoinMin = nextCoinMin,
+    }
+end
+
 function State.captureBaseline()
     State.startedAt = os.clock()
     State.baseline = State.getAllStats()
+    State.resetRollingSamples()
 end
 
 function State.getSessionRates()
@@ -1266,6 +1369,20 @@ local function onMirroredClientEvent(...)
     end
 end
 
+local function onTimeCoinClientEvent(ev, payload)
+    if ev == "State" and type(payload) == "table" then
+        timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
+        timeCoinState.perCoin = math.max(1, tonumber(payload.PerCoin) or timeCoinState.perCoin or 3600)
+        timeCoinState.seconds = tonumber(payload.Seconds) or 0
+        timeCoinState.updatedAt = os.clock()
+        timeCoinState.loaded = true
+    elseif ev == "Bought" and type(payload) == "table" and payload.Coins ~= nil then
+        timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
+        timeCoinState.updatedAt = os.clock()
+        timeCoinState.loaded = true
+    end
+end
+
 -- --- Lifecycle ---
 function State.init()
     State.running = true
@@ -1300,6 +1417,14 @@ function State.init()
     friendRetryAt = {}
     mirroredData = {}
     mirroredSkins = {}
+    State.resetRollingSamples()
+    timeCoinState = {
+        coins = 0,
+        perCoin = 3600,
+        seconds = 0,
+        updatedAt = 0,
+        loaded = false,
+    }
     State.captureBaseline()
 
     local remote = State.getRemote()
@@ -1310,6 +1435,21 @@ function State.init()
         if okConn and rConn then
             table.insert(connections, rConn)
         end
+    end
+
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if tcRemote and tcRemote:IsA("RemoteEvent") then
+        local okTcConn, tcConn = pcall(function()
+            return tcRemote.OnClientEvent:Connect(onTimeCoinClientEvent)
+        end)
+        if okTcConn and tcConn then
+            table.insert(connections, tcConn)
+        end
+        task.defer(function()
+            pcall(function()
+                tcRemote:FireServer("State")
+            end)
+        end)
     end
 
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -1363,6 +1503,7 @@ function State.destroy()
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}
+    State.resetRollingSamples()
 end
 
 return State

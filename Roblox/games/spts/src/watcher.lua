@@ -176,6 +176,14 @@ function Watcher.dumpNow()
             btRetreat = st
         end
     end
+    local trainingEta = nil
+    local okQs, qs = pcall(require, "services/quest_service")
+    if okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
+        local okEta, etaRes = pcall(qs.getActiveTrainingEta)
+        if okEta then
+            trainingEta = etaRes
+        end
+    end
 
     local klSummary = KillLogService.getThreatSummary()
     local payload = {
@@ -190,6 +198,8 @@ function Watcher.dumpNow()
         damageMult = State.getDamageMultiplier(),
         rankName = State.getRankName(),
         nextQuestSummary = nextQuestSummary,
+        trainingEta = trainingEta,
+        timeCoins = State.getTimeCoinInfo(),
         rates = State.getSessionRates(),
         activeMode = State.activeMode,
         doing = State.doing,
