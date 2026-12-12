@@ -155,6 +155,7 @@ def test_hygiene() -> None:
         UTILS_DIR / "universal_dumper.lua",
         UTILS_DIR / "dump.lua",
         UTILS_DIR / "universal_tab.lua",
+        UTILS_DIR / "ui_hub.lua",
     ]
     emoji_hits = []
     dash_hits = []
@@ -178,6 +179,7 @@ def test_local_budgets() -> None:
     files = sorted(SPTS_SRC.rglob("*.lua")) + [
         UTILS_DIR / "universal_dumper.lua",
         UTILS_DIR / "universal_tab.lua",
+        UTILS_DIR / "ui_hub.lua",
     ]
     over_limit = []
     ui_init_locals = -1
@@ -1435,6 +1437,40 @@ def test_crowd_and_prox_hop_contracts() -> None:
     )
 
 
+def test_phase1_hybrid_ui_shell() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    required_symbols = [
+        "Obsidian Sovereign",
+        "addLeftTabbox",
+        "addRightTabbox",
+        "addDependencyBox",
+        "getActiveTabName",
+        "onTabChanged",
+        "addHeroCard",
+        "addProgressBar",
+        "addSparkChart",
+        "addPresetGrid",
+        "function pill:setStatus",
+        "function pill:setProgress",
+        "function pill:setQuickActions",
+    ]
+    missing = [sym for sym in required_symbols if sym not in ui_hub_src]
+    check(
+        "Phase 1 UI Shell: Obsidian Sovereign, widgets, tab tracking & pill APIs present",
+        len(missing) == 0,
+        ", ".join(missing) or f"{len(required_symbols)} symbols verified",
+    )
+    has_id4 = (
+        "setthreadidentity(4)" in ui_hub_src
+        or "setThreadIdentity(4)" in ui_hub_src
+        or "{ 8, 7, 4 }" in ui_hub_src
+    )
+    check(
+        "Phase 1 UI Shell: zero setthreadidentity(4) downgrade",
+        not has_id4,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1451,6 +1487,7 @@ def main() -> int:
     test_phase3_1_contracts()
     test_phase3_2_contracts()
     test_crowd_and_prox_hop_contracts()
+    test_phase1_hybrid_ui_shell()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

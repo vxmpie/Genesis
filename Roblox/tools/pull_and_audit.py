@@ -52,6 +52,8 @@ WITH_CODE_FILES = [
     ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "train_service.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "ui.lua",
     ROBLOX_ROOT / "games" / "spts" / "src" / "watcher.lua",
+    ROBLOX_ROOT / "utils" / "ui_hub.lua",
+    ROBLOX_ROOT / "utils" / "universal_tab.lua",
     ROBLOX_ROOT / "utils" / "universal_dumper.lua",
     ROBLOX_ROOT / "tools" / "pull_and_audit.py",
 ]
@@ -500,7 +502,11 @@ def render_ai_audit_bundle(
 
     if with_code:
         lines.append("--- 8. LOCAL SPTS CORE SOURCE FILES ---")
-        for code_path in WITH_CODE_FILES:
+        code_files = list(WITH_CODE_FILES)
+        spts_ui_dir = ROBLOX_ROOT / "games" / "spts" / "src" / "ui"
+        if spts_ui_dir.is_dir():
+            code_files.extend(sorted(spts_ui_dir.glob("*.lua")))
+        for code_path in code_files:
             if code_path.is_file():
                 rel = code_path.relative_to(ROBLOX_ROOT.parent) if ROBLOX_ROOT.parent in code_path.parents else code_path
                 lines.append(f"=== SOURCE: {rel.as_posix()} ===")

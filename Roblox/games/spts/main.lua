@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "583c97e",
-    builtAt = "2026-12-12 23:55",
+    commit = "ccef243",
+    builtAt = "2026-12-13 01:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
         { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
         { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
         { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
@@ -38,7 +39,6 @@ return {
         { hash = "b657000", date = "2026-12-12", message = "feat(spts): Phase 3 Dashboard audit, rolling ETA, Quest Priority Router, Live Events & TimeCoin HUD" },
         { hash = "f0f41b9", date = "2026-12-12", message = "build(spts): rebuild main.lua for phase 2.2 hotfix" },
         { hash = "91d2d3d", date = "2026-12-12", message = "fix(spts): phase 2.2 shard blitz cooldowns, empty confirm, lower autofill, and aoe kill dedup" },
-        { hash = "0ec34e8", date = "2026-12-12", message = "fix(spts): restore proximity-aware Shard Blitz probing and fix 10T BT deadlock" },
     },
 }
 end
@@ -51,6 +51,8 @@ local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
 local StarterGui = game:GetService("StarterGui")
 local TeleportService = game:GetService("TeleportService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 -- ================= CONSTANTS =================
 local OBSIDIAN_BASE = "https://raw.githubusercontent.com/deividcomsono/Obsidian/main/"
@@ -63,6 +65,15 @@ local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
 local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
+local OBSIDIAN_SOVEREIGN_HEX = {
+    FontColor = "f1f5f9",
+    MainColor = "12141b",
+    AccentColor = "f5b82e",
+    BackgroundColor = "0b0c10",
+    OutlineColor = "222633",
+    BackgroundImage = "",
+}
+
 local GENESIS_GOLD_HEX = {
     FontColor = "f3f3f5",
     MainColor = "17171b",
@@ -74,13 +85,18 @@ local GENESIS_GOLD_HEX = {
 
 local GENESIS_THEMES = {
     {
-        name = "Genesis Gold",
+        name = "Obsidian Sovereign",
         idx = 0,
+        hex = OBSIDIAN_SOVEREIGN_HEX,
+    },
+    {
+        name = "Genesis Gold",
+        idx = 1,
         hex = GENESIS_GOLD_HEX,
     },
     {
         name = "Obsidian Cyan",
-        idx = 1,
+        idx = 2,
         hex = {
             FontColor = "f1f5f9",
             MainColor = "121922",
@@ -92,7 +108,7 @@ local GENESIS_THEMES = {
     },
     {
         name = "Emerald Noir",
-        idx = 2,
+        idx = 3,
         hex = {
             FontColor = "ecfdf5",
             MainColor = "111c18",
@@ -104,7 +120,7 @@ local GENESIS_THEMES = {
     },
     {
         name = "Crimson Carbon",
-        idx = 3,
+        idx = 4,
         hex = {
             FontColor = "fff1f2",
             MainColor = "1b1215",
@@ -114,6 +130,23 @@ local GENESIS_THEMES = {
             BackgroundImage = "",
         },
     },
+}
+
+local SEMANTIC_HEX = {
+    gold = "F5B82E",
+    retreat = "F5B82E",
+    active = "34D399",
+    success = "34D399",
+    green = "34D399",
+    blitz = "38BDF8",
+    info = "38BDF8",
+    cyan = "38BDF8",
+    danger = "F87171",
+    paused = "F87171",
+    error = "F87171",
+    red = "F87171",
+    idle = "64748B",
+    muted = "64748B",
 }
 
 local ICON_SEMANTIC_COLORS = {
@@ -169,10 +202,11 @@ local function elevateIdentity()
     if cur and cur >= 8 then
         return cur
     end
-    for _, target in ipairs({ 8, 7, 4 }) do
-        if setThreadIdentity(target) then
-            return target
-        end
+    if setThreadIdentity(8) then
+        return 8
+    end
+    if (not cur or cur < 7) and setThreadIdentity(7) then
+        return 7
     end
     return cur
 end
@@ -414,7 +448,7 @@ local function styleFloatingToggle(floatingToggle)
             stroke.Parent = target
         end
         stroke.Thickness = 1.8
-        stroke.Color = Color3.fromHex("E5A00D")
+        stroke.Color = Color3.fromHex("F5B82E")
         stroke.Transparency = 0
         stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     end)
@@ -432,18 +466,18 @@ local function styleGroupbox(groupbox)
         local outline = holder:FindFirstChild("OutlineStroke") or holder:FindFirstChildOfClass("UIStroke")
         if outline and outline:IsA("UIStroke") then
             outline.Thickness = 1
-            outline.Color = Color3.fromHex("2B2720")
+            outline.Color = Color3.fromHex("222633")
         end
 
         local top = holder:FindFirstChild("GroupboxTop") or holder:FindFirstChild("Top") or holder:FindFirstChild("Header")
         if top and top:IsA("GuiObject") then
-            top.BackgroundColor3 = Color3.fromHex("1D1C22")
+            top.BackgroundColor3 = Color3.fromHex("161923")
             top.BackgroundTransparency = 0
             if not top:FindFirstChild("GenesisAccentBar") then
                 local bar = Instance.new("Frame")
                 bar.Name = "GenesisAccentBar"
                 bar.Size = UDim2.fromOffset(3, 16)
-                bar.BackgroundColor3 = Color3.fromHex("E5A00D")
+                bar.BackgroundColor3 = Color3.fromHex("F5B82E")
                 bar.BorderSizePixel = 0
                 if top:FindFirstChildOfClass("UIListLayout") then
                     bar.LayoutOrder = -100
@@ -483,15 +517,15 @@ local function maskPlayerStrings(str)
     return out
 end
 
-local function applyGenesisGoldScheme(Library)
+local function applyDefaultScheme(Library)
     if type(Library) ~= "table" or type(Library.Scheme) ~= "table" then
         return
     end
-    Library.Scheme.BackgroundColor = Color3.fromHex(GENESIS_GOLD_HEX.BackgroundColor)
-    Library.Scheme.MainColor = Color3.fromHex(GENESIS_GOLD_HEX.MainColor)
-    Library.Scheme.OutlineColor = Color3.fromHex(GENESIS_GOLD_HEX.OutlineColor)
-    Library.Scheme.AccentColor = Color3.fromHex(GENESIS_GOLD_HEX.AccentColor)
-    Library.Scheme.FontColor = Color3.fromHex(GENESIS_GOLD_HEX.FontColor)
+    Library.Scheme.BackgroundColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.BackgroundColor)
+    Library.Scheme.MainColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.MainColor)
+    Library.Scheme.OutlineColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.OutlineColor)
+    Library.Scheme.AccentColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
+    Library.Scheme.FontColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor)
     Library.Scheme.BackgroundImage = ""
 end
 
@@ -517,7 +551,7 @@ local function buildFallbackGui(titleText, onUnload)
     local frame = Instance.new("Frame")
     frame.Size = UDim2.new(0, 230, 0, 88)
     frame.Position = UDim2.new(1, -246, 0, 16)
-    frame.BackgroundColor3 = Color3.fromHex(GENESIS_GOLD_HEX.MainColor)
+    frame.BackgroundColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.MainColor)
     frame.BorderSizePixel = 0
     frame.Active = true
     frame.Draggable = true
@@ -528,7 +562,7 @@ local function buildFallbackGui(titleText, onUnload)
     corner.Parent = frame
 
     local stroke = Instance.new("UIStroke")
-    stroke.Color = Color3.fromHex(GENESIS_GOLD_HEX.AccentColor)
+    stroke.Color = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
     stroke.Thickness = 1
     stroke.Parent = frame
 
@@ -537,7 +571,7 @@ local function buildFallbackGui(titleText, onUnload)
     label.Position = UDim2.new(0, 8, 0, 8)
     label.BackgroundTransparency = 1
     label.Text = titleText or "GENESIS HUB"
-    label.TextColor3 = Color3.fromHex(GENESIS_GOLD_HEX.FontColor)
+    label.TextColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor)
     label.Font = Enum.Font.GothamBold
     label.TextSize = 12
     label.TextXAlignment = Enum.TextXAlignment.Left
@@ -546,9 +580,9 @@ local function buildFallbackGui(titleText, onUnload)
     local unloadBtn = Instance.new("TextButton")
     unloadBtn.Size = UDim2.new(1, -16, 0, 32)
     unloadBtn.Position = UDim2.new(0, 8, 1, -40)
-    unloadBtn.BackgroundColor3 = Color3.fromHex(GENESIS_GOLD_HEX.AccentColor)
+    unloadBtn.BackgroundColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
     unloadBtn.Text = "Unload Genesis"
-    unloadBtn.TextColor3 = Color3.fromHex(GENESIS_GOLD_HEX.BackgroundColor)
+    unloadBtn.TextColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.BackgroundColor)
     unloadBtn.Font = Enum.Font.GothamBold
     unloadBtn.TextSize = 12
     unloadBtn.Parent = frame
@@ -701,17 +735,1053 @@ local function addTabbox(tab, side, name)
     if not tab then
         return nil
     end
+    local tb = nil
     if type(tab.AddTabbox) == "function" then
-        return safeCall(tab.AddTabbox, tab, {
-            Side = side,
+        tb = safeCall(tab.AddTabbox, tab, {
+            Side = side == "Right" and 2 or 1,
             Name = name,
         })
+    else
+        local method = side == "Right" and tab.AddRightTabbox or tab.AddLeftTabbox
+        if type(method) == "function" then
+            tb = safeCall(method, tab, name)
+        end
     end
-    local method = side == "Right" and tab.AddRightTabbox or tab.AddLeftTabbox
-    if type(method) == "function" then
-        return safeCall(method, tab, name)
+    if tb then
+        return tb
+    end
+    local fallbackBox = addGroupbox(tab, side == "Right" and 2 or 1, name, nil, false, false)
+    if fallbackBox and type(fallbackBox.AddTab) ~= "function" then
+        fallbackBox.AddTab = function(self)
+            return self
+        end
+    end
+    return fallbackBox
+end
+
+-- ================= CUSTOM VISUAL WIDGET KIT =================
+local function resolveSemanticColor(colorOrState, fallbackHex)
+    if typeof(colorOrState) == "Color3" then
+        return colorOrState
+    end
+    if type(colorOrState) == "string" then
+        local key = string.lower(colorOrState)
+        local hex = SEMANTIC_HEX[key]
+        if hex then
+            return Color3.fromHex(hex)
+        end
+        local ok, col = pcall(Color3.fromHex, colorOrState)
+        if ok and col then
+            return col
+        end
+    end
+    return Color3.fromHex(fallbackHex or "F5B82E")
+end
+
+local function sanitizeFiniteNumber(val, defaultVal)
+    local num = tonumber(val)
+    if type(num) ~= "number" or num ~= num or math.abs(num) == math.huge then
+        return defaultVal or 0
+    end
+    return num
+end
+
+local function resolveGroupContainer(box)
+    if type(box) ~= "table" then
+        return nil
+    end
+    local container = box.Container
+    if container and typeof(container) == "Instance" and container:IsA("GuiObject") then
+        return container
     end
     return nil
+end
+
+local function resizeGroupContainer(box)
+    if type(box) ~= "table" then
+        return
+    end
+    pcall(function()
+        if type(box.Resize) == "function" then
+            box:Resize()
+        end
+        if box.Tabbox and type(box.Tabbox.Resize) == "function" then
+            box.Tabbox:Resize()
+        end
+    end)
+end
+
+local function createFallbackLabel(box, text)
+    if type(box) ~= "table" or type(box.AddLabel) ~= "function" then
+        return nil
+    end
+    return safeCall(box.AddLabel, box, tostring(text or ""), true)
+end
+
+local function setFallbackLabelText(lbl, text)
+    if not lbl then
+        return
+    end
+    pcall(function()
+        if type(lbl.SetText) == "function" then
+            lbl:SetText(tostring(text or ""))
+        elseif lbl.TextLabel and typeof(lbl.TextLabel) == "Instance" then
+            lbl.TextLabel.Text = tostring(text or "")
+        end
+    end)
+end
+
+local function buildHeroCard(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local container = resolveGroupContainer(box)
+    if not container then
+        local titleVal = tostring(opts.title or "STATUS")
+        local tagVal = tostring(opts.statusTag or "ACTIVE")
+        local metricsVal = tostring(opts.metrics or "")
+        local lbl = createFallbackLabel(box, string.format("<b>%s</b> [%s]\n%s", titleVal, tagVal, metricsVal))
+        local ctrl = {}
+        local function sync()
+            setFallbackLabelText(lbl, string.format("<b>%s</b> [%s]\n%s", titleVal, tagVal, metricsVal))
+        end
+        function ctrl:setTitle(t)
+            titleVal = tostring(t or "")
+            sync()
+        end
+        function ctrl:setStatus(tag)
+            tagVal = tostring(tag or "IDLE")
+            sync()
+        end
+        function ctrl:setMetrics(rich)
+            metricsVal = tostring(rich or "")
+            sync()
+        end
+        function ctrl:setAccent()
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local card = Instance.new("Frame")
+    card.Name = "GenesisHeroCard"
+    card.Size = UDim2.new(1, 0, 0, 0)
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    card.BackgroundColor3 = Color3.fromHex("0E1017")
+    card.BorderSizePixel = 0
+    card.ClipsDescendants = true
+    card.Parent = container
+
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 6)
+    corner.Parent = card
+
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromHex("222633")
+    stroke.Thickness = 1
+    stroke.Parent = card
+
+    local accentBar = Instance.new("Frame")
+    accentBar.Name = "AccentBar"
+    accentBar.Size = UDim2.new(0, 3, 1, 0)
+    accentBar.Position = UDim2.fromOffset(0, 0)
+    accentBar.BackgroundColor3 = resolveSemanticColor(opts.accent or "gold", "F5B82E")
+    accentBar.BorderSizePixel = 0
+    accentBar.Parent = card
+
+    local body = Instance.new("Frame")
+    body.Size = UDim2.new(1, -6, 0, 0)
+    body.Position = UDim2.fromOffset(6, 0)
+    body.AutomaticSize = Enum.AutomaticSize.Y
+    body.BackgroundTransparency = 1
+    body.Parent = card
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 8)
+    pad.PaddingBottom = UDim.new(0, 8)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+    pad.Parent = body
+
+    local bodyLayout = Instance.new("UIListLayout")
+    bodyLayout.Padding = UDim.new(0, 5)
+    bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    bodyLayout.Parent = body
+
+    local header = Instance.new("Frame")
+    header.Size = UDim2.new(1, 0, 0, 20)
+    header.BackgroundTransparency = 1
+    header.LayoutOrder = 1
+    header.Parent = body
+
+    local titleLabel = Instance.new("TextLabel")
+    titleLabel.Size = UDim2.new(1, -86, 1, 0)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Font = Enum.Font.GothamBold
+    titleLabel.TextSize = 13
+    titleLabel.TextColor3 = Color3.fromHex("F1F5F9")
+    titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+    titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    titleLabel.Text = tostring(opts.title or "GENESIS STATUS")
+    titleLabel.Parent = header
+
+    local pillFrame = Instance.new("Frame")
+    pillFrame.Size = UDim2.fromOffset(82, 18)
+    pillFrame.Position = UDim2.new(1, 0, 0.5, 0)
+    pillFrame.AnchorPoint = Vector2.new(1, 0.5)
+    pillFrame.BackgroundColor3 = Color3.fromHex("1A1D27")
+    pillFrame.BorderSizePixel = 0
+    pillFrame.Parent = header
+
+    local pillCorner = Instance.new("UICorner")
+    pillCorner.CornerRadius = UDim.new(0, 4)
+    pillCorner.Parent = pillFrame
+
+    local pillStroke = Instance.new("UIStroke")
+    pillStroke.Thickness = 1
+    pillStroke.Transparency = 0.35
+    pillStroke.Parent = pillFrame
+
+    local statusLabel = Instance.new("TextLabel")
+    statusLabel.Size = UDim2.fromScale(1, 1)
+    statusLabel.BackgroundTransparency = 1
+    statusLabel.Font = Enum.Font.GothamBold
+    statusLabel.TextSize = 10
+    statusLabel.TextXAlignment = Enum.TextXAlignment.Center
+    statusLabel.Parent = pillFrame
+
+    local metricsLabel = Instance.new("TextLabel")
+    metricsLabel.Size = UDim2.new(1, 0, 0, 0)
+    metricsLabel.AutomaticSize = Enum.AutomaticSize.Y
+    metricsLabel.BackgroundTransparency = 1
+    metricsLabel.Font = Enum.Font.Gotham
+    metricsLabel.TextSize = 12
+    metricsLabel.TextColor3 = Color3.fromHex("CBD5E1")
+    metricsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    metricsLabel.TextYAlignment = Enum.TextYAlignment.Top
+    metricsLabel.TextWrapped = true
+    metricsLabel.RichText = true
+    metricsLabel.LayoutOrder = 2
+    metricsLabel.Text = tostring(opts.metrics or "")
+    metricsLabel.Parent = body
+
+    local function applyStatus(tag, state)
+        local cleanTag = tostring(tag or "IDLE")
+        if string.sub(cleanTag, 1, 1) ~= "[" then
+            cleanTag = "[" .. cleanTag .. "]"
+        end
+        local col = resolveSemanticColor(state or "active", "34D399")
+        statusLabel.Text = cleanTag
+        statusLabel.TextColor3 = col
+        pillStroke.Color = col
+    end
+
+    applyStatus(opts.statusTag or "ACTIVE", opts.statusState or "active")
+    resizeGroupContainer(box)
+
+    local ctrl = {}
+    function ctrl:setTitle(text)
+        pcall(function()
+            titleLabel.Text = tostring(text or "")
+        end)
+    end
+    function ctrl:setStatus(tag, state)
+        pcall(function()
+            applyStatus(tag, state)
+        end)
+    end
+    function ctrl:setMetrics(richText)
+        pcall(function()
+            metricsLabel.Text = tostring(richText or "")
+            resizeGroupContainer(box)
+        end)
+    end
+    function ctrl:setAccent(colorOrState)
+        pcall(function()
+            accentBar.BackgroundColor3 = resolveSemanticColor(colorOrState, "F5B82E")
+        end)
+    end
+    function ctrl:destroy()
+        pcall(function()
+            if card and card.Parent then
+                card:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildProgressBar(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lText = tostring(opts.label or "Progress")
+        local rText = tostring(opts.valueText or "0%")
+        local lbl = createFallbackLabel(box, string.format("%s: %s", lText, rText))
+        local ctrl = {}
+        function ctrl:setProgress(pct, leftText, rightText)
+            if leftText ~= nil then
+                lText = tostring(leftText)
+            end
+            if rightText ~= nil then
+                rText = tostring(rightText)
+            else
+                rText = string.format("%.0f%%", math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100))
+            end
+            setFallbackLabelText(lbl, string.format("%s: %s", lText, rText))
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local root = Instance.new("Frame")
+    root.Name = "GenesisProgressBar"
+    root.Size = UDim2.new(1, 0, 0, 38)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootCorner = Instance.new("UICorner")
+    rootCorner.CornerRadius = UDim.new(0, 6)
+    rootCorner.Parent = root
+
+    local rootStroke = Instance.new("UIStroke")
+    rootStroke.Color = Color3.fromHex("222633")
+    rootStroke.Thickness = 1
+    rootStroke.Parent = root
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 6)
+    pad.PaddingBottom = UDim.new(0, 6)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+    pad.Parent = root
+
+    local leftLabel = Instance.new("TextLabel")
+    leftLabel.Size = UDim2.new(0.65, 0, 0, 14)
+    leftLabel.BackgroundTransparency = 1
+    leftLabel.Font = Enum.Font.GothamBold
+    leftLabel.TextSize = 11
+    leftLabel.TextColor3 = Color3.fromHex("E2E8F0")
+    leftLabel.TextXAlignment = Enum.TextXAlignment.Left
+    leftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    leftLabel.Text = tostring(opts.label or "Progress")
+    leftLabel.Parent = root
+
+    local rightLabel = Instance.new("TextLabel")
+    rightLabel.Size = UDim2.new(0.35, 0, 0, 14)
+    rightLabel.Position = UDim2.new(0.65, 0, 0, 0)
+    rightLabel.BackgroundTransparency = 1
+    rightLabel.Font = Enum.Font.Gotham
+    rightLabel.TextSize = 11
+    rightLabel.TextColor3 = Color3.fromHex("94A3B8")
+    rightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    rightLabel.Text = tostring(opts.valueText or "0%")
+    rightLabel.Parent = root
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 7)
+    track.Position = UDim2.new(0, 0, 1, -7)
+    track.BackgroundColor3 = Color3.fromHex("1A1D27")
+    track.BorderSizePixel = 0
+    track.ClipsDescendants = true
+    track.Parent = root
+
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(0, 4)
+    trackCorner.Parent = track
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.new(1, 1, 1)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(0, 4)
+    fillCorner.Parent = fill
+
+    local fillGrad = Instance.new("UIGradient")
+    fillGrad.Parent = fill
+
+    local function applyBarColor(state)
+        local base = resolveSemanticColor(state or "gold", "F5B82E")
+        local hi = base:Lerp(Color3.new(1, 1, 1), 0.22)
+        fillGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, base),
+            ColorSequenceKeypoint.new(1, hi),
+        })
+    end
+
+    applyBarColor(opts.state or "gold")
+    local initFrac = math.clamp(sanitizeFiniteNumber(opts.progress, 0) / 100, 0, 1)
+    fill.Size = UDim2.new(initFrac, 0, 1, 0)
+    resizeGroupContainer(box)
+
+    local tweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local ctrl = {}
+    function ctrl:setProgress(pct, leftText, rightText, state)
+        pcall(function()
+            local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
+            if leftText ~= nil then
+                leftLabel.Text = tostring(leftText)
+            end
+            if rightText ~= nil then
+                rightLabel.Text = tostring(rightText)
+            end
+            if state ~= nil then
+                applyBarColor(state)
+            end
+            TweenService:Create(fill, tweenInfo, {
+                Size = UDim2.new(clamped / 100, 0, 1, 0),
+            }):Play()
+        end)
+    end
+    function ctrl:destroy()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildSparkChart(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local barCount = math.clamp(math.floor(sanitizeFiniteNumber(opts.bars, 14)), 4, 32)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local titleVal = tostring(opts.title or "Telemetry")
+        local readVal = tostring(opts.readout or "--")
+        local lbl = createFallbackLabel(box, string.format("%s: %s", titleVal, readVal))
+        local ctrl = {}
+        function ctrl:push(_, readoutText)
+            if readoutText ~= nil then
+                readVal = tostring(readoutText)
+            end
+            setFallbackLabelText(lbl, string.format("%s: %s", titleVal, readVal))
+        end
+        function ctrl:setSeries(_, readoutText)
+            if readoutText ~= nil then
+                readVal = tostring(readoutText)
+            end
+            setFallbackLabelText(lbl, string.format("%s: %s", titleVal, readVal))
+        end
+        function ctrl:setColor()
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local chartHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.height, 42)), 24, 96)
+    local root = Instance.new("Frame")
+    root.Name = "GenesisSparkChart"
+    root.Size = UDim2.new(1, 0, 0, chartHeight + 30)
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootCorner = Instance.new("UICorner")
+    rootCorner.CornerRadius = UDim.new(0, 6)
+    rootCorner.Parent = root
+
+    local rootStroke = Instance.new("UIStroke")
+    rootStroke.Color = Color3.fromHex("222633")
+    rootStroke.Thickness = 1
+    rootStroke.Parent = root
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 6)
+    pad.PaddingBottom = UDim.new(0, 6)
+    pad.PaddingLeft = UDim.new(0, 8)
+    pad.PaddingRight = UDim.new(0, 8)
+    pad.Parent = root
+
+    local titleLabel = Instance.new("TextLabel")
+    titleLabel.Size = UDim2.new(0.58, 0, 0, 14)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Font = Enum.Font.GothamBold
+    titleLabel.TextSize = 11
+    titleLabel.TextColor3 = Color3.fromHex("E2E8F0")
+    titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+    titleLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    titleLabel.Text = tostring(opts.title or "Telemetry")
+    titleLabel.Parent = root
+
+    local readoutLabel = Instance.new("TextLabel")
+    readoutLabel.Size = UDim2.new(0.42, 0, 0, 14)
+    readoutLabel.Position = UDim2.new(0.58, 0, 0, 0)
+    readoutLabel.BackgroundTransparency = 1
+    readoutLabel.Font = Enum.Font.GothamBold
+    readoutLabel.TextSize = 11
+    readoutLabel.TextColor3 = resolveSemanticColor(opts.color or "gold", "F5B82E")
+    readoutLabel.TextXAlignment = Enum.TextXAlignment.Right
+    readoutLabel.Text = tostring(opts.readout or "--")
+    readoutLabel.Parent = root
+
+    local plotArea = Instance.new("Frame")
+    plotArea.Size = UDim2.new(1, 0, 0, chartHeight)
+    plotArea.Position = UDim2.new(0, 0, 1, -chartHeight)
+    plotArea.BackgroundTransparency = 1
+    plotArea.Parent = root
+
+    local barColor = resolveSemanticColor(opts.color or "gold", "F5B82E")
+    local bars = table.create(barCount)
+    local values = table.create(barCount)
+    for i = 1, barCount do
+        values[i] = 0
+        local bar = Instance.new("Frame")
+        bar.AnchorPoint = Vector2.new(0, 1)
+        bar.Position = UDim2.new((i - 1) / barCount, 1, 1, 0)
+        bar.Size = UDim2.new(1 / barCount, -2, 0.06, 0)
+        bar.BackgroundColor3 = barColor
+        bar.BackgroundTransparency = 0.25
+        bar.BorderSizePixel = 0
+        bar.Parent = plotArea
+
+        local bc = Instance.new("UICorner")
+        bc.CornerRadius = UDim.new(0, 2)
+        bc.Parent = bar
+        bars[i] = bar
+    end
+
+    local function redrawBars()
+        local maxVal = 0
+        for i = 1, barCount do
+            local v = values[i]
+            if v > maxVal then
+                maxVal = v
+            end
+        end
+        for i = 1, barCount do
+            local ratio = 0.06
+            if maxVal > 0 then
+                ratio = math.clamp(values[i] / maxVal, 0.06, 1)
+            end
+            bars[i].Size = UDim2.new(1 / barCount, -2, ratio, 0)
+            bars[i].BackgroundTransparency = (i == barCount) and 0 or 0.3
+        end
+    end
+
+    resizeGroupContainer(box)
+
+    local ctrl = {}
+    function ctrl:push(val, readoutText)
+        pcall(function()
+            local cleanVal = math.max(0, sanitizeFiniteNumber(val, 0))
+            for i = 1, barCount - 1 do
+                values[i] = values[i + 1]
+            end
+            values[barCount] = cleanVal
+            if readoutText ~= nil then
+                readoutLabel.Text = tostring(readoutText)
+            end
+            redrawBars()
+        end)
+    end
+    function ctrl:setSeries(series, readoutText)
+        pcall(function()
+            local list = type(series) == "table" and series or {}
+            local len = #list
+            local offset = math.max(0, len - barCount)
+            for i = 1, barCount do
+                local srcIdx = i + offset - math.max(0, barCount - len)
+                if srcIdx >= 1 and srcIdx <= len then
+                    values[i] = math.max(0, sanitizeFiniteNumber(list[srcIdx], 0))
+                else
+                    values[i] = 0
+                end
+            end
+            if readoutText ~= nil then
+                readoutLabel.Text = tostring(readoutText)
+            end
+            redrawBars()
+        end)
+    end
+    function ctrl:setColor(colorOrState)
+        pcall(function()
+            barColor = resolveSemanticColor(colorOrState, "F5B82E")
+            readoutLabel.TextColor3 = barColor
+            for i = 1, barCount do
+                bars[i].BackgroundColor3 = barColor
+            end
+        end)
+    end
+    function ctrl:destroy()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildPresetGrid(box, presets, opts)
+    presets = type(presets) == "table" and presets or {}
+    opts = type(opts) == "table" and opts or {}
+    local cols = math.clamp(math.floor(sanitizeFiniteNumber(opts.columns or presets.columns, 2)), 1, 4)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local firstBtn = nil
+        for _, item in ipairs(presets) do
+            if type(item) == "table" and type(box) == "table" and type(box.AddButton) == "function" then
+                firstBtn = safeCall(box.AddButton, box, {
+                    Text = tostring(item.label or item.id or "Preset"),
+                    Func = function()
+                        if type(item.onClick) == "function" then
+                            item.onClick(item.id)
+                        end
+                    end,
+                })
+            end
+        end
+        local ctrl = {}
+        function ctrl:setActive()
+        end
+        function ctrl:destroy()
+            firstBtn = nil
+        end
+        return ctrl
+    end
+
+    local gridFrame = Instance.new("Frame")
+    gridFrame.Name = "GenesisPresetGrid"
+    gridFrame.Size = UDim2.new(1, 0, 0, 0)
+    gridFrame.AutomaticSize = Enum.AutomaticSize.Y
+    gridFrame.BackgroundTransparency = 1
+    gridFrame.Parent = container
+
+    local gridLayout = Instance.new("UIGridLayout")
+    gridLayout.CellSize = UDim2.new(1 / cols, -4, 0, 30)
+    gridLayout.CellPadding = UDim2.fromOffset(6, 6)
+    gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    gridLayout.Parent = gridFrame
+
+    local activeId = opts.activeId
+    local itemsById = {}
+    local conns = {}
+    local defaultBorder = Color3.fromHex("222633")
+    local activeBorder = Color3.fromHex("F5B82E")
+    local idleBg = Color3.fromHex("12141B")
+    local hoverBg = Color3.fromHex("1A1D27")
+
+    local function updateActiveBorders()
+        for id, entry in pairs(itemsById) do
+            local isSel = (activeId ~= nil and id == activeId)
+            entry.stroke.Color = isSel and activeBorder or entry.baseBorder
+            entry.stroke.Thickness = isSel and 1.6 or 1
+        end
+    end
+
+    for idx, preset in ipairs(presets) do
+        if type(preset) == "table" then
+            local id = preset.id ~= nil and preset.id or tostring(idx)
+            local btn = Instance.new("TextButton")
+            btn.Name = "Preset_" .. tostring(id)
+            btn.BackgroundColor3 = idleBg
+            btn.BorderSizePixel = 0
+            btn.AutoButtonColor = false
+            btn.Font = Enum.Font.GothamBold
+            btn.TextSize = 11
+            btn.TextColor3 = Color3.fromHex("F1F5F9")
+            btn.Text = tostring(preset.label or id)
+            btn.LayoutOrder = idx
+            btn.Parent = gridFrame
+
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 6)
+            c.Parent = btn
+
+            local s = Instance.new("UIStroke")
+            local accentCol = preset.accent and resolveSemanticColor(preset.accent, "222633") or defaultBorder
+            s.Color = accentCol
+            s.Thickness = 1
+            s.Parent = btn
+
+            itemsById[id] = { button = btn, stroke = s, baseBorder = accentCol }
+
+            table.insert(conns, btn.MouseEnter:Connect(function()
+                btn.BackgroundColor3 = hoverBg
+            end))
+            table.insert(conns, btn.MouseLeave:Connect(function()
+                btn.BackgroundColor3 = idleBg
+            end))
+            table.insert(conns, btn.MouseButton1Click:Connect(function()
+                activeId = id
+                updateActiveBorders()
+                if type(preset.onClick) == "function" then
+                    pcall(preset.onClick, id)
+                end
+            end))
+        end
+    end
+
+    updateActiveBorders()
+    resizeGroupContainer(box)
+
+    local ctrl = {}
+    function ctrl:setActive(id)
+        pcall(function()
+            activeId = id
+            updateActiveBorders()
+        end)
+    end
+    function ctrl:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        pcall(function()
+            if gridFrame and gridFrame.Parent then
+                gridFrame:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+-- ================= TACTICAL MINI-HUD BAR =================
+local function buildMiniHudPill(hub, text, _icon)
+    local parentGui = CoreGui
+    if type(gethui) == "function" then
+        local okHui, hui = pcall(gethui)
+        if okHui and hui then
+            parentGui = hui
+        end
+    end
+
+    local old = parentGui:FindFirstChild("GenesisMiniHud")
+    if old then
+        pcall(function()
+            old:Destroy()
+        end)
+    end
+
+    elevateIdentity()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisMiniHud"
+    gui.DisplayOrder = 50
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Parent = parentGui
+
+    local bar = Instance.new("Frame")
+    bar.Name = "MiniHudBar"
+    bar.Size = UDim2.fromOffset(0, 38)
+    bar.AutomaticSize = Enum.AutomaticSize.X
+    bar.Position = UDim2.new(0.5, -120, 0, 14)
+    bar.BackgroundColor3 = Color3.fromHex("0B0C10")
+    bar.BorderSizePixel = 0
+    bar.Active = true
+    bar.ClipsDescendants = true
+    bar.Parent = gui
+
+    local barCorner = Instance.new("UICorner")
+    barCorner.CornerRadius = UDim.new(0, 8)
+    barCorner.Parent = bar
+
+    local barStroke = Instance.new("UIStroke")
+    barStroke.Color = Color3.fromHex("222633")
+    barStroke.Thickness = 1.4
+    barStroke.Parent = bar
+
+    local content = Instance.new("Frame")
+    content.Size = UDim2.new(0, 0, 1, -3)
+    content.AutomaticSize = Enum.AutomaticSize.X
+    content.BackgroundTransparency = 1
+    content.Parent = bar
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 10)
+    pad.PaddingRight = UDim.new(0, 10)
+    pad.Parent = content
+
+    local rowLayout = Instance.new("UIListLayout")
+    rowLayout.FillDirection = Enum.FillDirection.Horizontal
+    rowLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    rowLayout.Padding = UDim.new(0, 8)
+    rowLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    rowLayout.Parent = content
+
+    local statusDot = Instance.new("Frame")
+    statusDot.Size = UDim2.fromOffset(8, 8)
+    statusDot.BackgroundColor3 = Color3.fromHex("34D399")
+    statusDot.BorderSizePixel = 0
+    statusDot.LayoutOrder = 1
+    statusDot.Parent = content
+    local dotCorner = Instance.new("UICorner")
+    dotCorner.CornerRadius = UDim.new(1, 0)
+    dotCorner.Parent = statusDot
+
+    local logoAsset = resolveGenesisLogo()
+    if type(logoAsset) == "string" and logoAsset ~= "zap" then
+        local logoImg = Instance.new("ImageLabel")
+        logoImg.Size = UDim2.fromOffset(18, 18)
+        logoImg.BackgroundTransparency = 1
+        logoImg.Image = logoAsset
+        logoImg.ScaleType = Enum.ScaleType.Fit
+        logoImg.LayoutOrder = 2
+        logoImg.Parent = content
+    end
+
+    local textCol = Instance.new("Frame")
+    textCol.Size = UDim2.new(0, 0, 1, 0)
+    textCol.AutomaticSize = Enum.AutomaticSize.X
+    textCol.BackgroundTransparency = 1
+    textCol.LayoutOrder = 3
+    textCol.Parent = content
+
+    local textLayout = Instance.new("UIListLayout")
+    textLayout.FillDirection = Enum.FillDirection.Vertical
+    textLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    textLayout.Padding = UDim.new(0, 1)
+    textLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    textLayout.Parent = textCol
+
+    local line1Label = Instance.new("TextLabel")
+    line1Label.Size = UDim2.fromOffset(0, 15)
+    line1Label.AutomaticSize = Enum.AutomaticSize.X
+    line1Label.BackgroundTransparency = 1
+    line1Label.Font = Enum.Font.GothamBold
+    line1Label.TextSize = 12
+    line1Label.TextColor3 = Color3.fromHex("F1F5F9")
+    line1Label.TextXAlignment = Enum.TextXAlignment.Left
+    line1Label.RichText = true
+    line1Label.LayoutOrder = 1
+    line1Label.Text = tostring(text or "GENESIS")
+    line1Label.Parent = textCol
+
+    local line2Label = Instance.new("TextLabel")
+    line2Label.Size = UDim2.fromOffset(0, 13)
+    line2Label.AutomaticSize = Enum.AutomaticSize.X
+    line2Label.BackgroundTransparency = 1
+    line2Label.Font = Enum.Font.Gotham
+    line2Label.TextSize = 10
+    line2Label.TextColor3 = Color3.fromHex("94A3B8")
+    line2Label.TextXAlignment = Enum.TextXAlignment.Left
+    line2Label.RichText = true
+    line2Label.LayoutOrder = 2
+    line2Label.Visible = false
+    line2Label.Text = ""
+    line2Label.Parent = textCol
+
+    local actionsFrame = Instance.new("Frame")
+    actionsFrame.Size = UDim2.fromOffset(0, 24)
+    actionsFrame.AutomaticSize = Enum.AutomaticSize.X
+    actionsFrame.BackgroundTransparency = 1
+    actionsFrame.Visible = false
+    actionsFrame.LayoutOrder = 4
+    actionsFrame.Parent = content
+
+    local actionsLayout = Instance.new("UIListLayout")
+    actionsLayout.FillDirection = Enum.FillDirection.Horizontal
+    actionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    actionsLayout.Padding = UDim.new(0, 4)
+    actionsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    actionsLayout.Parent = actionsFrame
+
+    local MAX_QUICK_ACTIONS = 4
+    local actionSlots = table.create(MAX_QUICK_ACTIONS)
+    local actionCallbacks = table.create(MAX_QUICK_ACTIONS)
+    local conns = {}
+
+    for i = 1, MAX_QUICK_ACTIONS do
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.fromOffset(0, 22)
+        btn.AutomaticSize = Enum.AutomaticSize.X
+        btn.BackgroundColor3 = Color3.fromHex("161923")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 10
+        btn.TextColor3 = Color3.fromHex("F1F5F9")
+        btn.Visible = false
+        btn.LayoutOrder = i
+        btn.Parent = actionsFrame
+
+        local bPad = Instance.new("UIPadding")
+        bPad.PaddingLeft = UDim.new(0, 7)
+        bPad.PaddingRight = UDim.new(0, 7)
+        bPad.Parent = btn
+
+        local bCorner = Instance.new("UICorner")
+        bCorner.CornerRadius = UDim.new(0, 5)
+        bCorner.Parent = btn
+
+        local bStroke = Instance.new("UIStroke")
+        bStroke.Color = Color3.fromHex("222633")
+        bStroke.Thickness = 1
+        bStroke.Parent = btn
+
+        actionSlots[i] = { button = btn, stroke = bStroke }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local cb = actionCallbacks[i]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+    end
+
+    local progTrack = Instance.new("Frame")
+    progTrack.Size = UDim2.new(1, 0, 0, 3)
+    progTrack.Position = UDim2.new(0, 0, 1, -3)
+    progTrack.BackgroundColor3 = Color3.fromHex("1A1D27")
+    progTrack.BorderSizePixel = 0
+    progTrack.Visible = false
+    progTrack.Parent = bar
+
+    local progFill = Instance.new("Frame")
+    progFill.Size = UDim2.new(0, 0, 1, 0)
+    progFill.BackgroundColor3 = Color3.new(1, 1, 1)
+    progFill.BorderSizePixel = 0
+    progFill.Parent = progTrack
+
+    local progGrad = Instance.new("UIGradient")
+    progGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
+        ColorSequenceKeypoint.new(1, Color3.fromHex("FDE68A")),
+    })
+    progGrad.Parent = progFill
+
+    local dragging = false
+    local dragMoved = false
+    local dragStartPos = nil
+    local barStartPos = nil
+
+    table.insert(conns, bar.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragMoved = false
+            dragStartPos = input.Position
+            barStartPos = bar.Position
+        end
+    end))
+
+    table.insert(conns, UserInputService.InputChanged:Connect(function(input)
+        if not dragging then
+            return
+        end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            local delta = input.Position - dragStartPos
+            if math.abs(delta.X) >= 6 or math.abs(delta.Y) >= 6 then
+                dragMoved = true
+            end
+            bar.Position = UDim2.new(
+                barStartPos.X.Scale,
+                barStartPos.X.Offset + delta.X,
+                barStartPos.Y.Scale,
+                barStartPos.Y.Offset + delta.Y
+            )
+        end
+    end))
+
+    table.insert(conns, UserInputService.InputEnded:Connect(function(input)
+        if not dragging then
+            return
+        end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+            if not dragMoved and hub and hub.Library and type(hub.Library.Toggle) == "function" then
+                pcall(function()
+                    hub.Library:Toggle()
+                end)
+            end
+        end
+    end))
+
+    local pill = {
+        raw = bar,
+        screenGui = gui,
+    }
+    function pill:setText(line1, line2)
+        pcall(function()
+            line1Label.Text = tostring(line1 or "")
+            if type(line2) == "string" and #line2 > 0 then
+                line2Label.Text = line2
+                line2Label.Visible = true
+            else
+                line2Label.Text = ""
+                line2Label.Visible = false
+            end
+        end)
+    end
+    function pill:setStatus(state)
+        pcall(function()
+            local col = resolveSemanticColor(state or "idle", "64748B")
+            statusDot.BackgroundColor3 = col
+            barStroke.Color = col:Lerp(Color3.fromHex("222633"), 0.55)
+        end)
+    end
+    function pill:setProgress(pct)
+        pcall(function()
+            if pct == nil then
+                progTrack.Visible = false
+                return
+            end
+            local num = tonumber(pct)
+            if type(num) ~= "number" or num ~= num or math.abs(num) == math.huge then
+                progTrack.Visible = false
+                return
+            end
+            local clamped = math.clamp(num, 0, 100)
+            progTrack.Visible = true
+            progFill.Size = UDim2.new(clamped / 100, 0, 1, 0)
+        end)
+    end
+    function pill:setQuickActions(actions)
+        pcall(function()
+            local list = type(actions) == "table" and actions or {}
+            local anyVisible = false
+            for i = 1, MAX_QUICK_ACTIONS do
+                local spec = list[i]
+                local slot = actionSlots[i]
+                if type(spec) == "table" then
+                    slot.button.Text = tostring(spec.label or "Act")
+                    local col = spec.accent and resolveSemanticColor(spec.accent, "222633") or Color3.fromHex("222633")
+                    slot.stroke.Color = col
+                    actionCallbacks[i] = spec.onClick
+                    slot.button.Visible = true
+                    anyVisible = true
+                else
+                    slot.button.Visible = false
+                    actionCallbacks[i] = nil
+                end
+            end
+            actionsFrame.Visible = anyVisible
+        end)
+    end
+    function pill:setVisible(vis)
+        pcall(function()
+            local want = vis == true
+            bar.Visible = want
+        end)
+    end
+    function pill:destroy()
+        for _, conn in ipairs(conns) do
+            pcall(function()
+                conn:Disconnect()
+            end)
+        end
+        conns = {}
+        pcall(function()
+            if gui and gui.Parent then
+                gui:Destroy()
+            end
+        end)
+    end
+    return pill
 end
 
 local function resolveIconColor(icon)
@@ -877,10 +1947,10 @@ local function showWindowConfirmDialog(window, id, title, description, onConfirm
     closeActiveConfirmModal()
     local Library = window and window._genesisLibrary
     local scheme = (type(Library) == "table" and type(Library.Scheme) == "table") and Library.Scheme or nil
-    local bgColor = (scheme and scheme.MainColor) or Color3.fromHex(GENESIS_GOLD_HEX.MainColor)
-    local outlineColor = (scheme and scheme.OutlineColor) or Color3.fromHex(GENESIS_GOLD_HEX.OutlineColor)
-    local fontColor = (scheme and scheme.FontColor) or Color3.fromHex(GENESIS_GOLD_HEX.FontColor)
-    local accentColor = (scheme and scheme.AccentColor) or Color3.fromHex(GENESIS_GOLD_HEX.AccentColor)
+    local bgColor = (scheme and scheme.MainColor) or Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.MainColor)
+    local outlineColor = (scheme and scheme.OutlineColor) or Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.OutlineColor)
+    local fontColor = (scheme and scheme.FontColor) or Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor)
+    local accentColor = (scheme and scheme.AccentColor) or Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
 
     local parentGui = CoreGui
     if type(gethui) == "function" then
@@ -1164,11 +2234,11 @@ function UIHub.attachSettingsTab(window, opts)
                 end
             end
             ThemeManager:SetDefaultTheme({
-                BackgroundColor = Color3.fromHex(GENESIS_GOLD_HEX.BackgroundColor),
-                MainColor = Color3.fromHex(GENESIS_GOLD_HEX.MainColor),
-                OutlineColor = Color3.fromHex(GENESIS_GOLD_HEX.OutlineColor),
-                AccentColor = Color3.fromHex(GENESIS_GOLD_HEX.AccentColor),
-                FontColor = Color3.fromHex(GENESIS_GOLD_HEX.FontColor),
+                BackgroundColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.BackgroundColor),
+                MainColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.MainColor),
+                OutlineColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.OutlineColor),
+                AccentColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor),
+                FontColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor),
                 BackgroundImage = "",
             })
             if themeGroup then
@@ -1208,10 +2278,38 @@ function UIHub.attachSettingsTab(window, opts)
         end)
     end
 
+    if type(opts.onTabAdded) == "function" then
+        pcall(opts.onTabAdded, settingsTab, "Settings")
+    end
+
     return settingsTab
 end
 
 local function makeFallbackHub(fallbackGui, Library)
+    local function noopWidget()
+        return {
+            setTitle = function()
+            end,
+            setStatus = function()
+            end,
+            setMetrics = function()
+            end,
+            setAccent = function()
+            end,
+            setProgress = function()
+            end,
+            push = function()
+            end,
+            setSeries = function()
+            end,
+            setColor = function()
+            end,
+            setActive = function()
+            end,
+            destroy = function()
+            end,
+        }
+    end
     return {
         isFallback = true,
         fallbackGui = fallbackGui,
@@ -1235,8 +2333,27 @@ local function makeFallbackHub(fallbackGui, Library)
         addRightTabbox = function()
             return nil
         end,
-        addDependencyBox = function()
+        addDependencyBox = function(_, container)
+            return container
+        end,
+        getActiveTabName = function()
             return nil
+        end,
+        onTabChanged = function()
+            return function()
+            end
+        end,
+        addHeroCard = function()
+            return noopWidget()
+        end,
+        addProgressBar = function()
+            return noopWidget()
+        end,
+        addSparkChart = function()
+            return noopWidget()
+        end,
+        addPresetGrid = function()
+            return noopWidget()
         end,
         addDropdown = function()
             return nil
@@ -1304,7 +2421,7 @@ function UIHub.create(opts)
         return makeFallbackHub(buildFallbackGui(opts.title, opts.onUnload), nil)
     end
 
-    applyGenesisGoldScheme(Library)
+    applyDefaultScheme(Library)
 
     local ThemeManager = safeLoadUrl(THEME_MANAGER_URL, "obsidian_theme")
     local SaveManager = safeLoadUrl(SAVE_MANAGER_URL, "obsidian_save")
@@ -1385,10 +2502,47 @@ function UIHub.create(opts)
         Toggles = Library.Toggles,
         floatingToggle = floatingToggle,
         _floats = {},
+        _widgets = {},
+        _tabChangedListeners = {},
+        _activeTabName = nil,
         mainFrame = Library.ScreenGui and Library.ScreenGui:FindFirstChild("Main") or nil,
         privacyMode = false,
         panicHidden = false,
     }
+
+    local function notifyTabChanged(tabName, tabObj)
+        if type(tabName) ~= "string" or #tabName == 0 then
+            return
+        end
+        if hub._activeTabName == tabName then
+            return
+        end
+        hub._activeTabName = tabName
+        for _, cb in ipairs(hub._tabChangedListeners) do
+            if type(cb) == "function" then
+                pcall(cb, tabName, tabObj)
+            end
+        end
+    end
+
+    local function hookTabTracking(tab, name)
+        if not tab or type(name) ~= "string" then
+            return
+        end
+        tab._genesisTabName = name
+        if hub._activeTabName == nil or Library.ActiveTab == tab then
+            hub._activeTabName = name
+        end
+        if type(tab.Show) == "function" and not tab._genesisShowHooked then
+            tab._genesisShowHooked = true
+            local origShow = tab.Show
+            tab.Show = function(selfTab, ...)
+                local res = table.pack(origShow(selfTab, ...))
+                notifyTabChanged(name, selfTab)
+                return table.unpack(res, 1, res.n)
+            end
+        end
+    end
 
     function hub:ensureIdentity()
         return elevateIdentity()
@@ -1399,74 +2553,56 @@ function UIHub.create(opts)
     end
 
     function hub:addTab(name, icon, description)
+        local tab = nil
         if type(description) == "string" and #description > 0 then
-            local tab = safeCall(self.Window.AddTab, self.Window, {
+            tab = safeCall(self.Window.AddTab, self.Window, {
                 Name = name,
                 Icon = icon,
                 Description = description,
             })
-            if tab then
-                return tab
+        end
+        if not tab then
+            tab = safeCall(self.Window.AddTab, self.Window, name, icon)
+        end
+        if tab then
+            hookTabTracking(tab, tostring(name or ""))
+        end
+        return tab
+    end
+
+    function hub:getActiveTabName()
+        local active = self.Library and self.Library.ActiveTab
+        if type(active) == "table" then
+            if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
+                return active._genesisTabName
+            end
+            if type(active.Name) == "string" and #active.Name > 0 then
+                return active.Name
             end
         end
-        return safeCall(self.Window.AddTab, self.Window, name, icon)
+        return self._activeTabName
+    end
+
+    function hub:onTabChanged(callback)
+        if type(callback) ~= "function" then
+            return function()
+            end
+        end
+        table.insert(self._tabChangedListeners, callback)
+        return function()
+            for i = #self._tabChangedListeners, 1, -1 do
+                if self._tabChangedListeners[i] == callback then
+                    table.remove(self._tabChangedListeners, i)
+                end
+            end
+        end
     end
 
     function hub:addDraggablePill(text, icon)
-        if not self.Library or type(self.Library.AddDraggableLabel) ~= "function" then
-            return nil
+        local pill = buildMiniHudPill(self, text, icon)
+        if pill then
+            table.insert(self._floats, pill)
         end
-        local raw = safeCall(self.Library.AddDraggableLabel, self.Library, {
-            Text = tostring(text or "GENESIS"),
-            Icon = icon or "activity",
-        })
-        if not raw then
-            return nil
-        end
-        local pill = {
-            raw = raw,
-        }
-        function pill:setText(nextText)
-            pcall(function()
-                if type(raw.SetText) == "function" then
-                    raw:SetText(tostring(nextText or ""))
-                elseif raw.Label and typeof(raw.Label) == "Instance" and raw.Label:IsA("TextLabel") then
-                    raw.Label.Text = tostring(nextText or "")
-                elseif raw.TextLabel and typeof(raw.TextLabel) == "Instance" and raw.TextLabel:IsA("TextLabel") then
-                    raw.TextLabel.Text = tostring(nextText or "")
-                end
-            end)
-        end
-        function pill:setVisible(vis)
-            pcall(function()
-                local want = vis == true
-                if type(raw.SetVisible) == "function" then
-                    raw:SetVisible(want)
-                elseif typeof(raw) == "Instance" and raw:IsA("GuiObject") then
-                    raw.Visible = want
-                elseif type(raw) == "table" then
-                    local frame = raw.Holder or raw.Frame or raw.Button or raw.Label
-                    if frame and typeof(frame) == "Instance" and frame:IsA("GuiObject") then
-                        frame.Visible = want
-                    end
-                end
-            end)
-        end
-        function pill:destroy()
-            pcall(function()
-                if type(raw.Destroy) == "function" then
-                    raw:Destroy()
-                elseif typeof(raw) == "Instance" then
-                    raw:Destroy()
-                elseif type(raw) == "table" then
-                    local frame = raw.Holder or raw.Frame or raw.Button
-                    if frame and typeof(frame) == "Instance" then
-                        frame:Destroy()
-                    end
-                end
-            end)
-        end
-        table.insert(self._floats, pill)
         return pill
     end
 
@@ -1585,6 +2721,13 @@ function UIHub.create(opts)
             if floats and floats:IsA("GuiObject") then
                 floats.Visible = not self.panicHidden
             end
+            if type(self._floats) == "table" then
+                for _, fl in ipairs(self._floats) do
+                    if fl and fl.screenGui and typeof(fl.screenGui) == "Instance" then
+                        fl.screenGui.Enabled = not self.panicHidden
+                    end
+                end
+            end
             if self.floatingToggle then
                 local btn = (typeof(self.floatingToggle) == "Instance" and self.floatingToggle)
                     or (type(self.floatingToggle) == "table" and (self.floatingToggle.Button or self.floatingToggle.Holder))
@@ -1603,11 +2746,39 @@ function UIHub.create(opts)
         return addTabbox(tab, "Right", name)
     end
 
-    function hub:addDependencyBox(groupbox)
-        if not groupbox or type(groupbox.AddDependencyBox) ~= "function" then
+    function hub:addDependencyBox(container)
+        if not container then
             return nil
         end
-        return safeCall(groupbox.AddDependencyBox, groupbox)
+        if type(container.AddDependencyBox) ~= "function" then
+            return container
+        end
+        local dep = safeCall(container.AddDependencyBox, container)
+        return dep or container
+    end
+
+    function hub:addHeroCard(box, cardOpts)
+        local ctrl = buildHeroCard(box, cardOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addProgressBar(box, barOpts)
+        local ctrl = buildProgressBar(box, barOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addSparkChart(box, chartOpts)
+        local ctrl = buildSparkChart(box, chartOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addPresetGrid(box, presets, gridOpts)
+        local ctrl = buildPresetGrid(box, presets, gridOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
     end
 
     function hub:addDropdown(groupbox, idx, info)
@@ -1630,6 +2801,9 @@ function UIHub.create(opts)
         merged.library = self.Library
         merged.themeManager = self.ThemeManager
         merged.saveManager = self.SaveManager
+        merged.onTabAdded = function(tabObj, tabName)
+            hookTabTracking(tabObj, tabName)
+        end
         return UIHub.attachSettingsTab(self.Window, merged)
     end
 
@@ -1661,6 +2835,19 @@ function UIHub.create(opts)
                 self._activeSplash:finish()
             end)
             self._activeSplash = nil
+        end
+        if type(self._widgets) == "table" then
+            for _, w in ipairs(self._widgets) do
+                pcall(function()
+                    if type(w.destroy) == "function" then
+                        w:destroy()
+                    end
+                end)
+            end
+            self._widgets = {}
+        end
+        if type(self._tabChangedListeners) == "table" then
+            self._tabChangedListeners = {}
         end
         if type(self._floats) == "table" then
             for _, fl in ipairs(self._floats) do
