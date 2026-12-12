@@ -1081,6 +1081,53 @@ def test_bundle_builds() -> None:
     check("Bundle Build: Warnetopia regression build.py exits 0", warn_res.returncode == 0, warn_res.stderr.strip() or warn_res.stdout.strip())
 
 
+def test_phase1_contracts() -> None:
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    pull_src = (ROBLOX_DIR / "tools" / "pull_and_audit.py").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 1: universal_dumper.lua skips unsafe client modules, restores identity, & emits ChangedScripts.json",
+        "isUnsafeClientModule" in dumper_src
+        and "ClientModule_Skipped" in dumper_src
+        and "StarterPlayer" in dumper_src
+        and "playermodule" in dumper_src
+        and "restoreThreadIdentity" in dumper_src
+        and "ChangedScripts.json" in dumper_src
+        and "isNoisyScriptPath" in dumper_src,
+    )
+    check(
+        "Phase 1: pull_and_audit.py supports --with-code, --bundle-out, --to-downloads, & AI_AUDIT_BUNDLE.txt",
+        "--with-code" in pull_src
+        and "--bundle-out" in pull_src
+        and "--to-downloads" in pull_src
+        and "AI_AUDIT_BUNDLE.txt" in pull_src
+        and "spts_selftest.json" in pull_src
+        and "watcher.lua" in pull_src,
+    )
+    check(
+        "Phase 1: killlog_service.lua handles B/S/A/E/R codes, arg1.Rows, & table .Text unwrapping",
+        'mark == "B"' in killlog_src
+        and 'mark == "S"' in killlog_src
+        and 'mark == "A"' in killlog_src
+        and 'mark == "E"' in killlog_src
+        and 'string.sub(mark, 1, 1) == "R"' in killlog_src
+        and "arg1.Rows" in killlog_src
+        and "arg2.Text" in killlog_src
+        and "arg1.Text" in killlog_src,
+    )
+    check(
+        "Phase 1: registry.lua exports getSpecialSkillMeta & rep_service.lua enforces 0.35s spacing + aimPoint",
+        "function Registry.getSpecialSkillMeta(skillId)" in reg_src
+        and "SpecialSkillAt_" in reg_src
+        and "Registry.getSpecialSkillMeta(skillId)" in rep_src
+        and "0.35" in rep_src
+        and "meta.aimPoint == true" in rep_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1090,6 +1137,7 @@ def main() -> int:
     test_spts_contracts()
     test_dumper_v2()
     test_update_guard_v4_5()
+    test_phase1_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

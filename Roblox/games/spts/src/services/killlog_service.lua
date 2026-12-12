@@ -18,6 +18,7 @@ local remoteConn = nil
 local appliedAllyFriendlyFire = false
 local boundRemote = nil
 local marksByUid = {}
+local squadCountsById = {}
 local squadRelByUid = {}
 local defeatLogData = {}
 local blackListData = {}
@@ -124,19 +125,30 @@ local function bindRemoteEvents()
         return remote.OnClientEvent:Connect(function(kind, arg1, arg2)
             if kind == "Marks" then
                 marksByUid = type(arg1) == "table" and arg1 or {}
-                squadRelByUid = type(arg2) == "table" and arg2 or {}
+                squadCountsById = type(arg2) == "table" and arg2 or {}
+                squadRelByUid = {}
             elseif kind == "Data" then
                 if type(arg1) == "table" then
-                    defeatLogData = arg1.DefeatLog or arg1.KillLog or arg1.Log or arg1.Logs or arg1
-                    blackListData = arg1.BlackList or arg1.Blacklist or {}
+                    if type(arg1.Rows) == "table" then
+                        defeatLogData = arg1.Rows
+                        blackListData = {}
+                        for _, row in ipairs(arg1.Rows) do
+                            if type(row) == "table" and row.B == true then
+                                table.insert(blackListData, row)
+                            end
+                        end
+                    else
+                        defeatLogData = arg1.DefeatLog or arg1.KillLog or arg1.Log or arg1.Logs or arg1
+                        blackListData = arg1.BlackList or arg1.Blacklist or {}
+                    end
                 else
                     defeatLogData = {}
                     blackListData = {}
                 end
-                dataStatusText = type(arg2) == "string" and arg2 or ""
+                dataStatusText = type(arg2) == "table" and tostring(arg2.Text or "") or (type(arg2) == "string" and arg2 or "")
                 rebuildBlackListIndex()
             elseif kind == "Rel" then
-                relStatusText = type(arg1) == "string" and arg1 or tostring(arg1 or "")
+                relStatusText = type(arg1) == "table" and tostring(arg1.Text or "") or tostring(arg1 or "")
             end
         end)
     end)
@@ -222,6 +234,9 @@ function KillLogService.isRevengeTarget(plr)
     if not mark then
         return false
     end
+    if mark == "S" or string.sub(mark, 1, 1) == "R" then
+        return true
+    end
     return string.find(string.lower(mark), "revenge", 1, true) ~= nil
 end
 
@@ -234,6 +249,9 @@ function KillLogService.isBlackListed(plr)
         return true
     end
     local mark = KillLogService.getMarkForPlayer(plr)
+    if mark == "B" then
+        return true
+    end
     if mark and string.find(string.lower(mark), "blacklist", 1, true) ~= nil then
         return true
     end
@@ -277,6 +295,9 @@ function KillLogService.isAllySquadMember(plr)
         return false
     end
     local mark = KillLogService.getMarkForPlayer(plr)
+    if mark == "A" then
+        return true
+    end
     if mark and string.find(string.lower(mark), "ally", 1, true) ~= nil then
         return true
     end
@@ -290,6 +311,9 @@ function KillLogService.isEnemySquadMember(plr)
         return false
     end
     local mark = KillLogService.getMarkForPlayer(plr)
+    if mark == "E" then
+        return true
+    end
     if mark and string.find(string.lower(mark), "enemy", 1, true) ~= nil then
         return true
     end
@@ -392,6 +416,7 @@ end
 -- --- Lifecycle ---
 function KillLogService.init()
     marksByUid = {}
+    squadCountsById = {}
     squadRelByUid = {}
     defeatLogData = {}
     blackListData = {}
@@ -423,6 +448,7 @@ function KillLogService.destroy()
     end
     boundRemote = nil
     marksByUid = {}
+    squadCountsById = {}
     squadRelByUid = {}
     defeatLogData = {}
     blackListData = {}

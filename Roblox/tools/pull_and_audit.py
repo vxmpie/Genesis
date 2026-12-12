@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -32,6 +33,23 @@ SECURITY_KEYWORDS = (
 )
 SECURITY_RE = re.compile(r"\b(" + "|".join(SECURITY_KEYWORDS) + r")", re.IGNORECASE)
 VERSION_DIR_RE = re.compile(r"^v(\d+)$")
+PLAYER_PATH_RE = re.compile(r"^Players\.([^.]+)\.")
+PLAYER_SCRIPTS_RE = re.compile(r"^Players\.[^.]+\.PlayerScripts\.(.+)$")
+STARTER_PS_PREFIX = "StarterPlayer.StarterPlayerScripts."
+BACKPACK_RE = re.compile(r"^Players\.[^.]+\.Backpack\.")
+WORKSPACE_CHILD_RE = re.compile(r"^Workspace\.([^.]+)\.")
+
+ROBLOX_ROOT = Path(__file__).resolve().parent.parent
+WITH_CODE_FILES = [
+    ROBLOX_ROOT / "games" / "spts" / "src" / "init.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "registry.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "combat_service.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "killlog_service.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "services" / "rep_service.lua",
+    ROBLOX_ROOT / "games" / "spts" / "src" / "watcher.lua",
+    ROBLOX_ROOT / "utils" / "universal_dumper.lua",
+    ROBLOX_ROOT / "tools" / "pull_and_audit.py",
+]
 
 
 # --- ADB Helpers ---
@@ -161,6 +179,47 @@ def extract_scripts_map(dec_data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return out
 
 
+def collect_known_players(master_info: dict[str, Any], runtime_globals: dict[str, Any], scripts_map: dict[str, dict[str, Any]]) -> set[str]:
+    names: set[str] = set()
+    p_name = master_info.get("PlayerName")
+    if isinstance(p_name, str) and p_name and p_name != "Unknown":
+        names.add(p_name)
+    lp = runtime_globals.get("localPlayer")
+    if isinstance(lp, dict):
+        lp_name = lp.get("Name")
+        if isinstance(lp_name, str) and lp_name:
+            names.add(lp_name)
+    for path in scripts_map.keys():
+        m = PLAYER_PATH_RE.match(path)
+        if m:
+            names.add(m.group(1))
+    return names
+
+
+def filter_scripts_map(scripts_map: dict[str, dict[str, Any]], known_players: set[str]) -> dict[str, dict[str, Any]]:
+    live_ps_rel: set[str] = set()
+    for path in scripts_map.keys():
+        m = PLAYER_SCRIPTS_RE.match(path)
+        if m:
+            live_ps_rel.add(m.group(1))
+
+    filtered: dict[str, dict[str, Any]] = {}
+    for path, entry in scripts_map.items():
+        if "playermodule" in path.lower():
+            continue
+        if BACKPACK_RE.match(path):
+            continue
+        ws_m = WORKSPACE_CHILD_RE.match(path)
+        if ws_m and ws_m.group(1) in known_players:
+            continue
+        if path.startswith(STARTER_PS_PREFIX):
+            rel = path[len(STARTER_PS_PREFIX):]
+            if rel in live_ps_rel:
+                continue
+        filtered[path] = entry
+    return filtered
+
+
 # --- Diff Engine ---
 def diff_versions(prev_dir: Path, new_dir: Path) -> dict[str, Any]:
     prev_master = load_json(prev_dir / "MasterDump.json").get("DumpInfo", {})
@@ -182,6 +241,19 @@ def diff_versions(prev_dir: Path, new_dir: Path) -> dict[str, Any]:
         if added_k or removed_k:
             modules_changed.append({"path": path, "added": added_k, "removed": removed_k})
 
+    prev_rg = load_json(prev_dir / "RuntimeGlobals.json")
+    new_rg = load_json(new_dir / "RuntimeGlobals.json")
+    prev_rg_keys = set(str(k) for k in (prev_rg.get("renv_G") or {}).keys()) if isinstance(prev_rg.get("renv_G"), dict) else set()
+    new_rg_keys = set(str(k) for k in (new_rg.get("renv_G") or {}).keys()) if isinstance(new_rg.get("renv_G"), dict) else set()
+    prev_streaming = (prev_rg.get("environment") or {}).get("StreamingEnabled") if isinstance(prev_rg.get("environment"), dict) else None
+    new_streaming = (new_rg.get("environment") or {}).get("StreamingEnabled") if isinstance(new_rg.get("environment"), dict) else None
+    runtime_globals_diff = {
+        "renvGAdded": sorted(new_rg_keys - prev_rg_keys),
+        "renvGRemoved": sorted(prev_rg_keys - new_rg_keys),
+        "prevStreamingEnabled": prev_streaming,
+        "newStreamingEnabled": new_streaming,
+    }
+
     prev_attrs = extract_attr_map(load_json(prev_dir / "AttributesAndValues.json"))
     new_attrs = extract_attr_map(load_json(new_dir / "AttributesAndValues.json"))
     attrs_added = sorted(set(new_attrs.keys()) - set(prev_attrs.keys()))
@@ -191,10 +263,17 @@ def diff_versions(prev_dir: Path, new_dir: Path) -> dict[str, Any]:
         if prev_attrs[path] != new_attrs[path]:
             attrs_changed.append({"path": path, "prev": prev_attrs[path], "new": new_attrs[path]})
 
-    prev_scripts = extract_scripts_map(load_json(prev_dir / "Decompile.json"))
-    new_scripts = extract_scripts_map(load_json(new_dir / "Decompile.json"))
+    raw_prev_scripts = extract_scripts_map(load_json(prev_dir / "Decompile.json"))
+    raw_new_scripts = extract_scripts_map(load_json(new_dir / "Decompile.json"))
+    prev_players = collect_known_players(prev_master, prev_rg, raw_prev_scripts)
+    new_players = collect_known_players(new_master, new_rg, raw_new_scripts)
+    known_players = prev_players | new_players
+    prev_scripts = filter_scripts_map(raw_prev_scripts, known_players)
+    new_scripts = filter_scripts_map(raw_new_scripts, known_players)
+
     scripts_added = sorted(set(new_scripts.keys()) - set(prev_scripts.keys()))
     scripts_removed = sorted(set(prev_scripts.keys()) - set(new_scripts.keys()))
+    scripts_added_sources = {path: new_scripts[path]["source"] for path in scripts_added}
     scripts_changed: list[dict[str, Any]] = []
     security_hits: list[dict[str, Any]] = []
 
@@ -204,20 +283,24 @@ def diff_versions(prev_dir: Path, new_dir: Path) -> dict[str, Any]:
         old_consts = prev_scripts[path]["fallbackConstants"]
         new_consts = new_scripts[path]["fallbackConstants"]
         if old_src != new_src or old_consts != new_consts:
-            hunks = list(
+            full_hunks = list(
                 difflib.unified_diff(
                     old_src.splitlines(),
                     new_src.splitlines(),
                     fromfile=f"{prev_dir.name}/{path}",
                     tofile=f"{new_dir.name}/{path}",
                     lineterm="",
-                    n=2,
+                    n=3,
                 )
             )
-            matched_keywords = sorted(set(m.group(1) for line in hunks if line.startswith(("+", "-")) for m in SECURITY_RE.finditer(line)))
+            matched_keywords = sorted(set(m.group(1) for line in full_hunks if line.startswith(("+", "-")) for m in SECURITY_RE.finditer(line)))
             entry = {
                 "path": path,
-                "hunks": hunks[:80],
+                "hunks": full_hunks[:80],
+                "fullHunks": full_hunks,
+                "lenOld": len(old_src),
+                "lenNew": len(new_src),
+                "newSource": new_src,
                 "keywords": matched_keywords,
             }
             scripts_changed.append(entry)
@@ -234,10 +317,12 @@ def diff_versions(prev_dir: Path, new_dir: Path) -> dict[str, Any]:
         "modulesAdded": modules_added,
         "modulesRemoved": modules_removed,
         "modulesChanged": modules_changed,
+        "runtimeGlobalsDiff": runtime_globals_diff,
         "attrsAdded": attrs_added,
         "attrsRemoved": attrs_removed,
         "attrsChanged": attrs_changed,
         "scriptsAdded": scripts_added,
+        "scriptsAddedSources": scripts_added_sources,
         "scriptsRemoved": scripts_removed,
         "scriptsChanged": scripts_changed,
         "securityHits": security_hits,
@@ -312,6 +397,114 @@ def render_markdown_report(game_name: str, report: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_ai_audit_bundle(
+    game_name: str,
+    report: dict[str, Any],
+    out_dir: Path,
+    new_ver_dir: Path,
+    with_code: bool = False,
+) -> str:
+    pm = report["prevMaster"]
+    nm = report["newMaster"]
+    rg = report.get("runtimeGlobalsDiff", {})
+    lines: list[str] = [
+        f"=== AI AUDIT BUNDLE: {game_name} ===",
+        f"Version: {report['prevDir']} -> {report['newDir']}",
+        f"PlaceVersion: {pm.get('PlaceVersion', '?')} -> {nm.get('PlaceVersion', '?')}",
+        f"UpdatedIso: {pm.get('UpdatedIso', '')} -> {nm.get('UpdatedIso', '')}",
+        f"Summary: Remotes +{len(report['remotesAdded'])}/-{len(report['remotesRemoved'])} | "
+        f"Modules +{len(report['modulesAdded'])}/-{len(report['modulesRemoved'])}/~{len(report['modulesChanged'])} | "
+        f"Attrs +{len(report['attrsAdded'])}/-{len(report['attrsRemoved'])}/~{len(report['attrsChanged'])} | "
+        f"Scripts +{len(report['scriptsAdded'])}/-{len(report['scriptsRemoved'])}/~{len(report['scriptsChanged'])} | "
+        f"SecurityHits {len(report['securityHits'])}",
+        "",
+        "--- 1. REMOTES DIFF ---",
+        f"Added ({len(report['remotesAdded'])}):",
+    ]
+    for r in report["remotesAdded"]:
+        lines.append(f"  + {r}")
+    lines.append(f"Removed ({len(report['remotesRemoved'])}):")
+    for r in report["remotesRemoved"]:
+        lines.append(f"  - {r}")
+    lines.append("")
+
+    lines.append("--- 2. MODULES DIFF ---")
+    lines.append(f"Added ({len(report['modulesAdded'])}):")
+    for m in report["modulesAdded"]:
+        lines.append(f"  + {m}")
+    lines.append(f"Removed ({len(report['modulesRemoved'])}):")
+    for m in report["modulesRemoved"]:
+        lines.append(f"  - {m}")
+    lines.append(f"Changed ({len(report['modulesChanged'])}):")
+    for m in report["modulesChanged"]:
+        lines.append(f"  ~ {m['path']}")
+        if m["added"]:
+            lines.append(f"    +keys: {', '.join(m['added'])}")
+        if m["removed"]:
+            lines.append(f"    -keys: {', '.join(m['removed'])}")
+    lines.append("")
+
+    lines.append("--- 3. RUNTIME GLOBALS DIFF ---")
+    lines.append(f"StreamingEnabled: {rg.get('prevStreamingEnabled')} -> {rg.get('newStreamingEnabled')}")
+    lines.append(f"renv_G Added ({len(rg.get('renvGAdded', []))}): {', '.join(rg.get('renvGAdded', []))}")
+    lines.append(f"renv_G Removed ({len(rg.get('renvGRemoved', []))}): {', '.join(rg.get('renvGRemoved', []))}")
+    lines.append("")
+
+    lines.append("--- 4. ATTRIBUTES AND VALUES DIFF ---")
+    for a in report["attrsAdded"]:
+        lines.append(f"  + {a}")
+    for a in report["attrsRemoved"]:
+        lines.append(f"  - {a}")
+    for a in report["attrsChanged"]:
+        lines.append(f"  ~ {a['path']}: {json.dumps(a['prev'], ensure_ascii=False)} -> {json.dumps(a['new'], ensure_ascii=False)}")
+    lines.append("")
+
+    lines.append("--- 5. UNCAPPED SCRIPT UNIFIED DIFFS (n=3) ---")
+    for s in report["scriptsChanged"]:
+        lines.append(f"=== DIFF: {s['path']} ({s['lenOld']} -> {s['lenNew']} bytes, keywords={','.join(s['keywords']) or 'none'}) ===")
+        lines.extend(s["fullHunks"])
+        lines.append("")
+
+    lines.append("--- 6. FULL SOURCE: NEW & HEAVILY EXPANDED SCRIPTS ---")
+    added_sources = report.get("scriptsAddedSources", {})
+    for path in report["scriptsAdded"]:
+        src = added_sources.get(path, "")
+        lines.append(f"=== NEW SCRIPT: {path} ({len(src)} bytes) ===")
+        lines.append(src)
+        lines.append("")
+    for s in report["scriptsChanged"]:
+        len_old = s["lenOld"]
+        len_new = s["lenNew"]
+        if len_new >= (len_old * 1.25) and (len_new - len_old) >= 2000:
+            lines.append(f"=== EXPANDED SCRIPT: {s['path']} ({len_old} -> {len_new} bytes) ===")
+            lines.append(s["newSource"])
+            lines.append("")
+
+    lines.append("--- 7. DIAGNOSTICS & UPDATEDIFF ---")
+    for diag_name in ("spts_diag.json", "spts_selftest.json"):
+        diag_path = out_dir / diag_name
+        if diag_path.is_file():
+            lines.append(f"=== {diag_name} ===")
+            lines.append(diag_path.read_text(encoding="utf-8", errors="replace"))
+            lines.append("")
+    update_diff_path = new_ver_dir / "UpdateDiff.json"
+    if update_diff_path.is_file():
+        lines.append("=== UpdateDiff.json ===")
+        lines.append(update_diff_path.read_text(encoding="utf-8", errors="replace"))
+        lines.append("")
+
+    if with_code:
+        lines.append("--- 8. LOCAL SPTS CORE SOURCE FILES ---")
+        for code_path in WITH_CODE_FILES:
+            if code_path.is_file():
+                rel = code_path.relative_to(ROBLOX_ROOT.parent) if ROBLOX_ROOT.parent in code_path.parents else code_path
+                lines.append(f"=== SOURCE: {rel.as_posix()} ===")
+                lines.append(code_path.read_text(encoding="utf-8", errors="replace"))
+                lines.append("")
+
+    return "\n".join(lines) + "\n"
+
+
 def find_local_versions(game_dir: Path) -> list[tuple[int, Path]]:
     versions: list[tuple[int, Path]] = []
     if not game_dir.is_dir():
@@ -348,6 +541,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
+    parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
+    parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
+    parser.add_argument("--to-downloads", action="store_true", help="Copy AI_AUDIT_BUNDLE.txt to %%USERPROFILE%%\\Downloads\\AI_AUDIT_BUNDLE.txt")
     args = parser.parse_args(argv)
 
     out_dir: Path = args.out
@@ -357,6 +553,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_pull:
         adb_pull(args.adb, args.device, f"{REMOTE_HUB_DIR}/update_guard.json", out_dir / "update_guard.json")
         adb_pull(args.adb, args.device, f"{REMOTE_HUB_DIR}/diagnostics/spts_diag.json", out_dir / "spts_diag.json")
+        adb_pull(args.adb, args.device, f"{REMOTE_HUB_DIR}/diagnostics/spts_selftest.json", out_dir / "spts_selftest.json")
 
         if not target_game:
             target_game = pick_target_game_from_guard(out_dir / "update_guard.json")
@@ -392,6 +589,17 @@ def main(argv: list[str] | None = None) -> int:
     report_path = game_dir / "AUDIT_REPORT.md"
     report_path.write_text(md_text, encoding="utf-8")
 
+    bundle_text = render_ai_audit_bundle(resolved_name, diff_report, out_dir, new_ver_dir, with_code=args.with_code)
+    bundle_path: Path = args.bundle_out if args.bundle_out is not None else (game_dir / "AI_AUDIT_BUNDLE.txt")
+    bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    bundle_path.write_text(bundle_text, encoding="utf-8")
+
+    if args.to_downloads:
+        user_profile = os.environ.get("USERPROFILE") or str(Path.home())
+        downloads_path = Path(user_profile) / "Downloads" / "AI_AUDIT_BUNDLE.txt"
+        downloads_path.parent.mkdir(parents=True, exist_ok=True)
+        downloads_path.write_text(bundle_text, encoding="utf-8")
+
     print(f"=== Genesis Update Audit: {resolved_name} ({prev_ver_dir.name} -> {new_ver_dir.name}) ===")
     print(f"Remotes: +{len(diff_report['remotesAdded'])} / -{len(diff_report['remotesRemoved'])}")
     print(f"Modules: +{len(diff_report['modulesAdded'])} / -{len(diff_report['modulesRemoved'])} / ~{len(diff_report['modulesChanged'])}")
@@ -399,6 +607,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Scripts: +{len(diff_report['scriptsAdded'])} / -{len(diff_report['scriptsRemoved'])} / ~{len(diff_report['scriptsChanged'])}")
     print(f"Security Hits: {len(diff_report['securityHits'])}")
     print(f"Report written: {report_path}")
+    print(f"Bundle written: {bundle_path}")
     return 0
 
 

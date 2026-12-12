@@ -626,6 +626,32 @@ local function collectRemotes()
 end
 
 -- --- Stage 2: Deep Modules ---
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local okId, id = pcall(getter)
+        if okId and type(id) == "number" then
+            return id
+        end
+    end
+    return nil
+end
+
+local function restoreThreadIdentity(prevId)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return
+    end
+    local target = math.max(prevId or 8, 8)
+    if pcall(setter, target) then
+        return
+    end
+    if prevId and prevId ~= target and pcall(setter, prevId) then
+        return
+    end
+    pcall(setter, 8)
+end
+
 local function isServerOnlyModule(modScript)
     local lowerPath = string.lower(safeFullName(modScript))
     local lowerName = string.lower(modScript.Name)
@@ -636,18 +662,32 @@ local function isServerOnlyModule(modScript)
         or string.find(lowerName, "bindtoclose", 1, true) ~= nil
 end
 
+local function isUnsafeClientModule(modScript)
+    local lowerPath = string.lower(safeFullName(modScript))
+    return string.find(lowerPath, "starterplayer", 1, true) ~= nil
+        or string.find(lowerPath, "starterpack", 1, true) ~= nil
+        or string.find(lowerPath, "startergui", 1, true) ~= nil
+        or string.find(lowerPath, "playermodule", 1, true) ~= nil
+end
+
 local function safeRequireModule(modScript)
     if isServerOnlyModule(modScript) then
         return false, "<Skipped_ServerOnlyModule>"
     end
+    if isUnsafeClientModule(modScript) then
+        return false, "<Skipped_UnsafeClientModule>"
+    end
+    local outerPrevId = getThreadIdentity()
     local result = nil
     local finished = false
     local err = nil
 
     local th = task.spawn(function()
+        local prevId = getThreadIdentity()
         local ok, res = pcall(function()
             return require(modScript)
         end)
+        restoreThreadIdentity(prevId)
         if ok then
             result = res
         else
@@ -663,8 +703,10 @@ local function safeRequireModule(modScript)
 
     if not finished then
         pcall(task.cancel, th)
+        restoreThreadIdentity(outerPrevId)
         return false, "<TimedOut>"
     end
+    restoreThreadIdentity(outerPrevId)
     if err then
         return false, tostring(err)
     end
@@ -726,6 +768,11 @@ local function collectModules()
             allModules[key] = {
                 Path = modPath,
                 Type = "ServerModule_Skipped",
+            }
+        elseif not okReq and res == "<Skipped_UnsafeClientModule>" then
+            allModules[key] = {
+                Path = modPath,
+                Type = "ClientModule_Skipped",
             }
         end
         if idx % 12 == 0 then
@@ -1152,6 +1199,42 @@ local function extractFallbackConstants(inst)
     return #out > 0 and out or nil
 end
 
+local function getOtherPlayerNamesSet()
+    local set = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and type(plr.Name) == "string" and #plr.Name > 0 then
+            set[plr.Name] = true
+        end
+    end
+    return set
+end
+
+local function isNoisyScriptPath(path, otherPlayers)
+    if type(path) ~= "string" or #path == 0 then
+        return true
+    end
+    local lowerPath = string.lower(path)
+    if string.find(lowerPath, "playermodule", 1, true) ~= nil then
+        return true
+    end
+    if string.match(path, "^Players%.[^%.]+%.Backpack%.") then
+        return true
+    end
+    local wsChild = string.match(path, "^Workspace%.([^%.]+)%.")
+    if wsChild then
+        if LocalPlayer and wsChild == LocalPlayer.Name then
+            return true
+        end
+        if type(otherPlayers) == "table" and otherPlayers[wsChild] then
+            return true
+        end
+        if Players:FindFirstChild(wsChild) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local function collectDecompiled(info)
     local canDecompile = type(decompile) == "function"
     local canConstants = type(getscriptclosure) == "function"
@@ -1195,38 +1278,65 @@ local function collectDecompiled(info)
         end)
     end
 
-    for _, inst in ipairs(targets) do
-        decompileData.scanned = decompileData.scanned + 1
-        local valid = false
-        local src = ""
-        if canDecompile then
-            local okDec, resSrc = pcall(decompile, inst)
-            valid = okDec and type(resSrc) == "string"
-            src = valid and resSrc or tostring(resSrc or "")
-        end
-        if valid then
-            decompileData.succeeded = decompileData.succeeded + 1
-        end
-        local fallbackConsts = nil
-        if not valid or #src < 32 then
-            fallbackConsts = extractFallbackConstants(inst)
-            if fallbackConsts then
-                decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+    local otherPlayers = getOtherPlayerNamesSet()
+    local lpPsPrefix = LocalPlayer and ("Players." .. LocalPlayer.Name .. ".PlayerScripts.") or nil
+    local spsPrefix = "StarterPlayer.StarterPlayerScripts."
+    local livePsRelSet = {}
+    if lpPsPrefix then
+        for _, inst in ipairs(targets) do
+            local p = safeFullName(inst)
+            if string.sub(p, 1, #lpPsPrefix) == lpPsPrefix then
+                livePsRelSet[string.sub(p, #lpPsPrefix + 1)] = true
             end
         end
-        local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
-        table.insert(decompileData.scripts, {
-            name = inst.Name,
-            className = inst.ClassName,
-            path = safeFullName(inst),
-            ok = valid,
-            len = valid and #src or 0,
-            hash = hash,
-            source = valid and src or tostring(src),
-            fallbackConstants = fallbackConsts,
-        })
-        if decompileData.scanned % 10 == 0 then
-            task.wait()
+    end
+
+    for _, inst in ipairs(targets) do
+        local instPath = safeFullName(inst)
+        local wsChild = string.match(instPath, "^Workspace%.([^%.]+)%.")
+        local skipTarget = false
+        if wsChild and otherPlayers[wsChild] then
+            skipTarget = true
+        elseif string.sub(instPath, 1, #spsPrefix) == spsPrefix then
+            local rel = string.sub(instPath, #spsPrefix + 1)
+            if livePsRelSet[rel] then
+                skipTarget = true
+            end
+        end
+
+        if not skipTarget then
+            decompileData.scanned = decompileData.scanned + 1
+            local valid = false
+            local src = ""
+            if canDecompile then
+                local okDec, resSrc = pcall(decompile, inst)
+                valid = okDec and type(resSrc) == "string"
+                src = valid and resSrc or tostring(resSrc or "")
+            end
+            if valid then
+                decompileData.succeeded = decompileData.succeeded + 1
+            end
+            local fallbackConsts = nil
+            if not valid or #src < 32 then
+                fallbackConsts = extractFallbackConstants(inst)
+                if fallbackConsts then
+                    decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+                end
+            end
+            local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
+            table.insert(decompileData.scripts, {
+                name = inst.Name,
+                className = inst.ClassName,
+                path = instPath,
+                ok = valid,
+                len = valid and #src or 0,
+                hash = hash,
+                source = valid and src or tostring(src),
+                fallbackConstants = fallbackConsts,
+            })
+            if decompileData.scanned % 10 == 0 then
+                task.wait()
+            end
         end
     end
     return decompileData
@@ -1335,9 +1445,10 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
         end
     end
 
+    local otherPlayers = getOtherPlayerNamesSet()
     local scriptsMap = {}
     for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
-        if type(scr) == "table" and scr.path then
+        if type(scr) == "table" and scr.path and not isNoisyScriptPath(scr.path, otherPlayers) then
             scriptsMap[scr.path] = {
                 ok = scr.ok == true,
                 len = tonumber(scr.len) or 0,
@@ -1421,25 +1532,28 @@ local function computeUpdateDiff(prevSig, newSig)
     table.sort(modulesAdded)
     table.sort(modulesRemoved)
 
+    local otherPlayers = getOtherPlayerNamesSet()
     local scriptsAdded, scriptsRemoved, scriptsChanged = {}, {}, {}
     local prevScripts = (prevSig and prevSig.scripts) or {}
     local newScripts = (newSig and newSig.scripts) or {}
     for path, newInfo in pairs(newScripts) do
-        local oldInfo = prevScripts[path]
-        if oldInfo == nil then
-            table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
-        elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
-            table.insert(scriptsChanged, {
-                path = path,
-                prevLen = oldInfo.len,
-                newLen = newInfo.len,
-                prevHash = oldInfo.hash,
-                newHash = newInfo.hash,
-            })
+        if not isNoisyScriptPath(path, otherPlayers) then
+            local oldInfo = prevScripts[path]
+            if oldInfo == nil then
+                table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
+            elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
+                table.insert(scriptsChanged, {
+                    path = path,
+                    prevLen = oldInfo.len,
+                    newLen = newInfo.len,
+                    prevHash = oldInfo.hash,
+                    newHash = newInfo.hash,
+                })
+            end
         end
     end
     for path, oldInfo in pairs(prevScripts) do
-        if newScripts[path] == nil then
+        if not isNoisyScriptPath(path, otherPlayers) and newScripts[path] == nil then
             table.insert(scriptsRemoved, { path = path, len = oldInfo.len, hash = oldInfo.hash })
         end
     end
@@ -1573,6 +1687,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
         end
 
         local diffData = nil
+        local changedScriptsPath = nil
         if type(prevSig) == "table" then
             diffData = computeUpdateDiff(prevSig, signature)
             diffSummaryOut = diffData.summaryCounts
@@ -1590,6 +1705,46 @@ function UniversalDumper.runFullDump(onStatus, opts)
         saveJson(dumpDir .. "/Signature.json", signature)
         if diffData then
             saveJson(dumpDir .. "/UpdateDiff.json", diffData)
+            local scriptByPath = {}
+            for _, scr in ipairs(decompileData.scripts or {}) do
+                if type(scr) == "table" and scr.path then
+                    scriptByPath[scr.path] = scr
+                end
+            end
+            local otherPlayers = getOtherPlayerNamesSet()
+            local addedOut = {}
+            for _, item in ipairs(diffData.scriptsAdded or {}) do
+                if not isNoisyScriptPath(item.path, otherPlayers) then
+                    local scr = scriptByPath[item.path]
+                    table.insert(addedOut, {
+                        path = item.path,
+                        len = item.len,
+                        hash = item.hash,
+                        source = scr and scr.source or "",
+                    })
+                end
+            end
+            local changedOut = {}
+            for _, item in ipairs(diffData.scriptsChanged or {}) do
+                if not isNoisyScriptPath(item.path, otherPlayers) then
+                    local scr = scriptByPath[item.path]
+                    table.insert(changedOut, {
+                        path = item.path,
+                        len = item.newLen,
+                        hash = item.newHash,
+                        source = scr and scr.source or "",
+                    })
+                end
+            end
+            if #addedOut > 0 or #changedOut > 0 then
+                changedScriptsPath = dumpDir .. "/ChangedScripts.json"
+                saveJson(changedScriptsPath, {
+                    prevVersion = diffData.prevVersion,
+                    newVersion = diffData.newVersion,
+                    added = addedOut,
+                    changed = changedOut,
+                })
+            end
         end
         UniversalDumper.flushSpy(dumpDir)
 
@@ -1629,6 +1784,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 AttributesAndValues = dumpDir .. "/AttributesAndValues.json",
                 Signature = dumpDir .. "/Signature.json",
                 UpdateDiff = diffData and (dumpDir .. "/UpdateDiff.json") or nil,
+                ChangedScripts = changedScriptsPath,
                 RemoteSpy = dumpDir .. "/RemoteSpy.json",
             },
         }

@@ -43,6 +43,7 @@ local emptySinceAt = 0
 local soulAttacking = false
 local punchHand = "Left"
 local lastSkillAt = {}
+local lastSpecialCastAt = 0
 local blacklistUntil = {}
 local counter = {
     target = nil,
@@ -433,11 +434,18 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
             if skillsFired >= MAX_SKILLS_PER_TICK then
                 break
             end
-            local cdKey = "Special_" .. tostring(skillId)
-            local cdSec = Registry.getSpecialSkillCooldown(skillId) * speedMult
-            if (os.clock() - (lastSkillAt[cdKey] or 0)) >= cdSec then
-                State.fireRemote({ "Skill_Special", skillId, targetPlr })
-                lastSkillAt[cdKey] = os.clock()
+            local nowSpecial = os.clock()
+            if (nowSpecial - lastSpecialCastAt) < 0.35 then
+                break
+            end
+            local meta = Registry.getSpecialSkillMeta(skillId)
+            local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
+            local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
+            if (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+                local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
+                State.fireRemote({ "Skill_Special", skillId, targetArg })
+                lastSkillAt[cdKey] = nowSpecial
+                lastSpecialCastAt = nowSpecial
                 skillsFired = skillsFired + 1
             end
         end

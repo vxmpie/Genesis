@@ -1021,50 +1021,102 @@ function Registry.getUnlockedSkills()
     return unlocked
 end
 
-function Registry.getSpecialSkillCooldown(skillId)
+function Registry.getSpecialSkillMeta(skillId)
+    local idStr = tostring(skillId)
+    local meta = {
+        aim = false,
+        aimPoint = false,
+        faceTarget = false,
+        mode = "",
+        cooldown = 3.0,
+        cdKey = "SpecialSkillAt",
+    }
     local sCfg = Registry.getSpecialSkillConfig()
-    if type(sCfg) == "table" then
-        local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
-        local entry = skills[skillId] or skills[tostring(skillId)]
-        local modes = nil
-        if type(sCfg.GetModes) == "function" then
-            local okModes, resModes = pcall(sCfg.GetModes, skillId)
-            if okModes and type(resModes) == "table" then
-                modes = resModes
-            end
-        end
-        if not modes and type(entry) == "table" and type(entry.Modes) == "table" then
-            modes = entry.Modes
-        end
-        if type(modes) == "table" and type(sCfg.Limits) == "table" then
-            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
-                for k, v in pairs(modes) do
-                    if (v == modeName or (k == modeName and v == true))
-                        and type(sCfg.Limits[modeName]) == "table"
-                        and tonumber(sCfg.Limits[modeName].Cooldown)
-                    then
-                        return tonumber(sCfg.Limits[modeName].Cooldown)
-                    end
-                end
-            end
-        end
-        if type(entry) == "table" then
-            if type(entry.Limits) == "table" then
-                for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
-                    if type(entry.Limits[modeName]) == "table" and tonumber(entry.Limits[modeName].Cooldown) then
-                        return tonumber(entry.Limits[modeName].Cooldown)
-                    end
-                end
-            end
-            if tonumber(entry.Cooldown) then
-                return tonumber(entry.Cooldown)
-            end
-        end
-        if tonumber(sCfg.Cooldown) then
-            return tonumber(sCfg.Cooldown)
+    if type(sCfg) ~= "table" then
+        return meta
+    end
+    local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
+    local entry = skills[skillId] or skills[idStr]
+    if type(entry) == "table" then
+        meta.aim = entry.Aim == true
+        meta.aimPoint = entry.AimPoint == true
+        meta.faceTarget = entry.FaceTarget == true
+    end
+
+    local modes = nil
+    if type(sCfg.GetModes) == "function" then
+        local okModes, resModes = pcall(sCfg.GetModes, skillId)
+        if okModes and type(resModes) == "table" then
+            modes = resModes
         end
     end
-    return 3.0
+    if not modes and type(entry) == "table" and type(entry.Modes) == "table" then
+        modes = entry.Modes
+    end
+
+    local matchedMode = ""
+    local modeLimit = nil
+    if type(modes) == "table" then
+        for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+            for k, v in pairs(modes) do
+                if v == modeName or (k == modeName and v == true) then
+                    matchedMode = modeName
+                    break
+                end
+            end
+            if matchedMode ~= "" then
+                break
+            end
+        end
+        if matchedMode == "" then
+            for k, v in pairs(modes) do
+                if type(v) == "string" and #v > 0 then
+                    matchedMode = v
+                    break
+                elseif type(k) == "string" and v == true then
+                    matchedMode = k
+                    break
+                end
+            end
+        end
+    end
+
+    if matchedMode ~= "" then
+        meta.mode = matchedMode
+        if type(sCfg.Limits) == "table" and type(sCfg.Limits[matchedMode]) == "table" then
+            modeLimit = sCfg.Limits[matchedMode]
+        elseif type(entry) == "table" and type(entry.Limits) == "table" and type(entry.Limits[matchedMode]) == "table" then
+            modeLimit = entry.Limits[matchedMode]
+        end
+    end
+
+    if type(modeLimit) == "table" then
+        if modeLimit.Aim ~= nil then
+            meta.aim = modeLimit.Aim == true
+        end
+        if modeLimit.AimPoint ~= nil then
+            meta.aimPoint = modeLimit.AimPoint == true
+        end
+        if modeLimit.FaceTarget ~= nil then
+            meta.faceTarget = modeLimit.FaceTarget == true
+        end
+        if type(modeLimit.Cooldown) == "number" then
+            meta.cooldown = modeLimit.Cooldown
+            meta.cdKey = "SpecialSkillAt_" .. idStr
+            return meta
+        end
+    end
+
+    if type(entry) == "table" and tonumber(entry.Cooldown) then
+        meta.cooldown = tonumber(entry.Cooldown)
+    elseif tonumber(sCfg.Cooldown) then
+        meta.cooldown = tonumber(sCfg.Cooldown)
+    end
+    return meta
+end
+
+function Registry.getSpecialSkillCooldown(skillId)
+    return Registry.getSpecialSkillMeta(skillId).cooldown
 end
 
 function Registry.getQuestInfo()

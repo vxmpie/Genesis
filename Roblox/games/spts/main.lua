@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "554c2d6",
-    builtAt = "2026-12-11 17:11",
+    commit = "5015ada",
+    builtAt = "2026-12-12 11:54",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "5015ada", date = "2026-12-11", message = "build: rebuild spts main.lua with Auto-Pause on Update" },
         { hash = "554c2d6", date = "2026-12-11", message = "feat: add Auto-Pause on Update toggle to Update Guard" },
         { hash = "8c724f3", date = "2026-12-11", message = "build(spts): rebuild main.lua for upgrade grace" },
         { hash = "32dec55", date = "2026-12-11", message = "fix(spts): keep Match Active Training stat for 20s grace when active train stat is momentarily cleared" },
@@ -38,7 +39,6 @@ return {
         { hash = "3a61cad", date = "2026-12-11", message = "fix(spts): remove nonexistent Registry.getCFM call and stop Match Active Training buying fallback stats" },
         { hash = "a8158ab", date = "2026-12-11", message = "build(spts): rebuild main.lua with self-test pcall guard" },
         { hash = "22002f7", date = "2026-12-11", message = "fix(spts): wrap Run Live Self-Test in pcall with SELFTEST_ERR banner" },
-        { hash = "4ef8cec", date = "2026-12-11", message = "build(spts): rebuild main.lua for wave 2 (87f9fe0)" },
     },
 }
 end
@@ -2325,6 +2325,32 @@ local function collectRemotes()
 end
 
 -- --- Stage 2: Deep Modules ---
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local okId, id = pcall(getter)
+        if okId and type(id) == "number" then
+            return id
+        end
+    end
+    return nil
+end
+
+local function restoreThreadIdentity(prevId)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return
+    end
+    local target = math.max(prevId or 8, 8)
+    if pcall(setter, target) then
+        return
+    end
+    if prevId and prevId ~= target and pcall(setter, prevId) then
+        return
+    end
+    pcall(setter, 8)
+end
+
 local function isServerOnlyModule(modScript)
     local lowerPath = string.lower(safeFullName(modScript))
     local lowerName = string.lower(modScript.Name)
@@ -2335,18 +2361,32 @@ local function isServerOnlyModule(modScript)
         or string.find(lowerName, "bindtoclose", 1, true) ~= nil
 end
 
+local function isUnsafeClientModule(modScript)
+    local lowerPath = string.lower(safeFullName(modScript))
+    return string.find(lowerPath, "starterplayer", 1, true) ~= nil
+        or string.find(lowerPath, "starterpack", 1, true) ~= nil
+        or string.find(lowerPath, "startergui", 1, true) ~= nil
+        or string.find(lowerPath, "playermodule", 1, true) ~= nil
+end
+
 local function safeRequireModule(modScript)
     if isServerOnlyModule(modScript) then
         return false, "<Skipped_ServerOnlyModule>"
     end
+    if isUnsafeClientModule(modScript) then
+        return false, "<Skipped_UnsafeClientModule>"
+    end
+    local outerPrevId = getThreadIdentity()
     local result = nil
     local finished = false
     local err = nil
 
     local th = task.spawn(function()
+        local prevId = getThreadIdentity()
         local ok, res = pcall(function()
             return require(modScript)
         end)
+        restoreThreadIdentity(prevId)
         if ok then
             result = res
         else
@@ -2362,8 +2402,10 @@ local function safeRequireModule(modScript)
 
     if not finished then
         pcall(task.cancel, th)
+        restoreThreadIdentity(outerPrevId)
         return false, "<TimedOut>"
     end
+    restoreThreadIdentity(outerPrevId)
     if err then
         return false, tostring(err)
     end
@@ -2425,6 +2467,11 @@ local function collectModules()
             allModules[key] = {
                 Path = modPath,
                 Type = "ServerModule_Skipped",
+            }
+        elseif not okReq and res == "<Skipped_UnsafeClientModule>" then
+            allModules[key] = {
+                Path = modPath,
+                Type = "ClientModule_Skipped",
             }
         end
         if idx % 12 == 0 then
@@ -2851,6 +2898,42 @@ local function extractFallbackConstants(inst)
     return #out > 0 and out or nil
 end
 
+local function getOtherPlayerNamesSet()
+    local set = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and type(plr.Name) == "string" and #plr.Name > 0 then
+            set[plr.Name] = true
+        end
+    end
+    return set
+end
+
+local function isNoisyScriptPath(path, otherPlayers)
+    if type(path) ~= "string" or #path == 0 then
+        return true
+    end
+    local lowerPath = string.lower(path)
+    if string.find(lowerPath, "playermodule", 1, true) ~= nil then
+        return true
+    end
+    if string.match(path, "^Players%.[^%.]+%.Backpack%.") then
+        return true
+    end
+    local wsChild = string.match(path, "^Workspace%.([^%.]+)%.")
+    if wsChild then
+        if LocalPlayer and wsChild == LocalPlayer.Name then
+            return true
+        end
+        if type(otherPlayers) == "table" and otherPlayers[wsChild] then
+            return true
+        end
+        if Players:FindFirstChild(wsChild) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local function collectDecompiled(info)
     local canDecompile = type(decompile) == "function"
     local canConstants = type(getscriptclosure) == "function"
@@ -2894,38 +2977,65 @@ local function collectDecompiled(info)
         end)
     end
 
-    for _, inst in ipairs(targets) do
-        decompileData.scanned = decompileData.scanned + 1
-        local valid = false
-        local src = ""
-        if canDecompile then
-            local okDec, resSrc = pcall(decompile, inst)
-            valid = okDec and type(resSrc) == "string"
-            src = valid and resSrc or tostring(resSrc or "")
-        end
-        if valid then
-            decompileData.succeeded = decompileData.succeeded + 1
-        end
-        local fallbackConsts = nil
-        if not valid or #src < 32 then
-            fallbackConsts = extractFallbackConstants(inst)
-            if fallbackConsts then
-                decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+    local otherPlayers = getOtherPlayerNamesSet()
+    local lpPsPrefix = LocalPlayer and ("Players." .. LocalPlayer.Name .. ".PlayerScripts.") or nil
+    local spsPrefix = "StarterPlayer.StarterPlayerScripts."
+    local livePsRelSet = {}
+    if lpPsPrefix then
+        for _, inst in ipairs(targets) do
+            local p = safeFullName(inst)
+            if string.sub(p, 1, #lpPsPrefix) == lpPsPrefix then
+                livePsRelSet[string.sub(p, #lpPsPrefix + 1)] = true
             end
         end
-        local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
-        table.insert(decompileData.scripts, {
-            name = inst.Name,
-            className = inst.ClassName,
-            path = safeFullName(inst),
-            ok = valid,
-            len = valid and #src or 0,
-            hash = hash,
-            source = valid and src or tostring(src),
-            fallbackConstants = fallbackConsts,
-        })
-        if decompileData.scanned % 10 == 0 then
-            task.wait()
+    end
+
+    for _, inst in ipairs(targets) do
+        local instPath = safeFullName(inst)
+        local wsChild = string.match(instPath, "^Workspace%.([^%.]+)%.")
+        local skipTarget = false
+        if wsChild and otherPlayers[wsChild] then
+            skipTarget = true
+        elseif string.sub(instPath, 1, #spsPrefix) == spsPrefix then
+            local rel = string.sub(instPath, #spsPrefix + 1)
+            if livePsRelSet[rel] then
+                skipTarget = true
+            end
+        end
+
+        if not skipTarget then
+            decompileData.scanned = decompileData.scanned + 1
+            local valid = false
+            local src = ""
+            if canDecompile then
+                local okDec, resSrc = pcall(decompile, inst)
+                valid = okDec and type(resSrc) == "string"
+                src = valid and resSrc or tostring(resSrc or "")
+            end
+            if valid then
+                decompileData.succeeded = decompileData.succeeded + 1
+            end
+            local fallbackConsts = nil
+            if not valid or #src < 32 then
+                fallbackConsts = extractFallbackConstants(inst)
+                if fallbackConsts then
+                    decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+                end
+            end
+            local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
+            table.insert(decompileData.scripts, {
+                name = inst.Name,
+                className = inst.ClassName,
+                path = instPath,
+                ok = valid,
+                len = valid and #src or 0,
+                hash = hash,
+                source = valid and src or tostring(src),
+                fallbackConstants = fallbackConsts,
+            })
+            if decompileData.scanned % 10 == 0 then
+                task.wait()
+            end
         end
     end
     return decompileData
@@ -3034,9 +3144,10 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
         end
     end
 
+    local otherPlayers = getOtherPlayerNamesSet()
     local scriptsMap = {}
     for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
-        if type(scr) == "table" and scr.path then
+        if type(scr) == "table" and scr.path and not isNoisyScriptPath(scr.path, otherPlayers) then
             scriptsMap[scr.path] = {
                 ok = scr.ok == true,
                 len = tonumber(scr.len) or 0,
@@ -3120,25 +3231,28 @@ local function computeUpdateDiff(prevSig, newSig)
     table.sort(modulesAdded)
     table.sort(modulesRemoved)
 
+    local otherPlayers = getOtherPlayerNamesSet()
     local scriptsAdded, scriptsRemoved, scriptsChanged = {}, {}, {}
     local prevScripts = (prevSig and prevSig.scripts) or {}
     local newScripts = (newSig and newSig.scripts) or {}
     for path, newInfo in pairs(newScripts) do
-        local oldInfo = prevScripts[path]
-        if oldInfo == nil then
-            table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
-        elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
-            table.insert(scriptsChanged, {
-                path = path,
-                prevLen = oldInfo.len,
-                newLen = newInfo.len,
-                prevHash = oldInfo.hash,
-                newHash = newInfo.hash,
-            })
+        if not isNoisyScriptPath(path, otherPlayers) then
+            local oldInfo = prevScripts[path]
+            if oldInfo == nil then
+                table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
+            elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
+                table.insert(scriptsChanged, {
+                    path = path,
+                    prevLen = oldInfo.len,
+                    newLen = newInfo.len,
+                    prevHash = oldInfo.hash,
+                    newHash = newInfo.hash,
+                })
+            end
         end
     end
     for path, oldInfo in pairs(prevScripts) do
-        if newScripts[path] == nil then
+        if not isNoisyScriptPath(path, otherPlayers) and newScripts[path] == nil then
             table.insert(scriptsRemoved, { path = path, len = oldInfo.len, hash = oldInfo.hash })
         end
     end
@@ -3272,6 +3386,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
         end
 
         local diffData = nil
+        local changedScriptsPath = nil
         if type(prevSig) == "table" then
             diffData = computeUpdateDiff(prevSig, signature)
             diffSummaryOut = diffData.summaryCounts
@@ -3289,6 +3404,46 @@ function UniversalDumper.runFullDump(onStatus, opts)
         saveJson(dumpDir .. "/Signature.json", signature)
         if diffData then
             saveJson(dumpDir .. "/UpdateDiff.json", diffData)
+            local scriptByPath = {}
+            for _, scr in ipairs(decompileData.scripts or {}) do
+                if type(scr) == "table" and scr.path then
+                    scriptByPath[scr.path] = scr
+                end
+            end
+            local otherPlayers = getOtherPlayerNamesSet()
+            local addedOut = {}
+            for _, item in ipairs(diffData.scriptsAdded or {}) do
+                if not isNoisyScriptPath(item.path, otherPlayers) then
+                    local scr = scriptByPath[item.path]
+                    table.insert(addedOut, {
+                        path = item.path,
+                        len = item.len,
+                        hash = item.hash,
+                        source = scr and scr.source or "",
+                    })
+                end
+            end
+            local changedOut = {}
+            for _, item in ipairs(diffData.scriptsChanged or {}) do
+                if not isNoisyScriptPath(item.path, otherPlayers) then
+                    local scr = scriptByPath[item.path]
+                    table.insert(changedOut, {
+                        path = item.path,
+                        len = item.newLen,
+                        hash = item.newHash,
+                        source = scr and scr.source or "",
+                    })
+                end
+            end
+            if #addedOut > 0 or #changedOut > 0 then
+                changedScriptsPath = dumpDir .. "/ChangedScripts.json"
+                saveJson(changedScriptsPath, {
+                    prevVersion = diffData.prevVersion,
+                    newVersion = diffData.newVersion,
+                    added = addedOut,
+                    changed = changedOut,
+                })
+            end
         end
         UniversalDumper.flushSpy(dumpDir)
 
@@ -3328,6 +3483,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 AttributesAndValues = dumpDir .. "/AttributesAndValues.json",
                 Signature = dumpDir .. "/Signature.json",
                 UpdateDiff = diffData and (dumpDir .. "/UpdateDiff.json") or nil,
+                ChangedScripts = changedScriptsPath,
                 RemoteSpy = dumpDir .. "/RemoteSpy.json",
             },
         }
@@ -9300,50 +9456,102 @@ function Registry.getUnlockedSkills()
     return unlocked
 end
 
-function Registry.getSpecialSkillCooldown(skillId)
+function Registry.getSpecialSkillMeta(skillId)
+    local idStr = tostring(skillId)
+    local meta = {
+        aim = false,
+        aimPoint = false,
+        faceTarget = false,
+        mode = "",
+        cooldown = 3.0,
+        cdKey = "SpecialSkillAt",
+    }
     local sCfg = Registry.getSpecialSkillConfig()
-    if type(sCfg) == "table" then
-        local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
-        local entry = skills[skillId] or skills[tostring(skillId)]
-        local modes = nil
-        if type(sCfg.GetModes) == "function" then
-            local okModes, resModes = pcall(sCfg.GetModes, skillId)
-            if okModes and type(resModes) == "table" then
-                modes = resModes
-            end
-        end
-        if not modes and type(entry) == "table" and type(entry.Modes) == "table" then
-            modes = entry.Modes
-        end
-        if type(modes) == "table" and type(sCfg.Limits) == "table" then
-            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
-                for k, v in pairs(modes) do
-                    if (v == modeName or (k == modeName and v == true))
-                        and type(sCfg.Limits[modeName]) == "table"
-                        and tonumber(sCfg.Limits[modeName].Cooldown)
-                    then
-                        return tonumber(sCfg.Limits[modeName].Cooldown)
-                    end
-                end
-            end
-        end
-        if type(entry) == "table" then
-            if type(entry.Limits) == "table" then
-                for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
-                    if type(entry.Limits[modeName]) == "table" and tonumber(entry.Limits[modeName].Cooldown) then
-                        return tonumber(entry.Limits[modeName].Cooldown)
-                    end
-                end
-            end
-            if tonumber(entry.Cooldown) then
-                return tonumber(entry.Cooldown)
-            end
-        end
-        if tonumber(sCfg.Cooldown) then
-            return tonumber(sCfg.Cooldown)
+    if type(sCfg) ~= "table" then
+        return meta
+    end
+    local skills = type(sCfg.Skills) == "table" and sCfg.Skills or sCfg
+    local entry = skills[skillId] or skills[idStr]
+    if type(entry) == "table" then
+        meta.aim = entry.Aim == true
+        meta.aimPoint = entry.AimPoint == true
+        meta.faceTarget = entry.FaceTarget == true
+    end
+
+    local modes = nil
+    if type(sCfg.GetModes) == "function" then
+        local okModes, resModes = pcall(sCfg.GetModes, skillId)
+        if okModes and type(resModes) == "table" then
+            modes = resModes
         end
     end
-    return 3.0
+    if not modes and type(entry) == "table" and type(entry.Modes) == "table" then
+        modes = entry.Modes
+    end
+
+    local matchedMode = ""
+    local modeLimit = nil
+    if type(modes) == "table" then
+        for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+            for k, v in pairs(modes) do
+                if v == modeName or (k == modeName and v == true) then
+                    matchedMode = modeName
+                    break
+                end
+            end
+            if matchedMode ~= "" then
+                break
+            end
+        end
+        if matchedMode == "" then
+            for k, v in pairs(modes) do
+                if type(v) == "string" and #v > 0 then
+                    matchedMode = v
+                    break
+                elseif type(k) == "string" and v == true then
+                    matchedMode = k
+                    break
+                end
+            end
+        end
+    end
+
+    if matchedMode ~= "" then
+        meta.mode = matchedMode
+        if type(sCfg.Limits) == "table" and type(sCfg.Limits[matchedMode]) == "table" then
+            modeLimit = sCfg.Limits[matchedMode]
+        elseif type(entry) == "table" and type(entry.Limits) == "table" and type(entry.Limits[matchedMode]) == "table" then
+            modeLimit = entry.Limits[matchedMode]
+        end
+    end
+
+    if type(modeLimit) == "table" then
+        if modeLimit.Aim ~= nil then
+            meta.aim = modeLimit.Aim == true
+        end
+        if modeLimit.AimPoint ~= nil then
+            meta.aimPoint = modeLimit.AimPoint == true
+        end
+        if modeLimit.FaceTarget ~= nil then
+            meta.faceTarget = modeLimit.FaceTarget == true
+        end
+        if type(modeLimit.Cooldown) == "number" then
+            meta.cooldown = modeLimit.Cooldown
+            meta.cdKey = "SpecialSkillAt_" .. idStr
+            return meta
+        end
+    end
+
+    if type(entry) == "table" and tonumber(entry.Cooldown) then
+        meta.cooldown = tonumber(entry.Cooldown)
+    elseif tonumber(sCfg.Cooldown) then
+        meta.cooldown = tonumber(sCfg.Cooldown)
+    end
+    return meta
+end
+
+function Registry.getSpecialSkillCooldown(skillId)
+    return Registry.getSpecialSkillMeta(skillId).cooldown
 end
 
 function Registry.getQuestInfo()
@@ -12862,6 +13070,7 @@ local remoteConn = nil
 local appliedAllyFriendlyFire = false
 local boundRemote = nil
 local marksByUid = {}
+local squadCountsById = {}
 local squadRelByUid = {}
 local defeatLogData = {}
 local blackListData = {}
@@ -12968,19 +13177,30 @@ local function bindRemoteEvents()
         return remote.OnClientEvent:Connect(function(kind, arg1, arg2)
             if kind == "Marks" then
                 marksByUid = type(arg1) == "table" and arg1 or {}
-                squadRelByUid = type(arg2) == "table" and arg2 or {}
+                squadCountsById = type(arg2) == "table" and arg2 or {}
+                squadRelByUid = {}
             elseif kind == "Data" then
                 if type(arg1) == "table" then
-                    defeatLogData = arg1.DefeatLog or arg1.KillLog or arg1.Log or arg1.Logs or arg1
-                    blackListData = arg1.BlackList or arg1.Blacklist or {}
+                    if type(arg1.Rows) == "table" then
+                        defeatLogData = arg1.Rows
+                        blackListData = {}
+                        for _, row in ipairs(arg1.Rows) do
+                            if type(row) == "table" and row.B == true then
+                                table.insert(blackListData, row)
+                            end
+                        end
+                    else
+                        defeatLogData = arg1.DefeatLog or arg1.KillLog or arg1.Log or arg1.Logs or arg1
+                        blackListData = arg1.BlackList or arg1.Blacklist or {}
+                    end
                 else
                     defeatLogData = {}
                     blackListData = {}
                 end
-                dataStatusText = type(arg2) == "string" and arg2 or ""
+                dataStatusText = type(arg2) == "table" and tostring(arg2.Text or "") or (type(arg2) == "string" and arg2 or "")
                 rebuildBlackListIndex()
             elseif kind == "Rel" then
-                relStatusText = type(arg1) == "string" and arg1 or tostring(arg1 or "")
+                relStatusText = type(arg1) == "table" and tostring(arg1.Text or "") or tostring(arg1 or "")
             end
         end)
     end)
@@ -13066,6 +13286,9 @@ function KillLogService.isRevengeTarget(plr)
     if not mark then
         return false
     end
+    if mark == "S" or string.sub(mark, 1, 1) == "R" then
+        return true
+    end
     return string.find(string.lower(mark), "revenge", 1, true) ~= nil
 end
 
@@ -13078,6 +13301,9 @@ function KillLogService.isBlackListed(plr)
         return true
     end
     local mark = KillLogService.getMarkForPlayer(plr)
+    if mark == "B" then
+        return true
+    end
     if mark and string.find(string.lower(mark), "blacklist", 1, true) ~= nil then
         return true
     end
@@ -13121,6 +13347,9 @@ function KillLogService.isAllySquadMember(plr)
         return false
     end
     local mark = KillLogService.getMarkForPlayer(plr)
+    if mark == "A" then
+        return true
+    end
     if mark and string.find(string.lower(mark), "ally", 1, true) ~= nil then
         return true
     end
@@ -13134,6 +13363,9 @@ function KillLogService.isEnemySquadMember(plr)
         return false
     end
     local mark = KillLogService.getMarkForPlayer(plr)
+    if mark == "E" then
+        return true
+    end
     if mark and string.find(string.lower(mark), "enemy", 1, true) ~= nil then
         return true
     end
@@ -13236,6 +13468,7 @@ end
 -- --- Lifecycle ---
 function KillLogService.init()
     marksByUid = {}
+    squadCountsById = {}
     squadRelByUid = {}
     defeatLogData = {}
     blackListData = {}
@@ -13267,6 +13500,7 @@ function KillLogService.destroy()
     end
     boundRemote = nil
     marksByUid = {}
+    squadCountsById = {}
     squadRelByUid = {}
     defeatLogData = {}
     blackListData = {}
@@ -15123,6 +15357,7 @@ local emptySinceAt = 0
 local soulAttacking = false
 local punchHand = "Left"
 local lastSkillAt = {}
+local lastSpecialCastAt = 0
 local blacklistUntil = {}
 local counter = {
     target = nil,
@@ -15513,11 +15748,18 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
             if skillsFired >= MAX_SKILLS_PER_TICK then
                 break
             end
-            local cdKey = "Special_" .. tostring(skillId)
-            local cdSec = Registry.getSpecialSkillCooldown(skillId) * speedMult
-            if (os.clock() - (lastSkillAt[cdKey] or 0)) >= cdSec then
-                State.fireRemote({ "Skill_Special", skillId, targetPlr })
-                lastSkillAt[cdKey] = os.clock()
+            local nowSpecial = os.clock()
+            if (nowSpecial - lastSpecialCastAt) < 0.35 then
+                break
+            end
+            local meta = Registry.getSpecialSkillMeta(skillId)
+            local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
+            local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
+            if (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+                local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
+                State.fireRemote({ "Skill_Special", skillId, targetArg })
+                lastSkillAt[cdKey] = nowSpecial
+                lastSpecialCastAt = nowSpecial
                 skillsFired = skillsFired + 1
             end
         end
