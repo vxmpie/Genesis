@@ -1325,6 +1325,38 @@ def test_phase3_1_contracts() -> None:
     )
 
 
+def test_phase3_2_contracts() -> None:
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    fast_loop_src = init_src.split("-- --- Fast Loop (0.50s) ---")[1].split("-- --- Action & World Loop")[0]
+    check(
+        "Phase 3.2 Init: Fast Loop calls State.sampleRollingStats(false) in background",
+        "State.sampleRollingStats(false)" in fast_loop_src,
+    )
+    check(
+        "Phase 3.2 State: exports State.getSessionGains() with clamped raw deltas",
+        "function State.getSessionGains()" in state_src
+        and "Kills = math.max(0, tonumber(State.mobKills) or 0)" in state_src,
+    )
+
+    ui_locals = dict(analyze_luau_function_locals(SPTS_SRC / "ui.lua"))
+    state_locals = dict(analyze_luau_function_locals(SPTS_SRC / "state.lua"))
+    ui_chunk = ui_locals.get("<chunk>", -1)
+    state_chunk = state_locals.get("<chunk>", -1)
+    check(
+        "Phase 3.2 UI: Dashboard labels Live (45s) & Avg, throttles ui_refresh, & stays under 200-local limit",
+        "Live (45s):" in ui_src
+        and "Session Summary (Since Reset)" in ui_src
+        and "(Avg %s/hr)" in ui_src
+        and "lastRefreshAt" in ui_src
+        and 0 <= ui_chunk < 160
+        and 0 <= state_chunk < 160,
+        f"ui.lua:<chunk>={ui_chunk}, state.lua:<chunk>={state_chunk}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1339,6 +1371,7 @@ def main() -> int:
     test_phase2_2_hotfix_contracts()
     test_phase3_contracts()
     test_phase3_1_contracts()
+    test_phase3_2_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

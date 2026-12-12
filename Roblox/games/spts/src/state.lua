@@ -1202,31 +1202,46 @@ function State.captureBaseline()
     State.resetRollingSamples()
 end
 
-function State.getSessionRates()
+function State.getSessionGains()
     local nowStats = State.getAllStats()
     if not State.baseline or ((tonumber(State.baseline.TP) or 0) == 0 and (tonumber(nowStats.TP) or 0) > 0) then
         State.baseline = nowStats
         State.startedAt = os.clock()
     end
     local elapsedSec = math.max(1, os.clock() - State.startedAt)
-    local hours = elapsedSec / 3600
-    local function rate(k)
+    local function gain(k)
         local diff = (tonumber(nowStats[k]) or 0) - (tonumber(State.baseline[k]) or 0)
-        if diff < 0 then
+        if diff < 0 or diff ~= diff or diff == math.huge or diff == -math.huge then
             return 0
         end
-        return diff / hours
+        return diff
     end
     return {
         elapsedSec = elapsedSec,
-        FS = rate("FS"),
-        BT = rate("BT"),
-        PP = rate("PP"),
-        MS = rate("MS"),
-        JF = rate("JF"),
-        Tokens = rate("Tokens"),
-        Shards = rate("Shards"),
-        Kills = State.mobKills / hours,
+        FS = gain("FS"),
+        BT = gain("BT"),
+        PP = gain("PP"),
+        MS = gain("MS"),
+        JF = gain("JF"),
+        Tokens = gain("Tokens"),
+        Shards = gain("Shards"),
+        Kills = math.max(0, tonumber(State.mobKills) or 0),
+    }
+end
+
+function State.getSessionRates()
+    local gains = State.getSessionGains()
+    local hours = gains.elapsedSec / 3600
+    return {
+        elapsedSec = gains.elapsedSec,
+        FS = gains.FS / hours,
+        BT = gains.BT / hours,
+        PP = gains.PP / hours,
+        MS = gains.MS / hours,
+        JF = gains.JF / hours,
+        Tokens = gains.Tokens / hours,
+        Shards = gains.Shards / hours,
+        Kills = gains.Kills / hours,
     }
 end
 

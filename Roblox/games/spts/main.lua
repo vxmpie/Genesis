@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "6381df2",
-    builtAt = "2026-12-12 15:04",
+    commit = "6486c36",
+    builtAt = "2026-12-12 15:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
         { hash = "6381df2", date = "2026-12-12", message = "feat(spts): Phase 3.1 quest CPU fix, same-chain BT warp, QuestService fixes, and Dashboard redesign" },
         { hash = "b657000", date = "2026-12-12", message = "feat(spts): Phase 3 Dashboard audit, rolling ETA, Quest Priority Router, Live Events & TimeCoin HUD" },
         { hash = "f0f41b9", date = "2026-12-12", message = "build(spts): rebuild main.lua for phase 2.2 hotfix" },
@@ -38,7 +39,6 @@ return {
         { hash = "0ec34e8", date = "2026-12-12", message = "fix(spts): restore proximity-aware Shard Blitz probing and fix 10T BT deadlock" },
         { hash = "938fb42", date = "2026-12-12", message = "feat(spts): implement Combat v3 zero-miss zone sweep, safe max-DPS burst, and Phase 1 micro-fixes" },
         { hash = "5ba1829", date = "2026-12-12", message = "feat(spts): upgrade dumper v3.1, audit cli v2, and p0 killlog/specialskill hotfixes" },
-        { hash = "5015ada", date = "2026-12-11", message = "build: rebuild spts main.lua with Auto-Pause on Update" },
     },
 }
 end
@@ -8099,6 +8099,9 @@ task.spawn(function()
                 WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
             end)
         end
+        profileCall("rolling_stats", function()
+            State.sampleRollingStats(false)
+        end)
         profileCall("watcher_dump", Watcher.stepAutoDump)
         profileCall("config_flush", function()
             Config.flushIfDirty(false)
@@ -21504,31 +21507,46 @@ function State.captureBaseline()
     State.resetRollingSamples()
 end
 
-function State.getSessionRates()
+function State.getSessionGains()
     local nowStats = State.getAllStats()
     if not State.baseline or ((tonumber(State.baseline.TP) or 0) == 0 and (tonumber(nowStats.TP) or 0) > 0) then
         State.baseline = nowStats
         State.startedAt = os.clock()
     end
     local elapsedSec = math.max(1, os.clock() - State.startedAt)
-    local hours = elapsedSec / 3600
-    local function rate(k)
+    local function gain(k)
         local diff = (tonumber(nowStats[k]) or 0) - (tonumber(State.baseline[k]) or 0)
-        if diff < 0 then
+        if diff < 0 or diff ~= diff or diff == math.huge or diff == -math.huge then
             return 0
         end
-        return diff / hours
+        return diff
     end
     return {
         elapsedSec = elapsedSec,
-        FS = rate("FS"),
-        BT = rate("BT"),
-        PP = rate("PP"),
-        MS = rate("MS"),
-        JF = rate("JF"),
-        Tokens = rate("Tokens"),
-        Shards = rate("Shards"),
-        Kills = State.mobKills / hours,
+        FS = gain("FS"),
+        BT = gain("BT"),
+        PP = gain("PP"),
+        MS = gain("MS"),
+        JF = gain("JF"),
+        Tokens = gain("Tokens"),
+        Shards = gain("Shards"),
+        Kills = math.max(0, tonumber(State.mobKills) or 0),
+    }
+end
+
+function State.getSessionRates()
+    local gains = State.getSessionGains()
+    local hours = gains.elapsedSec / 3600
+    return {
+        elapsedSec = gains.elapsedSec,
+        FS = gains.FS / hours,
+        BT = gains.BT / hours,
+        PP = gains.PP / hours,
+        MS = gains.MS / hours,
+        JF = gains.JF / hours,
+        Tokens = gains.Tokens / hours,
+        Shards = gains.Shards / hours,
+        Kills = gains.Kills / hours,
     }
 end
 
@@ -22077,7 +22095,7 @@ local function formatDashQuestEtaRichText()
             local rawRate = (tonumber(eta.ratePerSec) or 0) * 3600
             local rateHr = isFiniteNum(rawRate) and math.max(0, rawRate) or 0
             table.insert(lines, string.format(
-                '<font color="#F5B82E"><b>Rate: +%s/hr | ETA: %s</b></font>',
+                '<font color="#F5B82E"><b>Live (45s): +%s/hr | ETA: %s</b></font>',
                 State.formatNumber(rateHr),
                 escapeRichText(eta.etaText or "Calculating...")
             ))
@@ -22147,21 +22165,37 @@ local function formatDashCharacterRichText()
 end
 
 local function formatDashSessionEventRichText()
-    local r = State.getSessionRates() or {}
-    local uptime = State.formatDuration(tonumber(r.elapsedSec) or 0)
+    local gains = State.getSessionGains() or {}
+    local rawElapsed = tonumber(gains.elapsedSec)
+    local elapsedSec = (isFiniteNum(rawElapsed) and rawElapsed > 0) and rawElapsed or 1
+    local hours = elapsedSec / 3600
+    local uptime = State.formatDuration(elapsedSec)
+    local activeStat = State.activeTrainStat
     local gainParts = {}
     for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF", "Tokens", "Shards" }) do
-        local v = tonumber(r[k])
-        if isFiniteNum(v) and v > 0 then
-            table.insert(gainParts, string.format("%s +%s/hr", k, State.formatNumber(v)))
+        local g = tonumber(gains[k])
+        if isFiniteNum(g) and g > 0 then
+            local avgHr = g / hours
+            local avgStr = isFiniteNum(avgHr) and State.formatNumber(avgHr) or "0"
+            local entry = string.format("%s: +%s (Avg %s/hr)", k, State.formatNumber(g), avgStr)
+            if activeStat == k then
+                local liveSec = tonumber(State.getRollingRatePerSec(k))
+                local liveHr = (isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+                if isFiniteNum(liveHr) and liveHr > 0 then
+                    entry = entry .. string.format(" | Live: +%s/hr", State.formatNumber(liveHr))
+                end
+            end
+            table.insert(gainParts, escapeRichText(entry))
         end
     end
-    local killRate = tonumber(r.Kills)
-    if isFiniteNum(killRate) and killRate > 0 then
-        table.insert(gainParts, string.format("Kills %.1f/hr", killRate))
+    local totalKills = tonumber(gains.Kills)
+    if isFiniteNum(totalKills) and totalKills > 0 then
+        local killAvg = totalKills / hours
+        local killAvgStr = isFiniteNum(killAvg) and string.format("%.1f", killAvg) or "0.0"
+        table.insert(gainParts, escapeRichText(string.format("Kills: +%d (Avg %s/hr)", math.floor(totalKills), killAvgStr)))
     end
     local gainsLine = #gainParts > 0
-        and table.concat(gainParts, " | ")
+        and table.concat(gainParts, "\n")
         or '<font color="#9CA3AF">No gains yet</font>'
 
     local snap = Registry.getLiveEventsSnapshot() or {}
@@ -22182,7 +22216,12 @@ local function formatDashSessionEventRichText()
     end
     local evLine = #qParts > 0 and (evTag .. " | " .. table.concat(qParts, ", ")) or evTag
 
-    return string.format("Uptime: <b>%s</b>\n%s\n%s", escapeRichText(uptime), gainsLine, evLine)
+    return string.format(
+        '<font color="#60A5FA"><b>Session Summary (Since Reset)</b></font> | Uptime: <b>%s</b>\n%s\n%s',
+        escapeRichText(uptime),
+        gainsLine,
+        evLine
+    )
 end
 
 local function formatDashSystemRichText()
@@ -22368,7 +22407,7 @@ end
 
 local function buildDashSessionEventBox(ctx, tab)
     local hub = ctx.hub
-    local box = hub:addRightGroupbox(tab, "Session Gains & Live Event", "bar-chart-2")
+    local box = hub:addRightGroupbox(tab, "Session Summary & Live Event", "bar-chart-2")
     ctx.dashSessionLabel = enableRichText(box:AddLabel({
         Text = formatDashSessionEventRichText(),
         DoesWrap = true,
@@ -23847,6 +23886,7 @@ end
 
 -- --- Live UI Refresh Loop ---
 local function startLiveRefreshLoop(ctx)
+    local lastRefreshAt = {}
     task.spawn(function()
         while UI.running and State.running do
             local t0 = os.clock()
@@ -23858,38 +23898,47 @@ local function startLiveRefreshLoop(ctx)
                 end)
             end
             if ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() then
-                local function safeRefresh(key, lbl, fn)
-                    if lbl and isLabelVisible(lbl) then
-                        local ok, txt = pcall(fn)
-                        if ok and type(txt) == "string" then
-                            ctx.setLabelIfChanged(key, lbl, txt)
+                local now = os.clock()
+                local function safeRefresh(key, lbl, fn, minIntervalSec)
+                    if not lbl or not isLabelVisible(lbl) then
+                        return
+                    end
+                    local interval = minIntervalSec or 0
+                    if interval > 0 then
+                        if (now - (lastRefreshAt[key] or 0)) < interval then
+                            return
                         end
+                        lastRefreshAt[key] = now
+                    end
+                    local ok, txt = pcall(fn)
+                    if ok and type(txt) == "string" then
+                        ctx.setLabelIfChanged(key, lbl, txt)
                     end
                 end
-                safeRefresh("dashStatus", ctx.dashStatusLabel, formatDashStatusRichText)
-                safeRefresh("dashQuest", ctx.dashQuestLabel, formatDashQuestEtaRichText)
-                safeRefresh("dashChar", ctx.dashCharLabel, formatDashCharacterRichText)
-                safeRefresh("dashSession", ctx.dashSessionLabel, formatDashSessionEventRichText)
-                safeRefresh("dashSystem", ctx.dashSystemLabel, formatDashSystemRichText)
-                safeRefresh("autoStart", ctx.autoStartLabel, formatAutoStartRichText)
+                safeRefresh("dashStatus", ctx.dashStatusLabel, formatDashStatusRichText, 0)
+                safeRefresh("dashQuest", ctx.dashQuestLabel, formatDashQuestEtaRichText, 2.0)
+                safeRefresh("dashChar", ctx.dashCharLabel, formatDashCharacterRichText, 0)
+                safeRefresh("dashSession", ctx.dashSessionLabel, formatDashSessionEventRichText, 2.0)
+                safeRefresh("dashSystem", ctx.dashSystemLabel, formatDashSystemRichText, 0)
+                safeRefresh("autoStart", ctx.autoStartLabel, formatAutoStartRichText, 4.0)
                 safeRefresh("actionLog", ctx.actionLogLabel, function()
                     return Watcher.getRecentActionsText(5)
-                end)
-                safeRefresh("trainEta", ctx.trainEtaLabel, formatQuestEtaLine)
-                safeRefresh("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus)
-                safeRefresh("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus)
-                safeRefresh("quest", ctx.questLabel, QuestService.getDetailedMainQuestText)
-                safeRefresh("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText)
-                safeRefresh("liveEvents", ctx.liveEventsLabel, formatLiveEventsRichText)
-                safeRefresh("rank", ctx.rankLabel, formatRankProgressRichText)
+                end, 0)
+                safeRefresh("trainEta", ctx.trainEtaLabel, formatQuestEtaLine, 2.0)
+                safeRefresh("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus, 2.0)
+                safeRefresh("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus, 2.0)
+                safeRefresh("quest", ctx.questLabel, QuestService.getDetailedMainQuestText, 2.0)
+                safeRefresh("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText, 2.0)
+                safeRefresh("liveEvents", ctx.liveEventsLabel, formatLiveEventsRichText, 2.0)
+                safeRefresh("rank", ctx.rankLabel, formatRankProgressRichText, 2.0)
                 safeRefresh("radar", ctx.radarLabel, function()
                     return RadarService.formatInspectText(ctx.selectedRadarPlayer)
-                end)
-                safeRefresh("killlog", ctx.killLogLabel, KillLogService.getSummaryText)
-                safeRefresh("rep", ctx.repLabel, RepService.getTelemetryText)
-                safeRefresh("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText)
-                safeRefresh("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary)
-                safeRefresh("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText)
+                end, 2.0)
+                safeRefresh("killlog", ctx.killLogLabel, KillLogService.getSummaryText, 2.0)
+                safeRefresh("rep", ctx.repLabel, RepService.getTelemetryText, 2.0)
+                safeRefresh("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText, 2.5)
+                safeRefresh("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary, 2.0)
+                safeRefresh("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText, 2.0)
                 if ctx.hub and ctx.hub.Toggles then
                     for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
                         local tog = ctx.hub.Toggles[syncKey]
@@ -23925,7 +23974,8 @@ local function startLiveRefreshLoop(ctx)
                         pcall(idxDd.SetValue, idxDd, targetOpt)
                     end
                 end
-                if type(ctx.upgradeBtns) == "table" then
+                if type(ctx.upgradeBtns) == "table" and (now - (lastRefreshAt["upgradeBtns"] or 0)) >= 2.0 then
+                    lastRefreshAt["upgradeBtns"] = now
                     for code, btn in pairs(ctx.upgradeBtns) do
                         if type(btn) == "table" and type(btn.SetText) == "function" then
                             local txt = UpgradeService.getButtonLabel(code)
@@ -23938,7 +23988,7 @@ local function startLiveRefreshLoop(ctx)
                 end
             end
             Watcher.recordTiming("ui_refresh", os.clock() - t0)
-            task.wait(2.0)
+            task.wait(1.0)
         end
     end)
 end
