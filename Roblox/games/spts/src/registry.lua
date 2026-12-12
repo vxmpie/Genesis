@@ -798,6 +798,55 @@ function Registry.getLiveMonsters(zoneId)
     return results
 end
 
+function Registry.getLiveMonstersInZoneOrRadius(zone, zoneRadius, playerPos, playerRadius)
+    local monstersFolder = Workspace:FindFirstChild("Monsters")
+    if not monstersFolder then
+        return {}
+    end
+    local zones = Registry.getMonsterZones()
+    local zRadius = tonumber(zoneRadius) or 110
+    local pRadius = tonumber(playerRadius) or 85
+    local targetId = type(zone) == "table" and zone.id or nil
+    local targetPos = type(zone) == "table" and zone.position or nil
+
+    local results = {}
+    for _, mob in ipairs(monstersFolder:GetChildren()) do
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
+        local okState, humState = false, nil
+        if hum then
+            okState, humState = pcall(hum.GetState, hum)
+        end
+        if hum and hrp and hum.Health > 0 and (not okState or humState ~= Enum.HumanoidStateType.Dead) then
+            local matchedZone = nil
+            local bestDist = math.huge
+            for _, z in ipairs(zones) do
+                local d = (hrp.Position - z.position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    matchedZone = z
+                end
+            end
+            local inZone = (targetId ~= nil) and (matchedZone ~= nil) and (matchedZone.id == targetId)
+            local nearZone = (targetPos ~= nil) and ((hrp.Position - targetPos).Magnitude <= zRadius)
+            local nearPlayer = (playerPos ~= nil) and ((hrp.Position - playerPos).Magnitude <= pRadius)
+            if inZone or nearZone or nearPlayer then
+                table.insert(results, {
+                    model = mob,
+                    humanoid = hum,
+                    hrp = hrp,
+                    displayName = tostring(hum.DisplayName ~= "" and hum.DisplayName or mob.Name),
+                    health = hum.Health,
+                    maxHealth = hum.MaxHealth,
+                    zoneId = matchedZone and matchedZone.id or 0,
+                    distToZone = bestDist,
+                })
+            end
+        end
+    end
+    return results
+end
+
 -- --- Skills, Quests, Packs, Shop & World Landmarks ---
 function Registry.getUnlockedSkills()
     local mq = State.getStat("MainQuestNo")
@@ -1057,15 +1106,31 @@ function Registry.getSpecialSkillMeta(skillId)
     local matchedMode = ""
     local modeLimit = nil
     if type(modes) == "table" then
-        for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+        local data = State.getClientData()
+        local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+        local activeMode = settings and settings[idStr .. "Mode"] or nil
+        if type(activeMode) == "string" and #activeMode > 0 then
             for k, v in pairs(modes) do
-                if v == modeName or (k == modeName and v == true) then
-                    matchedMode = modeName
+                if v == activeMode or (k == activeMode and v == true) then
+                    matchedMode = activeMode
                     break
                 end
             end
-            if matchedMode ~= "" then
-                break
+        end
+        if matchedMode == "" and type(modes[1]) == "string" and #modes[1] > 0 then
+            matchedMode = modes[1]
+        end
+        if matchedMode == "" then
+            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+                for k, v in pairs(modes) do
+                    if v == modeName or (k == modeName and v == true) then
+                        matchedMode = modeName
+                        break
+                    end
+                end
+                if matchedMode ~= "" then
+                    break
+                end
             end
         end
         if matchedMode == "" then

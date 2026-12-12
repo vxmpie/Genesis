@@ -462,13 +462,13 @@ function Watcher.runSelfTest(services)
     local remotesPerMin = (State.remoteCount or 0) / math.max(1 / 60, elapsedSec / 60)
     local maxRate = 120
     if State.hasFastSkillSpeed() then
-        maxRate = 320
+        maxRate = 640
     elseif Config.get("cb_enabled") == true
         or Config.get("cb_hunt_index_enabled") == true
         or State.isDumbbellMobSync == true
         or Config.get("tr_concurrent_ms_jf") == true
     then
-        maxRate = 220
+        maxRate = 480
     end
     local okRemoteRate = (elapsedSec < 60) or (remotesPerMin <= maxRate)
     record("Watcher.RemoteRate", okRemoteRate, {

@@ -664,9 +664,9 @@ end
 
 local function isUnsafeClientModule(modScript)
     local lowerPath = string.lower(safeFullName(modScript))
-    return string.find(lowerPath, "starterplayer", 1, true) ~= nil
-        or string.find(lowerPath, "starterpack", 1, true) ~= nil
-        or string.find(lowerPath, "startergui", 1, true) ~= nil
+    return string.match(lowerPath, "^starterplayer%.") ~= nil
+        or string.match(lowerPath, "^starterpack%.") ~= nil
+        or string.match(lowerPath, "^startergui%.") ~= nil
         or string.find(lowerPath, "playermodule", 1, true) ~= nil
 end
 

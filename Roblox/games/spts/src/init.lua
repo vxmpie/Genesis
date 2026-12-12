@@ -183,7 +183,14 @@ task.spawn(function()
             end
         end
         local engaged = State.isCombatEngaged == true or State.isCounterAttacking == true
-        local tickDelay = (engaged and State.hasFastSkillSpeed()) and 0.08 or (engaged and 0.12 or 0.35)
+        local tickDelay = 0.35
+        if State.isCombatEngaged == true and CombatService.hasLiveTarget() then
+            tickDelay = 0.05
+        elseif engaged and State.hasFastSkillSpeed() then
+            tickDelay = 0.08
+        elseif engaged then
+            tickDelay = 0.12
+        end
         task.wait(tickDelay)
     end
 end)

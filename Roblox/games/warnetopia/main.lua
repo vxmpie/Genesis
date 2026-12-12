@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "eb490b5",
-    builtAt = "2026-12-09 23:24",
+    commit = "5ba1829",
+    builtAt = "2026-12-12 12:19",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
-        { hash = "eb490b5", date = "2026-12-09", message = "feat(spts): v4.10 combat pop-up cast, FS 1-shot guard, natural Sath walk, and full-bleed logo" },
-        { hash = "2bc11b5", date = "2026-12-09", message = "build(spts): rebuild bundle after slider label fix" },
-        { hash = "f8e575e", date = "2026-12-09", message = "fix(spts): shorten sweep min zone slider label and update genesis logo" },
-        { hash = "86fd286", date = "2026-12-09", message = "build(spts): rebuild v4.9 bundle" },
-        { hash = "e5f0301", date = "2026-12-09", message = "feat(spts): add v4.9 match active training upgrade sync and sweep warning" },
-        { hash = "a8d28e2", date = "2026-12-09", message = "build(spts): rebuild main.lua bundle for v4.8" },
-        { hash = "b7c5135", date = "2026-12-09", message = "feat(spts): implement v4.8 stealth noclip, multi-zone sweep, auto-buy, and latent fixes" },
-        { hash = "aed4205", date = "2026-12-09", message = "fix(spts): read Lootbox_INFO itemName and decouple auto-advance pack" },
+        { hash = "5ba1829", date = "2026-12-12", message = "feat(spts): upgrade dumper v3.1, audit cli v2, and p0 killlog/specialskill hotfixes" },
+        { hash = "5015ada", date = "2026-12-11", message = "build: rebuild spts main.lua with Auto-Pause on Update" },
+        { hash = "554c2d6", date = "2026-12-11", message = "feat: add Auto-Pause on Update toggle to Update Guard" },
+        { hash = "8c724f3", date = "2026-12-11", message = "build(spts): rebuild main.lua for upgrade grace" },
+        { hash = "32dec55", date = "2026-12-11", message = "fix(spts): keep Match Active Training stat for 20s grace when active train stat is momentarily cleared" },
+        { hash = "0ed0e76", date = "2026-12-11", message = "build(spts): rebuild main.lua for self-test and upgrade fixes" },
+        { hash = "3a61cad", date = "2026-12-11", message = "fix(spts): remove nonexistent Registry.getCFM call and stop Match Active Training buying fallback stats" },
+        { hash = "a8158ab", date = "2026-12-11", message = "build(spts): rebuild main.lua with self-test pcall guard" },
     },
 }
 end
@@ -2325,6 +2325,32 @@ local function collectRemotes()
 end
 
 -- --- Stage 2: Deep Modules ---
+local function getThreadIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    if type(getter) == "function" then
+        local okId, id = pcall(getter)
+        if okId and type(id) == "number" then
+            return id
+        end
+    end
+    return nil
+end
+
+local function restoreThreadIdentity(prevId)
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) ~= "function" then
+        return
+    end
+    local target = math.max(prevId or 8, 8)
+    if pcall(setter, target) then
+        return
+    end
+    if prevId and prevId ~= target and pcall(setter, prevId) then
+        return
+    end
+    pcall(setter, 8)
+end
+
 local function isServerOnlyModule(modScript)
     local lowerPath = string.lower(safeFullName(modScript))
     local lowerName = string.lower(modScript.Name)
@@ -2335,18 +2361,32 @@ local function isServerOnlyModule(modScript)
         or string.find(lowerName, "bindtoclose", 1, true) ~= nil
 end
 
+local function isUnsafeClientModule(modScript)
+    local lowerPath = string.lower(safeFullName(modScript))
+    return string.match(lowerPath, "^starterplayer%.") ~= nil
+        or string.match(lowerPath, "^starterpack%.") ~= nil
+        or string.match(lowerPath, "^startergui%.") ~= nil
+        or string.find(lowerPath, "playermodule", 1, true) ~= nil
+end
+
 local function safeRequireModule(modScript)
     if isServerOnlyModule(modScript) then
         return false, "<Skipped_ServerOnlyModule>"
     end
+    if isUnsafeClientModule(modScript) then
+        return false, "<Skipped_UnsafeClientModule>"
+    end
+    local outerPrevId = getThreadIdentity()
     local result = nil
     local finished = false
     local err = nil
 
     local th = task.spawn(function()
+        local prevId = getThreadIdentity()
         local ok, res = pcall(function()
             return require(modScript)
         end)
+        restoreThreadIdentity(prevId)
         if ok then
             result = res
         else
@@ -2362,8 +2402,10 @@ local function safeRequireModule(modScript)
 
     if not finished then
         pcall(task.cancel, th)
+        restoreThreadIdentity(outerPrevId)
         return false, "<TimedOut>"
     end
+    restoreThreadIdentity(outerPrevId)
     if err then
         return false, tostring(err)
     end
@@ -2426,6 +2468,11 @@ local function collectModules()
                 Path = modPath,
                 Type = "ServerModule_Skipped",
             }
+        elseif not okReq and res == "<Skipped_UnsafeClientModule>" then
+            allModules[key] = {
+                Path = modPath,
+                Type = "ClientModule_Skipped",
+            }
         end
         if idx % 12 == 0 then
             task.wait()
@@ -2484,6 +2531,24 @@ local function collectRuntimeGlobals()
                     local ks = tostring(k)
                     if string.sub(ks, 1, 7) ~= "Genesis" then
                         out.renv_G[ks] = deepSerialize(v, MAX_MODULE_DEPTH, 0, {}, MAX_MODULE_ENTRIES, MAX_MODULE_STR_LEN)
+                    end
+                end
+                local cpd = renv._G.ClientPlrData
+                if type(cpd) == "table" and type(getrawmetatable) == "function" then
+                    local okMt, mt = pcall(getrawmetatable, cpd)
+                    if okMt and type(mt) == "table" then
+                        out.clientPlrDataHasMeta = true
+                        if type(mt.__index) == "table" then
+                            local idxKeys = {}
+                            for mk, _ in pairs(mt.__index) do
+                                table.insert(idxKeys, tostring(mk))
+                                if #idxKeys >= 64 then
+                                    break
+                                end
+                            end
+                            table.sort(idxKeys)
+                            out.clientPlrDataMetaIndexKeys = idxKeys
+                        end
                     end
                 end
             end
@@ -2833,6 +2898,42 @@ local function extractFallbackConstants(inst)
     return #out > 0 and out or nil
 end
 
+local function getOtherPlayerNamesSet()
+    local set = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and type(plr.Name) == "string" and #plr.Name > 0 then
+            set[plr.Name] = true
+        end
+    end
+    return set
+end
+
+local function isNoisyScriptPath(path, otherPlayers)
+    if type(path) ~= "string" or #path == 0 then
+        return true
+    end
+    local lowerPath = string.lower(path)
+    if string.find(lowerPath, "playermodule", 1, true) ~= nil then
+        return true
+    end
+    if string.match(path, "^Players%.[^%.]+%.Backpack%.") then
+        return true
+    end
+    local wsChild = string.match(path, "^Workspace%.([^%.]+)%.")
+    if wsChild then
+        if LocalPlayer and wsChild == LocalPlayer.Name then
+            return true
+        end
+        if type(otherPlayers) == "table" and otherPlayers[wsChild] then
+            return true
+        end
+        if Players:FindFirstChild(wsChild) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
 local function collectDecompiled(info)
     local canDecompile = type(decompile) == "function"
     local canConstants = type(getscriptclosure) == "function"
@@ -2876,38 +2977,65 @@ local function collectDecompiled(info)
         end)
     end
 
-    for _, inst in ipairs(targets) do
-        decompileData.scanned = decompileData.scanned + 1
-        local valid = false
-        local src = ""
-        if canDecompile then
-            local okDec, resSrc = pcall(decompile, inst)
-            valid = okDec and type(resSrc) == "string"
-            src = valid and resSrc or tostring(resSrc or "")
-        end
-        if valid then
-            decompileData.succeeded = decompileData.succeeded + 1
-        end
-        local fallbackConsts = nil
-        if not valid or #src < 32 then
-            fallbackConsts = extractFallbackConstants(inst)
-            if fallbackConsts then
-                decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+    local otherPlayers = getOtherPlayerNamesSet()
+    local lpPsPrefix = LocalPlayer and ("Players." .. LocalPlayer.Name .. ".PlayerScripts.") or nil
+    local spsPrefix = "StarterPlayer.StarterPlayerScripts."
+    local livePsRelSet = {}
+    if lpPsPrefix then
+        for _, inst in ipairs(targets) do
+            local p = safeFullName(inst)
+            if string.sub(p, 1, #lpPsPrefix) == lpPsPrefix then
+                livePsRelSet[string.sub(p, #lpPsPrefix + 1)] = true
             end
         end
-        local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
-        table.insert(decompileData.scripts, {
-            name = inst.Name,
-            className = inst.ClassName,
-            path = safeFullName(inst),
-            ok = valid,
-            len = valid and #src or 0,
-            hash = hash,
-            source = valid and src or tostring(src),
-            fallbackConstants = fallbackConsts,
-        })
-        if decompileData.scanned % 10 == 0 then
-            task.wait()
+    end
+
+    for _, inst in ipairs(targets) do
+        local instPath = safeFullName(inst)
+        local wsChild = string.match(instPath, "^Workspace%.([^%.]+)%.")
+        local skipTarget = false
+        if wsChild and otherPlayers[wsChild] then
+            skipTarget = true
+        elseif string.sub(instPath, 1, #spsPrefix) == spsPrefix then
+            local rel = string.sub(instPath, #spsPrefix + 1)
+            if livePsRelSet[rel] then
+                skipTarget = true
+            end
+        end
+
+        if not skipTarget then
+            decompileData.scanned = decompileData.scanned + 1
+            local valid = false
+            local src = ""
+            if canDecompile then
+                local okDec, resSrc = pcall(decompile, inst)
+                valid = okDec and type(resSrc) == "string"
+                src = valid and resSrc or tostring(resSrc or "")
+            end
+            if valid then
+                decompileData.succeeded = decompileData.succeeded + 1
+            end
+            local fallbackConsts = nil
+            if not valid or #src < 32 then
+                fallbackConsts = extractFallbackConstants(inst)
+                if fallbackConsts then
+                    decompileData.fallbackSucceeded = decompileData.fallbackSucceeded + 1
+                end
+            end
+            local hash = valid and fnv1a32(src) or (fallbackConsts and fnv1a32(table.concat(fallbackConsts, "|")) or "00000000")
+            table.insert(decompileData.scripts, {
+                name = inst.Name,
+                className = inst.ClassName,
+                path = instPath,
+                ok = valid,
+                len = valid and #src or 0,
+                hash = hash,
+                source = valid and src or tostring(src),
+                fallbackConstants = fallbackConsts,
+            })
+            if decompileData.scanned % 10 == 0 then
+                task.wait()
+            end
         end
     end
     return decompileData
@@ -3016,9 +3144,10 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
         end
     end
 
+    local otherPlayers = getOtherPlayerNamesSet()
     local scriptsMap = {}
     for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
-        if type(scr) == "table" and scr.path then
+        if type(scr) == "table" and scr.path and not isNoisyScriptPath(scr.path, otherPlayers) then
             scriptsMap[scr.path] = {
                 ok = scr.ok == true,
                 len = tonumber(scr.len) or 0,
@@ -3102,25 +3231,28 @@ local function computeUpdateDiff(prevSig, newSig)
     table.sort(modulesAdded)
     table.sort(modulesRemoved)
 
+    local otherPlayers = getOtherPlayerNamesSet()
     local scriptsAdded, scriptsRemoved, scriptsChanged = {}, {}, {}
     local prevScripts = (prevSig and prevSig.scripts) or {}
     local newScripts = (newSig and newSig.scripts) or {}
     for path, newInfo in pairs(newScripts) do
-        local oldInfo = prevScripts[path]
-        if oldInfo == nil then
-            table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
-        elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
-            table.insert(scriptsChanged, {
-                path = path,
-                prevLen = oldInfo.len,
-                newLen = newInfo.len,
-                prevHash = oldInfo.hash,
-                newHash = newInfo.hash,
-            })
+        if not isNoisyScriptPath(path, otherPlayers) then
+            local oldInfo = prevScripts[path]
+            if oldInfo == nil then
+                table.insert(scriptsAdded, { path = path, len = newInfo.len, hash = newInfo.hash })
+            elseif oldInfo.hash ~= newInfo.hash or oldInfo.len ~= newInfo.len then
+                table.insert(scriptsChanged, {
+                    path = path,
+                    prevLen = oldInfo.len,
+                    newLen = newInfo.len,
+                    prevHash = oldInfo.hash,
+                    newHash = newInfo.hash,
+                })
+            end
         end
     end
     for path, oldInfo in pairs(prevScripts) do
-        if newScripts[path] == nil then
+        if not isNoisyScriptPath(path, otherPlayers) and newScripts[path] == nil then
             table.insert(scriptsRemoved, { path = path, len = oldInfo.len, hash = oldInfo.hash })
         end
     end
@@ -3254,6 +3386,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
         end
 
         local diffData = nil
+        local changedScriptsPath = nil
         if type(prevSig) == "table" then
             diffData = computeUpdateDiff(prevSig, signature)
             diffSummaryOut = diffData.summaryCounts
@@ -3271,6 +3404,46 @@ function UniversalDumper.runFullDump(onStatus, opts)
         saveJson(dumpDir .. "/Signature.json", signature)
         if diffData then
             saveJson(dumpDir .. "/UpdateDiff.json", diffData)
+            local scriptByPath = {}
+            for _, scr in ipairs(decompileData.scripts or {}) do
+                if type(scr) == "table" and scr.path then
+                    scriptByPath[scr.path] = scr
+                end
+            end
+            local otherPlayers = getOtherPlayerNamesSet()
+            local addedOut = {}
+            for _, item in ipairs(diffData.scriptsAdded or {}) do
+                if not isNoisyScriptPath(item.path, otherPlayers) then
+                    local scr = scriptByPath[item.path]
+                    table.insert(addedOut, {
+                        path = item.path,
+                        len = item.len,
+                        hash = item.hash,
+                        source = scr and scr.source or "",
+                    })
+                end
+            end
+            local changedOut = {}
+            for _, item in ipairs(diffData.scriptsChanged or {}) do
+                if not isNoisyScriptPath(item.path, otherPlayers) then
+                    local scr = scriptByPath[item.path]
+                    table.insert(changedOut, {
+                        path = item.path,
+                        len = item.newLen,
+                        hash = item.newHash,
+                        source = scr and scr.source or "",
+                    })
+                end
+            end
+            if #addedOut > 0 or #changedOut > 0 then
+                changedScriptsPath = dumpDir .. "/ChangedScripts.json"
+                saveJson(changedScriptsPath, {
+                    prevVersion = diffData.prevVersion,
+                    newVersion = diffData.newVersion,
+                    added = addedOut,
+                    changed = changedOut,
+                })
+            end
         end
         UniversalDumper.flushSpy(dumpDir)
 
@@ -3310,6 +3483,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 AttributesAndValues = dumpDir .. "/AttributesAndValues.json",
                 Signature = dumpDir .. "/Signature.json",
                 UpdateDiff = diffData and (dumpDir .. "/UpdateDiff.json") or nil,
+                ChangedScripts = changedScriptsPath,
                 RemoteSpy = dumpDir .. "/RemoteSpy.json",
             },
         }
@@ -3347,6 +3521,9 @@ function UniversalDumper.loadGuardConfig()
     if type(cfg.autoDump) ~= "boolean" then
         cfg.autoDump = true
     end
+    if type(cfg.autoPause) ~= "boolean" then
+        cfg.autoPause = true
+    end
     cfg.keepVersions = tonumber(cfg.keepVersions) or DEFAULT_KEEP_VERSIONS
     cfg.globalWebhookUrl = type(cfg.globalWebhookUrl) == "string" and cfg.globalWebhookUrl or ""
     if type(cfg.places) ~= "table" then
@@ -3370,6 +3547,7 @@ function UniversalDumper.getGuardStatus()
     return {
         enabled = cfg.enabled,
         autoDump = cfg.autoDump,
+        autoPause = cfg.autoPause,
         keepVersions = cfg.keepVersions,
         globalWebhookUrl = cfg.globalWebhookUrl,
         placeVersion = info.placeVersion,
@@ -3388,6 +3566,9 @@ function UniversalDumper.setGuardSettings(partial)
         end
         if type(partial.autoDump) == "boolean" then
             cfg.autoDump = partial.autoDump
+        end
+        if type(partial.autoPause) == "boolean" then
+            cfg.autoPause = partial.autoPause
         end
         if tonumber(partial.keepVersions) then
             cfg.keepVersions = math.max(1, math.floor(tonumber(partial.keepVersions)))
@@ -3497,6 +3678,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
+            autoPause = cfg.autoPause == true,
             placeVersion = curVer,
             lastPlaceVersion = curVer,
             updated = false,
@@ -3514,6 +3696,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
+            autoPause = cfg.autoPause == true,
             placeVersion = curVer,
             lastPlaceVersion = prevVer,
             updated = false,
@@ -3531,6 +3714,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         prevVersion = prevVer,
         newVersion = curVer,
         updatedIso = info.updatedIso,
+        autoPause = cfg.autoPause == true,
     }
 
     if type(opts.onUpdateDetected) == "function" then
@@ -3547,6 +3731,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     lastGuardStatus = {
         enabled = cfg.enabled,
         autoDump = cfg.autoDump,
+        autoPause = cfg.autoPause == true,
         placeVersion = curVer,
         prevVersion = prevVer,
         lastPlaceVersion = curVer,
@@ -4744,6 +4929,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     local cfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or {
         enabled = true,
         autoDump = true,
+        autoPause = true,
         globalWebhookUrl = "",
     }
     local placeVer = tonumber(game.PlaceVersion) or 0
@@ -4753,6 +4939,13 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     end
 
     local guardStatusLabel = nil
+    local function armedText(enabled, autoPause)
+        return string.format(
+            "PlaceVersion v%d | Guard: %s",
+            placeVer,
+            enabled and ("Armed (Auto-Pause: " .. (autoPause and "On" or "Off") .. ")") or "Off"
+        )
+    end
     local function setGuardLabel(text)
         if guardStatusLabel and type(guardStatusLabel.SetText) == "function" then
             pcall(guardStatusLabel.SetText, guardStatusLabel, text)
@@ -4767,7 +4960,8 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             if Dumper.setGuardSettings then
                 Dumper.setGuardSettings({ enabled = val == true })
             end
-            setGuardLabel(string.format("PlaceVersion v%d | Guard: %s", placeVer, val == true and "Armed" or "Off"))
+            local latest = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            setGuardLabel(armedText(val == true, latest.autoPause ~= false))
         end,
     })
 
@@ -4779,6 +4973,19 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             if Dumper.setGuardSettings then
                 Dumper.setGuardSettings({ autoDump = val == true })
             end
+        end,
+    })
+
+    inspBox:AddToggle("u_update_guard_autopause", {
+        Text = "Auto-Pause on Update",
+        Default = cfg.autoPause ~= false,
+        Tooltip = "Pause automation when PlaceVersion changes (turn off to silently dump and keep farming)",
+        Callback = function(val)
+            if Dumper.setGuardSettings then
+                Dumper.setGuardSettings({ autoPause = val == true })
+            end
+            local latest = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+            setGuardLabel(armedText(latest.enabled ~= false, val == true))
         end,
     })
 
@@ -4796,7 +5003,7 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     })
 
     guardStatusLabel = inspBox:AddLabel({
-        Text = string.format("PlaceVersion v%d | Guard: %s", placeVer, cfg.enabled ~= false and "Armed" or "Off"),
+        Text = armedText(cfg.enabled ~= false, cfg.autoPause ~= false),
         DoesWrap = true,
     })
 

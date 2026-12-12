@@ -611,7 +611,7 @@ def test_spts_contracts() -> None:
         and "reqMainQuest" in reg_src
         and "syncMutuallyExclusiveToggles(" in ui_src
         and "local function pickBestClusterPos(" in combat_src
-        and "pickBestClusterPos(liveMobs, 12)" in combat_src,
+        and "pickBestClusterPos(liveMobs, 30)" in combat_src,
     )
     check(
         "Contract v4.13: Combat v2, Ultra Instinct & Mob Auto-Dodge, & BT Tier-1 Net-Drain Escalation",
@@ -625,7 +625,8 @@ def test_spts_contracts() -> None:
         and "cb_hp_retreat_pct" in cfg_src
         and "cb_hp_return_pct" in cfg_src
         and "cb_prioritize_mob_over_train" in cfg_src
-        and "0.12 or 0.35" in init_src
+        and "tickDelay = 0.12" in init_src
+        and "tickDelay = 0.35" in init_src
         and "combatOwnsHp" in train_src
         and "State.isBtDamaging" in train_src
         and "btTier1EnteredAt" in train_src
@@ -747,7 +748,7 @@ def test_spts_contracts() -> None:
         and "suppressedEffects" in perf_src
         and "if target == renderDisabled then" in perf_src
         and "selectTargetZone(true)" in watcher_src
-        and "maxRate = 320" in watcher_src
+        and "maxRate = 640" in watcher_src
         and train_tab_start != -1
         and weights_tab_start != -1
         and train_tab_start < db_toggle_pos < weights_tab_start
@@ -1128,6 +1129,46 @@ def test_phase1_contracts() -> None:
     )
 
 
+def test_phase2_combat_v3_contracts() -> None:
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 2 Micro-Fix A: universal_dumper.lua anchors ^starterpack%. prefix",
+        "^starterpack%." in dumper_src
+        and "^starterplayer%." in dumper_src
+        and "^startergui%." in dumper_src,
+    )
+    check(
+        "Phase 2 Micro-Fix B & Dual-Check: registry.lua checks Settings[idStr..'Mode'] & exports getLiveMonstersInZoneOrRadius",
+        "function Registry.getLiveMonstersInZoneOrRadius(" in reg_src
+        and 'idStr .. "Mode"' in reg_src,
+    )
+    check(
+        "Phase 2 Combat v3: Zero-Miss Zone Sweep & Safe Max-DPS Burst contracts",
+        "resetPopup(" not in combat_src
+        and "ZONE_CLEAR_RADIUS" in combat_src
+        and "EMPTY_CONFIRM_SEC" in combat_src
+        and "STALL_CLOSEIN_SEC" in combat_src
+        and "COMBAT_REMOTE_CAP_PER_SEC" in combat_src
+        and "SPECIAL_GLOBAL_SPACING_SEC" in combat_src
+        and "SpecialCastOk" in combat_src
+        and "pickDensestClusterMob" in combat_src
+        and "function CombatService.hasLiveTarget()" in combat_src
+        and "Workspace.StreamingEnabled" in combat_src,
+    )
+    check(
+        "Phase 2 Cadence & Watcher: init.lua 0.05s active-combat tick & watcher.lua 640/480 RemoteRate",
+        "CombatService.hasLiveTarget()" in init_src
+        and "0.05" in init_src
+        and "maxRate = 640" in watcher_src
+        and "maxRate = 480" in watcher_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1138,6 +1179,7 @@ def main() -> int:
     test_dumper_v2()
     test_update_guard_v4_5()
     test_phase1_contracts()
+    test_phase2_combat_v3_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
