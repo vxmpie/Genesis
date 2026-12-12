@@ -1268,18 +1268,29 @@ local function buildSurvivalTab(ctx)
             Config.set("surv_admin_action", tostring(val))
         end,
     })
-    addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
-    addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
-    addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
-    proxBox:AddDropdown("surv_prox_action", {
-        Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
-        Default = Config.get("surv_prox_action"),
-        Text = "When Player In Radius",
-        Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
-        Callback = function(val)
-            Config.set("surv_prox_action", tostring(val))
-        end,
-    })
+    for _, proxProf in ipairs({
+        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
+        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+    }) do
+        if type(proxBox.AddDivider) == "function" then
+            proxBox:AddDivider()
+        end
+        proxBox:AddLabel({ Text = proxProf.title })
+        addToggle(proxBox, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
+        addSlider(proxBox, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
+        proxBox:AddDropdown(proxProf.prefix .. "action", {
+            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
+            Default = Config.get(proxProf.prefix .. "action"),
+            Text = "When Player In Radius",
+            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
+            Callback = function(val)
+                Config.set(proxProf.prefix .. "action", tostring(val))
+            end,
+        })
+        addToggle(proxBox, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
+        addToggle(proxBox, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
+        addToggle(proxBox, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+    end
     addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     proxBox:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",

@@ -869,7 +869,8 @@ def test_spts_contracts() -> None:
         and "function KillLogService.isSameSquadMember(plr)" in killlog_src
         and "data.Gang.Info.Members" in killlog_src
         and "if KillLogService.isSameSquadMember(plr) then" in killlog_src
-        and "not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr)" in train_src
+        and "prof.allowFriends and State.isFriendCached(plr, false)" in train_src
+        and "prof.allowSquad and KillLogService.isAllySquadMember(plr)" in train_src
         and "proxLoopCount" in train_src
         and "Proximity Loop (" in train_src
         and "State.isFriendCached(attackerPlr, false)" in dodge_src
@@ -1395,7 +1396,42 @@ def test_crowd_and_prox_hop_contracts() -> None:
         "UI Proximity Action: exposes SafeZone, Server Hop, Sky Perch (In-Bounds) with clear label/tooltip",
         'Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" }' in ui_src
         and 'Text = "When Player In Radius"' in ui_src
-        and "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server" in ui_src,
+        and "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server" in ui_src
+        and '"While Training"' in ui_src
+        and '"While Farming Monsters"' in ui_src,
+    )
+
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    prox_profile_keys = [
+        "surv_prox_train_enabled",
+        "surv_prox_train_radius",
+        "surv_prox_train_action",
+        "surv_prox_train_allow_friends",
+        "surv_prox_train_allow_squad",
+        "surv_prox_train_smart_only",
+        "surv_prox_farm_enabled",
+        "surv_prox_farm_radius",
+        "surv_prox_farm_action",
+        "surv_prox_farm_allow_friends",
+        "surv_prox_farm_allow_squad",
+        "surv_prox_farm_smart_only",
+    ]
+    check(
+        "Proximity Profiles Config: all 12 profile keys & _prox_profiles_migrated present",
+        all(f"{k} =" in cfg_src for k in prox_profile_keys)
+        and "_prox_profiles_migrated" in cfg_src,
+    )
+    check(
+        "Proximity Profiles Logic: checkProximityThreat uses profile keys & gates filters per profile",
+        "surv_prox_radius" not in prox_fn
+        and "surv_prox_action" not in prox_fn
+        and "surv_prox_dodge" not in prox_fn
+        and "surv_prox_smart_only" not in prox_fn
+        and "prof.allowFriends and State.isFriendCached(plr, false)" in prox_fn
+        and "prof.allowSquad and KillLogService.isAllySquadMember(plr)" in prox_fn
+        and "if prof.smartOnly then" in prox_fn
+        and 'State.activeMode == "Combat"' in prox_fn
+        and "State.isCombatEngaged == true" in prox_fn,
     )
 
 

@@ -58,6 +58,18 @@ local DEFAULTS = {
     surv_prox_smart_only = true,
     surv_prox_radius = 120,
     surv_prox_action = "SafeZone",
+    surv_prox_train_enabled = true,
+    surv_prox_train_radius = 80,
+    surv_prox_train_action = "SafeZone",
+    surv_prox_train_allow_friends = true,
+    surv_prox_train_allow_squad = true,
+    surv_prox_train_smart_only = true,
+    surv_prox_farm_enabled = true,
+    surv_prox_farm_radius = 120,
+    surv_prox_farm_action = "Server Hop",
+    surv_prox_farm_allow_friends = true,
+    surv_prox_farm_allow_squad = true,
+    surv_prox_farm_smart_only = false,
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
@@ -284,6 +296,35 @@ function Config.load()
             values.tr_dumbbell_fallback_spot = "Sky Perch (In-Bounds)"
         end
         values._v125_world_edge_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._prox_profiles_migrated ~= true then
+        if decoded.surv_prox_dodge ~= nil then
+            values.surv_prox_train_enabled = decoded.surv_prox_dodge == true
+        end
+        if decoded.surv_prox_radius ~= nil then
+            local r = tonumber(decoded.surv_prox_radius)
+            if r then
+                values.surv_prox_train_radius = math.clamp(r, 40, 300)
+            end
+        end
+        if decoded.surv_prox_smart_only ~= nil then
+            values.surv_prox_train_smart_only = decoded.surv_prox_smart_only == true
+        end
+        if decoded.surv_prox_action ~= nil then
+            local legacyAct = tostring(decoded.surv_prox_action)
+            if legacyAct == "High Sky" then
+                legacyAct = "SafeZone"
+            end
+            if legacyAct == "Server Hop" then
+                values.surv_prox_train_action = "SafeZone"
+                values.surv_prox_farm_action = "Server Hop"
+            elseif legacyAct == "SafeZone" or legacyAct == "Sky Perch (In-Bounds)" then
+                values.surv_prox_train_action = legacyAct
+            end
+        end
+        values._prox_profiles_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

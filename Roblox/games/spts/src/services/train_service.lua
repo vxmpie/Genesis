@@ -1977,9 +1977,6 @@ function TrainService.panicSafeZone()
 end
 
 local function checkProximityThreat()
-    if Config.get("surv_prox_dodge") ~= true then
-        return false
-    end
     if Movement.isInSafeZone() then
         return false
     end
@@ -1987,20 +1984,41 @@ local function checkProximityThreat()
     if not myHrp then
         return false
     end
-    local radius = tonumber(Config.get("surv_prox_radius")) or 120
-    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
-    if action == "High Sky" then
-        action = "SafeZone"
+    local isFarming = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local prof = isFarming and {
+        tag = "Farm",
+        enabled = Config.get("surv_prox_farm_enabled") == true,
+        radius = tonumber(Config.get("surv_prox_farm_radius")) or 120,
+        action = tostring(Config.get("surv_prox_farm_action") or "Server Hop"),
+        allowFriends = Config.get("surv_prox_farm_allow_friends") == true,
+        allowSquad = Config.get("surv_prox_farm_allow_squad") == true,
+        smartOnly = Config.get("surv_prox_farm_smart_only") == true,
+    } or {
+        tag = "Train",
+        enabled = Config.get("surv_prox_train_enabled") == true,
+        radius = tonumber(Config.get("surv_prox_train_radius")) or 80,
+        action = tostring(Config.get("surv_prox_train_action") or "SafeZone"),
+        allowFriends = Config.get("surv_prox_train_allow_friends") == true,
+        allowSquad = Config.get("surv_prox_train_allow_squad") == true,
+        smartOnly = Config.get("surv_prox_train_smart_only") == true,
+    }
+    if not prof.enabled then
+        return false
     end
-    local smartOnly = (action ~= "Server Hop") and (Config.get("surv_prox_smart_only") == true)
-    local myMaxHp = smartOnly and State.getEffectiveMaxHp() or 0
+    if prof.action == "High Sky" then
+        prof.action = "SafeZone"
+    end
+    local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
+        local skipPlr = (plr == LocalPlayer)
+            or (prof.allowFriends and State.isFriendCached(plr, false))
+            or (prof.allowSquad and KillLogService.isAllySquadMember(plr))
+        if not skipPlr then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and (hrp.Position - myHrp.Position).Magnitude <= radius then
+            if hrp and (hrp.Position - myHrp.Position).Magnitude <= prof.radius then
                 local isThreat = true
-                if smartOnly then
+                if prof.smartOnly then
                     local isHostile = KillLogService.isBlackListed(plr)
                         or KillLogService.isEnemySquadMember(plr)
                         or KillLogService.isRevengeTarget(plr)
@@ -2022,6 +2040,7 @@ local function checkProximityThreat()
                     end
                 end
                 if isThreat then
+                    local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
                     local now = os.clock()
                     if (now - proxLoopWindowStart) > 90 then
                         proxLoopWindowStart = now
@@ -2030,8 +2049,8 @@ local function checkProximityThreat()
                     proxLoopCount = proxLoopCount + 1
                     proxLastThreatPlr = plr
                     State.recordProxDodge()
-                    Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
-                    if action == "Server Hop" then
+                    Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                    if prof.action == "Server Hop" then
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
                             isCrowdHop = true,
                             fallbackMode = "Smart (Lower Only)",
@@ -2040,14 +2059,14 @@ local function checkProximityThreat()
                             Movement.tpToSafeZone()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         end
-                    elseif action == "Sky Perch (In-Bounds)" then
+                    elseif prof.action == "Sky Perch (In-Bounds)" then
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     else
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     end
-                    State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
+                    State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
                     return true
                 end
             end
@@ -2570,16 +2589,19 @@ function TrainService.stepSurvival()
             State.setDoing("Proximity Dodge Hold", "Evade")
             return true
         end
+        local isFarmHold = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+        local allowFriendsHold = Config.get(isFarmHold and "surv_prox_farm_allow_friends" or "surv_prox_train_allow_friends") == true
+        local allowSquadHold = Config.get(isFarmHold and "surv_prox_farm_allow_squad" or "surv_prox_train_allow_squad") == true
         if proxLastThreatPlr
             and proxLastThreatPlr.Parent == Players
-            and not State.isFriendCached(proxLastThreatPlr, false)
-            and not KillLogService.isAllySquadMember(proxLastThreatPlr)
+            and not (allowFriendsHold and State.isFriendCached(proxLastThreatPlr, false))
+            and not (allowSquadHold and KillLogService.isAllySquadMember(proxLastThreatPlr))
             and State.lastFarmAnchor
             and State.lastFarmAnchor.cframe
         then
             local tChar = proxLastThreatPlr.Character
             local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
-            local proxRadius = tonumber(Config.get("surv_prox_radius")) or 120
+            local proxRadius = tonumber(Config.get(isFarmHold and "surv_prox_farm_radius" or "surv_prox_train_radius")) or (isFarmHold and 120 or 80)
             if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
                 if proxLoopCount >= 3 and (Config.get("surv_crowd_hop_enabled") == true or Config.get("surv_low_pop_hop") == true) then
                     proxLoopCount = 0

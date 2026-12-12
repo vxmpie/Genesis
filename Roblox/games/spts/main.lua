@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "8b8783b",
-    builtAt = "2026-12-12 23:32",
+    commit = "583c97e",
+    builtAt = "2026-12-12 23:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
         { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
         { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
         { hash = "6381df2", date = "2026-12-12", message = "feat(spts): Phase 3.1 quest CPU fix, same-chain BT warp, QuestService fixes, and Dashboard redesign" },
@@ -38,7 +39,6 @@ return {
         { hash = "f0f41b9", date = "2026-12-12", message = "build(spts): rebuild main.lua for phase 2.2 hotfix" },
         { hash = "91d2d3d", date = "2026-12-12", message = "fix(spts): phase 2.2 shard blitz cooldowns, empty confirm, lower autofill, and aoe kill dedup" },
         { hash = "0ec34e8", date = "2026-12-12", message = "fix(spts): restore proximity-aware Shard Blitz probing and fix 10T BT deadlock" },
-        { hash = "938fb42", date = "2026-12-12", message = "feat(spts): implement Combat v3 zero-miss zone sweep, safe max-DPS burst, and Phase 1 micro-fixes" },
     },
 }
 end
@@ -7681,6 +7681,18 @@ local DEFAULTS = {
     surv_prox_smart_only = true,
     surv_prox_radius = 120,
     surv_prox_action = "SafeZone",
+    surv_prox_train_enabled = true,
+    surv_prox_train_radius = 80,
+    surv_prox_train_action = "SafeZone",
+    surv_prox_train_allow_friends = true,
+    surv_prox_train_allow_squad = true,
+    surv_prox_train_smart_only = true,
+    surv_prox_farm_enabled = true,
+    surv_prox_farm_radius = 120,
+    surv_prox_farm_action = "Server Hop",
+    surv_prox_farm_allow_friends = true,
+    surv_prox_farm_allow_squad = true,
+    surv_prox_farm_smart_only = false,
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
@@ -7907,6 +7919,35 @@ function Config.load()
             values.tr_dumbbell_fallback_spot = "Sky Perch (In-Bounds)"
         end
         values._v125_world_edge_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._prox_profiles_migrated ~= true then
+        if decoded.surv_prox_dodge ~= nil then
+            values.surv_prox_train_enabled = decoded.surv_prox_dodge == true
+        end
+        if decoded.surv_prox_radius ~= nil then
+            local r = tonumber(decoded.surv_prox_radius)
+            if r then
+                values.surv_prox_train_radius = math.clamp(r, 40, 300)
+            end
+        end
+        if decoded.surv_prox_smart_only ~= nil then
+            values.surv_prox_train_smart_only = decoded.surv_prox_smart_only == true
+        end
+        if decoded.surv_prox_action ~= nil then
+            local legacyAct = tostring(decoded.surv_prox_action)
+            if legacyAct == "High Sky" then
+                legacyAct = "SafeZone"
+            end
+            if legacyAct == "Server Hop" then
+                values.surv_prox_train_action = "SafeZone"
+                values.surv_prox_farm_action = "Server Hop"
+            elseif legacyAct == "SafeZone" or legacyAct == "Sky Perch (In-Bounds)" then
+                values.surv_prox_train_action = legacyAct
+            end
+        end
+        values._prox_profiles_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -18976,9 +19017,6 @@ function TrainService.panicSafeZone()
 end
 
 local function checkProximityThreat()
-    if Config.get("surv_prox_dodge") ~= true then
-        return false
-    end
     if Movement.isInSafeZone() then
         return false
     end
@@ -18986,20 +19024,41 @@ local function checkProximityThreat()
     if not myHrp then
         return false
     end
-    local radius = tonumber(Config.get("surv_prox_radius")) or 120
-    local action = tostring(Config.get("surv_prox_action") or "SafeZone")
-    if action == "High Sky" then
-        action = "SafeZone"
+    local isFarming = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local prof = isFarming and {
+        tag = "Farm",
+        enabled = Config.get("surv_prox_farm_enabled") == true,
+        radius = tonumber(Config.get("surv_prox_farm_radius")) or 120,
+        action = tostring(Config.get("surv_prox_farm_action") or "Server Hop"),
+        allowFriends = Config.get("surv_prox_farm_allow_friends") == true,
+        allowSquad = Config.get("surv_prox_farm_allow_squad") == true,
+        smartOnly = Config.get("surv_prox_farm_smart_only") == true,
+    } or {
+        tag = "Train",
+        enabled = Config.get("surv_prox_train_enabled") == true,
+        radius = tonumber(Config.get("surv_prox_train_radius")) or 80,
+        action = tostring(Config.get("surv_prox_train_action") or "SafeZone"),
+        allowFriends = Config.get("surv_prox_train_allow_friends") == true,
+        allowSquad = Config.get("surv_prox_train_allow_squad") == true,
+        smartOnly = Config.get("surv_prox_train_smart_only") == true,
+    }
+    if not prof.enabled then
+        return false
     end
-    local smartOnly = (action ~= "Server Hop") and (Config.get("surv_prox_smart_only") == true)
-    local myMaxHp = smartOnly and State.getEffectiveMaxHp() or 0
+    if prof.action == "High Sky" then
+        prof.action = "SafeZone"
+    end
+    local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
     for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
+        local skipPlr = (plr == LocalPlayer)
+            or (prof.allowFriends and State.isFriendCached(plr, false))
+            or (prof.allowSquad and KillLogService.isAllySquadMember(plr))
+        if not skipPlr then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and (hrp.Position - myHrp.Position).Magnitude <= radius then
+            if hrp and (hrp.Position - myHrp.Position).Magnitude <= prof.radius then
                 local isThreat = true
-                if smartOnly then
+                if prof.smartOnly then
                     local isHostile = KillLogService.isBlackListed(plr)
                         or KillLogService.isEnemySquadMember(plr)
                         or KillLogService.isRevengeTarget(plr)
@@ -19021,6 +19080,7 @@ local function checkProximityThreat()
                     end
                 end
                 if isThreat then
+                    local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
                     local now = os.clock()
                     if (now - proxLoopWindowStart) > 90 then
                         proxLoopWindowStart = now
@@ -19029,8 +19089,8 @@ local function checkProximityThreat()
                     proxLoopCount = proxLoopCount + 1
                     proxLastThreatPlr = plr
                     State.recordProxDodge()
-                    Watcher.recordAction("PROX", string.format("%s within %dm -> %s", plr.Name, math.floor((hrp.Position - myHrp.Position).Magnitude), action))
-                    if action == "Server Hop" then
+                    Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                    if prof.action == "Server Hop" then
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
                             isCrowdHop = true,
                             fallbackMode = "Smart (Lower Only)",
@@ -19039,14 +19099,14 @@ local function checkProximityThreat()
                             Movement.tpToSafeZone()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         end
-                    elseif action == "Sky Perch (In-Bounds)" then
+                    elseif prof.action == "Sky Perch (In-Bounds)" then
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     else
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     end
-                    State.setDoing("Proximity Dodge (" .. plr.Name .. ")", "Evade")
+                    State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
                     return true
                 end
             end
@@ -19569,16 +19629,19 @@ function TrainService.stepSurvival()
             State.setDoing("Proximity Dodge Hold", "Evade")
             return true
         end
+        local isFarmHold = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+        local allowFriendsHold = Config.get(isFarmHold and "surv_prox_farm_allow_friends" or "surv_prox_train_allow_friends") == true
+        local allowSquadHold = Config.get(isFarmHold and "surv_prox_farm_allow_squad" or "surv_prox_train_allow_squad") == true
         if proxLastThreatPlr
             and proxLastThreatPlr.Parent == Players
-            and not State.isFriendCached(proxLastThreatPlr, false)
-            and not KillLogService.isAllySquadMember(proxLastThreatPlr)
+            and not (allowFriendsHold and State.isFriendCached(proxLastThreatPlr, false))
+            and not (allowSquadHold and KillLogService.isAllySquadMember(proxLastThreatPlr))
             and State.lastFarmAnchor
             and State.lastFarmAnchor.cframe
         then
             local tChar = proxLastThreatPlr.Character
             local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
-            local proxRadius = tonumber(Config.get("surv_prox_radius")) or 120
+            local proxRadius = tonumber(Config.get(isFarmHold and "surv_prox_farm_radius" or "surv_prox_train_radius")) or (isFarmHold and 120 or 80)
             if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
                 if proxLoopCount >= 3 and (Config.get("surv_crowd_hop_enabled") == true or Config.get("surv_low_pop_hop") == true) then
                     proxLoopCount = 0
@@ -23116,18 +23179,29 @@ local function buildSurvivalTab(ctx)
             Config.set("surv_admin_action", tostring(val))
         end,
     })
-    addToggle(proxBox, "surv_prox_dodge", "Proximity Auto-Dodge", "Evade non-friend players entering radius outside SafeZone")
-    addToggle(proxBox, "surv_prox_smart_only", "Smart Threat Filter", "Ignore harmless players below 50% of your MaxHealth; always dodge BlackList/Enemy/Revenge")
-    addSlider(proxBox, "surv_prox_radius", "Proximity Radius", 40, 300, 0, " studs")
-    proxBox:AddDropdown("surv_prox_action", {
-        Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
-        Default = Config.get("surv_prox_action"),
-        Text = "When Player In Radius",
-        Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
-        Callback = function(val)
-            Config.set("surv_prox_action", tostring(val))
-        end,
-    })
+    for _, proxProf in ipairs({
+        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
+        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+    }) do
+        if type(proxBox.AddDivider) == "function" then
+            proxBox:AddDivider()
+        end
+        proxBox:AddLabel({ Text = proxProf.title })
+        addToggle(proxBox, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
+        addSlider(proxBox, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
+        proxBox:AddDropdown(proxProf.prefix .. "action", {
+            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
+            Default = Config.get(proxProf.prefix .. "action"),
+            Text = "When Player In Radius",
+            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
+            Callback = function(val)
+                Config.set(proxProf.prefix .. "action", tostring(val))
+            end,
+        })
+        addToggle(proxBox, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
+        addToggle(proxBox, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
+        addToggle(proxBox, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+    end
     addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     proxBox:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
