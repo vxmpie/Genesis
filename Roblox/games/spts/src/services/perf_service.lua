@@ -427,6 +427,14 @@ function PerfService.applyStreamerPrivacy(enabled)
         StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, not privacyApplied)
     end)
 
+    pcall(function()
+        local data = State.getClientData()
+        local cur = type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideNameOnBoards or nil
+        if cur ~= privacyApplied then
+            State.fireRemote({ "Setting", "HideNameOnBoards", privacyApplied })
+        end
+    end)
+
     if privacyApplied and LocalPlayer then
         privacyCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
             task.delay(1.0, function()

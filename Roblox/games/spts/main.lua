@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e43db8d",
-    builtAt = "2026-12-13 11:36",
+    commit = "0849854",
+    builtAt = "2026-12-13 11:43",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "0849854", date = "2026-12-13", message = "fix(spts): v1524 stabilization, identity guards, BootUiErrors self-test, quest_auto perf, BT WARP throttle" },
         { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
         { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
         { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
@@ -38,7 +39,6 @@ return {
         { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
         { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
         { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
-        { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
     },
 }
 end
@@ -16940,6 +16940,14 @@ function PerfService.applyStreamerPrivacy(enabled)
         StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, not privacyApplied)
     end)
 
+    pcall(function()
+        local data = State.getClientData()
+        local cur = type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideNameOnBoards or nil
+        if cur ~= privacyApplied then
+            State.fireRemote({ "Setting", "HideNameOnBoards", privacyApplied })
+        end
+    end)
+
     if privacyApplied and LocalPlayer then
         privacyCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
             task.delay(1.0, function()
@@ -21624,6 +21632,10 @@ function TrainService.inspectCharacterAuras()
 end
 
 local function isAuraCurrentlyVisible()
+    local data = State.getClientData()
+    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideAura == true then
+        return false
+    end
     local info = TrainService.inspectCharacterAuras()
     return info.visible == true
 end

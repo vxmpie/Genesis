@@ -2238,6 +2238,10 @@ function TrainService.inspectCharacterAuras()
 end
 
 local function isAuraCurrentlyVisible()
+    local data = State.getClientData()
+    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideAura == true then
+        return false
+    end
     local info = TrainService.inspectCharacterAuras()
     return info.visible == true
 end
