@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "0849854",
-    builtAt = "2026-12-13 11:43",
+    commit = "757f8f2",
+    builtAt = "2026-12-13 11:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "757f8f2", date = "2026-12-13", message = "feat(spts): wire verified v1524 HideNameOnBoards and HideAura settings guards" },
         { hash = "0849854", date = "2026-12-13", message = "fix(spts): v1524 stabilization, identity guards, BootUiErrors self-test, quest_auto perf, BT WARP throttle" },
         { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
         { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
@@ -38,7 +39,6 @@ return {
         { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
         { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
         { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
-        { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
     },
 }
 end
@@ -13074,7 +13074,7 @@ function CombatService.isZoneSafe(zone)
     local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
         or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
     local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
-        or (unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs)) and hasUsableFS
+        or (unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)) and hasUsableFS
     local protectAlive = Config.get("cb_protect_alive_time") ~= false
     local safePP
     local safeFS

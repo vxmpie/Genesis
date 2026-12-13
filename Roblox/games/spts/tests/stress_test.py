@@ -1749,6 +1749,13 @@ def test_phase3_sovereign_command_layer() -> None:
         and "formatCompactActivity(doing, mode)" in ui_lua_src,
     )
 
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    check(
+        "v1524 SlamHammer one-hit formula synced in canOneHitFS (no stale fs > zoneFs)",
+        "unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult" in combat_src
+        and "unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs" not in combat_src,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")

@@ -531,7 +531,7 @@ function CombatService.isZoneSafe(zone)
     local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
         or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
     local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
-        or (unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs)) and hasUsableFS
+        or (unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)) and hasUsableFS
     local protectAlive = Config.get("cb_protect_alive_time") ~= false
     local safePP
     local safeFS
