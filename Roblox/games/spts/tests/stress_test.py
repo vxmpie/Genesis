@@ -1789,6 +1789,12 @@ def test_phase3_sovereign_command_layer() -> None:
         and "function KillLogService.getSquadOnlineSummary(" in kl_v1529
         and "row.AT" in kl_v1529
         and "row.TR == true" in kl_v1529
+        and "(tonumber(row.K) or 0) > 0" in kl_v1529
+        and "if uid and not (selfUid and uid == selfUid) then" in kl_v1529
+        and "local function getCurrentSquadId()" in kl_v1529
+        and "local function resetSquadOnlineState(gangId)" in kl_v1529
+        and "local function ensureSquadOnlineFresh()" in kl_v1529
+        and "squadOnlineState.gangId ~= gangId" in kl_v1529
         and "function KillLogService.getDefeatLogStats(" in kl_v1529
         and "gangVal.Info" in state_src_chk
         and "GangName" in state_src_chk

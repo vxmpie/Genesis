@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "197e90f",
-    builtAt = "2026-12-13 17:39",
+    commit = "9861383",
+    builtAt = "2026-12-13 18:04",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "9861383", date = "2026-12-13", message = "feat(spts): align squad privacy, defeat log AT/TR, and squad members with v1529" },
         { hash = "197e90f", date = "2026-12-13", message = "fix(ui_hub): prevent GENESIS window header title from truncating" },
         { hash = "856d3d7", date = "2026-12-13", message = "fix(spts): auto-refresh radar players and fix spark chart metric scaling" },
         { hash = "89c61f2", date = "2026-12-13", message = "fix(spts): sync SlamHammer one-hit formula to v1524 in canOneHitFS" },
@@ -38,7 +39,6 @@ return {
         { hash = "0849854", date = "2026-12-13", message = "fix(spts): v1524 stabilization, identity guards, BootUiErrors self-test, quest_auto perf, BT WARP throttle" },
         { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
         { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
-        { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
     },
 }
 end
@@ -16084,6 +16084,7 @@ local squadOnlineState = {
     hereCount = 0,
     warpableCount = 0,
     updatedAt = 0,
+    gangId = 0,
 }
 local boundRemote = nil
 local marksByUid = {}
@@ -16243,12 +16244,42 @@ local function syncAllyFriendlyFire()
     end
 end
 
+local function getCurrentSquadId()
+    local data = State.getClientData()
+    if type(data) == "table" and type(data.Gang) == "table" then
+        return tonumber(data.Gang.Id) or 0
+    end
+    return 0
+end
+
+local function resetSquadOnlineState(gangId)
+    squadOnlineState = {
+        onlineCount = 0,
+        hereCount = 0,
+        warpableCount = 0,
+        updatedAt = 0,
+        gangId = gangId or 0,
+    }
+end
+
+local function ensureSquadOnlineFresh()
+    local gangId = getCurrentSquadId()
+    if gangId <= 0 or (squadOnlineState.gangId ~= 0 and squadOnlineState.gangId ~= gangId) then
+        resetSquadOnlineState(0)
+    end
+end
+
 local function onSquadMembersEvent(...)
     local args = { ... }
     if type(args[1]) == "table" then
         args = args[1]
     end
     if args[1] ~= "SquadMembers" then
+        return
+    end
+    local gangId = getCurrentSquadId()
+    if gangId <= 0 then
+        resetSquadOnlineState(0)
         return
     end
     local payload = args[2]
@@ -16262,7 +16293,7 @@ local function onSquadMembersEvent(...)
     for k, status in pairs(payload.On) do
         local uid = tonumber(k)
         local st = tonumber(status)
-        if not (selfUid and uid == selfUid) then
+        if uid and not (selfUid and uid == selfUid) then
             if st == 3 then
                 hereCount = hereCount + 1
             elseif st == 1 or st == 2 then
@@ -16275,6 +16306,7 @@ local function onSquadMembersEvent(...)
         hereCount = hereCount,
         warpableCount = warpableCount,
         updatedAt = os.clock(),
+        gangId = gangId,
     }
 end
 
@@ -16530,18 +16562,20 @@ function KillLogService.getDefeatLogStats()
     if type(defeatLogData) == "table" then
         for _, row in pairs(defeatLogData) do
             if type(row) == "table" then
-                local at = tonumber(row.AT) or 0
-                if at >= 1440 then
-                    criticalLossCount = criticalLossCount + 1
-                elseif at >= 300 then
-                    highLossCount = highLossCount + 1
-                end
-                if row.TR == true then
-                    afkDefeatCount = afkDefeatCount + 1
-                end
-                if at > maxAliveLostMin then
-                    maxAliveLostMin = at
-                    worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                if (tonumber(row.K) or 0) > 0 then
+                    local at = tonumber(row.AT) or 0
+                    if at >= 1440 then
+                        criticalLossCount = criticalLossCount + 1
+                    elseif at >= 300 then
+                        highLossCount = highLossCount + 1
+                    end
+                    if row.TR == true then
+                        afkDefeatCount = afkDefeatCount + 1
+                    end
+                    if at > maxAliveLostMin then
+                        maxAliveLostMin = at
+                        worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                    end
                 end
             end
         end
@@ -16556,6 +16590,7 @@ function KillLogService.getDefeatLogStats()
 end
 
 function KillLogService.getSquadOnlineSummary()
+    ensureSquadOnlineFresh()
     return {
         onlineCount = squadOnlineState.onlineCount,
         hereCount = squadOnlineState.hereCount,
@@ -16602,6 +16637,7 @@ function KillLogService.getThreatSummary()
 end
 
 function KillLogService.getSummaryText()
+    ensureSquadOnlineFresh()
     if not KillLogService.isAvailable() then
         return "KillLogRemote: Not found"
     end
@@ -16667,12 +16703,7 @@ function KillLogService.init()
         HideSquadOnline = false,
         HideSquadPower = false,
     }
-    squadOnlineState = {
-        onlineCount = 0,
-        hereCount = 0,
-        warpableCount = 0,
-        updatedAt = 0,
-    }
+    resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
     pcall(KillLogService.refresh)
@@ -16681,6 +16712,7 @@ end
 function KillLogService.step()
     bindRemoteEvents()
     bindSquadRemoteEvents()
+    ensureSquadOnlineFresh()
     syncAllyFriendlyFire()
     syncSquadPrivacy()
     local now = os.clock()
@@ -16712,6 +16744,11 @@ function KillLogService.destroy()
     blackListData = {}
     blackListByUid = {}
     actionCooldowns = {}
+    appliedSquadPrivacy = {
+        HideSquadOnline = false,
+        HideSquadPower = false,
+    }
+    resetSquadOnlineState(0)
 end
 
 return KillLogService
