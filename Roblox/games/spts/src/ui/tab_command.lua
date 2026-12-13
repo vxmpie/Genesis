@@ -329,6 +329,9 @@ local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
     local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
     local heroInit = resolveHeroState()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdHeroCard = hub:addHeroCard(opsBox, {
         title = heroInit.title,
         statusTag = heroInit.tag,
@@ -578,26 +581,42 @@ local function buildGoalAndTelemetry(ctx, tab)
         height = 42,
         color = "gold",
     })
+    local questInitText = TabCommand.formatQuestEtaRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdQuestLabel = Theme.enableRichText(goalBox:AddLabel({
-        Text = TabCommand.formatQuestEtaRichText(),
+        Text = questInitText,
         DoesWrap = true,
     }))
 
     local charBox = hub:addRightGroupbox(tab, "Character & Wallet", "user")
+    local charInitText = TabCommand.formatCharacterRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdCharLabel = Theme.enableRichText(charBox:AddLabel({
-        Text = TabCommand.formatCharacterRichText(),
+        Text = charInitText,
         DoesWrap = true,
     }))
 
     local sessBox = hub:addRightGroupbox(tab, "Session Summary & Live Events", "bar-chart-2")
+    local sessInitText = TabCommand.formatSessionEventRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdSessionLabel = Theme.enableRichText(sessBox:AddLabel({
-        Text = TabCommand.formatSessionEventRichText(),
+        Text = sessInitText,
         DoesWrap = true,
     }))
 
     local actBox = hub:addRightGroupbox(tab, "Recent Activity", "terminal")
+    local actHdrInitText = TabCommand.formatActivityHeaderRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdActivityHeaderLabel = Theme.enableRichText(actBox:AddLabel({
-        Text = TabCommand.formatActivityHeaderRichText(),
+        Text = actHdrInitText,
         DoesWrap = true,
     }))
     if type(actBox.AddDivider) == "function" then
@@ -612,6 +631,9 @@ end
 -- --- Public API ---
 function TabCommand.build(ctx)
     local hub = ctx.hub
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     local tab = hub:addTab("Command", "activity")
     ctx.commandTab = tab
 

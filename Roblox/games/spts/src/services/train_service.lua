@@ -88,6 +88,10 @@ local btTier1EnteredAt = 0
 local btTier1EntryHpPct = 100
 local btTier2EnteredAt = 0
 local btTier2EntryHpPct = 100
+local lastWarpLogAt = 0
+local lastWarpStatKey = ""
+local btWarpSuppressedCount = 0
+local BT_WARP_LOG_COOLDOWN = 90.0
 
 local evadeState = {
     reason = nil,
@@ -1097,7 +1101,21 @@ local function ensureInsideArea(area, statKey)
     if ok then
         State.setCurrentZone(area.label)
         State.setFarmAnchor(cf, statKey, nil, area.label)
-        Watcher.recordAction("WARP", string.format("%s -> %s", statKey, area.label))
+        local nowWarp = os.clock()
+        if statKey == "BT" and lastWarpStatKey == "BT" and (nowWarp - lastWarpLogAt) < BT_WARP_LOG_COOLDOWN then
+            btWarpSuppressedCount = btWarpSuppressedCount + 1
+        else
+            local suffix = ""
+            if statKey == "BT" and btWarpSuppressedCount > 0 then
+                suffix = string.format(" (x%d cycles)", btWarpSuppressedCount + 1)
+                btWarpSuppressedCount = 0
+            elseif statKey ~= "BT" then
+                btWarpSuppressedCount = 0
+            end
+            lastWarpLogAt = nowWarp
+            lastWarpStatKey = statKey
+            Watcher.recordAction("WARP", string.format("%s -> %s%s", statKey, area.label, suffix))
+        end
     end
     return ok
 end

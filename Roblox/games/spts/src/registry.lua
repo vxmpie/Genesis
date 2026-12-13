@@ -1552,7 +1552,7 @@ end
 
 local function detectWeekendStatsStatus()
     local now = os.clock()
-    if cache.weekendStatus ~= nil and (now - (cache.weekendStatusAt or 0)) < 30.0 then
+    if cache.weekendStatus ~= nil and (now - (cache.weekendStatusAt or 0)) < 300.0 then
         return cache.weekendStatus
     end
     local result = "Unknown"
@@ -1575,7 +1575,7 @@ local function detectWeekendStatsStatus()
         local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
         local sg = pg and pg:FindFirstChild("ScreenGui")
         if sg then
-            for _, child in ipairs(sg:GetDescendants()) do
+            for _, child in ipairs(sg:GetChildren()) do
                 if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
                     local low = string.lower(child.Text)
                     if string.find(low, "weekend", 1, true) and (string.find(low, "2x", 1, true) or string.find(low, "x2", 1, true)) then
@@ -1593,7 +1593,7 @@ end
 
 function Registry.getLiveEventsSnapshot()
     local now = os.clock()
-    if cache.liveEvents ~= nil and (now - (cache.liveEventsAt or 0)) < 2.0 then
+    if cache.liveEvents ~= nil and (now - (cache.liveEventsAt or 0)) < 5.0 then
         return cache.liveEvents
     end
     local liveLock = Registry.getSpecialLiveLock()

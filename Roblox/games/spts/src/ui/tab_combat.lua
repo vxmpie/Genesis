@@ -79,6 +79,9 @@ local function buildHuntIndexSubTab(ctx, box)
         state = "gold",
     })
     local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.huntIndexLabel = Theme.enableRichText(box:AddLabel({
         Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
         DoesWrap = true,
@@ -136,6 +139,9 @@ end
 local function buildPvpRepSubTab(ctx, box)
     local hub = ctx.hub
     local okRep, repVal = pcall(RepService.getTelemetryText)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
     ctx.repLabel = box:AddLabel({
         Text = repInitText,
@@ -214,6 +220,9 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.combatStrategyLabel = Theme.enableRichText(box:AddLabel({
         Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
         DoesWrap = true,

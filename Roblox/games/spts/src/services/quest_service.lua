@@ -29,6 +29,9 @@ local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
+local isClaimingCollections = false
+local isClaimingIndex = false
+local isClaimingSpecial = false
 local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
@@ -1198,16 +1201,28 @@ function QuestService.stepAuto()
             QuestService.claimWeeklyNow()
         end
     end
-    if Config.get("q_auto_collection") == true and (now - lastCollectionAttemptAt) >= 12.0 then
+    if Config.get("q_auto_collection") == true and (not isClaimingCollections) and (now - lastCollectionAttemptAt) >= 12.0 then
         lastCollectionAttemptAt = now
-        QuestService.claimCollectionsNow()
+        isClaimingCollections = true
+        task.spawn(function()
+            pcall(QuestService.claimCollectionsNow)
+            isClaimingCollections = false
+        end)
     end
-    if Config.get("q_auto_index") == true and (now - lastIndexAttemptAt) >= 15.0 then
+    if Config.get("q_auto_index") == true and (not isClaimingIndex) and (now - lastIndexAttemptAt) >= 15.0 then
         lastIndexAttemptAt = now
-        QuestService.claimIndexSetsNow()
+        isClaimingIndex = true
+        task.spawn(function()
+            pcall(QuestService.claimIndexSetsNow)
+            isClaimingIndex = false
+        end)
     end
-    if Config.get("event_auto_claim_enabled") == true and (now - lastSpecialClaimAt) >= 15.0 then
-        QuestService.claimSpecialQuestNow()
+    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (now - lastSpecialClaimAt) >= 15.0 then
+        isClaimingSpecial = true
+        task.spawn(function()
+            pcall(QuestService.claimSpecialQuestNow)
+            isClaimingSpecial = false
+        end)
     end
 end
 
@@ -1215,6 +1230,9 @@ function QuestService.destroy()
     mainFailStreak = 0
     mainBackoffUntil = 0
     isClaimingMain = false
+    isClaimingCollections = false
+    isClaimingIndex = false
+    isClaimingSpecial = false
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}

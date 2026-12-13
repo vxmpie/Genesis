@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e3983b6",
-    builtAt = "2026-12-13 11:12",
+    commit = "e43db8d",
+    builtAt = "2026-12-13 11:36",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
         { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
         { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
         { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
@@ -38,7 +39,6 @@ return {
         { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
         { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
         { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
-        { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
     },
 }
 end
@@ -12342,7 +12342,7 @@ end
 
 local function detectWeekendStatsStatus()
     local now = os.clock()
-    if cache.weekendStatus ~= nil and (now - (cache.weekendStatusAt or 0)) < 30.0 then
+    if cache.weekendStatus ~= nil and (now - (cache.weekendStatusAt or 0)) < 300.0 then
         return cache.weekendStatus
     end
     local result = "Unknown"
@@ -12365,7 +12365,7 @@ local function detectWeekendStatsStatus()
         local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
         local sg = pg and pg:FindFirstChild("ScreenGui")
         if sg then
-            for _, child in ipairs(sg:GetDescendants()) do
+            for _, child in ipairs(sg:GetChildren()) do
                 if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
                     local low = string.lower(child.Text)
                     if string.find(low, "weekend", 1, true) and (string.find(low, "2x", 1, true) or string.find(low, "x2", 1, true)) then
@@ -12383,7 +12383,7 @@ end
 
 function Registry.getLiveEventsSnapshot()
     local now = os.clock()
-    if cache.liveEvents ~= nil and (now - (cache.liveEventsAt or 0)) < 2.0 then
+    if cache.liveEvents ~= nil and (now - (cache.liveEventsAt or 0)) < 5.0 then
         return cache.liveEvents
     end
     local liveLock = Registry.getSpecialLiveLock()
@@ -17171,6 +17171,9 @@ local mainFailStreak = 0
 local lastDailyAttemptAt = 0
 local lastCollectionAttemptAt = 0
 local lastIndexAttemptAt = 0
+local isClaimingCollections = false
+local isClaimingIndex = false
+local isClaimingSpecial = false
 local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
@@ -18340,16 +18343,28 @@ function QuestService.stepAuto()
             QuestService.claimWeeklyNow()
         end
     end
-    if Config.get("q_auto_collection") == true and (now - lastCollectionAttemptAt) >= 12.0 then
+    if Config.get("q_auto_collection") == true and (not isClaimingCollections) and (now - lastCollectionAttemptAt) >= 12.0 then
         lastCollectionAttemptAt = now
-        QuestService.claimCollectionsNow()
+        isClaimingCollections = true
+        task.spawn(function()
+            pcall(QuestService.claimCollectionsNow)
+            isClaimingCollections = false
+        end)
     end
-    if Config.get("q_auto_index") == true and (now - lastIndexAttemptAt) >= 15.0 then
+    if Config.get("q_auto_index") == true and (not isClaimingIndex) and (now - lastIndexAttemptAt) >= 15.0 then
         lastIndexAttemptAt = now
-        QuestService.claimIndexSetsNow()
+        isClaimingIndex = true
+        task.spawn(function()
+            pcall(QuestService.claimIndexSetsNow)
+            isClaimingIndex = false
+        end)
     end
-    if Config.get("event_auto_claim_enabled") == true and (now - lastSpecialClaimAt) >= 15.0 then
-        QuestService.claimSpecialQuestNow()
+    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (now - lastSpecialClaimAt) >= 15.0 then
+        isClaimingSpecial = true
+        task.spawn(function()
+            pcall(QuestService.claimSpecialQuestNow)
+            isClaimingSpecial = false
+        end)
     end
 end
 
@@ -18357,6 +18372,9 @@ function QuestService.destroy()
     mainFailStreak = 0
     mainBackoffUntil = 0
     isClaimingMain = false
+    isClaimingCollections = false
+    isClaimingIndex = false
+    isClaimingSpecial = false
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}
@@ -19456,6 +19474,10 @@ local btTier1EnteredAt = 0
 local btTier1EntryHpPct = 100
 local btTier2EnteredAt = 0
 local btTier2EntryHpPct = 100
+local lastWarpLogAt = 0
+local lastWarpStatKey = ""
+local btWarpSuppressedCount = 0
+local BT_WARP_LOG_COOLDOWN = 90.0
 
 local evadeState = {
     reason = nil,
@@ -20465,7 +20487,21 @@ local function ensureInsideArea(area, statKey)
     if ok then
         State.setCurrentZone(area.label)
         State.setFarmAnchor(cf, statKey, nil, area.label)
-        Watcher.recordAction("WARP", string.format("%s -> %s", statKey, area.label))
+        local nowWarp = os.clock()
+        if statKey == "BT" and lastWarpStatKey == "BT" and (nowWarp - lastWarpLogAt) < BT_WARP_LOG_COOLDOWN then
+            btWarpSuppressedCount = btWarpSuppressedCount + 1
+        else
+            local suffix = ""
+            if statKey == "BT" and btWarpSuppressedCount > 0 then
+                suffix = string.format(" (x%d cycles)", btWarpSuppressedCount + 1)
+                btWarpSuppressedCount = 0
+            elseif statKey ~= "BT" then
+                btWarpSuppressedCount = 0
+            end
+            lastWarpLogAt = nowWarp
+            lastWarpStatKey = statKey
+            Watcher.recordAction("WARP", string.format("%s -> %s%s", statKey, area.label, suffix))
+        end
     end
     return ok
 end
@@ -24318,6 +24354,9 @@ local function buildHuntIndexSubTab(ctx, box)
         state = "gold",
     })
     local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.huntIndexLabel = Theme.enableRichText(box:AddLabel({
         Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
         DoesWrap = true,
@@ -24375,6 +24414,9 @@ end
 local function buildPvpRepSubTab(ctx, box)
     local hub = ctx.hub
     local okRep, repVal = pcall(RepService.getTelemetryText)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
     ctx.repLabel = box:AddLabel({
         Text = repInitText,
@@ -24453,6 +24495,9 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.combatStrategyLabel = Theme.enableRichText(box:AddLabel({
         Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
         DoesWrap = true,
@@ -24885,6 +24930,9 @@ local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
     local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
     local heroInit = resolveHeroState()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdHeroCard = hub:addHeroCard(opsBox, {
         title = heroInit.title,
         statusTag = heroInit.tag,
@@ -25134,26 +25182,42 @@ local function buildGoalAndTelemetry(ctx, tab)
         height = 42,
         color = "gold",
     })
+    local questInitText = TabCommand.formatQuestEtaRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdQuestLabel = Theme.enableRichText(goalBox:AddLabel({
-        Text = TabCommand.formatQuestEtaRichText(),
+        Text = questInitText,
         DoesWrap = true,
     }))
 
     local charBox = hub:addRightGroupbox(tab, "Character & Wallet", "user")
+    local charInitText = TabCommand.formatCharacterRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdCharLabel = Theme.enableRichText(charBox:AddLabel({
-        Text = TabCommand.formatCharacterRichText(),
+        Text = charInitText,
         DoesWrap = true,
     }))
 
     local sessBox = hub:addRightGroupbox(tab, "Session Summary & Live Events", "bar-chart-2")
+    local sessInitText = TabCommand.formatSessionEventRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdSessionLabel = Theme.enableRichText(sessBox:AddLabel({
-        Text = TabCommand.formatSessionEventRichText(),
+        Text = sessInitText,
         DoesWrap = true,
     }))
 
     local actBox = hub:addRightGroupbox(tab, "Recent Activity", "terminal")
+    local actHdrInitText = TabCommand.formatActivityHeaderRichText()
+    if type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     ctx.cmdActivityHeaderLabel = Theme.enableRichText(actBox:AddLabel({
-        Text = TabCommand.formatActivityHeaderRichText(),
+        Text = actHdrInitText,
         DoesWrap = true,
     }))
     if type(actBox.AddDivider) == "function" then
@@ -25168,6 +25232,9 @@ end
 -- --- Public API ---
 function TabCommand.build(ctx)
     local hub = ctx.hub
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
     local tab = hub:addTab("Command", "activity")
     ctx.commandTab = tab
 
@@ -27154,7 +27221,34 @@ function Theme.isFiniteNum(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
+local function elevateIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    local cur = nil
+    if type(getter) == "function" then
+        local ok, id = pcall(getter)
+        if ok and type(id) == "number" then
+            cur = id
+        end
+    end
+    if cur and cur >= 8 then
+        return cur
+    end
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) == "function" then
+        if pcall(setter, 8) then
+            return 8
+        end
+        if (not cur or cur < 7) and pcall(setter, 7) then
+            return 7
+        end
+    end
+    return cur
+end
+
+Theme.ensureIdentity = elevateIdentity
+
 function Theme.enableRichText(label)
+    elevateIdentity()
     if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
         pcall(function()
             label.TextLabel.RichText = true
@@ -27271,6 +27365,7 @@ function Theme.addToggle(box, idx, text, tooltip, onChange)
     if not box then
         return nil
     end
+    elevateIdentity()
     return box:AddToggle(idx, {
         Text = text,
         Default = Config.get(idx) == true,
@@ -27288,6 +27383,7 @@ function Theme.addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onCha
     if not box then
         return nil
     end
+    elevateIdentity()
     local def = math.clamp(tonumber(Config.get(idx)) or minVal, minVal, maxVal)
     return box:AddSlider(idx, {
         Text = text,
@@ -27332,6 +27428,7 @@ function Theme.bindDependency(hub, container, deps)
     if #resolved == 0 then
         return false
     end
+    elevateIdentity()
     local ok = pcall(container.SetupDependencies, container, resolved)
     return ok == true
 end
@@ -28661,6 +28758,24 @@ function Watcher.runSelfTest(services)
         elapsedSec = math.floor(elapsedSec * 10) / 10,
         remotesPerMin = math.floor(remotesPerMin * 10) / 10,
         maxPerMin = maxRate,
+    })
+
+    local uiErrDetails = {}
+    local seenUiErr = {}
+    for _, list in ipairs({ recentActions, highSignalActions }) do
+        for _, entry in ipairs(list) do
+            if type(entry) == "table" and entry.tag == "UI_ERR" then
+                local sig = tostring(entry.t or "") .. "|" .. tostring(entry.detail or "")
+                if not seenUiErr[sig] then
+                    seenUiErr[sig] = true
+                    table.insert(uiErrDetails, tostring(entry.detail or "unknown"))
+                end
+            end
+        end
+    end
+    record("Watcher.BootUiErrors", #uiErrDetails == 0, {
+        count = #uiErrDetails,
+        errors = uiErrDetails,
     })
 
     local report = {

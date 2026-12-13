@@ -35,7 +35,34 @@ function Theme.isFiniteNum(v)
     return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
 end
 
+local function elevateIdentity()
+    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+    local cur = nil
+    if type(getter) == "function" then
+        local ok, id = pcall(getter)
+        if ok and type(id) == "number" then
+            cur = id
+        end
+    end
+    if cur and cur >= 8 then
+        return cur
+    end
+    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+    if type(setter) == "function" then
+        if pcall(setter, 8) then
+            return 8
+        end
+        if (not cur or cur < 7) and pcall(setter, 7) then
+            return 7
+        end
+    end
+    return cur
+end
+
+Theme.ensureIdentity = elevateIdentity
+
 function Theme.enableRichText(label)
+    elevateIdentity()
     if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
         pcall(function()
             label.TextLabel.RichText = true
@@ -152,6 +179,7 @@ function Theme.addToggle(box, idx, text, tooltip, onChange)
     if not box then
         return nil
     end
+    elevateIdentity()
     return box:AddToggle(idx, {
         Text = text,
         Default = Config.get(idx) == true,
@@ -169,6 +197,7 @@ function Theme.addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onCha
     if not box then
         return nil
     end
+    elevateIdentity()
     local def = math.clamp(tonumber(Config.get(idx)) or minVal, minVal, maxVal)
     return box:AddSlider(idx, {
         Text = text,
@@ -213,6 +242,7 @@ function Theme.bindDependency(hub, container, deps)
     if #resolved == 0 then
         return false
     end
+    elevateIdentity()
     local ok = pcall(container.SetupDependencies, container, resolved)
     return ok == true
 end

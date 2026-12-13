@@ -1283,13 +1283,26 @@ def test_phase3_1_contracts() -> None:
     ui_src = read_ui_sources()
 
     check(
-        "Phase 3.1 CPU Fix: registry.lua caches detectWeekendStatsStatus (30s) & getLiveEventsSnapshot (2s)",
+        "Phase 3.1 CPU Fix: registry.lua caches detectWeekendStatsStatus (300s) & getLiveEventsSnapshot (5s)",
         "weekendStatusAt" in reg_src
         and "liveEventsAt" in reg_src
-        and "< 30.0" in reg_src
-        and "< 2.0" in reg_src
+        and "< 300.0" in reg_src
+        and "< 5.0" in reg_src
+        and "sg:GetChildren()" in reg_src
         and "cache.weekendStatus = nil" in reg_src
         and "cache.liveEvents = nil" in reg_src,
+    )
+
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    theme_src = (SPTS_SRC / "ui" / "theme.lua").read_text(encoding="utf-8")
+    check(
+        "v1524 Stabilization: Watcher.BootUiErrors, non-blocking QuestService claims, BT WARP throttle & Theme identity guard",
+        "Watcher.BootUiErrors" in watcher_src
+        and "Theme.ensureIdentity = elevateIdentity" in theme_src
+        and "isClaimingCollections" in quest_src
+        and "isClaimingIndex" in quest_src
+        and "isClaimingSpecial" in quest_src
+        and "BT_WARP_LOG_COOLDOWN" in train_src,
     )
 
     claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow()")[1].split("function QuestService.claimDailyNow()")[0]

@@ -527,6 +527,24 @@ function Watcher.runSelfTest(services)
         maxPerMin = maxRate,
     })
 
+    local uiErrDetails = {}
+    local seenUiErr = {}
+    for _, list in ipairs({ recentActions, highSignalActions }) do
+        for _, entry in ipairs(list) do
+            if type(entry) == "table" and entry.tag == "UI_ERR" then
+                local sig = tostring(entry.t or "") .. "|" .. tostring(entry.detail or "")
+                if not seenUiErr[sig] then
+                    seenUiErr[sig] = true
+                    table.insert(uiErrDetails, tostring(entry.detail or "unknown"))
+                end
+            end
+        end
+    end
+    record("Watcher.BootUiErrors", #uiErrDetails == 0, {
+        count = #uiErrDetails,
+        errors = uiErrDetails,
+    })
+
     local report = {
         app = "SPTS",
         version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
