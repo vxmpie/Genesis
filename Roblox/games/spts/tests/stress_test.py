@@ -1756,6 +1756,23 @@ def test_phase3_sovereign_command_layer() -> None:
         and "unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs" not in combat_src,
     )
 
+    surv_radar_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    state_src_chk = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    cmd_src_chk = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    check(
+        "Radar auto-refresh on PlayerAdded/PlayerRemoving & Refresh Plrs button",
+        "Players.PlayerAdded:Connect" in surv_radar_src
+        and "Players.PlayerRemoving:Connect" in surv_radar_src
+        and 'Text = "Refresh Plrs"' in surv_radar_src
+        and "ctx.refreshRadarPlayers" in surv_radar_src,
+    )
+    check(
+        "Command spark chart samples Shards rolling rate & resets on metric switch",
+        '{ "FS", "BT", "PP", "MS", "JF", "Shards" }' in state_src_chk
+        and "ctx.cmdSparkMetricKey" in cmd_src_chk
+        and "cmdSparkPush" in cmd_src_chk,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")

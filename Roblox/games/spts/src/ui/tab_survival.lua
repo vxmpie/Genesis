@@ -1,3 +1,6 @@
+-- --- Services ---
+local Players = game:GetService("Players")
+
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
@@ -245,7 +248,7 @@ local function buildPlayerRadarSubTab(ctx, box)
         if #opts == 0 then
             table.insert(opts, "(No Other Players)")
         end
-        return opts
+        return opts, list
     end
 
     local plrOpts = buildPlayerOpts()
@@ -260,6 +263,58 @@ local function buildPlayerRadarSubTab(ctx, box)
             updateRadarCard(ctx)
         end,
     })
+
+    local function refreshPlayerDropdown(preserveCurrent, notifyUser)
+        local fresh, rawList = buildPlayerOpts()
+        local chosenLabel = fresh[1]
+        local prevPlr = preserveCurrent and ctx.selectedRadarPlayer or nil
+        if prevPlr and prevPlr.Parent then
+            for _, item in ipairs(rawList) do
+                if item.player == prevPlr then
+                    chosenLabel = item.label
+                    break
+                end
+            end
+        end
+        if plrDd and type(plrDd.SetValues) == "function" then
+            pcall(plrDd.SetValues, plrDd, fresh)
+            pcall(plrDd.SetValue, plrDd, chosenLabel)
+        end
+        ctx.selectedRadarPlayer = RadarService.findPlayerByName(chosenLabel)
+        if (not ctx.selectedRadarPlayer or not ctx.selectedRadarPlayer.Parent)
+            and hub.Toggles and hub.Toggles.radar_spectate and hub.Toggles.radar_spectate.Value == true
+        then
+            RadarService.stopSpectate()
+            pcall(hub.Toggles.radar_spectate.SetValue, hub.Toggles.radar_spectate, false)
+        end
+        updateRadarCard(ctx)
+        if notifyUser then
+            hub:notify("Radar", string.format("Refreshed: %d other player(s) in server", #rawList), 2, "refresh-cw")
+        end
+    end
+    ctx.refreshRadarPlayers = refreshPlayerDropdown
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            refreshPlayerDropdown(true, false)
+        end)
+    end
+    if type(ctx.radarConns) == "table" then
+        for _, c in ipairs(ctx.radarConns) do
+            pcall(function() c:Disconnect() end)
+        end
+    end
+    ctx.radarConns = {
+        Players.PlayerAdded:Connect(function()
+            task.defer(function()
+                pcall(refreshPlayerDropdown, true, false)
+            end)
+        end),
+        Players.PlayerRemoving:Connect(function()
+            task.defer(function()
+                pcall(refreshPlayerDropdown, true, false)
+            end)
+        end),
+    }
 
     ctx.radarHeroCard = hub:addHeroCard(box, {
         title = "No Target Selected",
@@ -299,16 +354,10 @@ local function buildPlayerRadarSubTab(ctx, box)
             end
         end,
     }, {
-        Text = "Refresh",
+        Text = "Refresh Plrs",
         Tooltip = "Refresh player list in current server",
         Func = function()
-            local fresh = buildPlayerOpts()
-            if plrDd and type(plrDd.SetValues) == "function" then
-                pcall(plrDd.SetValues, plrDd, fresh)
-                pcall(plrDd.SetValue, plrDd, fresh[1])
-            end
-            ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
-            updateRadarCard(ctx)
+            refreshPlayerDropdown(false, true)
         end,
     })
 end
@@ -487,7 +536,9 @@ end
 function TabSurvival.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
         lastRefreshAt["survTier2"] = now
-        if ctx.radarHeroCard then
+        if ctx.selectedRadarPlayer and not ctx.selectedRadarPlayer.Parent and type(ctx.refreshRadarPlayers) == "function" then
+            pcall(ctx.refreshRadarPlayers, false, false)
+        elseif ctx.radarHeroCard then
             updateRadarCard(ctx)
         end
         if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then

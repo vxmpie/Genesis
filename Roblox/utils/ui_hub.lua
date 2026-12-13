@@ -1390,7 +1390,7 @@ local function buildSparkChart(box, opts)
     pad.Parent = root
 
     local titleLabel = Instance.new("TextLabel")
-    titleLabel.Size = UDim2.new(0.58, 0, 0, 14)
+    titleLabel.Size = UDim2.new(0.44, 0, 0, 14)
     titleLabel.BackgroundTransparency = 1
     titleLabel.Font = Enum.Font.GothamBold
     titleLabel.TextSize = 11
@@ -1401,13 +1401,14 @@ local function buildSparkChart(box, opts)
     titleLabel.Parent = root
 
     local readoutLabel = Instance.new("TextLabel")
-    readoutLabel.Size = UDim2.new(0.42, 0, 0, 14)
-    readoutLabel.Position = UDim2.new(0.58, 0, 0, 0)
+    readoutLabel.Size = UDim2.new(0.56, 0, 0, 14)
+    readoutLabel.Position = UDim2.new(0.44, 0, 0, 0)
     readoutLabel.BackgroundTransparency = 1
     readoutLabel.Font = Enum.Font.GothamBold
     readoutLabel.TextSize = 11
     readoutLabel.TextColor3 = resolveSemanticColor(opts.color or "gold", "F5B82E")
     readoutLabel.TextXAlignment = Enum.TextXAlignment.Right
+    readoutLabel.TextTruncate = Enum.TextTruncate.AtEnd
     readoutLabel.Text = tostring(opts.readout or "--")
     readoutLabel.Parent = root
 

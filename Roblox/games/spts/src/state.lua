@@ -1137,7 +1137,7 @@ function State.sampleRollingStats(force)
     end
     lastRollingSampleAt = now
     local cutoff = now - ROLLING_WINDOW_SEC
-    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF", "Shards" }) do
         local list = rollingSamples[statCode]
         if not list then
             list = {}

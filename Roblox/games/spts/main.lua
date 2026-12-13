@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "757f8f2",
-    builtAt = "2026-12-13 11:55",
+    commit = "89c61f2",
+    builtAt = "2026-12-13 14:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "89c61f2", date = "2026-12-13", message = "fix(spts): sync SlamHammer one-hit formula to v1524 in canOneHitFS" },
         { hash = "757f8f2", date = "2026-12-13", message = "feat(spts): wire verified v1524 HideNameOnBoards and HideAura settings guards" },
         { hash = "0849854", date = "2026-12-13", message = "fix(spts): v1524 stabilization, identity guards, BootUiErrors self-test, quest_auto perf, BT WARP throttle" },
         { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
@@ -38,7 +39,6 @@ return {
         { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
         { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
         { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
-        { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
     },
 }
 end
@@ -1437,7 +1437,7 @@ local function buildSparkChart(box, opts)
     pad.Parent = root
 
     local titleLabel = Instance.new("TextLabel")
-    titleLabel.Size = UDim2.new(0.58, 0, 0, 14)
+    titleLabel.Size = UDim2.new(0.44, 0, 0, 14)
     titleLabel.BackgroundTransparency = 1
     titleLabel.Font = Enum.Font.GothamBold
     titleLabel.TextSize = 11
@@ -1448,13 +1448,14 @@ local function buildSparkChart(box, opts)
     titleLabel.Parent = root
 
     local readoutLabel = Instance.new("TextLabel")
-    readoutLabel.Size = UDim2.new(0.42, 0, 0, 14)
-    readoutLabel.Position = UDim2.new(0.58, 0, 0, 0)
+    readoutLabel.Size = UDim2.new(0.56, 0, 0, 14)
+    readoutLabel.Position = UDim2.new(0.44, 0, 0, 0)
     readoutLabel.BackgroundTransparency = 1
     readoutLabel.Font = Enum.Font.GothamBold
     readoutLabel.TextSize = 11
     readoutLabel.TextColor3 = resolveSemanticColor(opts.color or "gold", "F5B82E")
     readoutLabel.TextXAlignment = Enum.TextXAlignment.Right
+    readoutLabel.TextTruncate = Enum.TextTruncate.AtEnd
     readoutLabel.Text = tostring(opts.readout or "--")
     readoutLabel.Parent = root
 
@@ -23896,7 +23897,7 @@ function State.sampleRollingStats(force)
     end
     lastRollingSampleAt = now
     local cutoff = now - ROLLING_WINDOW_SEC
-    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF", "Shards" }) do
         local list = rollingSamples[statCode]
         if not list then
             list = {}
@@ -25296,15 +25297,24 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
             local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
             local sampleVal = shardHr
             local readout = string.format("+%s Shards/hr", State.formatNumber(shardHr))
+            local metricKey = "combat:Shards"
             if shardHr <= 0 then
                 local gains = State.getSessionGains() or {}
                 local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
                 local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
                 sampleVal = killHr
                 readout = string.format("%s Kills/hr", State.formatNumber(killHr))
+                metricKey = "combat:Kills"
             end
             pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "blitz")
-            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
+            if ctx.cmdSparkMetricKey ~= metricKey then
+                ctx.cmdSparkMetricKey = metricKey
+                lastRefreshAt["cmdSparkPush"] = now
+                pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { sampleVal }, readout)
+            elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+                lastRefreshAt["cmdSparkPush"] = now
+                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
+            end
         else
             local activeStat = select(1, TrainService.resolveTargetStat())
             local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
@@ -25315,16 +25325,34 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
                 local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
                 local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
                 local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
+                local metricKey = "train:" .. tostring(eta.stat)
+                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
                 pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
                 pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "gold")
-                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+                if ctx.cmdSparkMetricKey ~= metricKey then
+                    ctx.cmdSparkMetricKey = metricKey
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
+                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
+                end
             else
                 local statKey = tostring(activeStat or "FS")
                 local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
                 local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+                local metricKey = "fallback:" .. statKey
+                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
                 pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, 100, "Quest Goals Met", statKey .. " Fallback", "active")
                 pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "active")
-                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+                if ctx.cmdSparkMetricKey ~= metricKey then
+                    ctx.cmdSparkMetricKey = metricKey
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
+                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
+                end
             end
         end
     end
@@ -26078,6 +26106,9 @@ end
 
 -- ================= MODULE: ui/tab_survival =================
 __modules["ui/tab_survival"] = function(require)
+-- --- Services ---
+local Players = game:GetService("Players")
+
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
@@ -26325,7 +26356,7 @@ local function buildPlayerRadarSubTab(ctx, box)
         if #opts == 0 then
             table.insert(opts, "(No Other Players)")
         end
-        return opts
+        return opts, list
     end
 
     local plrOpts = buildPlayerOpts()
@@ -26340,6 +26371,58 @@ local function buildPlayerRadarSubTab(ctx, box)
             updateRadarCard(ctx)
         end,
     })
+
+    local function refreshPlayerDropdown(preserveCurrent, notifyUser)
+        local fresh, rawList = buildPlayerOpts()
+        local chosenLabel = fresh[1]
+        local prevPlr = preserveCurrent and ctx.selectedRadarPlayer or nil
+        if prevPlr and prevPlr.Parent then
+            for _, item in ipairs(rawList) do
+                if item.player == prevPlr then
+                    chosenLabel = item.label
+                    break
+                end
+            end
+        end
+        if plrDd and type(plrDd.SetValues) == "function" then
+            pcall(plrDd.SetValues, plrDd, fresh)
+            pcall(plrDd.SetValue, plrDd, chosenLabel)
+        end
+        ctx.selectedRadarPlayer = RadarService.findPlayerByName(chosenLabel)
+        if (not ctx.selectedRadarPlayer or not ctx.selectedRadarPlayer.Parent)
+            and hub.Toggles and hub.Toggles.radar_spectate and hub.Toggles.radar_spectate.Value == true
+        then
+            RadarService.stopSpectate()
+            pcall(hub.Toggles.radar_spectate.SetValue, hub.Toggles.radar_spectate, false)
+        end
+        updateRadarCard(ctx)
+        if notifyUser then
+            hub:notify("Radar", string.format("Refreshed: %d other player(s) in server", #rawList), 2, "refresh-cw")
+        end
+    end
+    ctx.refreshRadarPlayers = refreshPlayerDropdown
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            refreshPlayerDropdown(true, false)
+        end)
+    end
+    if type(ctx.radarConns) == "table" then
+        for _, c in ipairs(ctx.radarConns) do
+            pcall(function() c:Disconnect() end)
+        end
+    end
+    ctx.radarConns = {
+        Players.PlayerAdded:Connect(function()
+            task.defer(function()
+                pcall(refreshPlayerDropdown, true, false)
+            end)
+        end),
+        Players.PlayerRemoving:Connect(function()
+            task.defer(function()
+                pcall(refreshPlayerDropdown, true, false)
+            end)
+        end),
+    }
 
     ctx.radarHeroCard = hub:addHeroCard(box, {
         title = "No Target Selected",
@@ -26379,16 +26462,10 @@ local function buildPlayerRadarSubTab(ctx, box)
             end
         end,
     }, {
-        Text = "Refresh",
+        Text = "Refresh Plrs",
         Tooltip = "Refresh player list in current server",
         Func = function()
-            local fresh = buildPlayerOpts()
-            if plrDd and type(plrDd.SetValues) == "function" then
-                pcall(plrDd.SetValues, plrDd, fresh)
-                pcall(plrDd.SetValue, plrDd, fresh[1])
-            end
-            ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
-            updateRadarCard(ctx)
+            refreshPlayerDropdown(false, true)
         end,
     })
 end
@@ -26567,7 +26644,9 @@ end
 function TabSurvival.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
         lastRefreshAt["survTier2"] = now
-        if ctx.radarHeroCard then
+        if ctx.selectedRadarPlayer and not ctx.selectedRadarPlayer.Parent and type(ctx.refreshRadarPlayers) == "function" then
+            pcall(ctx.refreshRadarPlayers, false, false)
+        elseif ctx.radarHeroCard then
             updateRadarCard(ctx)
         end
         if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then

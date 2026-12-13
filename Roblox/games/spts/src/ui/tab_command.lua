@@ -683,15 +683,24 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
             local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
             local sampleVal = shardHr
             local readout = string.format("+%s Shards/hr", State.formatNumber(shardHr))
+            local metricKey = "combat:Shards"
             if shardHr <= 0 then
                 local gains = State.getSessionGains() or {}
                 local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
                 local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
                 sampleVal = killHr
                 readout = string.format("%s Kills/hr", State.formatNumber(killHr))
+                metricKey = "combat:Kills"
             end
             pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "blitz")
-            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
+            if ctx.cmdSparkMetricKey ~= metricKey then
+                ctx.cmdSparkMetricKey = metricKey
+                lastRefreshAt["cmdSparkPush"] = now
+                pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { sampleVal }, readout)
+            elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+                lastRefreshAt["cmdSparkPush"] = now
+                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
+            end
         else
             local activeStat = select(1, TrainService.resolveTargetStat())
             local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
@@ -702,16 +711,34 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
                 local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
                 local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
                 local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
+                local metricKey = "train:" .. tostring(eta.stat)
+                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
                 pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
                 pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "gold")
-                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+                if ctx.cmdSparkMetricKey ~= metricKey then
+                    ctx.cmdSparkMetricKey = metricKey
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
+                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
+                end
             else
                 local statKey = tostring(activeStat or "FS")
                 local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
                 local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+                local metricKey = "fallback:" .. statKey
+                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
                 pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, 100, "Quest Goals Met", statKey .. " Fallback", "active")
                 pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "active")
-                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+                if ctx.cmdSparkMetricKey ~= metricKey then
+                    ctx.cmdSparkMetricKey = metricKey
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
+                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+                    lastRefreshAt["cmdSparkPush"] = now
+                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
+                end
             end
         end
     end
