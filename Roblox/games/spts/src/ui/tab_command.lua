@@ -40,6 +40,55 @@ local function applyConfigPatch(hub, patch)
     end
 end
 
+function TabCommand.resolveDecisionTrace()
+    if State.updateGuardPaused == true then
+        return "Update Guard Paused"
+    end
+    if State.paused == true then
+        return "Paused (Manual)"
+    end
+    if State.isEvading == true or State.isCombatRetreating == true then
+        return "Evading / HP Retreat"
+    end
+    if State.isQuestTalking == true then
+        return "Quest Dialogue Active"
+    end
+    if State.isRollingPack == true then
+        return "Rolling Gear Pack"
+    end
+    local mode = tostring(State.activeMode or "Idle")
+    local doing = tostring(State.doing or "")
+    if State.isDumbbellMobSync == true then
+        return "Dumbbell FS+Mobs > " .. (string.find(doing, "Blitz", 1, true) and "Blitz" or "Combat")
+    end
+    if mode == "Combat" then
+        if Config.get("cb_hunt_index_enabled") == true then
+            return "Combat Priority > Hunt Index"
+        end
+        local zm = tostring(Config.get("cb_zone_mode") or "Combat")
+        if string.find(zm, "Blitz", 1, true) or string.find(doing, "Blitz", 1, true) then
+            return "Combat Priority > Shard Blitz"
+        end
+        return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
+    end
+    if mode == "Training" then
+        local trMode = tostring(Config.get("tr_mode") or "Manual")
+        local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+        if string.find(trMode, "Quest", 1, true) then
+            local btMode = tostring(Config.get("tr_bt_mode") or "")
+            if stat == "BT" and string.find(btMode, "Death", 1, true) then
+                return "Quest Priority > BT Death-Train"
+            end
+            return "Quest Priority > " .. stat .. " Ladder"
+        end
+        return "Manual Training > " .. stat
+    end
+    if Config.get("tr_enabled") ~= true and Config.get("cb_enabled") ~= true and Config.get("cb_hunt_index_enabled") ~= true then
+        return "Idle (No Active Loops)"
+    end
+    return "Standby / Routing"
+end
+
 local function resolveHeroState()
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "Idle")
@@ -76,13 +125,15 @@ local function resolveHeroState()
     local dodges = (tonumber(State.proxDodgeCount) or 0)
         + (tonumber(State.uiDodgeCount) or 0)
         + (tonumber(State.mobDodgeCount) or 0)
+    local traceTxt = Theme.escapeRichText(TabCommand.resolveDecisionTrace())
     local metrics = string.format(
-        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d",
+        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d\n<font color=\"#F5B82E\">Trace: %s</font>",
         zoneLine,
         hpColor,
         hpPct,
         deaths,
-        dodges
+        dodges,
+        traceTxt
     )
     local heroTitle = mode
     if string.find(doing, "Blitz", 1, true) then
@@ -400,124 +451,113 @@ local function buildHeroAndControls(ctx, tab)
     })
 end
 
+local PRESET_PATCHES = {
+    quest_pilot = {
+        label = "Quest Pilot",
+        icon = "zap",
+        patch = {
+            pause_all = false,
+            tr_enabled = true,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            tr_mode = "Quest Priority Auto",
+            q_follow_priority_in_train = true,
+            tr_bt_mode = "Safe AFK",
+            tr_bt_hp_retreat = true,
+            cb_quest_override = true,
+            up_buy_mode = "Match Active Training",
+        },
+    },
+    shard_blitz = {
+        label = "Shard Blitz",
+        icon = "swords",
+        patch = {
+            pause_all = false,
+            cb_enabled = true,
+            tr_enabled = false,
+            cb_hunt_index_enabled = false,
+            cb_zone_mode = "Shard Blitz (All Safe)",
+            cb_prioritize_mob_over_train = true,
+            cb_hold_dumbbell = true,
+            tr_dumbbell_farm_mobs = true,
+            cb_mob_auto_dodge = true,
+        },
+    },
+    bt_death = {
+        label = "BT Death-Train",
+        icon = "shield",
+        patch = {
+            pause_all = false,
+            tr_enabled = true,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            tr_mode = "Single Stat",
+            tr_stat = "BT",
+            tr_bt_mode = "Death-Train",
+            tr_bt_hp_retreat = true,
+            tr_auto_chain = true,
+            tr_dual_bt_fs = false,
+            tr_dual_bt_pp_fly = false,
+        },
+    },
+    hunt_index = {
+        label = "Hunt Index",
+        icon = "trophy",
+        patch = {
+            pause_all = false,
+            cb_hunt_index_enabled = true,
+            cb_hunt_index_target = "Auto Lowest",
+            cb_hunt_index_after = "Continue Next Index",
+            q_auto_index = true,
+        },
+    },
+    potato_stealth = {
+        label = "Potato Stealth",
+        icon = "cpu",
+        extra = function()
+            pcall(TrainService.applyOptimalGameSettings)
+        end,
+        patch = {
+            perf_extreme_afk = true,
+            perf_vfx_nuke = true,
+            perf_hide_drop_vfx = true,
+            surv_auto_invis = true,
+            surv_auto_conceal_aura = true,
+            surv_human_input_ping = true,
+            surv_block_game_rejoin = true,
+            surv_crowd_hop_enabled = true,
+        },
+    },
+}
+
+function TabCommand.applyPreset(hub, ctx, presetId)
+    local def = PRESET_PATCHES[presetId]
+    if not def then
+        return false
+    end
+    applyConfigPatch(hub, def.patch)
+    if type(def.extra) == "function" then
+        def.extra()
+    end
+    if ctx and ctx.cmdPresetGrid then
+        ctx.cmdPresetGrid:setActive(presetId)
+    end
+    Watcher.recordAction("PRESET", "Activated " .. def.label)
+    if hub and type(hub.notify) == "function" then
+        hub:notify("Preset", "Mode: " .. def.label .. " activated", 2, def.icon)
+    end
+    return true
+end
+
 local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
     local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
     local presets = {
-        {
-            id = "quest_pilot",
-            label = "Quest Pilot",
-            accent = "active",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    tr_enabled = true,
-                    cb_enabled = false,
-                    cb_hunt_index_enabled = false,
-                    tr_mode = "Quest Priority Auto",
-                    q_follow_priority_in_train = true,
-                    tr_bt_mode = "Safe AFK",
-                    tr_bt_hp_retreat = true,
-                    cb_quest_override = true,
-                    up_buy_mode = "Match Active Training",
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("quest_pilot")
-                end
-                Watcher.recordAction("PRESET", "Activated Quest Pilot")
-                hub:notify("Preset", "Mode: Quest Pilot activated", 2, "zap")
-            end,
-        },
-        {
-            id = "shard_blitz",
-            label = "Shard Blitz",
-            accent = "blitz",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    cb_enabled = true,
-                    tr_enabled = false,
-                    cb_hunt_index_enabled = false,
-                    cb_zone_mode = "Shard Blitz (All Safe)",
-                    cb_prioritize_mob_over_train = true,
-                    cb_hold_dumbbell = true,
-                    tr_dumbbell_farm_mobs = true,
-                    cb_mob_auto_dodge = true,
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("shard_blitz")
-                end
-                Watcher.recordAction("PRESET", "Activated Shard Blitz")
-                hub:notify("Preset", "Mode: Shard Blitz activated", 2, "swords")
-            end,
-        },
-        {
-            id = "bt_death",
-            label = "BT Death-Train",
-            accent = "gold",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    tr_enabled = true,
-                    cb_enabled = false,
-                    cb_hunt_index_enabled = false,
-                    tr_mode = "Single Stat",
-                    tr_stat = "BT",
-                    tr_bt_mode = "Death-Train",
-                    tr_bt_hp_retreat = true,
-                    tr_auto_chain = true,
-                    tr_dual_bt_fs = false,
-                    tr_dual_bt_pp_fly = false,
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("bt_death")
-                end
-                Watcher.recordAction("PRESET", "Activated BT Death-Train")
-                hub:notify("Preset", "Mode: BT Death-Train activated", 2, "shield")
-            end,
-        },
-        {
-            id = "hunt_index",
-            label = "Hunt Index",
-            accent = "gold",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    cb_hunt_index_enabled = true,
-                    cb_hunt_index_target = "Auto Lowest",
-                    cb_hunt_index_after = "Continue Next Index",
-                    q_auto_index = true,
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("hunt_index")
-                end
-                Watcher.recordAction("PRESET", "Activated Hunt Index")
-                hub:notify("Preset", "Mode: Hunt Index activated", 2, "trophy")
-            end,
-        },
-        {
-            id = "potato_stealth",
-            label = "Potato Stealth",
-            accent = "muted",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    perf_extreme_afk = true,
-                    perf_vfx_nuke = true,
-                    perf_hide_drop_vfx = true,
-                    surv_auto_invis = true,
-                    surv_auto_conceal_aura = true,
-                    surv_human_input_ping = true,
-                    surv_block_game_rejoin = true,
-                    surv_crowd_hop_enabled = true,
-                })
-                pcall(TrainService.applyOptimalGameSettings)
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("potato_stealth")
-                end
-                Watcher.recordAction("PRESET", "Activated Potato Stealth")
-                hub:notify("Preset", "Mode: Potato Stealth activated", 2, "cpu")
-            end,
-        },
+        { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
+        { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
+        { id = "bt_death", label = "BT Death-Train", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
+        { id = "hunt_index", label = "Hunt Index", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
     }
     ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
 end

@@ -76,6 +76,28 @@ function RadarService.findPlayerByName(name)
     return nil
 end
 
+-- --- Gear Name Formatting ---
+local GEAR_NAME_MAP = {
+    SPTS_Dumbell_Weight = "Dumbbell",
+    SPTS_Dumbbell_Weight = "Dumbbell",
+    SPTS_BT_Weight = "Chain",
+    SPTS_Weight = "Leg Weight",
+    SPTS_InvAcc_Wing = "Wing",
+    SPTS_InvAcc_Armor = "Armor",
+}
+
+function RadarService.humanizeGearName(rawName)
+    local name = tostring(rawName or "")
+    if GEAR_NAME_MAP[name] then
+        return GEAR_NAME_MAP[name]
+    end
+    local clean = string.gsub(name, "^SPTS_InvAcc_", "")
+    clean = string.gsub(clean, "^SPTS_", "")
+    clean = string.gsub(clean, "_AURA$", " Aura")
+    clean = string.gsub(clean, "_", " ")
+    return clean
+end
+
 -- --- Threat Inspector (100% Real Replicated Data) ---
 function RadarService.inspectPlayer(plr)
     if not plr or not plr.Parent then
@@ -94,6 +116,8 @@ function RadarService.inspectPlayer(plr)
     local repNum = tonumber(rawRep)
 
     local hp = hum and hum.Health or 0
+    local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
+    local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHpVal = hum and hum:FindFirstChild("MaxHP", true)
     local maxHp = 0
     if maxHpVal and maxHpVal:IsA("ValueBase") and tonumber(maxHpVal.Value) and tonumber(maxHpVal.Value) > 0 then
@@ -156,6 +180,7 @@ function RadarService.inspectPlayer(plr)
         status = statusText,
         realRep = repNum,
         hp = hp,
+        hpPct = hpPct,
         maxHp = maxHp,
         effectiveOffense = effectiveOffense,
         dist = dist,
@@ -173,10 +198,15 @@ function RadarService.formatInspectText(plr)
         return '<font color="#94A3B8"><b>No Target Selected</b></font>\nSelect a player to inspect live telemetry.'
     end
     local distStr = (info.dist >= 0) and (tostring(info.dist) .. "m") or "?"
-    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
+    local readableGear = {}
+    for _, raw in ipairs(info.equipped or {}) do
+        table.insert(readableGear, RadarService.humanizeGearName(raw))
+    end
+    local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
+    local hpPct = tonumber(info.hpPct) or 0
     return string.format(
-        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s',
+        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s',
         info.verdictColor,
         info.name,
         info.displayName,
@@ -187,7 +217,7 @@ function RadarService.formatInspectText(plr)
         repStr,
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
-        State.formatNumber(info.hp),
+        hpPct,
         State.formatNumber(info.maxHp),
         gearStr
     )

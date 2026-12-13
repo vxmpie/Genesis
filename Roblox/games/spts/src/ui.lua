@@ -1,12 +1,18 @@
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
+local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
+local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
 local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
@@ -37,6 +43,22 @@ local TAB_REFRESHERS = {
 }
 
 -- --- Mini-HUD Helpers ---
+local function formatCompactActivity(doing, mode)
+    local raw = (doing ~= "" and doing ~= "Idle") and doing or mode
+    raw = string.gsub(raw, "^Training%s+", "")
+    raw = string.gsub(raw, "%s*%[([A-Z]+)%]", "")
+    raw = string.gsub(raw, "%s*%(x%d+%)", "")
+    raw = string.gsub(raw, "%s*%(", ": ")
+    raw = string.gsub(raw, "%)", "")
+    raw = string.gsub(raw, "%s+", " ")
+    raw = string.gsub(raw, "^%s+", "")
+    raw = string.gsub(raw, "%s+$", "")
+    if #raw > 28 then
+        raw = string.sub(raw, 1, 28)
+    end
+    return raw ~= "" and raw or mode
+end
+
 local function updateMiniHud(ctx, perf)
     local pill = ctx.miniHudPill
     if not pill or Config.get("ui_mini_hud") ~= true then
@@ -48,7 +70,7 @@ local function updateMiniHud(ctx, perf)
         local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
         local mode = tostring(State.activeMode or "Idle")
         local doing = tostring(State.doing or "Idle")
-        local activeLabel = (doing ~= "" and doing ~= "Idle") and doing or mode
+        local activeLabel = formatCompactActivity(doing, mode)
 
         local status = "idle"
         if State.paused == true or State.updateGuardPaused == true then
@@ -126,6 +148,14 @@ local function setupMiniHud(hub)
     if type(pill.setQuickActions) == "function" then
         pill:setQuickActions({
             {
+                label = "Cmd",
+                onClick = function()
+                    if type(hub.toggleCommandPalette) == "function" then
+                        hub:toggleCommandPalette()
+                    end
+                end,
+            },
+            {
                 label = "Pause",
                 onClick = function()
                     local nextVal = not (Config.get("pause_all") == true)
@@ -154,6 +184,172 @@ local function setupMiniHud(hub)
         })
     end
     return pill
+end
+
+-- --- OLED AFK Overlay & Quick Command Palette ---
+local function togglePauseAll(hub)
+    local nextVal = not (Config.get("pause_all") == true)
+    Config.set("pause_all", nextVal)
+    State.setPaused(nextVal or State.updateGuardPaused == true)
+    local tog = hub.Toggles and hub.Toggles.pause_all
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, nextVal)
+    end
+    return nextVal
+end
+
+local function setupAfkOverlay(hub)
+    if type(hub.createAfkOverlay) ~= "function" then
+        return nil
+    end
+    return hub:createAfkOverlay({
+        title = "GENESIS HUB",
+        onWake = function()
+            Config.set("perf_3d_disabled", false)
+            PerfService.set3dRenderDisabled(false)
+            local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, false)
+            end
+            hub:notify("Render", "3D Rendering restored", 2, "check")
+        end,
+        onTogglePause = function()
+            local nextVal = togglePauseAll(hub)
+            hub:notify("Genesis", nextVal and "Paused all loops" or "Resumed automation", 2, nextVal and "pause" or "play")
+        end,
+    })
+end
+
+local function updateAfkOverlay(ctx, perf)
+    local ov = ctx.afkOverlay
+    if not ov or type(ov.isVisible) ~= "function" or not ov:isVisible() then
+        return
+    end
+    pcall(function()
+        local mode = tostring(State.activeMode or "Idle")
+        local doing = tostring(State.doing or "Idle")
+        local statusTag, statusState = "ACTIVE", "active"
+        if State.paused == true or State.updateGuardPaused == true then
+            statusTag, statusState = "PAUSED", "paused"
+        elseif State.isEvading == true or State.isCombatRetreating == true then
+            statusTag, statusState = "RETREAT", "retreat"
+        elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
+            statusTag, statusState = "BLITZ", "blitz"
+        end
+        local activeStat = select(1, TrainService.resolveTargetStat())
+        local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        local goalLabel = "Active Goal"
+        local pct, etaText = 0, "?"
+        local rateText = "--"
+        if mode == "Combat" then
+            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+            rateText = string.format("+%s Shards/hr", State.formatNumber(shardHr))
+            goalLabel = "Combat: " .. tostring(State.currentZone or "Mob Farm")
+            pct = tonumber(State.getHpPercent()) or 0
+            etaText = "Live"
+        elseif okEta and type(eta) == "table" and eta.stat then
+            local cur = tonumber(eta.current) or 0
+            local req = math.max(1, tonumber(eta.req) or 1)
+            pct = math.clamp((cur / req) * 100, 0, 100)
+            etaText = tostring(eta.etaText or "?")
+            goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
+            local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+            rateText = string.format("+%s/hr", State.formatNumber(rateHr))
+        else
+            local statKey = tostring(activeStat or "FS")
+            local rSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+            local rHr = (Theme.isFiniteNum(rSec) and rSec > 0) and (rSec * 3600) or 0
+            rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rHr))
+        end
+        local gains = State.getSessionGains() or {}
+        local gainsText = string.format(
+            "Kills +%s | Shards +%s\nTP +%s",
+            State.formatNumber(tonumber(gains.Kills) or 0),
+            State.formatNumber(tonumber(gains.Shards) or 0),
+            State.formatNumber(tonumber(gains.TP) or 0)
+        )
+        local rawHp = tonumber(State.getHpPercent())
+        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+        local fps = math.floor(tonumber(perf and perf.fps) or 0)
+        local ram = math.floor(tonumber(perf and perf.ramMB) or 0)
+        local sysText = string.format(
+            "HP %d%% | Deaths %d\nHops %d | %d FPS | %dMB",
+            hpPct,
+            tonumber(State.deaths) or 0,
+            tonumber(State.hopCount) or 0,
+            fps,
+            ram
+        )
+        ov:update({
+            statusTag = statusTag,
+            statusState = statusState,
+            mode = (doing ~= "" and doing ~= "Idle") and doing or mode,
+            zoneLine = string.format("Zone: %s | Target: %s", tostring(State.currentZone or "None"), tostring(State.combatTarget or "None")),
+            trace = "Trace: " .. TabCommand.resolveDecisionTrace(),
+            goalLabel = goalLabel,
+            progressPct = pct,
+            etaText = etaText,
+            rateText = rateText,
+            gainsText = gainsText,
+            sysText = sysText,
+            isPaused = State.paused == true or State.updateGuardPaused == true,
+        })
+    end)
+end
+
+local function registerQuickCommands(hub, ctx)
+    if type(hub.registerCommands) ~= "function" then
+        return 0
+    end
+    local cmds = {
+        { id = "mode_quest", title = "Mode: Quest Pilot", subtitle = "Auto-route training to main quest priority", category = "Mode", keywords = "quest pilot auto train", run = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
+        { id = "mode_blitz", title = "Mode: Shard Blitz", subtitle = "Sweep all safe mob zones with dumbbell", category = "Mode", keywords = "shard blitz mob combat", run = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
+        { id = "mode_bt", title = "Mode: BT Death-Train", subtitle = "High-risk BT chain ladder training", category = "Mode", keywords = "bt death train body toughness", run = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
+        { id = "mode_index", title = "Mode: Hunt Index", subtitle = "Auto-hunt lowest incomplete index set", category = "Mode", keywords = "hunt index collection", run = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "mode_potato", title = "Mode: Potato Stealth", subtitle = "Extreme AFK, VFX nuke, invis & anti-rejoin", category = "Mode", keywords = "potato stealth afk low fps", run = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
+        { id = "act_pause", title = "Pause / Resume All", subtitle = "Toggle automation loops", category = "Action", keywords = "pause resume stop start", run = function() togglePauseAll(hub) end },
+        { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp to SafeZone and pause all", category = "Action", keywords = "panic safezone flee evade", run = function() TrainService.panicSafeZone(); Config.set("pause_all", true); State.setPaused(true) end },
+        { id = "act_hop", title = "Low-Pop Server Hop", subtitle = "Hop to a smaller public server", category = "Action", keywords = "server hop low pop", run = function() TrainService.triggerServerHop("Command Palette Hop") end },
+        { id = "act_afk", title = "Toggle OLED AFK Screen", subtitle = "Show or hide ultra-low overhead overlay", category = "Action", keywords = "oled afk overlay 3d screen", run = function() if ctx.afkOverlay then ctx.afkOverlay:setVisible(not ctx.afkOverlay:isVisible()) end end },
+        { id = "act_claim_main", title = "Claim Sath Main Quest", subtitle = "Attempt to claim main quest reward", category = "Action", keywords = "claim sath main quest", run = function() QuestService.claimMainNow(true) end },
+        { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
+        { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
+        { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService }) end },
+        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); State.requestDataRefresh() end },
+        { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
+        { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
+        { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
+        { id = "tp_frost", title = "TP: Frost Wraith", subtitle = "Warp to Frost Wraith event NPC", category = "Teleport", keywords = "tp teleport frost wraith npc", run = function() QuestService.tpToSpecialNpc("FrostWraith") end },
+        { id = "tp_demon", title = "TP: Demon Broker", subtitle = "Warp to Demon Broker event NPC", category = "Teleport", keywords = "tp teleport demon broker npc", run = function() QuestService.tpToSpecialNpc("DemonBroker") end },
+    }
+    pcall(function()
+        for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+            local bestArea = nil
+            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+                if area.part and Registry.canUseTrainingArea(area, statKey) then
+                    bestArea = area
+                end
+            end
+            if bestArea then
+                table.insert(cmds, {
+                    id = "tp_top_" .. string.lower(statKey),
+                    title = "TP: Top " .. statKey .. " Area",
+                    subtitle = tostring(bestArea.label or bestArea.name or statKey),
+                    category = "Teleport",
+                    keywords = "tp teleport top " .. string.lower(statKey) .. " " .. tostring(bestArea.name or ""),
+                    run = function()
+                        local cf, useSky = Registry.computeSafeStandCFrame(bestArea.part, statKey)
+                        if cf then
+                            Movement.tpTo(cf, { skyPlatform = useSky })
+                        end
+                    end,
+                })
+            end
+        end
+    end)
+    hub:registerCommands(cmds)
+    return #cmds
 end
 
 -- --- Service & Universal Wiring ---
@@ -322,11 +518,16 @@ local function startLiveRefreshLoop(ctx)
         end)
     end
     task.spawn(function()
+        local lastAfkAt = 0
         while UI.running and State.running do
             local t0 = os.clock()
             local perf = Watcher.getPerfSnapshot()
             updateMiniHud(ctx, perf)
             refreshActiveTab(ctx, lastRefreshAt)
+            if (t0 - lastAfkAt) >= 2.0 then
+                lastAfkAt = t0
+                updateAfkOverlay(ctx, perf)
+            end
             Watcher.recordTiming("ui_refresh", os.clock() - t0)
             task.wait(1.0)
         end
@@ -366,6 +567,7 @@ function UI.init(onUnload)
         lastBtnTexts = {},
         dynamicRefreshers = {},
         miniHudPill = setupMiniHud(hub),
+        afkOverlay = setupAfkOverlay(hub),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
                 return
@@ -410,6 +612,7 @@ function UI.init(onUnload)
         Watcher.recordAction("UI_ERR", "UI.init: " .. tostring(tabsErr))
     end
 
+    registerQuickCommands(hub, ctx)
     hub:selectTab(ctx.commandTab)
     startLiveRefreshLoop(ctx)
 end

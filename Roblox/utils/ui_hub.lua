@@ -455,6 +455,35 @@ local function styleGroupbox(groupbox)
     end)
 end
 
+local function fixWindowHeaderTitle(Library, titleText)
+    if type(Library) ~= "table" or not Library.ScreenGui then
+        return
+    end
+    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
+    if not mainFrame or not mainFrame:IsA("GuiObject") then
+        return
+    end
+    local wanted = tostring(titleText or "")
+    pcall(function()
+        elevateIdentity()
+        for _, inst in ipairs(mainFrame:GetDescendants()) do
+            if inst:IsA("TextLabel") and inst.Text == wanted and inst.TextSize >= 18 then
+                inst.TextSize = 15
+                inst.TextTruncate = Enum.TextTruncate.None
+                inst.TextWrapped = false
+                inst.AutomaticSize = Enum.AutomaticSize.X
+                inst.Size = UDim2.new(0, 0, 1, 0)
+                inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+                local holder = inst.Parent
+                if holder and holder:IsA("GuiObject") then
+                    holder.ClipsDescendants = false
+                end
+                break
+            end
+        end
+    end)
+end
+
 local function applyComboWickStyling(Library, Window, floatingToggle)
     applyMainFrameRim(Library)
     styleFloatingToggle(floatingToggle)
@@ -1960,6 +1989,681 @@ local function buildMiniHudPill(hub, text, _icon)
     return pill
 end
 
+-- ================= OLED AFK COMMAND SCREEN =================
+local function getOverlayParentGui()
+    local parentGui = CoreGui
+    if type(gethui) == "function" then
+        local okHui, hui = pcall(gethui)
+        if okHui and hui then
+            parentGui = hui
+        end
+    end
+    return parentGui
+end
+
+local function buildAfkOverlay(hub, opts)
+    opts = type(opts) == "table" and opts or {}
+    local parentGui = getOverlayParentGui()
+    local old = parentGui:FindFirstChild("GenesisAfkOverlay")
+    if old then
+        pcall(function()
+            old:Destroy()
+        end)
+    end
+
+    elevateIdentity()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisAfkOverlay"
+    gui.DisplayOrder = 40
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Enabled = false
+    gui.Parent = parentGui
+
+    local bg = Instance.new("Frame")
+    bg.Name = "MatteBackdrop"
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.BackgroundColor3 = Color3.fromHex("050608")
+    bg.BorderSizePixel = 0
+    bg.Parent = gui
+
+    local card = Instance.new("Frame")
+    card.Name = "SovereignCard"
+    card.Size = UDim2.fromOffset(480, 290)
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.fromScale(0.5, 0.5)
+    card.BackgroundColor3 = Color3.fromHex("0B0D14")
+    card.BorderSizePixel = 0
+    card.ClipsDescendants = true
+    card.Parent = bg
+
+    local cardCorner = Instance.new("UICorner")
+    cardCorner.CornerRadius = UDim.new(0, 12)
+    cardCorner.Parent = card
+
+    local cardStroke = Instance.new("UIStroke")
+    cardStroke.Color = Color3.fromHex("252B3B")
+    cardStroke.Thickness = 1
+    cardStroke.Parent = card
+
+    local goldAccent = Instance.new("Frame")
+    goldAccent.Name = "AccentLine"
+    goldAccent.Size = UDim2.new(1, 0, 0, 2)
+    goldAccent.BackgroundColor3 = Color3.fromHex("F5B82E")
+    goldAccent.BorderSizePixel = 0
+    goldAccent.Parent = card
+
+    local body = Instance.new("Frame")
+    body.Size = UDim2.new(1, 0, 1, -2)
+    body.Position = UDim2.fromOffset(0, 2)
+    body.BackgroundTransparency = 1
+    body.Parent = card
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 16)
+    pad.PaddingBottom = UDim.new(0, 16)
+    pad.PaddingLeft = UDim.new(0, 20)
+    pad.PaddingRight = UDim.new(0, 20)
+    pad.Parent = body
+
+    local topRow = Instance.new("Frame")
+    topRow.Size = UDim2.new(1, 0, 0, 28)
+    topRow.BackgroundTransparency = 1
+    topRow.Parent = body
+
+    local logoAsset = resolveGenesisLogo()
+    local titleOffset = 0
+    if type(logoAsset) == "string" and logoAsset ~= "zap" then
+        local logoImg = Instance.new("ImageLabel")
+        logoImg.Size = UDim2.fromOffset(22, 22)
+        logoImg.AnchorPoint = Vector2.new(0, 0.5)
+        logoImg.Position = UDim2.new(0, 0, 0.5, 0)
+        logoImg.BackgroundTransparency = 1
+        logoImg.Image = logoAsset
+        logoImg.ScaleType = Enum.ScaleType.Fit
+        logoImg.Parent = topRow
+        titleOffset = 30
+    end
+
+    local brandLabel = Instance.new("TextLabel")
+    brandLabel.Size = UDim2.new(1, -130, 1, 0)
+    brandLabel.Position = UDim2.fromOffset(titleOffset, 0)
+    brandLabel.BackgroundTransparency = 1
+    brandLabel.Font = Enum.Font.GothamBold
+    brandLabel.TextSize = 15
+    brandLabel.TextColor3 = Color3.fromHex("F1F5F9")
+    brandLabel.TextXAlignment = Enum.TextXAlignment.Left
+    brandLabel.Text = tostring(opts.title or "GENESIS HUB")
+    brandLabel.Parent = topRow
+
+    local badgeFrame = Instance.new("Frame")
+    badgeFrame.Size = UDim2.fromOffset(92, 22)
+    badgeFrame.AnchorPoint = Vector2.new(1, 0.5)
+    badgeFrame.Position = UDim2.new(1, 0, 0.5, 0)
+    badgeFrame.BackgroundColor3 = Color3.fromHex("151924")
+    badgeFrame.BorderSizePixel = 0
+    badgeFrame.Parent = topRow
+    local badgeCorner = Instance.new("UICorner")
+    badgeCorner.CornerRadius = UDim.new(0, 5)
+    badgeCorner.Parent = badgeFrame
+    local badgeStroke = Instance.new("UIStroke")
+    badgeStroke.Color = Color3.fromHex("34D399")
+    badgeStroke.Thickness = 1
+    badgeStroke.Transparency = 0.25
+    badgeStroke.Parent = badgeFrame
+    local badgeLabel = Instance.new("TextLabel")
+    badgeLabel.Size = UDim2.fromScale(1, 1)
+    badgeLabel.BackgroundTransparency = 1
+    badgeLabel.Font = Enum.Font.GothamBold
+    badgeLabel.TextSize = 10
+    badgeLabel.TextColor3 = Color3.fromHex("34D399")
+    badgeLabel.Text = "[ACTIVE]"
+    badgeLabel.Parent = badgeFrame
+
+    local modeLabel = Instance.new("TextLabel")
+    modeLabel.Size = UDim2.new(1, 0, 0, 24)
+    modeLabel.Position = UDim2.fromOffset(0, 38)
+    modeLabel.BackgroundTransparency = 1
+    modeLabel.Font = Enum.Font.GothamBold
+    modeLabel.TextSize = 19
+    modeLabel.TextColor3 = Color3.fromHex("F8FAFC")
+    modeLabel.TextXAlignment = Enum.TextXAlignment.Left
+    modeLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    modeLabel.Text = "Idle"
+    modeLabel.Parent = body
+
+    local subLineLabel = Instance.new("TextLabel")
+    subLineLabel.Size = UDim2.new(1, 0, 0, 16)
+    subLineLabel.Position = UDim2.fromOffset(0, 64)
+    subLineLabel.BackgroundTransparency = 1
+    subLineLabel.Font = Enum.Font.Gotham
+    subLineLabel.TextSize = 12
+    subLineLabel.TextColor3 = Color3.fromHex("94A3B8")
+    subLineLabel.TextXAlignment = Enum.TextXAlignment.Left
+    subLineLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    subLineLabel.Text = "Zone: None"
+    subLineLabel.Parent = body
+
+    local traceLabel = Instance.new("TextLabel")
+    traceLabel.Size = UDim2.new(1, 0, 0, 16)
+    traceLabel.Position = UDim2.fromOffset(0, 82)
+    traceLabel.BackgroundTransparency = 1
+    traceLabel.Font = Enum.Font.GothamMedium
+    traceLabel.TextSize = 11
+    traceLabel.TextColor3 = Color3.fromHex("F5B82E")
+    traceLabel.TextXAlignment = Enum.TextXAlignment.Left
+    traceLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    traceLabel.Text = "Trace: Waiting"
+    traceLabel.Parent = body
+
+    local progBox = Instance.new("Frame")
+    progBox.Size = UDim2.new(1, 0, 0, 34)
+    progBox.Position = UDim2.fromOffset(0, 108)
+    progBox.BackgroundTransparency = 1
+    progBox.Parent = body
+
+    local goalLeftLabel = Instance.new("TextLabel")
+    goalLeftLabel.Size = UDim2.new(0.62, 0, 0, 16)
+    goalLeftLabel.BackgroundTransparency = 1
+    goalLeftLabel.Font = Enum.Font.GothamBold
+    goalLeftLabel.TextSize = 11
+    goalLeftLabel.TextColor3 = Color3.fromHex("CBD5E1")
+    goalLeftLabel.TextXAlignment = Enum.TextXAlignment.Left
+    goalLeftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLeftLabel.Text = "Active Goal"
+    goalLeftLabel.Parent = progBox
+
+    local goalRightLabel = Instance.new("TextLabel")
+    goalRightLabel.Size = UDim2.new(0.38, 0, 0, 16)
+    goalRightLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    goalRightLabel.BackgroundTransparency = 1
+    goalRightLabel.Font = Enum.Font.GothamMedium
+    goalRightLabel.TextSize = 11
+    goalRightLabel.TextColor3 = Color3.fromHex("94A3B8")
+    goalRightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    goalRightLabel.Text = "0% | ETA ?"
+    goalRightLabel.Parent = progBox
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 9)
+    track.Position = UDim2.fromOffset(0, 20)
+    track.BackgroundColor3 = Color3.fromHex("161B26")
+    track.BorderSizePixel = 0
+    track.ClipsDescendants = true
+    track.Parent = progBox
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(0, 5)
+    trackCorner.Parent = track
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.new(1, 1, 1)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(0, 5)
+    fillCorner.Parent = fill
+    local fillGrad = Instance.new("UIGradient")
+    fillGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
+        ColorSequenceKeypoint.new(1, Color3.fromHex("34D399")),
+    })
+    fillGrad.Parent = fill
+
+    local kpiRow = Instance.new("Frame")
+    kpiRow.Size = UDim2.new(1, 0, 0, 56)
+    kpiRow.Position = UDim2.fromOffset(0, 152)
+    kpiRow.BackgroundTransparency = 1
+    kpiRow.Parent = body
+
+    local function makeKpiCol(titleStr, colIdx)
+        local box = Instance.new("Frame")
+        box.Size = UDim2.new(1 / 3, -6, 1, 0)
+        box.Position = UDim2.new((colIdx - 1) / 3, (colIdx - 1) * 3, 0, 0)
+        box.BackgroundColor3 = Color3.fromHex("10131C")
+        box.BorderSizePixel = 0
+        box.Parent = kpiRow
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 6)
+        c.Parent = box
+        local s = Instance.new("UIStroke")
+        s.Color = Color3.fromHex("1E2433")
+        s.Thickness = 1
+        s.Parent = box
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, -12, 0, 15)
+        t.Position = UDim2.fromOffset(6, 6)
+        t.BackgroundTransparency = 1
+        t.Font = Enum.Font.GothamBold
+        t.TextSize = 10
+        t.TextColor3 = Color3.fromHex("64748B")
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.Text = titleStr
+        t.Parent = box
+        local v = Instance.new("TextLabel")
+        v.Size = UDim2.new(1, -12, 0, 30)
+        v.Position = UDim2.fromOffset(6, 21)
+        v.BackgroundTransparency = 1
+        v.Font = Enum.Font.GothamMedium
+        v.TextSize = 11
+        v.TextColor3 = Color3.fromHex("E2E8F0")
+        v.TextXAlignment = Enum.TextXAlignment.Left
+        v.TextYAlignment = Enum.TextYAlignment.Top
+        v.TextWrapped = true
+        v.Text = "--"
+        v.Parent = box
+        return v
+    end
+
+    local kpiRateVal = makeKpiCol("LIVE RATE", 1)
+    local kpiGainVal = makeKpiCol("SESSION GAINS", 2)
+    local kpiSysVal = makeKpiCol("HEALTH / SYSTEM", 3)
+
+    local btnBar = Instance.new("Frame")
+    btnBar.Size = UDim2.new(1, 0, 0, 36)
+    btnBar.Position = UDim2.new(0, 0, 1, -36)
+    btnBar.BackgroundTransparency = 1
+    btnBar.Parent = body
+
+    local wakeBtn = Instance.new("TextButton")
+    wakeBtn.Size = UDim2.new(0.58, -5, 1, 0)
+    wakeBtn.BackgroundColor3 = Color3.fromHex("F5B82E")
+    wakeBtn.BorderSizePixel = 0
+    wakeBtn.AutoButtonColor = false
+    wakeBtn.Font = Enum.Font.GothamBold
+    wakeBtn.TextSize = 12
+    wakeBtn.TextColor3 = Color3.fromHex("090B0F")
+    wakeBtn.Text = "Wake 3D / Close Overlay"
+    wakeBtn.Parent = btnBar
+    local wakeCorner = Instance.new("UICorner")
+    wakeCorner.CornerRadius = UDim.new(0, 7)
+    wakeCorner.Parent = wakeBtn
+
+    local pauseBtn = Instance.new("TextButton")
+    pauseBtn.Size = UDim2.new(0.42, -5, 1, 0)
+    pauseBtn.Position = UDim2.new(0.58, 5, 0, 0)
+    pauseBtn.BackgroundColor3 = Color3.fromHex("161B26")
+    pauseBtn.BorderSizePixel = 0
+    pauseBtn.AutoButtonColor = false
+    pauseBtn.Font = Enum.Font.GothamBold
+    pauseBtn.TextSize = 12
+    pauseBtn.TextColor3 = Color3.fromHex("F1F5F9")
+    pauseBtn.Text = "Pause / Resume"
+    pauseBtn.Parent = btnBar
+    local pauseCorner = Instance.new("UICorner")
+    pauseCorner.CornerRadius = UDim.new(0, 7)
+    pauseCorner.Parent = pauseBtn
+    local pauseStroke = Instance.new("UIStroke")
+    pauseStroke.Color = Color3.fromHex("2A3142")
+    pauseStroke.Thickness = 1
+    pauseStroke.Parent = pauseBtn
+
+    local conns = {}
+    local ctrl = {}
+    function ctrl:setVisible(vis)
+        elevateIdentity()
+        pcall(function()
+            gui.Enabled = vis == true
+        end)
+    end
+    function ctrl:isVisible()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+    end
+    function ctrl:update(data)
+        if type(data) ~= "table" then
+            return
+        end
+        elevateIdentity()
+        pcall(function()
+            local statusState = tostring(data.statusState or "active")
+            local statusTag = tostring(data.statusTag or "ACTIVE")
+            if string.sub(statusTag, 1, 1) ~= "[" then
+                statusTag = "[" .. statusTag .. "]"
+            end
+            local col = resolveSemanticColor(statusState, "34D399")
+            badgeLabel.Text = statusTag
+            badgeLabel.TextColor3 = col
+            badgeStroke.Color = col
+            goldAccent.BackgroundColor3 = col
+
+            if data.mode ~= nil then
+                modeLabel.Text = tostring(data.mode)
+            end
+            if data.zoneLine ~= nil then
+                subLineLabel.Text = tostring(data.zoneLine)
+            end
+            if data.trace ~= nil then
+                traceLabel.Text = tostring(data.trace)
+            end
+            if data.goalLabel ~= nil then
+                goalLeftLabel.Text = tostring(data.goalLabel)
+            end
+            local pct = math.clamp(sanitizeFiniteNumber(data.progressPct, 0), 0, 100)
+            local etaStr = tostring(data.etaText or "?")
+            goalRightLabel.Text = string.format("%.0f%% | ETA %s", pct, etaStr)
+            fill.Size = UDim2.new(pct / 100, 0, 1, 0)
+
+            if data.rateText ~= nil then
+                kpiRateVal.Text = tostring(data.rateText)
+            end
+            if data.gainsText ~= nil then
+                kpiGainVal.Text = tostring(data.gainsText)
+            end
+            if data.sysText ~= nil then
+                kpiSysVal.Text = tostring(data.sysText)
+            end
+            if data.isPaused ~= nil then
+                pauseBtn.Text = data.isPaused == true and "Resume Loops" or "Pause Loops"
+            end
+        end)
+    end
+    function ctrl:destroy()
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        pcall(function()
+            if gui and gui.Parent then
+                gui:Destroy()
+            end
+        end)
+    end
+
+    table.insert(conns, wakeBtn.MouseButton1Click:Connect(function()
+        if type(opts.onWake) == "function" then
+            pcall(opts.onWake)
+        else
+            ctrl:setVisible(false)
+        end
+    end))
+    table.insert(conns, pauseBtn.MouseButton1Click:Connect(function()
+        if type(opts.onTogglePause) == "function" then
+            pcall(opts.onTogglePause)
+        end
+    end))
+
+    return ctrl
+end
+
+-- ================= QUICK COMMAND PALETTE =================
+local function buildCommandPalette(hub, opts)
+    opts = type(opts) == "table" and opts or {}
+    local parentGui = getOverlayParentGui()
+    local old = parentGui:FindFirstChild("GenesisCommandPalette")
+    if old then
+        pcall(function()
+            old:Destroy()
+        end)
+    end
+
+    elevateIdentity()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisCommandPalette"
+    gui.DisplayOrder = 950
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Enabled = false
+    gui.Parent = parentGui
+
+    local backdrop = Instance.new("TextButton")
+    backdrop.Name = "Backdrop"
+    backdrop.Size = UDim2.fromScale(1, 1)
+    backdrop.BackgroundColor3 = Color3.new(0, 0, 0)
+    backdrop.BackgroundTransparency = 0.55
+    backdrop.Text = ""
+    backdrop.AutoButtonColor = false
+    backdrop.Parent = gui
+
+    local modal = Instance.new("Frame")
+    modal.Name = "PaletteModal"
+    modal.Size = UDim2.fromOffset(420, 344)
+    modal.AnchorPoint = Vector2.new(0.5, 0.5)
+    modal.Position = UDim2.fromScale(0.5, 0.45)
+    modal.BackgroundColor3 = Color3.fromHex("0C0F17")
+    modal.BorderSizePixel = 0
+    modal.ClipsDescendants = true
+    modal.Parent = gui
+
+    local mCorner = Instance.new("UICorner")
+    mCorner.CornerRadius = UDim.new(0, 10)
+    mCorner.Parent = modal
+
+    local mStroke = Instance.new("UIStroke")
+    mStroke.Color = Color3.fromHex("F5B82E")
+    mStroke.Thickness = 1
+    mStroke.Transparency = 0.35
+    mStroke.Parent = modal
+
+    local searchBox = Instance.new("TextBox")
+    searchBox.Name = "SearchInput"
+    searchBox.Size = UDim2.new(1, -24, 0, 34)
+    searchBox.Position = UDim2.fromOffset(12, 12)
+    searchBox.BackgroundColor3 = Color3.fromHex("141824")
+    searchBox.BorderSizePixel = 0
+    searchBox.ClearTextOnFocus = false
+    searchBox.Font = Enum.Font.GothamMedium
+    searchBox.TextSize = 13
+    searchBox.TextColor3 = Color3.fromHex("F8FAFC")
+    searchBox.PlaceholderText = "Type a command, mode, or teleport... (Esc to close)"
+    searchBox.PlaceholderColor3 = Color3.fromHex("64748B")
+    searchBox.TextXAlignment = Enum.TextXAlignment.Left
+    searchBox.Text = ""
+    searchBox.Parent = modal
+
+    local sPad = Instance.new("UIPadding")
+    sPad.PaddingLeft = UDim.new(0, 10)
+    sPad.PaddingRight = UDim.new(0, 10)
+    sPad.Parent = searchBox
+    local sCorner = Instance.new("UICorner")
+    sCorner.CornerRadius = UDim.new(0, 7)
+    sCorner.Parent = searchBox
+    local sStroke = Instance.new("UIStroke")
+    sStroke.Color = Color3.fromHex("252B3B")
+    sStroke.Thickness = 1
+    sStroke.Parent = searchBox
+
+    local MAX_ROWS = 8
+    local rows = table.create(MAX_ROWS)
+    local rowCmds = table.create(MAX_ROWS)
+    local registered = {}
+    local conns = {}
+
+    local listFrame = Instance.new("Frame")
+    listFrame.Name = "Results"
+    listFrame.Size = UDim2.new(1, -24, 0, MAX_ROWS * 34 + (MAX_ROWS - 1) * 3)
+    listFrame.Position = UDim2.fromOffset(12, 56)
+    listFrame.BackgroundTransparency = 1
+    listFrame.Parent = modal
+
+    local function setOpen(openState)
+        elevateIdentity()
+        gui.Enabled = openState == true
+        if openState == true then
+            searchBox.Text = ""
+            pcall(function()
+                searchBox:CaptureFocus()
+            end)
+        end
+    end
+
+    local function runCommand(cmd)
+        if type(cmd) ~= "table" or type(cmd.run) ~= "function" then
+            return
+        end
+        setOpen(false)
+        local ok, err = pcall(cmd.run)
+        if ok then
+            if hub and type(hub.notify) == "function" then
+                hub:notify("Command", tostring(cmd.title or cmd.id or "Executed"), 2, "zap")
+            end
+        elseif hub and type(hub.notify) == "function" then
+            hub:notify("Command Error", tostring(err), 4, "alert-triangle")
+        end
+    end
+
+    for i = 1, MAX_ROWS do
+        local btn = Instance.new("TextButton")
+        btn.Name = "Row_" .. tostring(i)
+        btn.Size = UDim2.new(1, 0, 0, 32)
+        btn.Position = UDim2.fromOffset(0, (i - 1) * 35)
+        btn.BackgroundColor3 = Color3.fromHex("111520")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Visible = false
+        btn.Parent = listFrame
+
+        local rCorner = Instance.new("UICorner")
+        rCorner.CornerRadius = UDim.new(0, 6)
+        rCorner.Parent = btn
+
+        local titleLbl = Instance.new("TextLabel")
+        titleLbl.Size = UDim2.new(1, -92, 0, 16)
+        titleLbl.Position = UDim2.fromOffset(10, 2)
+        titleLbl.BackgroundTransparency = 1
+        titleLbl.Font = Enum.Font.GothamBold
+        titleLbl.TextSize = 12
+        titleLbl.TextColor3 = Color3.fromHex("F1F5F9")
+        titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+        titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        titleLbl.Parent = btn
+
+        local subLbl = Instance.new("TextLabel")
+        subLbl.Size = UDim2.new(1, -92, 0, 12)
+        subLbl.Position = UDim2.fromOffset(10, 17)
+        subLbl.BackgroundTransparency = 1
+        subLbl.Font = Enum.Font.Gotham
+        subLbl.TextSize = 10
+        subLbl.TextColor3 = Color3.fromHex("64748B")
+        subLbl.TextXAlignment = Enum.TextXAlignment.Left
+        subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        subLbl.Parent = btn
+
+        local catLbl = Instance.new("TextLabel")
+        catLbl.Size = UDim2.fromOffset(74, 18)
+        catLbl.AnchorPoint = Vector2.new(1, 0.5)
+        catLbl.Position = UDim2.new(1, -8, 0.5, 0)
+        catLbl.BackgroundColor3 = Color3.fromHex("1A2030")
+        catLbl.BorderSizePixel = 0
+        catLbl.Font = Enum.Font.GothamBold
+        catLbl.TextSize = 9
+        catLbl.TextColor3 = Color3.fromHex("F5B82E")
+        catLbl.Parent = btn
+        local cc = Instance.new("UICorner")
+        cc.CornerRadius = UDim.new(0, 4)
+        cc.Parent = catLbl
+
+        rows[i] = { btn = btn, title = titleLbl, sub = subLbl, cat = catLbl }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local cmd = rowCmds[i]
+            if cmd then
+                runCommand(cmd)
+            end
+        end))
+    end
+
+    local function applyFilter(query)
+        local q = string.lower(tostring(query or ""))
+        local matched = 0
+        for _, cmd in ipairs(registered) do
+            local hay = string.lower(
+                tostring(cmd.title or "") .. " "
+                .. tostring(cmd.category or "") .. " "
+                .. tostring(cmd.keywords or "")
+            )
+            if #q == 0 or string.find(hay, q, 1, true) ~= nil then
+                matched = matched + 1
+                if matched <= MAX_ROWS then
+                    local slot = rows[matched]
+                    rowCmds[matched] = cmd
+                    slot.title.Text = tostring(cmd.title or cmd.id or "")
+                    slot.sub.Text = tostring(cmd.subtitle or "")
+                    slot.cat.Text = string.upper(tostring(cmd.category or "CMD"))
+                    slot.btn.Visible = true
+                else
+                    break
+                end
+            end
+        end
+        for i = matched + 1, MAX_ROWS do
+            rowCmds[i] = nil
+            rows[i].btn.Visible = false
+        end
+    end
+
+    table.insert(conns, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        applyFilter(searchBox.Text)
+    end))
+    table.insert(conns, searchBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed and rowCmds[1] then
+            runCommand(rowCmds[1])
+        end
+    end))
+    table.insert(conns, backdrop.MouseButton1Click:Connect(function()
+        setOpen(false)
+    end))
+
+    local cmdKey = opts.commandKey or Enum.KeyCode.K
+    table.insert(conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if input.KeyCode == Enum.KeyCode.Escape and gui.Enabled then
+            setOpen(false)
+            return
+        end
+        if gameProcessed then
+            return
+        end
+        if input.KeyCode == cmdKey and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+            local nextState = not gui.Enabled
+            setOpen(nextState)
+            if nextState then
+                applyFilter("")
+            end
+        end
+    end))
+
+    local ctrl = {}
+    function ctrl:setCommands(list)
+        registered = {}
+        if type(list) == "table" then
+            for _, cmd in ipairs(list) do
+                if type(cmd) == "table" and type(cmd.run) == "function" then
+                    table.insert(registered, cmd)
+                end
+            end
+        end
+        if gui.Enabled then
+            applyFilter(searchBox.Text)
+        end
+    end
+    function ctrl:toggle(forceState)
+        local nextState = (forceState ~= nil) and (forceState == true) or (not gui.Enabled)
+        setOpen(nextState)
+        if nextState then
+            applyFilter("")
+        end
+        return nextState
+    end
+    function ctrl:isOpen()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+    end
+    function ctrl:destroy()
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        pcall(function()
+            if gui and gui.Parent then
+                gui:Destroy()
+            end
+        end)
+    end
+    return ctrl
+end
+
 local function resolveIconColor(icon)
     if type(icon) ~= "string" then
         return nil
@@ -2528,6 +3232,7 @@ function UIHub.attachSettingsTab(window, opts)
                     local res = table.pack(origUpdate(self, ...))
                     enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
+                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -2538,6 +3243,7 @@ function UIHub.attachSettingsTab(window, opts)
                     local res = table.pack(origApply(self, ...))
                     enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
+                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -2546,6 +3252,7 @@ function UIHub.attachSettingsTab(window, opts)
             end)
             enforceTypographyLock(Library, false)
             applyMainFrameRim(Library)
+            fixWindowHeaderTitle(Library, opts.title or "GENESIS")
         end)
     end
 
@@ -2660,6 +3367,24 @@ local function makeFallbackHub(fallbackGui, Library)
         addDraggablePill = function()
             return nil
         end,
+        createAfkOverlay = function()
+            return {
+                setVisible = function()
+                end,
+                isVisible = function()
+                    return false
+                end,
+                update = function()
+                end,
+                destroy = function()
+                end,
+            }
+        end,
+        registerCommands = function()
+        end,
+        toggleCommandPalette = function()
+            return false
+        end,
         setTabBanner = function()
             return false
         end,
@@ -2714,6 +3439,7 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
+        IconSize = UDim2.fromOffset(22, 22),
         Font = Font.fromEnum(DEFAULT_FONT_ENUM),
         CornerRadius = 10,
         EnableSidebarResize = true,
@@ -2770,6 +3496,7 @@ function UIHub.create(opts)
 
     applyComboWickStyling(Library, Window, floatingToggle)
     enforceTypographyLock(Library, true)
+    fixWindowHeaderTitle(Library, opts.title or "Genesis Hub")
 
     local origTitle = opts.title or "Genesis Hub"
     local origFooter = opts.footer or "Genesis Suite"
@@ -2888,6 +3615,38 @@ function UIHub.create(opts)
             table.insert(self._floats, pill)
         end
         return pill
+    end
+
+    function hub:createAfkOverlay(overlayOpts)
+        self:ensureIdentity()
+        local merged = type(overlayOpts) == "table" and overlayOpts or {}
+        if merged.title == nil then
+            merged.title = (opts.title or "GENESIS") .. " HUB"
+        end
+        local overlay = buildAfkOverlay(self, merged)
+        if overlay then
+            table.insert(self._floats, overlay)
+        end
+        return overlay
+    end
+
+    function hub:registerCommands(commandsList)
+        self:ensureIdentity()
+        if not self._commandPalette then
+            self._commandPalette = buildCommandPalette(self, { commandKey = opts.commandKey })
+            table.insert(self._floats, self._commandPalette)
+        end
+        self._commandPalette:setCommands(commandsList)
+        return self._commandPalette
+    end
+
+    function hub:toggleCommandPalette(forceState)
+        self:ensureIdentity()
+        if not self._commandPalette then
+            self._commandPalette = buildCommandPalette(self, { commandKey = opts.commandKey })
+            table.insert(self._floats, self._commandPalette)
+        end
+        return self._commandPalette:toggle(forceState)
     end
 
     function hub:setTabBanner(tab, visible, title, text)

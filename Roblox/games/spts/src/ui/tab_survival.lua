@@ -194,14 +194,19 @@ local function resolveRadarHeroState(plr)
         tag, state, accent = "SAFE ZONE", "info", "info"
     end
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
-    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
+    local readableGear = {}
+    for _, raw in ipairs(info.equipped or {}) do
+        table.insert(readableGear, RadarService.humanizeGearName(raw))
+    end
+    local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
+    local hpPct = tonumber(info.hpPct) or 0
     local metrics = string.format(
-        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s",
+        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s",
         Theme.escapeRichText(info.status),
         Theme.escapeRichText(repStr),
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
-        State.formatNumber(info.hp),
+        hpPct,
         State.formatNumber(info.maxHp),
         Theme.escapeRichText(gearStr)
     )

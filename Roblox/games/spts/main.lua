@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "b0a5f00",
-    builtAt = "2026-12-13 11:02",
+    commit = "e3983b6",
+    builtAt = "2026-12-13 11:12",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
         { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
         { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
         { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
@@ -38,7 +39,6 @@ return {
         { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
         { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
         { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
-        { hash = "6381df2", date = "2026-12-12", message = "feat(spts): Phase 3.1 quest CPU fix, same-chain BT warp, QuestService fixes, and Dashboard redesign" },
     },
 }
 end
@@ -497,6 +497,35 @@ local function styleGroupbox(groupbox)
                 corner.CornerRadius = UDim.new(0, 2)
                 corner.Parent = bar
                 bar.Parent = top
+            end
+        end
+    end)
+end
+
+local function fixWindowHeaderTitle(Library, titleText)
+    if type(Library) ~= "table" or not Library.ScreenGui then
+        return
+    end
+    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
+    if not mainFrame or not mainFrame:IsA("GuiObject") then
+        return
+    end
+    local wanted = tostring(titleText or "")
+    pcall(function()
+        elevateIdentity()
+        for _, inst in ipairs(mainFrame:GetDescendants()) do
+            if inst:IsA("TextLabel") and inst.Text == wanted and inst.TextSize >= 18 then
+                inst.TextSize = 15
+                inst.TextTruncate = Enum.TextTruncate.None
+                inst.TextWrapped = false
+                inst.AutomaticSize = Enum.AutomaticSize.X
+                inst.Size = UDim2.new(0, 0, 1, 0)
+                inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+                local holder = inst.Parent
+                if holder and holder:IsA("GuiObject") then
+                    holder.ClipsDescendants = false
+                end
+                break
             end
         end
     end)
@@ -2007,6 +2036,681 @@ local function buildMiniHudPill(hub, text, _icon)
     return pill
 end
 
+-- ================= OLED AFK COMMAND SCREEN =================
+local function getOverlayParentGui()
+    local parentGui = CoreGui
+    if type(gethui) == "function" then
+        local okHui, hui = pcall(gethui)
+        if okHui and hui then
+            parentGui = hui
+        end
+    end
+    return parentGui
+end
+
+local function buildAfkOverlay(hub, opts)
+    opts = type(opts) == "table" and opts or {}
+    local parentGui = getOverlayParentGui()
+    local old = parentGui:FindFirstChild("GenesisAfkOverlay")
+    if old then
+        pcall(function()
+            old:Destroy()
+        end)
+    end
+
+    elevateIdentity()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisAfkOverlay"
+    gui.DisplayOrder = 40
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Enabled = false
+    gui.Parent = parentGui
+
+    local bg = Instance.new("Frame")
+    bg.Name = "MatteBackdrop"
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.BackgroundColor3 = Color3.fromHex("050608")
+    bg.BorderSizePixel = 0
+    bg.Parent = gui
+
+    local card = Instance.new("Frame")
+    card.Name = "SovereignCard"
+    card.Size = UDim2.fromOffset(480, 290)
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.fromScale(0.5, 0.5)
+    card.BackgroundColor3 = Color3.fromHex("0B0D14")
+    card.BorderSizePixel = 0
+    card.ClipsDescendants = true
+    card.Parent = bg
+
+    local cardCorner = Instance.new("UICorner")
+    cardCorner.CornerRadius = UDim.new(0, 12)
+    cardCorner.Parent = card
+
+    local cardStroke = Instance.new("UIStroke")
+    cardStroke.Color = Color3.fromHex("252B3B")
+    cardStroke.Thickness = 1
+    cardStroke.Parent = card
+
+    local goldAccent = Instance.new("Frame")
+    goldAccent.Name = "AccentLine"
+    goldAccent.Size = UDim2.new(1, 0, 0, 2)
+    goldAccent.BackgroundColor3 = Color3.fromHex("F5B82E")
+    goldAccent.BorderSizePixel = 0
+    goldAccent.Parent = card
+
+    local body = Instance.new("Frame")
+    body.Size = UDim2.new(1, 0, 1, -2)
+    body.Position = UDim2.fromOffset(0, 2)
+    body.BackgroundTransparency = 1
+    body.Parent = card
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 16)
+    pad.PaddingBottom = UDim.new(0, 16)
+    pad.PaddingLeft = UDim.new(0, 20)
+    pad.PaddingRight = UDim.new(0, 20)
+    pad.Parent = body
+
+    local topRow = Instance.new("Frame")
+    topRow.Size = UDim2.new(1, 0, 0, 28)
+    topRow.BackgroundTransparency = 1
+    topRow.Parent = body
+
+    local logoAsset = resolveGenesisLogo()
+    local titleOffset = 0
+    if type(logoAsset) == "string" and logoAsset ~= "zap" then
+        local logoImg = Instance.new("ImageLabel")
+        logoImg.Size = UDim2.fromOffset(22, 22)
+        logoImg.AnchorPoint = Vector2.new(0, 0.5)
+        logoImg.Position = UDim2.new(0, 0, 0.5, 0)
+        logoImg.BackgroundTransparency = 1
+        logoImg.Image = logoAsset
+        logoImg.ScaleType = Enum.ScaleType.Fit
+        logoImg.Parent = topRow
+        titleOffset = 30
+    end
+
+    local brandLabel = Instance.new("TextLabel")
+    brandLabel.Size = UDim2.new(1, -130, 1, 0)
+    brandLabel.Position = UDim2.fromOffset(titleOffset, 0)
+    brandLabel.BackgroundTransparency = 1
+    brandLabel.Font = Enum.Font.GothamBold
+    brandLabel.TextSize = 15
+    brandLabel.TextColor3 = Color3.fromHex("F1F5F9")
+    brandLabel.TextXAlignment = Enum.TextXAlignment.Left
+    brandLabel.Text = tostring(opts.title or "GENESIS HUB")
+    brandLabel.Parent = topRow
+
+    local badgeFrame = Instance.new("Frame")
+    badgeFrame.Size = UDim2.fromOffset(92, 22)
+    badgeFrame.AnchorPoint = Vector2.new(1, 0.5)
+    badgeFrame.Position = UDim2.new(1, 0, 0.5, 0)
+    badgeFrame.BackgroundColor3 = Color3.fromHex("151924")
+    badgeFrame.BorderSizePixel = 0
+    badgeFrame.Parent = topRow
+    local badgeCorner = Instance.new("UICorner")
+    badgeCorner.CornerRadius = UDim.new(0, 5)
+    badgeCorner.Parent = badgeFrame
+    local badgeStroke = Instance.new("UIStroke")
+    badgeStroke.Color = Color3.fromHex("34D399")
+    badgeStroke.Thickness = 1
+    badgeStroke.Transparency = 0.25
+    badgeStroke.Parent = badgeFrame
+    local badgeLabel = Instance.new("TextLabel")
+    badgeLabel.Size = UDim2.fromScale(1, 1)
+    badgeLabel.BackgroundTransparency = 1
+    badgeLabel.Font = Enum.Font.GothamBold
+    badgeLabel.TextSize = 10
+    badgeLabel.TextColor3 = Color3.fromHex("34D399")
+    badgeLabel.Text = "[ACTIVE]"
+    badgeLabel.Parent = badgeFrame
+
+    local modeLabel = Instance.new("TextLabel")
+    modeLabel.Size = UDim2.new(1, 0, 0, 24)
+    modeLabel.Position = UDim2.fromOffset(0, 38)
+    modeLabel.BackgroundTransparency = 1
+    modeLabel.Font = Enum.Font.GothamBold
+    modeLabel.TextSize = 19
+    modeLabel.TextColor3 = Color3.fromHex("F8FAFC")
+    modeLabel.TextXAlignment = Enum.TextXAlignment.Left
+    modeLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    modeLabel.Text = "Idle"
+    modeLabel.Parent = body
+
+    local subLineLabel = Instance.new("TextLabel")
+    subLineLabel.Size = UDim2.new(1, 0, 0, 16)
+    subLineLabel.Position = UDim2.fromOffset(0, 64)
+    subLineLabel.BackgroundTransparency = 1
+    subLineLabel.Font = Enum.Font.Gotham
+    subLineLabel.TextSize = 12
+    subLineLabel.TextColor3 = Color3.fromHex("94A3B8")
+    subLineLabel.TextXAlignment = Enum.TextXAlignment.Left
+    subLineLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    subLineLabel.Text = "Zone: None"
+    subLineLabel.Parent = body
+
+    local traceLabel = Instance.new("TextLabel")
+    traceLabel.Size = UDim2.new(1, 0, 0, 16)
+    traceLabel.Position = UDim2.fromOffset(0, 82)
+    traceLabel.BackgroundTransparency = 1
+    traceLabel.Font = Enum.Font.GothamMedium
+    traceLabel.TextSize = 11
+    traceLabel.TextColor3 = Color3.fromHex("F5B82E")
+    traceLabel.TextXAlignment = Enum.TextXAlignment.Left
+    traceLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    traceLabel.Text = "Trace: Waiting"
+    traceLabel.Parent = body
+
+    local progBox = Instance.new("Frame")
+    progBox.Size = UDim2.new(1, 0, 0, 34)
+    progBox.Position = UDim2.fromOffset(0, 108)
+    progBox.BackgroundTransparency = 1
+    progBox.Parent = body
+
+    local goalLeftLabel = Instance.new("TextLabel")
+    goalLeftLabel.Size = UDim2.new(0.62, 0, 0, 16)
+    goalLeftLabel.BackgroundTransparency = 1
+    goalLeftLabel.Font = Enum.Font.GothamBold
+    goalLeftLabel.TextSize = 11
+    goalLeftLabel.TextColor3 = Color3.fromHex("CBD5E1")
+    goalLeftLabel.TextXAlignment = Enum.TextXAlignment.Left
+    goalLeftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLeftLabel.Text = "Active Goal"
+    goalLeftLabel.Parent = progBox
+
+    local goalRightLabel = Instance.new("TextLabel")
+    goalRightLabel.Size = UDim2.new(0.38, 0, 0, 16)
+    goalRightLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    goalRightLabel.BackgroundTransparency = 1
+    goalRightLabel.Font = Enum.Font.GothamMedium
+    goalRightLabel.TextSize = 11
+    goalRightLabel.TextColor3 = Color3.fromHex("94A3B8")
+    goalRightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    goalRightLabel.Text = "0% | ETA ?"
+    goalRightLabel.Parent = progBox
+
+    local track = Instance.new("Frame")
+    track.Size = UDim2.new(1, 0, 0, 9)
+    track.Position = UDim2.fromOffset(0, 20)
+    track.BackgroundColor3 = Color3.fromHex("161B26")
+    track.BorderSizePixel = 0
+    track.ClipsDescendants = true
+    track.Parent = progBox
+    local trackCorner = Instance.new("UICorner")
+    trackCorner.CornerRadius = UDim.new(0, 5)
+    trackCorner.Parent = track
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new(0, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.new(1, 1, 1)
+    fill.BorderSizePixel = 0
+    fill.Parent = track
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.CornerRadius = UDim.new(0, 5)
+    fillCorner.Parent = fill
+    local fillGrad = Instance.new("UIGradient")
+    fillGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromHex("F5B82E")),
+        ColorSequenceKeypoint.new(1, Color3.fromHex("34D399")),
+    })
+    fillGrad.Parent = fill
+
+    local kpiRow = Instance.new("Frame")
+    kpiRow.Size = UDim2.new(1, 0, 0, 56)
+    kpiRow.Position = UDim2.fromOffset(0, 152)
+    kpiRow.BackgroundTransparency = 1
+    kpiRow.Parent = body
+
+    local function makeKpiCol(titleStr, colIdx)
+        local box = Instance.new("Frame")
+        box.Size = UDim2.new(1 / 3, -6, 1, 0)
+        box.Position = UDim2.new((colIdx - 1) / 3, (colIdx - 1) * 3, 0, 0)
+        box.BackgroundColor3 = Color3.fromHex("10131C")
+        box.BorderSizePixel = 0
+        box.Parent = kpiRow
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 6)
+        c.Parent = box
+        local s = Instance.new("UIStroke")
+        s.Color = Color3.fromHex("1E2433")
+        s.Thickness = 1
+        s.Parent = box
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, -12, 0, 15)
+        t.Position = UDim2.fromOffset(6, 6)
+        t.BackgroundTransparency = 1
+        t.Font = Enum.Font.GothamBold
+        t.TextSize = 10
+        t.TextColor3 = Color3.fromHex("64748B")
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.Text = titleStr
+        t.Parent = box
+        local v = Instance.new("TextLabel")
+        v.Size = UDim2.new(1, -12, 0, 30)
+        v.Position = UDim2.fromOffset(6, 21)
+        v.BackgroundTransparency = 1
+        v.Font = Enum.Font.GothamMedium
+        v.TextSize = 11
+        v.TextColor3 = Color3.fromHex("E2E8F0")
+        v.TextXAlignment = Enum.TextXAlignment.Left
+        v.TextYAlignment = Enum.TextYAlignment.Top
+        v.TextWrapped = true
+        v.Text = "--"
+        v.Parent = box
+        return v
+    end
+
+    local kpiRateVal = makeKpiCol("LIVE RATE", 1)
+    local kpiGainVal = makeKpiCol("SESSION GAINS", 2)
+    local kpiSysVal = makeKpiCol("HEALTH / SYSTEM", 3)
+
+    local btnBar = Instance.new("Frame")
+    btnBar.Size = UDim2.new(1, 0, 0, 36)
+    btnBar.Position = UDim2.new(0, 0, 1, -36)
+    btnBar.BackgroundTransparency = 1
+    btnBar.Parent = body
+
+    local wakeBtn = Instance.new("TextButton")
+    wakeBtn.Size = UDim2.new(0.58, -5, 1, 0)
+    wakeBtn.BackgroundColor3 = Color3.fromHex("F5B82E")
+    wakeBtn.BorderSizePixel = 0
+    wakeBtn.AutoButtonColor = false
+    wakeBtn.Font = Enum.Font.GothamBold
+    wakeBtn.TextSize = 12
+    wakeBtn.TextColor3 = Color3.fromHex("090B0F")
+    wakeBtn.Text = "Wake 3D / Close Overlay"
+    wakeBtn.Parent = btnBar
+    local wakeCorner = Instance.new("UICorner")
+    wakeCorner.CornerRadius = UDim.new(0, 7)
+    wakeCorner.Parent = wakeBtn
+
+    local pauseBtn = Instance.new("TextButton")
+    pauseBtn.Size = UDim2.new(0.42, -5, 1, 0)
+    pauseBtn.Position = UDim2.new(0.58, 5, 0, 0)
+    pauseBtn.BackgroundColor3 = Color3.fromHex("161B26")
+    pauseBtn.BorderSizePixel = 0
+    pauseBtn.AutoButtonColor = false
+    pauseBtn.Font = Enum.Font.GothamBold
+    pauseBtn.TextSize = 12
+    pauseBtn.TextColor3 = Color3.fromHex("F1F5F9")
+    pauseBtn.Text = "Pause / Resume"
+    pauseBtn.Parent = btnBar
+    local pauseCorner = Instance.new("UICorner")
+    pauseCorner.CornerRadius = UDim.new(0, 7)
+    pauseCorner.Parent = pauseBtn
+    local pauseStroke = Instance.new("UIStroke")
+    pauseStroke.Color = Color3.fromHex("2A3142")
+    pauseStroke.Thickness = 1
+    pauseStroke.Parent = pauseBtn
+
+    local conns = {}
+    local ctrl = {}
+    function ctrl:setVisible(vis)
+        elevateIdentity()
+        pcall(function()
+            gui.Enabled = vis == true
+        end)
+    end
+    function ctrl:isVisible()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+    end
+    function ctrl:update(data)
+        if type(data) ~= "table" then
+            return
+        end
+        elevateIdentity()
+        pcall(function()
+            local statusState = tostring(data.statusState or "active")
+            local statusTag = tostring(data.statusTag or "ACTIVE")
+            if string.sub(statusTag, 1, 1) ~= "[" then
+                statusTag = "[" .. statusTag .. "]"
+            end
+            local col = resolveSemanticColor(statusState, "34D399")
+            badgeLabel.Text = statusTag
+            badgeLabel.TextColor3 = col
+            badgeStroke.Color = col
+            goldAccent.BackgroundColor3 = col
+
+            if data.mode ~= nil then
+                modeLabel.Text = tostring(data.mode)
+            end
+            if data.zoneLine ~= nil then
+                subLineLabel.Text = tostring(data.zoneLine)
+            end
+            if data.trace ~= nil then
+                traceLabel.Text = tostring(data.trace)
+            end
+            if data.goalLabel ~= nil then
+                goalLeftLabel.Text = tostring(data.goalLabel)
+            end
+            local pct = math.clamp(sanitizeFiniteNumber(data.progressPct, 0), 0, 100)
+            local etaStr = tostring(data.etaText or "?")
+            goalRightLabel.Text = string.format("%.0f%% | ETA %s", pct, etaStr)
+            fill.Size = UDim2.new(pct / 100, 0, 1, 0)
+
+            if data.rateText ~= nil then
+                kpiRateVal.Text = tostring(data.rateText)
+            end
+            if data.gainsText ~= nil then
+                kpiGainVal.Text = tostring(data.gainsText)
+            end
+            if data.sysText ~= nil then
+                kpiSysVal.Text = tostring(data.sysText)
+            end
+            if data.isPaused ~= nil then
+                pauseBtn.Text = data.isPaused == true and "Resume Loops" or "Pause Loops"
+            end
+        end)
+    end
+    function ctrl:destroy()
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        pcall(function()
+            if gui and gui.Parent then
+                gui:Destroy()
+            end
+        end)
+    end
+
+    table.insert(conns, wakeBtn.MouseButton1Click:Connect(function()
+        if type(opts.onWake) == "function" then
+            pcall(opts.onWake)
+        else
+            ctrl:setVisible(false)
+        end
+    end))
+    table.insert(conns, pauseBtn.MouseButton1Click:Connect(function()
+        if type(opts.onTogglePause) == "function" then
+            pcall(opts.onTogglePause)
+        end
+    end))
+
+    return ctrl
+end
+
+-- ================= QUICK COMMAND PALETTE =================
+local function buildCommandPalette(hub, opts)
+    opts = type(opts) == "table" and opts or {}
+    local parentGui = getOverlayParentGui()
+    local old = parentGui:FindFirstChild("GenesisCommandPalette")
+    if old then
+        pcall(function()
+            old:Destroy()
+        end)
+    end
+
+    elevateIdentity()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "GenesisCommandPalette"
+    gui.DisplayOrder = 950
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.Enabled = false
+    gui.Parent = parentGui
+
+    local backdrop = Instance.new("TextButton")
+    backdrop.Name = "Backdrop"
+    backdrop.Size = UDim2.fromScale(1, 1)
+    backdrop.BackgroundColor3 = Color3.new(0, 0, 0)
+    backdrop.BackgroundTransparency = 0.55
+    backdrop.Text = ""
+    backdrop.AutoButtonColor = false
+    backdrop.Parent = gui
+
+    local modal = Instance.new("Frame")
+    modal.Name = "PaletteModal"
+    modal.Size = UDim2.fromOffset(420, 344)
+    modal.AnchorPoint = Vector2.new(0.5, 0.5)
+    modal.Position = UDim2.fromScale(0.5, 0.45)
+    modal.BackgroundColor3 = Color3.fromHex("0C0F17")
+    modal.BorderSizePixel = 0
+    modal.ClipsDescendants = true
+    modal.Parent = gui
+
+    local mCorner = Instance.new("UICorner")
+    mCorner.CornerRadius = UDim.new(0, 10)
+    mCorner.Parent = modal
+
+    local mStroke = Instance.new("UIStroke")
+    mStroke.Color = Color3.fromHex("F5B82E")
+    mStroke.Thickness = 1
+    mStroke.Transparency = 0.35
+    mStroke.Parent = modal
+
+    local searchBox = Instance.new("TextBox")
+    searchBox.Name = "SearchInput"
+    searchBox.Size = UDim2.new(1, -24, 0, 34)
+    searchBox.Position = UDim2.fromOffset(12, 12)
+    searchBox.BackgroundColor3 = Color3.fromHex("141824")
+    searchBox.BorderSizePixel = 0
+    searchBox.ClearTextOnFocus = false
+    searchBox.Font = Enum.Font.GothamMedium
+    searchBox.TextSize = 13
+    searchBox.TextColor3 = Color3.fromHex("F8FAFC")
+    searchBox.PlaceholderText = "Type a command, mode, or teleport... (Esc to close)"
+    searchBox.PlaceholderColor3 = Color3.fromHex("64748B")
+    searchBox.TextXAlignment = Enum.TextXAlignment.Left
+    searchBox.Text = ""
+    searchBox.Parent = modal
+
+    local sPad = Instance.new("UIPadding")
+    sPad.PaddingLeft = UDim.new(0, 10)
+    sPad.PaddingRight = UDim.new(0, 10)
+    sPad.Parent = searchBox
+    local sCorner = Instance.new("UICorner")
+    sCorner.CornerRadius = UDim.new(0, 7)
+    sCorner.Parent = searchBox
+    local sStroke = Instance.new("UIStroke")
+    sStroke.Color = Color3.fromHex("252B3B")
+    sStroke.Thickness = 1
+    sStroke.Parent = searchBox
+
+    local MAX_ROWS = 8
+    local rows = table.create(MAX_ROWS)
+    local rowCmds = table.create(MAX_ROWS)
+    local registered = {}
+    local conns = {}
+
+    local listFrame = Instance.new("Frame")
+    listFrame.Name = "Results"
+    listFrame.Size = UDim2.new(1, -24, 0, MAX_ROWS * 34 + (MAX_ROWS - 1) * 3)
+    listFrame.Position = UDim2.fromOffset(12, 56)
+    listFrame.BackgroundTransparency = 1
+    listFrame.Parent = modal
+
+    local function setOpen(openState)
+        elevateIdentity()
+        gui.Enabled = openState == true
+        if openState == true then
+            searchBox.Text = ""
+            pcall(function()
+                searchBox:CaptureFocus()
+            end)
+        end
+    end
+
+    local function runCommand(cmd)
+        if type(cmd) ~= "table" or type(cmd.run) ~= "function" then
+            return
+        end
+        setOpen(false)
+        local ok, err = pcall(cmd.run)
+        if ok then
+            if hub and type(hub.notify) == "function" then
+                hub:notify("Command", tostring(cmd.title or cmd.id or "Executed"), 2, "zap")
+            end
+        elseif hub and type(hub.notify) == "function" then
+            hub:notify("Command Error", tostring(err), 4, "alert-triangle")
+        end
+    end
+
+    for i = 1, MAX_ROWS do
+        local btn = Instance.new("TextButton")
+        btn.Name = "Row_" .. tostring(i)
+        btn.Size = UDim2.new(1, 0, 0, 32)
+        btn.Position = UDim2.fromOffset(0, (i - 1) * 35)
+        btn.BackgroundColor3 = Color3.fromHex("111520")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Visible = false
+        btn.Parent = listFrame
+
+        local rCorner = Instance.new("UICorner")
+        rCorner.CornerRadius = UDim.new(0, 6)
+        rCorner.Parent = btn
+
+        local titleLbl = Instance.new("TextLabel")
+        titleLbl.Size = UDim2.new(1, -92, 0, 16)
+        titleLbl.Position = UDim2.fromOffset(10, 2)
+        titleLbl.BackgroundTransparency = 1
+        titleLbl.Font = Enum.Font.GothamBold
+        titleLbl.TextSize = 12
+        titleLbl.TextColor3 = Color3.fromHex("F1F5F9")
+        titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+        titleLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        titleLbl.Parent = btn
+
+        local subLbl = Instance.new("TextLabel")
+        subLbl.Size = UDim2.new(1, -92, 0, 12)
+        subLbl.Position = UDim2.fromOffset(10, 17)
+        subLbl.BackgroundTransparency = 1
+        subLbl.Font = Enum.Font.Gotham
+        subLbl.TextSize = 10
+        subLbl.TextColor3 = Color3.fromHex("64748B")
+        subLbl.TextXAlignment = Enum.TextXAlignment.Left
+        subLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        subLbl.Parent = btn
+
+        local catLbl = Instance.new("TextLabel")
+        catLbl.Size = UDim2.fromOffset(74, 18)
+        catLbl.AnchorPoint = Vector2.new(1, 0.5)
+        catLbl.Position = UDim2.new(1, -8, 0.5, 0)
+        catLbl.BackgroundColor3 = Color3.fromHex("1A2030")
+        catLbl.BorderSizePixel = 0
+        catLbl.Font = Enum.Font.GothamBold
+        catLbl.TextSize = 9
+        catLbl.TextColor3 = Color3.fromHex("F5B82E")
+        catLbl.Parent = btn
+        local cc = Instance.new("UICorner")
+        cc.CornerRadius = UDim.new(0, 4)
+        cc.Parent = catLbl
+
+        rows[i] = { btn = btn, title = titleLbl, sub = subLbl, cat = catLbl }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local cmd = rowCmds[i]
+            if cmd then
+                runCommand(cmd)
+            end
+        end))
+    end
+
+    local function applyFilter(query)
+        local q = string.lower(tostring(query or ""))
+        local matched = 0
+        for _, cmd in ipairs(registered) do
+            local hay = string.lower(
+                tostring(cmd.title or "") .. " "
+                .. tostring(cmd.category or "") .. " "
+                .. tostring(cmd.keywords or "")
+            )
+            if #q == 0 or string.find(hay, q, 1, true) ~= nil then
+                matched = matched + 1
+                if matched <= MAX_ROWS then
+                    local slot = rows[matched]
+                    rowCmds[matched] = cmd
+                    slot.title.Text = tostring(cmd.title or cmd.id or "")
+                    slot.sub.Text = tostring(cmd.subtitle or "")
+                    slot.cat.Text = string.upper(tostring(cmd.category or "CMD"))
+                    slot.btn.Visible = true
+                else
+                    break
+                end
+            end
+        end
+        for i = matched + 1, MAX_ROWS do
+            rowCmds[i] = nil
+            rows[i].btn.Visible = false
+        end
+    end
+
+    table.insert(conns, searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        applyFilter(searchBox.Text)
+    end))
+    table.insert(conns, searchBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed and rowCmds[1] then
+            runCommand(rowCmds[1])
+        end
+    end))
+    table.insert(conns, backdrop.MouseButton1Click:Connect(function()
+        setOpen(false)
+    end))
+
+    local cmdKey = opts.commandKey or Enum.KeyCode.K
+    table.insert(conns, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if input.KeyCode == Enum.KeyCode.Escape and gui.Enabled then
+            setOpen(false)
+            return
+        end
+        if gameProcessed then
+            return
+        end
+        if input.KeyCode == cmdKey and UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+            local nextState = not gui.Enabled
+            setOpen(nextState)
+            if nextState then
+                applyFilter("")
+            end
+        end
+    end))
+
+    local ctrl = {}
+    function ctrl:setCommands(list)
+        registered = {}
+        if type(list) == "table" then
+            for _, cmd in ipairs(list) do
+                if type(cmd) == "table" and type(cmd.run) == "function" then
+                    table.insert(registered, cmd)
+                end
+            end
+        end
+        if gui.Enabled then
+            applyFilter(searchBox.Text)
+        end
+    end
+    function ctrl:toggle(forceState)
+        local nextState = (forceState ~= nil) and (forceState == true) or (not gui.Enabled)
+        setOpen(nextState)
+        if nextState then
+            applyFilter("")
+        end
+        return nextState
+    end
+    function ctrl:isOpen()
+        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+    end
+    function ctrl:destroy()
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        pcall(function()
+            if gui and gui.Parent then
+                gui:Destroy()
+            end
+        end)
+    end
+    return ctrl
+end
+
 local function resolveIconColor(icon)
     if type(icon) ~= "string" then
         return nil
@@ -2575,6 +3279,7 @@ function UIHub.attachSettingsTab(window, opts)
                     local res = table.pack(origUpdate(self, ...))
                     enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
+                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -2585,6 +3290,7 @@ function UIHub.attachSettingsTab(window, opts)
                     local res = table.pack(origApply(self, ...))
                     enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
+                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -2593,6 +3299,7 @@ function UIHub.attachSettingsTab(window, opts)
             end)
             enforceTypographyLock(Library, false)
             applyMainFrameRim(Library)
+            fixWindowHeaderTitle(Library, opts.title or "GENESIS")
         end)
     end
 
@@ -2707,6 +3414,24 @@ local function makeFallbackHub(fallbackGui, Library)
         addDraggablePill = function()
             return nil
         end,
+        createAfkOverlay = function()
+            return {
+                setVisible = function()
+                end,
+                isVisible = function()
+                    return false
+                end,
+                update = function()
+                end,
+                destroy = function()
+                end,
+            }
+        end,
+        registerCommands = function()
+        end,
+        toggleCommandPalette = function()
+            return false
+        end,
         setTabBanner = function()
             return false
         end,
@@ -2761,6 +3486,7 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
+        IconSize = UDim2.fromOffset(22, 22),
         Font = Font.fromEnum(DEFAULT_FONT_ENUM),
         CornerRadius = 10,
         EnableSidebarResize = true,
@@ -2817,6 +3543,7 @@ function UIHub.create(opts)
 
     applyComboWickStyling(Library, Window, floatingToggle)
     enforceTypographyLock(Library, true)
+    fixWindowHeaderTitle(Library, opts.title or "Genesis Hub")
 
     local origTitle = opts.title or "Genesis Hub"
     local origFooter = opts.footer or "Genesis Suite"
@@ -2935,6 +3662,38 @@ function UIHub.create(opts)
             table.insert(self._floats, pill)
         end
         return pill
+    end
+
+    function hub:createAfkOverlay(overlayOpts)
+        self:ensureIdentity()
+        local merged = type(overlayOpts) == "table" and overlayOpts or {}
+        if merged.title == nil then
+            merged.title = (opts.title or "GENESIS") .. " HUB"
+        end
+        local overlay = buildAfkOverlay(self, merged)
+        if overlay then
+            table.insert(self._floats, overlay)
+        end
+        return overlay
+    end
+
+    function hub:registerCommands(commandsList)
+        self:ensureIdentity()
+        if not self._commandPalette then
+            self._commandPalette = buildCommandPalette(self, { commandKey = opts.commandKey })
+            table.insert(self._floats, self._commandPalette)
+        end
+        self._commandPalette:setCommands(commandsList)
+        return self._commandPalette
+    end
+
+    function hub:toggleCommandPalette(forceState)
+        self:ensureIdentity()
+        if not self._commandPalette then
+            self._commandPalette = buildCommandPalette(self, { commandKey = opts.commandKey })
+            table.insert(self._floats, self._commandPalette)
+        end
+        return self._commandPalette:toggle(forceState)
     end
 
     function hub:setTabBanner(tab, visible, title, text)
@@ -17688,6 +18447,28 @@ function RadarService.findPlayerByName(name)
     return nil
 end
 
+-- --- Gear Name Formatting ---
+local GEAR_NAME_MAP = {
+    SPTS_Dumbell_Weight = "Dumbbell",
+    SPTS_Dumbbell_Weight = "Dumbbell",
+    SPTS_BT_Weight = "Chain",
+    SPTS_Weight = "Leg Weight",
+    SPTS_InvAcc_Wing = "Wing",
+    SPTS_InvAcc_Armor = "Armor",
+}
+
+function RadarService.humanizeGearName(rawName)
+    local name = tostring(rawName or "")
+    if GEAR_NAME_MAP[name] then
+        return GEAR_NAME_MAP[name]
+    end
+    local clean = string.gsub(name, "^SPTS_InvAcc_", "")
+    clean = string.gsub(clean, "^SPTS_", "")
+    clean = string.gsub(clean, "_AURA$", " Aura")
+    clean = string.gsub(clean, "_", " ")
+    return clean
+end
+
 -- --- Threat Inspector (100% Real Replicated Data) ---
 function RadarService.inspectPlayer(plr)
     if not plr or not plr.Parent then
@@ -17706,6 +18487,8 @@ function RadarService.inspectPlayer(plr)
     local repNum = tonumber(rawRep)
 
     local hp = hum and hum.Health or 0
+    local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
+    local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHpVal = hum and hum:FindFirstChild("MaxHP", true)
     local maxHp = 0
     if maxHpVal and maxHpVal:IsA("ValueBase") and tonumber(maxHpVal.Value) and tonumber(maxHpVal.Value) > 0 then
@@ -17768,6 +18551,7 @@ function RadarService.inspectPlayer(plr)
         status = statusText,
         realRep = repNum,
         hp = hp,
+        hpPct = hpPct,
         maxHp = maxHp,
         effectiveOffense = effectiveOffense,
         dist = dist,
@@ -17785,10 +18569,15 @@ function RadarService.formatInspectText(plr)
         return '<font color="#94A3B8"><b>No Target Selected</b></font>\nSelect a player to inspect live telemetry.'
     end
     local distStr = (info.dist >= 0) and (tostring(info.dist) .. "m") or "?"
-    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
+    local readableGear = {}
+    for _, raw in ipairs(info.equipped or {}) do
+        table.insert(readableGear, RadarService.humanizeGearName(raw))
+    end
+    local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
+    local hpPct = tonumber(info.hpPct) or 0
     return string.format(
-        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s',
+        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s',
         info.verdictColor,
         info.name,
         info.displayName,
@@ -17799,7 +18588,7 @@ function RadarService.formatInspectText(plr)
         repStr,
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
-        State.formatNumber(info.hp),
+        hpPct,
         State.formatNumber(info.maxHp),
         gearStr
     )
@@ -23807,6 +24596,55 @@ local function applyConfigPatch(hub, patch)
     end
 end
 
+function TabCommand.resolveDecisionTrace()
+    if State.updateGuardPaused == true then
+        return "Update Guard Paused"
+    end
+    if State.paused == true then
+        return "Paused (Manual)"
+    end
+    if State.isEvading == true or State.isCombatRetreating == true then
+        return "Evading / HP Retreat"
+    end
+    if State.isQuestTalking == true then
+        return "Quest Dialogue Active"
+    end
+    if State.isRollingPack == true then
+        return "Rolling Gear Pack"
+    end
+    local mode = tostring(State.activeMode or "Idle")
+    local doing = tostring(State.doing or "")
+    if State.isDumbbellMobSync == true then
+        return "Dumbbell FS+Mobs > " .. (string.find(doing, "Blitz", 1, true) and "Blitz" or "Combat")
+    end
+    if mode == "Combat" then
+        if Config.get("cb_hunt_index_enabled") == true then
+            return "Combat Priority > Hunt Index"
+        end
+        local zm = tostring(Config.get("cb_zone_mode") or "Combat")
+        if string.find(zm, "Blitz", 1, true) or string.find(doing, "Blitz", 1, true) then
+            return "Combat Priority > Shard Blitz"
+        end
+        return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
+    end
+    if mode == "Training" then
+        local trMode = tostring(Config.get("tr_mode") or "Manual")
+        local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
+        if string.find(trMode, "Quest", 1, true) then
+            local btMode = tostring(Config.get("tr_bt_mode") or "")
+            if stat == "BT" and string.find(btMode, "Death", 1, true) then
+                return "Quest Priority > BT Death-Train"
+            end
+            return "Quest Priority > " .. stat .. " Ladder"
+        end
+        return "Manual Training > " .. stat
+    end
+    if Config.get("tr_enabled") ~= true and Config.get("cb_enabled") ~= true and Config.get("cb_hunt_index_enabled") ~= true then
+        return "Idle (No Active Loops)"
+    end
+    return "Standby / Routing"
+end
+
 local function resolveHeroState()
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "Idle")
@@ -23843,13 +24681,15 @@ local function resolveHeroState()
     local dodges = (tonumber(State.proxDodgeCount) or 0)
         + (tonumber(State.uiDodgeCount) or 0)
         + (tonumber(State.mobDodgeCount) or 0)
+    local traceTxt = Theme.escapeRichText(TabCommand.resolveDecisionTrace())
     local metrics = string.format(
-        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d",
+        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d\n<font color=\"#F5B82E\">Trace: %s</font>",
         zoneLine,
         hpColor,
         hpPct,
         deaths,
-        dodges
+        dodges,
+        traceTxt
     )
     local heroTitle = mode
     if string.find(doing, "Blitz", 1, true) then
@@ -24167,124 +25007,113 @@ local function buildHeroAndControls(ctx, tab)
     })
 end
 
+local PRESET_PATCHES = {
+    quest_pilot = {
+        label = "Quest Pilot",
+        icon = "zap",
+        patch = {
+            pause_all = false,
+            tr_enabled = true,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            tr_mode = "Quest Priority Auto",
+            q_follow_priority_in_train = true,
+            tr_bt_mode = "Safe AFK",
+            tr_bt_hp_retreat = true,
+            cb_quest_override = true,
+            up_buy_mode = "Match Active Training",
+        },
+    },
+    shard_blitz = {
+        label = "Shard Blitz",
+        icon = "swords",
+        patch = {
+            pause_all = false,
+            cb_enabled = true,
+            tr_enabled = false,
+            cb_hunt_index_enabled = false,
+            cb_zone_mode = "Shard Blitz (All Safe)",
+            cb_prioritize_mob_over_train = true,
+            cb_hold_dumbbell = true,
+            tr_dumbbell_farm_mobs = true,
+            cb_mob_auto_dodge = true,
+        },
+    },
+    bt_death = {
+        label = "BT Death-Train",
+        icon = "shield",
+        patch = {
+            pause_all = false,
+            tr_enabled = true,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            tr_mode = "Single Stat",
+            tr_stat = "BT",
+            tr_bt_mode = "Death-Train",
+            tr_bt_hp_retreat = true,
+            tr_auto_chain = true,
+            tr_dual_bt_fs = false,
+            tr_dual_bt_pp_fly = false,
+        },
+    },
+    hunt_index = {
+        label = "Hunt Index",
+        icon = "trophy",
+        patch = {
+            pause_all = false,
+            cb_hunt_index_enabled = true,
+            cb_hunt_index_target = "Auto Lowest",
+            cb_hunt_index_after = "Continue Next Index",
+            q_auto_index = true,
+        },
+    },
+    potato_stealth = {
+        label = "Potato Stealth",
+        icon = "cpu",
+        extra = function()
+            pcall(TrainService.applyOptimalGameSettings)
+        end,
+        patch = {
+            perf_extreme_afk = true,
+            perf_vfx_nuke = true,
+            perf_hide_drop_vfx = true,
+            surv_auto_invis = true,
+            surv_auto_conceal_aura = true,
+            surv_human_input_ping = true,
+            surv_block_game_rejoin = true,
+            surv_crowd_hop_enabled = true,
+        },
+    },
+}
+
+function TabCommand.applyPreset(hub, ctx, presetId)
+    local def = PRESET_PATCHES[presetId]
+    if not def then
+        return false
+    end
+    applyConfigPatch(hub, def.patch)
+    if type(def.extra) == "function" then
+        def.extra()
+    end
+    if ctx and ctx.cmdPresetGrid then
+        ctx.cmdPresetGrid:setActive(presetId)
+    end
+    Watcher.recordAction("PRESET", "Activated " .. def.label)
+    if hub and type(hub.notify) == "function" then
+        hub:notify("Preset", "Mode: " .. def.label .. " activated", 2, def.icon)
+    end
+    return true
+end
+
 local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
     local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
     local presets = {
-        {
-            id = "quest_pilot",
-            label = "Quest Pilot",
-            accent = "active",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    tr_enabled = true,
-                    cb_enabled = false,
-                    cb_hunt_index_enabled = false,
-                    tr_mode = "Quest Priority Auto",
-                    q_follow_priority_in_train = true,
-                    tr_bt_mode = "Safe AFK",
-                    tr_bt_hp_retreat = true,
-                    cb_quest_override = true,
-                    up_buy_mode = "Match Active Training",
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("quest_pilot")
-                end
-                Watcher.recordAction("PRESET", "Activated Quest Pilot")
-                hub:notify("Preset", "Mode: Quest Pilot activated", 2, "zap")
-            end,
-        },
-        {
-            id = "shard_blitz",
-            label = "Shard Blitz",
-            accent = "blitz",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    cb_enabled = true,
-                    tr_enabled = false,
-                    cb_hunt_index_enabled = false,
-                    cb_zone_mode = "Shard Blitz (All Safe)",
-                    cb_prioritize_mob_over_train = true,
-                    cb_hold_dumbbell = true,
-                    tr_dumbbell_farm_mobs = true,
-                    cb_mob_auto_dodge = true,
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("shard_blitz")
-                end
-                Watcher.recordAction("PRESET", "Activated Shard Blitz")
-                hub:notify("Preset", "Mode: Shard Blitz activated", 2, "swords")
-            end,
-        },
-        {
-            id = "bt_death",
-            label = "BT Death-Train",
-            accent = "gold",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    tr_enabled = true,
-                    cb_enabled = false,
-                    cb_hunt_index_enabled = false,
-                    tr_mode = "Single Stat",
-                    tr_stat = "BT",
-                    tr_bt_mode = "Death-Train",
-                    tr_bt_hp_retreat = true,
-                    tr_auto_chain = true,
-                    tr_dual_bt_fs = false,
-                    tr_dual_bt_pp_fly = false,
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("bt_death")
-                end
-                Watcher.recordAction("PRESET", "Activated BT Death-Train")
-                hub:notify("Preset", "Mode: BT Death-Train activated", 2, "shield")
-            end,
-        },
-        {
-            id = "hunt_index",
-            label = "Hunt Index",
-            accent = "gold",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    pause_all = false,
-                    cb_hunt_index_enabled = true,
-                    cb_hunt_index_target = "Auto Lowest",
-                    cb_hunt_index_after = "Continue Next Index",
-                    q_auto_index = true,
-                })
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("hunt_index")
-                end
-                Watcher.recordAction("PRESET", "Activated Hunt Index")
-                hub:notify("Preset", "Mode: Hunt Index activated", 2, "trophy")
-            end,
-        },
-        {
-            id = "potato_stealth",
-            label = "Potato Stealth",
-            accent = "muted",
-            onClick = function()
-                applyConfigPatch(hub, {
-                    perf_extreme_afk = true,
-                    perf_vfx_nuke = true,
-                    perf_hide_drop_vfx = true,
-                    surv_auto_invis = true,
-                    surv_auto_conceal_aura = true,
-                    surv_human_input_ping = true,
-                    surv_block_game_rejoin = true,
-                    surv_crowd_hop_enabled = true,
-                })
-                pcall(TrainService.applyOptimalGameSettings)
-                if ctx.cmdPresetGrid then
-                    ctx.cmdPresetGrid:setActive("potato_stealth")
-                end
-                Watcher.recordAction("PRESET", "Activated Potato Stealth")
-                hub:notify("Preset", "Mode: Potato Stealth activated", 2, "cpu")
-            end,
-        },
+        { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
+        { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
+        { id = "bt_death", label = "BT Death-Train", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
+        { id = "hunt_index", label = "Hunt Index", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
     }
     ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
 end
@@ -25366,14 +26195,19 @@ local function resolveRadarHeroState(plr)
         tag, state, accent = "SAFE ZONE", "info", "info"
     end
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
-    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
+    local readableGear = {}
+    for _, raw in ipairs(info.equipped or {}) do
+        table.insert(readableGear, RadarService.humanizeGearName(raw))
+    end
+    local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
+    local hpPct = tonumber(info.hpPct) or 0
     local metrics = string.format(
-        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s",
+        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s",
         Theme.escapeRichText(info.status),
         Theme.escapeRichText(repStr),
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
-        State.formatNumber(info.hp),
+        hpPct,
         State.formatNumber(info.maxHp),
         Theme.escapeRichText(gearStr)
     )
@@ -25741,18 +26575,38 @@ local function buildPerfAfkBox(ctx, tab)
     end)
     Theme.addToggle(perfBox, "perf_3d_disabled", "Disable 3D Rendering", "Turn off 3D viewport rendering for ultra-low GPU/RAM usage", function(val)
         PerfService.set3dRenderDisabled(val)
+        if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+            ctx.afkOverlay:setVisible(val == true)
+        end
     end)
     Theme.addToggle(perfBox, "perf_streamer_privacy", "Streamer Privacy Mode", "Hide overhead name tag and PlayerList while recording", function(val)
         PerfService.applyStreamerPrivacy(val)
     end)
     Theme.addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
-    perfBox:AddButton({
-        Text = "Restore 3D Render",
+    hub:addPairedButtons(perfBox, {
+        Text = "Wake 3D",
+        Tooltip = "Restore 3D viewport rendering and close OLED AFK screen",
         Func = function()
             Config.set("perf_3d_disabled", false)
             PerfService.set3dRenderDisabled(false)
+            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                ctx.afkOverlay:setVisible(false)
+            end
+            local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, false)
+            end
             hub:notify("Render", "3D Rendering restored", 2, "check")
+        end,
+    }, {
+        Text = "AFK Screen",
+        Tooltip = "Toggle OLED AFK Command Screen overlay manually",
+        Func = function()
+            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                local nextVis = not ctx.afkOverlay:isVisible()
+                ctx.afkOverlay:setVisible(nextVis)
+            end
         end,
     })
 end
@@ -26631,13 +27485,19 @@ end
 __modules["ui"] = function(require)
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
+local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
 local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
+local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
 local UIHub = require("ui_hub")
 local UniversalDumper = require("universal_dumper")
 local UniversalTab = require("universal_tab")
@@ -26668,6 +27528,22 @@ local TAB_REFRESHERS = {
 }
 
 -- --- Mini-HUD Helpers ---
+local function formatCompactActivity(doing, mode)
+    local raw = (doing ~= "" and doing ~= "Idle") and doing or mode
+    raw = string.gsub(raw, "^Training%s+", "")
+    raw = string.gsub(raw, "%s*%[([A-Z]+)%]", "")
+    raw = string.gsub(raw, "%s*%(x%d+%)", "")
+    raw = string.gsub(raw, "%s*%(", ": ")
+    raw = string.gsub(raw, "%)", "")
+    raw = string.gsub(raw, "%s+", " ")
+    raw = string.gsub(raw, "^%s+", "")
+    raw = string.gsub(raw, "%s+$", "")
+    if #raw > 28 then
+        raw = string.sub(raw, 1, 28)
+    end
+    return raw ~= "" and raw or mode
+end
+
 local function updateMiniHud(ctx, perf)
     local pill = ctx.miniHudPill
     if not pill or Config.get("ui_mini_hud") ~= true then
@@ -26679,7 +27555,7 @@ local function updateMiniHud(ctx, perf)
         local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
         local mode = tostring(State.activeMode or "Idle")
         local doing = tostring(State.doing or "Idle")
-        local activeLabel = (doing ~= "" and doing ~= "Idle") and doing or mode
+        local activeLabel = formatCompactActivity(doing, mode)
 
         local status = "idle"
         if State.paused == true or State.updateGuardPaused == true then
@@ -26757,6 +27633,14 @@ local function setupMiniHud(hub)
     if type(pill.setQuickActions) == "function" then
         pill:setQuickActions({
             {
+                label = "Cmd",
+                onClick = function()
+                    if type(hub.toggleCommandPalette) == "function" then
+                        hub:toggleCommandPalette()
+                    end
+                end,
+            },
+            {
                 label = "Pause",
                 onClick = function()
                     local nextVal = not (Config.get("pause_all") == true)
@@ -26785,6 +27669,172 @@ local function setupMiniHud(hub)
         })
     end
     return pill
+end
+
+-- --- OLED AFK Overlay & Quick Command Palette ---
+local function togglePauseAll(hub)
+    local nextVal = not (Config.get("pause_all") == true)
+    Config.set("pause_all", nextVal)
+    State.setPaused(nextVal or State.updateGuardPaused == true)
+    local tog = hub.Toggles and hub.Toggles.pause_all
+    if tog and type(tog.SetValue) == "function" then
+        pcall(tog.SetValue, tog, nextVal)
+    end
+    return nextVal
+end
+
+local function setupAfkOverlay(hub)
+    if type(hub.createAfkOverlay) ~= "function" then
+        return nil
+    end
+    return hub:createAfkOverlay({
+        title = "GENESIS HUB",
+        onWake = function()
+            Config.set("perf_3d_disabled", false)
+            PerfService.set3dRenderDisabled(false)
+            local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, false)
+            end
+            hub:notify("Render", "3D Rendering restored", 2, "check")
+        end,
+        onTogglePause = function()
+            local nextVal = togglePauseAll(hub)
+            hub:notify("Genesis", nextVal and "Paused all loops" or "Resumed automation", 2, nextVal and "pause" or "play")
+        end,
+    })
+end
+
+local function updateAfkOverlay(ctx, perf)
+    local ov = ctx.afkOverlay
+    if not ov or type(ov.isVisible) ~= "function" or not ov:isVisible() then
+        return
+    end
+    pcall(function()
+        local mode = tostring(State.activeMode or "Idle")
+        local doing = tostring(State.doing or "Idle")
+        local statusTag, statusState = "ACTIVE", "active"
+        if State.paused == true or State.updateGuardPaused == true then
+            statusTag, statusState = "PAUSED", "paused"
+        elseif State.isEvading == true or State.isCombatRetreating == true then
+            statusTag, statusState = "RETREAT", "retreat"
+        elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
+            statusTag, statusState = "BLITZ", "blitz"
+        end
+        local activeStat = select(1, TrainService.resolveTargetStat())
+        local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        local goalLabel = "Active Goal"
+        local pct, etaText = 0, "?"
+        local rateText = "--"
+        if mode == "Combat" then
+            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+            rateText = string.format("+%s Shards/hr", State.formatNumber(shardHr))
+            goalLabel = "Combat: " .. tostring(State.currentZone or "Mob Farm")
+            pct = tonumber(State.getHpPercent()) or 0
+            etaText = "Live"
+        elseif okEta and type(eta) == "table" and eta.stat then
+            local cur = tonumber(eta.current) or 0
+            local req = math.max(1, tonumber(eta.req) or 1)
+            pct = math.clamp((cur / req) * 100, 0, 100)
+            etaText = tostring(eta.etaText or "?")
+            goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
+            local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+            rateText = string.format("+%s/hr", State.formatNumber(rateHr))
+        else
+            local statKey = tostring(activeStat or "FS")
+            local rSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+            local rHr = (Theme.isFiniteNum(rSec) and rSec > 0) and (rSec * 3600) or 0
+            rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rHr))
+        end
+        local gains = State.getSessionGains() or {}
+        local gainsText = string.format(
+            "Kills +%s | Shards +%s\nTP +%s",
+            State.formatNumber(tonumber(gains.Kills) or 0),
+            State.formatNumber(tonumber(gains.Shards) or 0),
+            State.formatNumber(tonumber(gains.TP) or 0)
+        )
+        local rawHp = tonumber(State.getHpPercent())
+        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+        local fps = math.floor(tonumber(perf and perf.fps) or 0)
+        local ram = math.floor(tonumber(perf and perf.ramMB) or 0)
+        local sysText = string.format(
+            "HP %d%% | Deaths %d\nHops %d | %d FPS | %dMB",
+            hpPct,
+            tonumber(State.deaths) or 0,
+            tonumber(State.hopCount) or 0,
+            fps,
+            ram
+        )
+        ov:update({
+            statusTag = statusTag,
+            statusState = statusState,
+            mode = (doing ~= "" and doing ~= "Idle") and doing or mode,
+            zoneLine = string.format("Zone: %s | Target: %s", tostring(State.currentZone or "None"), tostring(State.combatTarget or "None")),
+            trace = "Trace: " .. TabCommand.resolveDecisionTrace(),
+            goalLabel = goalLabel,
+            progressPct = pct,
+            etaText = etaText,
+            rateText = rateText,
+            gainsText = gainsText,
+            sysText = sysText,
+            isPaused = State.paused == true or State.updateGuardPaused == true,
+        })
+    end)
+end
+
+local function registerQuickCommands(hub, ctx)
+    if type(hub.registerCommands) ~= "function" then
+        return 0
+    end
+    local cmds = {
+        { id = "mode_quest", title = "Mode: Quest Pilot", subtitle = "Auto-route training to main quest priority", category = "Mode", keywords = "quest pilot auto train", run = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
+        { id = "mode_blitz", title = "Mode: Shard Blitz", subtitle = "Sweep all safe mob zones with dumbbell", category = "Mode", keywords = "shard blitz mob combat", run = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
+        { id = "mode_bt", title = "Mode: BT Death-Train", subtitle = "High-risk BT chain ladder training", category = "Mode", keywords = "bt death train body toughness", run = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
+        { id = "mode_index", title = "Mode: Hunt Index", subtitle = "Auto-hunt lowest incomplete index set", category = "Mode", keywords = "hunt index collection", run = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "mode_potato", title = "Mode: Potato Stealth", subtitle = "Extreme AFK, VFX nuke, invis & anti-rejoin", category = "Mode", keywords = "potato stealth afk low fps", run = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
+        { id = "act_pause", title = "Pause / Resume All", subtitle = "Toggle automation loops", category = "Action", keywords = "pause resume stop start", run = function() togglePauseAll(hub) end },
+        { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp to SafeZone and pause all", category = "Action", keywords = "panic safezone flee evade", run = function() TrainService.panicSafeZone(); Config.set("pause_all", true); State.setPaused(true) end },
+        { id = "act_hop", title = "Low-Pop Server Hop", subtitle = "Hop to a smaller public server", category = "Action", keywords = "server hop low pop", run = function() TrainService.triggerServerHop("Command Palette Hop") end },
+        { id = "act_afk", title = "Toggle OLED AFK Screen", subtitle = "Show or hide ultra-low overhead overlay", category = "Action", keywords = "oled afk overlay 3d screen", run = function() if ctx.afkOverlay then ctx.afkOverlay:setVisible(not ctx.afkOverlay:isVisible()) end end },
+        { id = "act_claim_main", title = "Claim Sath Main Quest", subtitle = "Attempt to claim main quest reward", category = "Action", keywords = "claim sath main quest", run = function() QuestService.claimMainNow(true) end },
+        { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
+        { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
+        { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService }) end },
+        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); State.requestDataRefresh() end },
+        { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
+        { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
+        { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
+        { id = "tp_frost", title = "TP: Frost Wraith", subtitle = "Warp to Frost Wraith event NPC", category = "Teleport", keywords = "tp teleport frost wraith npc", run = function() QuestService.tpToSpecialNpc("FrostWraith") end },
+        { id = "tp_demon", title = "TP: Demon Broker", subtitle = "Warp to Demon Broker event NPC", category = "Teleport", keywords = "tp teleport demon broker npc", run = function() QuestService.tpToSpecialNpc("DemonBroker") end },
+    }
+    pcall(function()
+        for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+            local bestArea = nil
+            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+                if area.part and Registry.canUseTrainingArea(area, statKey) then
+                    bestArea = area
+                end
+            end
+            if bestArea then
+                table.insert(cmds, {
+                    id = "tp_top_" .. string.lower(statKey),
+                    title = "TP: Top " .. statKey .. " Area",
+                    subtitle = tostring(bestArea.label or bestArea.name or statKey),
+                    category = "Teleport",
+                    keywords = "tp teleport top " .. string.lower(statKey) .. " " .. tostring(bestArea.name or ""),
+                    run = function()
+                        local cf, useSky = Registry.computeSafeStandCFrame(bestArea.part, statKey)
+                        if cf then
+                            Movement.tpTo(cf, { skyPlatform = useSky })
+                        end
+                    end,
+                })
+            end
+        end
+    end)
+    hub:registerCommands(cmds)
+    return #cmds
 end
 
 -- --- Service & Universal Wiring ---
@@ -26953,11 +28003,16 @@ local function startLiveRefreshLoop(ctx)
         end)
     end
     task.spawn(function()
+        local lastAfkAt = 0
         while UI.running and State.running do
             local t0 = os.clock()
             local perf = Watcher.getPerfSnapshot()
             updateMiniHud(ctx, perf)
             refreshActiveTab(ctx, lastRefreshAt)
+            if (t0 - lastAfkAt) >= 2.0 then
+                lastAfkAt = t0
+                updateAfkOverlay(ctx, perf)
+            end
             Watcher.recordTiming("ui_refresh", os.clock() - t0)
             task.wait(1.0)
         end
@@ -26997,6 +28052,7 @@ function UI.init(onUnload)
         lastBtnTexts = {},
         dynamicRefreshers = {},
         miniHudPill = setupMiniHud(hub),
+        afkOverlay = setupAfkOverlay(hub),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
                 return
@@ -27041,6 +28097,7 @@ function UI.init(onUnload)
         Watcher.recordAction("UI_ERR", "UI.init: " .. tostring(tabsErr))
     end
 
+    registerQuickCommands(hub, ctx)
     hub:selectTab(ctx.commandTab)
     startLiveRefreshLoop(ctx)
 end

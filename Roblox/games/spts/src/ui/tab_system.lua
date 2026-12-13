@@ -58,18 +58,38 @@ local function buildPerfAfkBox(ctx, tab)
     end)
     Theme.addToggle(perfBox, "perf_3d_disabled", "Disable 3D Rendering", "Turn off 3D viewport rendering for ultra-low GPU/RAM usage", function(val)
         PerfService.set3dRenderDisabled(val)
+        if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+            ctx.afkOverlay:setVisible(val == true)
+        end
     end)
     Theme.addToggle(perfBox, "perf_streamer_privacy", "Streamer Privacy Mode", "Hide overhead name tag and PlayerList while recording", function(val)
         PerfService.applyStreamerPrivacy(val)
     end)
     Theme.addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
-    perfBox:AddButton({
-        Text = "Restore 3D Render",
+    hub:addPairedButtons(perfBox, {
+        Text = "Wake 3D",
+        Tooltip = "Restore 3D viewport rendering and close OLED AFK screen",
         Func = function()
             Config.set("perf_3d_disabled", false)
             PerfService.set3dRenderDisabled(false)
+            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                ctx.afkOverlay:setVisible(false)
+            end
+            local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, false)
+            end
             hub:notify("Render", "3D Rendering restored", 2, "check")
+        end,
+    }, {
+        Text = "AFK Screen",
+        Tooltip = "Toggle OLED AFK Command Screen overlay manually",
+        Func = function()
+            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                local nextVis = not ctx.afkOverlay:isVisible()
+                ctx.afkOverlay:setVisible(nextVis)
+            end
         end,
     })
 end

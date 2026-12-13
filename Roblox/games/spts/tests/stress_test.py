@@ -1685,6 +1685,58 @@ def test_phase2_6_hotfix() -> None:
     )
 
 
+def test_phase3_sovereign_command_layer() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    ui_lua_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+
+    required_hub_syms = [
+        "createAfkOverlay",
+        "registerCommands",
+        "toggleCommandPalette",
+        "GenesisAfkOverlay",
+        "GenesisCommandPalette",
+        "fixWindowHeaderTitle",
+        "IconSize = UDim2.fromOffset(22, 22)",
+    ]
+    missing_hub = [s for s in required_hub_syms if s not in ui_hub_src]
+    check(
+        "Phase 3 UI Hub: AFK overlay, Command Palette & header title fix present",
+        len(missing_hub) == 0,
+        ", ".join(missing_hub) or f"{len(required_hub_syms)} symbols verified",
+    )
+
+    check(
+        "Phase 3 SPTS UI: wires createAfkOverlay, registerCommands, Cmd action & Trace readout",
+        "createAfkOverlay(" in ui_lua_src
+        and "registerCommands(" in ui_lua_src
+        and 'label = "Cmd"' in ui_lua_src
+        and "Trace: " in cmd_src
+        and "TabCommand.resolveDecisionTrace(" in cmd_src
+        and "perf_3d_disabled" in sys_src
+        and "ctx.afkOverlay:setVisible" in sys_src,
+    )
+
+    check(
+        "Phase 3 Radar Polish: HP formatted as % + MaxHP without raw scale mix & SPTS_InvAcc_ stripped",
+        "HP: %d%% (Max %s)" in radar_src
+        and "HP: %d%% (Max %s)" in surv_src
+        and "HP: %s / %s" not in radar_src
+        and "HP: %s / %s" not in surv_src
+        and "SPTS_InvAcc_" in radar_src
+        and "humanizeGearName" in radar_src,
+    )
+
+    check(
+        "Phase 3 Mini-HUD Polish: compact Line 1 formatter strips redundant [BT] / (xN)",
+        "local function formatCompactActivity(" in ui_lua_src
+        and "formatCompactActivity(doing, mode)" in ui_lua_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1705,6 +1757,7 @@ def main() -> int:
     test_phase2_spts_v5_ui()
     test_phase2_5_visual_polish()
     test_phase2_6_hotfix()
+    test_phase3_sovereign_command_layer()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
