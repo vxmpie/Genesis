@@ -224,8 +224,17 @@ def test_config_integrity() -> None:
     check("Config: All Config.get/set keys in DEFAULTS", len(missing) == 0, ", ".join(sorted(set(missing))) or f"{len(default_keys)} keys verified")
 
 
+def read_ui_sources() -> str:
+    parts = [(SPTS_SRC / "ui.lua").read_text(encoding="utf-8")]
+    ui_dir = SPTS_SRC / "ui"
+    if ui_dir.is_dir():
+        for path in sorted(ui_dir.glob("*.lua")):
+            parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
 def test_obsidian_multi_dropdowns() -> None:
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
     blocks: list[str] = []
     for m in re.finditer(r"AddDropdown\s*\([^\{]+\{", ui_src):
         start = m.start()
@@ -257,7 +266,7 @@ def test_spts_contracts() -> None:
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
     wh_src = (SPTS_SRC / "services" / "webhook_service.lua").read_text(encoding="utf-8")
 
     check(
@@ -349,8 +358,8 @@ def test_spts_contracts() -> None:
         and "favorFS" in combat_src,
     )
     check(
-        "Contract v4.1: UI buildHuntIndexBox scoped helper & combatStrategyLabel",
-        "local function buildHuntIndexBox(ctx, tab)" in ui_src
+        "Contract v4.1: UI buildHuntIndexSubTab scoped helper & combatStrategyLabel",
+        "local function buildHuntIndexSubTab(ctx, box)" in ui_src
         and "ctx.huntIndexLabel" in ui_src
         and "ctx.combatStrategyLabel" in ui_src
         and "cb_hunt_index_enabled" in ui_src,
@@ -728,10 +737,9 @@ def test_spts_contracts() -> None:
         and "Enum.HumanoidStateType.Dead" in combat_src
         and "TrainService.shouldCombatDumbbellFallback()" in combat_src,
     )
-    train_tab_start = ui_src.find("local function buildTrainingTab(ctx)")
-    weights_tab_start = ui_src.find("local function buildWeightsGearTab(ctx)")
-    db_toggle_pos = ui_src.find('"tr_dumbbell_farm_mobs"')
-    db_spot_pos = ui_src.find('"tr_dumbbell_fallback_spot"')
+    tab_training_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    db_toggle_pos = tab_training_src.find('"tr_dumbbell_farm_mobs"')
+    db_spot_pos = tab_training_src.find('"tr_dumbbell_fallback_spot"')
     check(
         "Contract v4.14.1: Rep/Init Cleanup, Dumbbell Detection, Survival Perf & UI Sync",
         "function RepService.needsStep()" in rep_src
@@ -751,10 +759,8 @@ def test_spts_contracts() -> None:
         and "if target == renderDisabled then" in perf_src
         and "selectTargetZone(true)" in watcher_src
         and "maxRate = 640" in watcher_src
-        and train_tab_start != -1
-        and weights_tab_start != -1
-        and train_tab_start < db_toggle_pos < weights_tab_start
-        and train_tab_start < db_spot_pos < weights_tab_start,
+        and db_toggle_pos != -1
+        and db_spot_pos != -1,
     )
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
@@ -923,7 +929,7 @@ def test_spts_contracts() -> None:
         "hum.MaxHealth" in state_src
         and "State.HpSanity" in watcher_src
         and "hpPct = State.getHpPercent()" in watcher_src
-        and "local function escapeRichText(str)" in ui_src
+        and "function Theme.escapeRichText(str)" in ui_src
         and 'type(args[1]) == "table"' in dodge_src
         and '"SpecialVFX"' in dodge_src
         and "data.Items" in gear_src
@@ -961,7 +967,7 @@ def test_update_guard_v4_5() -> None:
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
 
     check(
         "Update Guard: autoPause toggle contract",
@@ -1218,7 +1224,7 @@ def test_phase3_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
     pull_src = (ROBLOX_DIR / "tools" / "pull_and_audit.py").read_text(encoding="utf-8")
 
     check(
@@ -1259,9 +1265,8 @@ def test_phase3_contracts() -> None:
     )
     check(
         "Phase 3 UI & Audit CLI: Dashboard RichText/pcall fixes, Quest Priority/Live Events builders, & expanded WITH_CODE_FILES",
-        "local function buildQuestPriorityBox(ctx, tab)" in ui_src
-        and "local function buildLiveEventsBox(ctx, tab)" in ui_src
-        and "local function safeRefresh(" in ui_src
+        "local function buildPrioritySubTab(ctx, box)" in ui_src
+        and "local function buildLiveEventsSubTab(ctx, box)" in ui_src
         and "escapeRichText(" in ui_src
         and "config.lua" in pull_src
         and "state.lua" in pull_src
@@ -1275,7 +1280,7 @@ def test_phase3_1_contracts() -> None:
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
 
     check(
         "Phase 3.1 CPU Fix: registry.lua caches detectWeekendStatsStatus (30s) & getLiveEventsSnapshot (2s)",
@@ -1310,28 +1315,26 @@ def test_phase3_1_contracts() -> None:
     )
 
     dash_builders = [
-        "buildDashStatusBox",
-        "buildDashQuestBox",
-        "buildDashCharacterBox",
-        "buildDashSessionEventBox",
-        "buildDashSystemActivityBox",
+        "buildHeroAndControls",
+        "buildPresetSwitcher",
+        "buildGoalAndTelemetry",
     ]
-    ui_locals = dict(analyze_luau_function_locals(SPTS_SRC / "ui.lua"))
-    builders_ok = all((b in ui_locals and ui_locals[b] < 100) for b in dash_builders)
+    cmd_locals = dict(analyze_luau_function_locals(SPTS_SRC / "ui" / "tab_command.lua"))
+    builders_ok = all((b in cmd_locals and cmd_locals[b] < 100) for b in dash_builders)
     check(
-        "Phase 3.1 Dashboard: 2-column helper builders < 100 locals, escapeRichText across cards, & synced Quick Controls",
+        "Phase 3.1 Command Center: modular builders < 100 locals, escapeRichText across cards, & synced Quick Controls",
         builders_ok
         and "dash_tr_enabled" in ui_src
         and "dash_cb_enabled" in ui_src
         and ui_src.count("escapeRichText(") >= 12,
-        ", ".join(f"{b}={ui_locals.get(b, -1)}" for b in dash_builders),
+        ", ".join(f"{b}={cmd_locals.get(b, -1)}" for b in dash_builders),
     )
 
 
 def test_phase3_2_contracts() -> None:
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
 
     fast_loop_src = init_src.split("-- --- Fast Loop (0.50s) ---")[1].split("-- --- Action & World Loop")[0]
     check(
@@ -1362,7 +1365,7 @@ def test_phase3_2_contracts() -> None:
 
 def test_crowd_and_prox_hop_contracts() -> None:
     train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_src = read_ui_sources()
 
     crowd_fn = train_src.split("local function stepCrowdAutoHop()")[1].split("local function ensureRejoinBlocker()")[0]
     check(
@@ -1471,8 +1474,94 @@ def test_phase1_hybrid_ui_shell() -> None:
     )
 
 
+def test_phase2_spts_v5_ui() -> None:
+    expected_modules = [
+        "theme.lua",
+        "tab_command.lua",
+        "tab_training.lua",
+        "tab_combat.lua",
+        "tab_survival.lua",
+        "tab_progression.lua",
+        "tab_system.lua",
+    ]
+    missing_mods = [m for m in expected_modules if not (SPTS_SRC / "ui" / m).is_file()]
+    check(
+        "Phase 2 SPTS v5 UI: all 7 modular ui/*.lua files exist",
+        len(missing_mods) == 0,
+        ", ".join(missing_mods) or f"{len(expected_modules)} modules present",
+    )
+
+    ui_src = read_ui_sources()
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    required_tabs = [
+        'addTab("Command"',
+        'addTab("Training"',
+        'addTab("Combat"',
+        'addTab("Survival"',
+        'addTab("Progression"',
+        'addTab("System"',
+        "UniversalTab.attach(",
+        "attachSettingsTab(",
+    ]
+    missing_tabs = [t for t in required_tabs if t not in ui_src]
+    check(
+        "Phase 2 SPTS v5 UI: all 8 tabs wired (Command..System + Universal + Settings)",
+        len(missing_tabs) == 0,
+        ", ".join(missing_tabs) or "8 tabs verified",
+    )
+
+    required_widgets = [
+        "addHeroCard(",
+        "addProgressBar(",
+        "addSparkChart(",
+        "addPresetGrid(",
+        "addLeftTabbox(",
+        "addRightTabbox(",
+        "addDependencyBox(",
+        "getActiveTabName",
+        "onTabChanged",
+        "setQuickActions(",
+        "setProgress(",
+        "setStatus(",
+    ]
+    missing_widgets = [w for w in required_widgets if w not in ui_src]
+    check(
+        "Phase 2 SPTS v5 UI: hybrid widgets, tab-gating & tactical Mini-HUD wired",
+        len(missing_widgets) == 0,
+        ", ".join(missing_widgets) or f"{len(required_widgets)} widget APIs wired",
+    )
+
+    check(
+        "Phase 2 SPTS v5 UI: Watcher.getHighSignalActionsText wired in watcher.lua & tab_command.lua",
+        "function Watcher.getHighSignalActionsText(" in watcher_src
+        and "highSignalActions" in watcher_src
+        and "Watcher.getHighSignalActionsText(" in (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8"),
+    )
+
+    ui_files = [SPTS_SRC / "ui.lua"] + sorted((SPTS_SRC / "ui").glob("*.lua"))
+    over_budget = []
+    max_loc = 0
+    max_name = ""
+    ui_init_loc = -1
+    for path in ui_files:
+        for fname, cnt in analyze_luau_function_locals(path):
+            if cnt > max_loc:
+                max_loc = cnt
+                max_name = f"{path.name}:{fname}"
+            if path.name == "ui.lua" and fname == "UI.init":
+                ui_init_loc = cnt
+            if cnt >= 160:
+                over_budget.append(f"{path.name}:{fname}={cnt}")
+    check(
+        "Phase 2 SPTS v5 UI: all functions < 160 locals and UI.init <= 15",
+        len(over_budget) == 0 and 0 <= ui_init_loc <= 15,
+        f"max={max_name}({max_loc}), UI.init={ui_init_loc}" + (f", over={over_budget}" if over_budget else ""),
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v4 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -1488,6 +1577,7 @@ def main() -> int:
     test_phase3_2_contracts()
     test_crowd_and_prox_hop_contracts()
     test_phase1_hybrid_ui_shell()
+    test_phase2_spts_v5_ui()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

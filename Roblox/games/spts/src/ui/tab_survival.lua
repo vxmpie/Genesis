@@ -1,0 +1,423 @@
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local Registry = require("registry")
+local KillLogService = require("services/killlog_service")
+local RadarService = require("services/radar_service")
+local TrainService = require("services/train_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabSurvival = {}
+
+-- --- Helpers ---
+local function buildStealthBootSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
+    Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
+    Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
+    Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
+    Theme.addToggle(box, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
+    box:AddButton({
+        Text = "Toggle Conceal Aura Now",
+        Func = function()
+            local ok = TrainService.toggleConcealAuraNow()
+            hub:notify("Aura", ok and "Fired ConcealRevealAura" or "Failed to fire remote", 2, ok and "check" or "alert-triangle")
+        end,
+    })
+    Theme.addToggle(box, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
+    Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
+    Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
+    Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
+    box:AddButton({
+        Text = "Apply AFK Game Settings",
+        Func = function()
+            local sent = TrainService.applyOptimalGameSettings()
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+        end,
+    })
+end
+
+local function buildEvadeCounterSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
+    box:AddDropdown("surv_admin_action", {
+        Values = { "Pause & Alert", "Server Hop" },
+        Default = Config.get("surv_admin_action"),
+        Text = "Admin Guard Action",
+        Callback = function(val)
+            Config.set("surv_admin_action", tostring(val))
+        end,
+    })
+
+    local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
+    local lowHpDep = hub:addDependencyBox(box)
+    Theme.addSlider(lowHpDep, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
+    Theme.bindDependency(hub, lowHpDep, { { lowHpTog or "surv_low_hp_evade", true } })
+
+    box:AddDropdown("surv_evade_dest", {
+        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
+        Default = Config.get("surv_evade_dest"),
+        Text = "Evade Destination",
+        Callback = function(val)
+            Config.set("surv_evade_dest", tostring(val))
+        end,
+    })
+
+    local uiDodgeTog = Theme.addToggle(box, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
+    local uiDodgeDep = hub:addDependencyBox(box)
+    Theme.addSlider(uiDodgeDep, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
+    Theme.addSlider(uiDodgeDep, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
+    Theme.bindDependency(hub, uiDodgeDep, { { uiDodgeTog or "surv_ui_dodge", true } })
+
+    local counterTog = Theme.addToggle(box, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
+    local counterDep = hub:addDependencyBox(box)
+    Theme.addToggle(counterDep, "surv_counter_protect_good_rep", "Protect Good Rep in Auto-Counter", "Skip Auto-Counter on Innocent/Hero attackers to avoid Lawbreaker status in 1.25")
+    Theme.addSlider(counterDep, "surv_auto_counter_timeout", "Auto-Counter Max Chase (s)", 3, 12, 0, "s")
+    Theme.bindDependency(hub, counterDep, { { counterTog or "surv_auto_counter", true } })
+end
+
+local function buildProximityHopSubTab(ctx, box)
+    local hub = ctx.hub
+    for _, proxProf in ipairs({
+        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
+        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+    }) do
+        box:AddLabel({ Text = proxProf.title })
+        local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
+        local pDep = hub:addDependencyBox(box)
+        Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
+        pDep:AddDropdown(proxProf.prefix .. "action", {
+            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
+            Default = Config.get(proxProf.prefix .. "action"),
+            Text = "When Player In Radius",
+            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server; Sky Perch (In-Bounds) = evade upward in-bounds",
+            Callback = function(val)
+                Config.set(proxProf.prefix .. "action", tostring(val))
+            end,
+        })
+        Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
+        Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
+        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
+        if type(box.AddDivider) == "function" then
+            box:AddDivider()
+        end
+    end
+
+    Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
+    box:AddSlider("surv_hop_max_players", {
+        Text = "Low-Pop Max Players",
+        Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
+        Min = 1,
+        Max = 18,
+        Rounding = 0,
+        Suffix = " plrs",
+        Compact = false,
+        Tooltip = "Max players including yourself (e.g. 2 hops at 3+ players, 1 seeks solo)",
+        Callback = function(val)
+            Config.set("surv_hop_max_players", tonumber(val) or 10)
+        end,
+    })
+
+    local crowdTog = Theme.addToggle(box, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
+    local crowdDep = hub:addDependencyBox(box)
+    Theme.addSlider(crowdDep, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
+    crowdDep:AddDropdown("surv_crowd_hop_fallback", {
+        Values = { "Smart (Lower Only)", "Strict (<= Cap Only)", "Always Lowest" },
+        Default = Config.get("surv_crowd_hop_fallback"),
+        Text = "Crowd Hop Fallback",
+        Callback = function(val)
+            Config.set("surv_crowd_hop_fallback", tostring(val))
+        end,
+    })
+    Theme.bindDependency(hub, crowdDep, { { crowdTog or "surv_crowd_hop_enabled", true } })
+
+    local griefTog = Theme.addToggle(box, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
+    local griefDep = hub:addDependencyBox(box)
+    Theme.addSlider(griefDep, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
+    Theme.addSlider(griefDep, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
+    Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true } })
+
+    ctx.lastHopLabel = box:AddLabel({
+        Text = Theme.getLastHopSummary(),
+        DoesWrap = true,
+    })
+
+    hub:addPairedButtons(box, {
+        Text = "Evade Sky Perch",
+        Func = function()
+            Movement.tpToSkyPerch()
+            hub:notify("Survival", "Warped to Sky Perch (In-Bounds)", 2, "shield")
+        end,
+    }, {
+        Text = "Low-Pop Hop Now",
+        Func = function()
+            TrainService.triggerServerHop("Manual Low-Pop Hop")
+        end,
+    })
+end
+
+local function buildPlayerRadarSubTab(ctx, box)
+    local hub = ctx.hub
+    local function buildPlayerOpts()
+        local list = RadarService.getPlayerList()
+        local opts = {}
+        for _, item in ipairs(list) do
+            table.insert(opts, item.label)
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Other Players)")
+        end
+        return opts
+    end
+
+    local plrOpts = buildPlayerOpts()
+    ctx.selectedRadarPlayer = RadarService.findPlayerByName(plrOpts[1])
+    local plrDd = box:AddDropdown("radar_player_dd", {
+        Values = plrOpts,
+        Default = plrOpts[1],
+        Text = "Select Player",
+        Callback = function(val)
+            ctx.selectedRadarPlayer = RadarService.findPlayerByName(tostring(val))
+            if ctx.radarLabel then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end,
+    })
+
+    ctx.radarLabel = Theme.enableRichText(box:AddLabel({
+        Text = "Loading player info...",
+        DoesWrap = true,
+    }))
+    task.defer(function()
+        pcall(function()
+            if ctx.radarLabel then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end)
+    end)
+
+    box:AddToggle("radar_spectate", {
+        Text = "Spectate Selected Player",
+        Default = false,
+        Tooltip = "Focus camera on selected player; toggle off to restore",
+        Callback = function(val)
+            if val == true and ctx.selectedRadarPlayer then
+                RadarService.setSpectate(ctx.selectedRadarPlayer)
+            else
+                RadarService.stopSpectate()
+            end
+        end,
+    })
+
+    hub:addPairedButtons(box, {
+        Text = "TP to Player",
+        Func = function()
+            if ctx.selectedRadarPlayer and RadarService.tpToPlayer(ctx.selectedRadarPlayer) then
+                hub:notify("Radar", "Teleported to " .. ctx.selectedRadarPlayer.Name, 2, "compass")
+            else
+                hub:notify("Radar", "Target player unavailable", 2, "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Refresh Players",
+        Func = function()
+            local fresh = buildPlayerOpts()
+            if plrDd and type(plrDd.SetValues) == "function" then
+                pcall(plrDd.SetValues, plrDd, fresh)
+                pcall(plrDd.SetValue, plrDd, fresh[1])
+            end
+            ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
+            if ctx.radarLabel then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
+            end
+        end,
+    })
+end
+
+local function buildKillLogSquadSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.killLogLabel = Theme.enableRichText(box:AddLabel({
+        Text = KillLogService.getSummaryText(),
+        DoesWrap = true,
+    }))
+    Theme.addToggle(box, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    box:AddDropdown("surv_threat_alert_action", {
+        Values = { "Alert Only", "Evade", "Server Hop" },
+        Default = Config.get("surv_threat_alert_action"),
+        Text = "KillLog Threat Action",
+        Tooltip = "Action when a Black List, Enemy Squad, or Revenge player is in server",
+        Callback = function(val)
+            Config.set("surv_threat_alert_action", tostring(val))
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Refresh KillLog",
+        Func = function()
+            KillLogService.refresh()
+            if ctx.killLogLabel then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
+            end
+        end,
+    }, {
+        Text = "Warp Revenge",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Warped to " .. ctx.selectedRadarPlayer.Name) or "Warp failed/throttled", 2, ok and "compass" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Save BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("BlackListed " .. ctx.selectedRadarPlayer.Name) or "Save failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Remove BlackList",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Removed " .. ctx.selectedRadarPlayer.Name) or "Remove failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    box:AddButton({
+        Text = "Toggle Player Tag",
+        Func = function()
+            if ctx.selectedRadarPlayer then
+                local ok = KillLogService.toggleTag(ctx.selectedRadarPlayer.UserId)
+                hub:notify("KillLog", ok and ("Toggled tag for " .. ctx.selectedRadarPlayer.Name) or "Tag failed/throttled", 2, ok and "tag" or "alert-triangle")
+            end
+        end,
+    })
+end
+
+local function buildQuickTravelSubTab(ctx, box)
+    local hub = ctx.hub
+    local tpOpts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
+    local tpLookup = {}
+    for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+        for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+            if area.part then
+                table.insert(tpOpts, area.label)
+                tpLookup[area.label] = { kind = "train", stat = statKey, area = area }
+            end
+        end
+    end
+    for _, z in ipairs(Registry.getMonsterZones()) do
+        local lbl = "[Mob] " .. z.label
+        table.insert(tpOpts, lbl)
+        tpLookup[lbl] = { kind = "mob", zone = z }
+    end
+    for _, padStat in ipairs({ "MS", "JF" }) do
+        local pads = Registry.getAfkPads(padStat)
+        if pads[1] then
+            local lbl = "[Gym] AFK " .. padStat .. " Pad"
+            table.insert(tpOpts, lbl)
+            tpLookup[lbl] = { kind = "pad", part = pads[1] }
+        end
+    end
+    for _, npc in ipairs(Registry.getNPCs()) do
+        local lbl = "[NPC] " .. npc.name
+        table.insert(tpOpts, lbl)
+        tpLookup[lbl] = { kind = "npc", npc = npc }
+    end
+
+    local selectedTp = tpOpts[1]
+    box:AddDropdown("quick_tp_dd", {
+        Values = tpOpts,
+        Default = tpOpts[1],
+        Text = "Destination",
+        Callback = function(val)
+            selectedTp = tostring(val)
+        end,
+    })
+    box:AddButton({
+        Text = "Teleport Now",
+        Func = function()
+            if selectedTp == "SafeZone" then
+                Movement.tpToSafeZone()
+            elseif selectedTp == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
+            elseif selectedTp == "Outside SafeZone" then
+                Movement.tpToOutsideSafeZone()
+            else
+                local entry = tpLookup[selectedTp]
+                if entry and entry.kind == "train" then
+                    local cf, useSky = Registry.computeSafeStandCFrame(entry.area.part, entry.stat)
+                    if cf then
+                        Movement.tpTo(cf, { skyPlatform = useSky })
+                    end
+                elseif entry and entry.kind == "mob" then
+                    Movement.hoverAbove(entry.zone.position, tonumber(Config.get("cb_hover_height")) or 26)
+                elseif entry and entry.kind == "pad" then
+                    Movement.tpTo(CFrame.new(entry.part.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
+                elseif entry and entry.kind == "npc" then
+                    Movement.tpTo(CFrame.new(entry.npc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+                end
+            end
+            hub:notify("Travel", "Teleported to " .. selectedTp, 2, "compass")
+        end,
+    })
+end
+
+-- --- Public API ---
+function TabSurvival.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Survival", "shield-alert")
+    ctx.survivalTab = tab
+
+    local leftTabbox = hub:addLeftTabbox(tab, "Protection")
+    local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth & Boot")) or hub:addLeftGroupbox(tab, "Stealth & Boot", "shield")
+    local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade & Counter")) or hub:addLeftGroupbox(tab, "Evade & Counter", "zap")
+    local proxBox = (leftTabbox and leftTabbox:AddTab("Proximity & Hop")) or hub:addLeftGroupbox(tab, "Proximity & Hop", "radar")
+
+    buildStealthBootSubTab(ctx, stealthBox)
+    buildEvadeCounterSubTab(ctx, evadeBox)
+    buildProximityHopSubTab(ctx, proxBox)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")
+    local radarBox = (rightTabbox and rightTabbox:AddTab("Player Radar")) or hub:addRightGroupbox(tab, "Player Radar", "radar")
+    local klBox = (rightTabbox and rightTabbox:AddTab("KillLog & Squad")) or hub:addRightGroupbox(tab, "KillLog & Squad", "shield")
+    local tpBox = (rightTabbox and rightTabbox:AddTab("Quick Travel")) or hub:addRightGroupbox(tab, "Quick Travel", "map")
+
+    buildPlayerRadarSubTab(ctx, radarBox)
+    buildKillLogSquadSubTab(ctx, klBox)
+    buildQuickTravelSubTab(ctx, tpBox)
+end
+
+function TabSurvival.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["survTier2"] = now
+        if ctx.radarLabel and Theme.isLabelVisible(ctx.radarLabel) then
+            local ok, txt = pcall(RadarService.formatInspectText, ctx.selectedRadarPlayer)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, txt)
+            end
+        end
+        if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then
+            local ok, txt = pcall(KillLogService.getSummaryText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, txt)
+            end
+        end
+    end
+
+    if (now - (lastRefreshAt["survTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["survTier3"] = now
+        if ctx.lastHopLabel and Theme.isLabelVisible(ctx.lastHopLabel) then
+            local ok, txt = pcall(Theme.getLastHopSummary)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("lastHop", ctx.lastHopLabel, txt)
+            end
+        end
+    end
+end
+
+return TabSurvival

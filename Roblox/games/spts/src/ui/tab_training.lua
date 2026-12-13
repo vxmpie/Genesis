@@ -1,0 +1,320 @@
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabTraining = {}
+
+-- --- Helpers ---
+function TabTraining.formatQuestEtaLine()
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    if not okEta or type(eta) ~= "table" then
+        return "Quest Goal: All active prioritized goals met"
+    end
+    local qType = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
+    if not eta.stat then
+        return string.format("Quest Goal: [%s] %s", qType, Theme.escapeRichText(eta.etaText or "Mob Kills"))
+    end
+    local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+    return string.format(
+        "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
+        qType,
+        Theme.escapeRichText(eta.stat),
+        State.formatNumber(eta.current),
+        State.formatNumber(eta.req),
+        State.formatNumber(rateHr),
+        Theme.escapeRichText(eta.etaText or "Calculating...")
+    )
+end
+
+local function buildPilotSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
+    local modeDd = box:AddDropdown("tr_mode", {
+        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
+        Default = Config.get("tr_mode"),
+        Text = "Training Mode",
+        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
+        Callback = function(val)
+            Config.set("tr_mode", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
+    ctx.trainEtaLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabTraining.formatQuestEtaLine(),
+        DoesWrap = true,
+    }))
+    box:AddDropdown("tr_fallback_stat", {
+        Values = { "PP", "BT", "FS", "MS", "JF" },
+        Default = Config.get("tr_fallback_stat"),
+        Text = "Fallback Stat After Quests",
+        Callback = function(val)
+            Config.set("tr_fallback_stat", tostring(val))
+        end,
+    })
+
+    local singleDep = hub:addDependencyBox(box)
+    singleDep:AddDropdown("tr_stat", {
+        Values = { "FS", "BT", "PP", "MS", "JF" },
+        Default = Config.get("tr_stat"),
+        Text = "Single Stat Target",
+        Callback = function(val)
+            Config.set("tr_stat", tostring(val))
+        end,
+    })
+    Theme.bindDependency(hub, singleDep, { { modeDd or "tr_mode", "Single Stat" } })
+
+    local queueDep = hub:addDependencyBox(box)
+    for _, item in ipairs({
+        { key = "tr_target_fs", label = "Target FS (e.g. 1B)" },
+        { key = "tr_target_bt", label = "Target BT (e.g. 1B)" },
+        { key = "tr_target_pp", label = "Target PP (e.g. 1B)" },
+        { key = "tr_target_ms", label = "Target MS (e.g. 1M)" },
+        { key = "tr_target_jf", label = "Target JF (e.g. 1M)" },
+    }) do
+        queueDep:AddInput(item.key, {
+            Default = tostring(Config.get(item.key) or ""),
+            Text = item.label,
+            Finished = true,
+            Callback = function(val)
+                Config.set(item.key, tostring(val))
+            end,
+        })
+    end
+    Theme.bindDependency(hub, queueDep, { { modeDd or "tr_mode", "Target Queue" } })
+end
+
+local function buildBtLadderSubTab(ctx, box)
+    local hub = ctx.hub
+    box:AddDropdown("tr_bt_mode", {
+        Values = { "Safe AFK", "Death-Train" },
+        Default = Config.get("tr_bt_mode"),
+        Text = "BT Training Mode",
+        Callback = function(val)
+            Config.set("tr_bt_mode", tostring(val))
+        end,
+    })
+    Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    local retreatTog = Theme.addToggle(box, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
+    local retreatDep = hub:addDependencyBox(box)
+    Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
+    Theme.addSlider(retreatDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
+    Theme.addSlider(retreatDep, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
+    Theme.addSlider(retreatDep, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
+    Theme.bindDependency(hub, retreatDep, { { retreatTog or "tr_bt_hp_retreat", true } })
+end
+
+local function buildDualAuxSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
+    box:AddDropdown("tr_dumbbell_fallback_spot", {
+        Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
+        Default = Config.get("tr_dumbbell_fallback_spot"),
+        Text = "Dumbbell Fallback Spot",
+        Tooltip = "Where to lift Dumbbell when mob zones are empty, on Shard Blitz cooldown, or unsafe",
+        Callback = function(val)
+            Config.set("tr_dumbbell_fallback_spot", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
+        if val then
+            Theme.syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
+    Theme.addToggle(box, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT (auto-disables Body Chain)", function(val)
+        if val then
+            Theme.syncMutuallyExclusiveToggles(hub, "tr_dual_bt_pp_fly", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
+    Theme.addToggle(box, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
+    box:AddDropdown("tr_ms_jf_method", {
+        Values = { "Remote", "Gym AFK" },
+        Default = Config.get("tr_ms_jf_method"),
+        Text = "MS/JF Method",
+        Callback = function(val)
+            Config.set("tr_ms_jf_method", tostring(val))
+        end,
+    })
+end
+
+local function buildZoneControlSubTab(ctx, box)
+    local hub = ctx.hub
+    local zoneModeDd = box:AddDropdown("tr_zone_mode", {
+        Values = { "Auto Best", "Manual" },
+        Default = Config.get("tr_zone_mode"),
+        Text = "Zone Selection Mode",
+        Callback = function(val)
+            Config.set("tr_zone_mode", tostring(val))
+        end,
+    })
+    local manualDep = hub:addDependencyBox(box)
+    for _, spec in ipairs({
+        { stat = "FS", key = "tr_manual_zone_fs", label = "Manual [FS] Area" },
+        { stat = "BT", key = "tr_manual_zone_bt", label = "Manual [BT] Area" },
+        { stat = "PP", key = "tr_manual_zone_pp", label = "Manual [PP] Area" },
+    }) do
+        local opts = { "(Auto)" }
+        for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
+            table.insert(opts, area.label)
+        end
+        local saved = tostring(Config.get(spec.key) or "")
+        manualDep:AddDropdown(spec.key, {
+            Values = opts,
+            Default = (#saved > 0) and saved or "(Auto)",
+            Text = spec.label,
+            Callback = function(val)
+                Config.set(spec.key, val == "(Auto)" and "" or tostring(val))
+            end,
+        })
+    end
+    Theme.bindDependency(hub, manualDep, { { zoneModeDd or "tr_zone_mode", "Manual" } })
+end
+
+local function buildWeightsChainsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.weightCapLabel = box:AddLabel({
+        Text = TrainService.getWeightCapStatus(),
+        DoesWrap = true,
+    })
+
+    local autoWeightTog = Theme.addToggle(box, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
+        TrainService.resetWeightSessionCap()
+    end)
+    local legOpts = { "0 - None" }
+    for _, w in ipairs(Registry.getLegWeights()) do
+        table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
+    end
+    local weightDep = hub:addDependencyBox(box)
+    weightDep:AddDropdown("tr_manual_weight_dd", {
+        Values = legOpts,
+        Default = Theme.findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
+        Text = "Manual Leg Weight",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
+            Config.set("tr_manual_weight", id)
+            if Config.get("tr_auto_weight") ~= true then
+                TrainService.applyLegWeightNow(id)
+            end
+        end,
+    })
+    weightDep:AddButton({
+        Text = "Apply Manual Weight",
+        Func = function()
+            TrainService.resetWeightSessionCap()
+            local id = tonumber(Config.get("tr_manual_weight")) or 0
+            TrainService.applyLegWeightNow(id)
+            hub:notify("Leg Weight", "Applied Leg Weight tier " .. tostring(id), 2, "check")
+        end,
+    })
+    Theme.bindDependency(hub, weightDep, { { autoWeightTog or "tr_auto_weight", false } })
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
+    end
+
+    ctx.chainDbStatusLabel = box:AddLabel({
+        Text = TrainService.getChainDumbbellStatus(),
+        DoesWrap = true,
+    })
+
+    local autoDbTog = Theme.addToggle(box, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
+    local dbOpts = { "0 - None" }
+    for _, d in ipairs(Registry.getDumbbells()) do
+        table.insert(dbOpts, tostring(d.id) .. " - " .. d.label)
+    end
+    local dbDep = hub:addDependencyBox(box)
+    dbDep:AddDropdown("tr_manual_db_dd", {
+        Values = dbOpts,
+        Default = Theme.findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
+        Text = "Manual Dumbbell",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
+            Config.set("tr_manual_dumbbell", id)
+            if Config.get("tr_auto_dumbbell") ~= true then
+                TrainService.applyDumbbellNow(id)
+            end
+        end,
+    })
+    Theme.bindDependency(hub, dbDep, { { autoDbTog or "tr_auto_dumbbell", false } })
+
+    local autoChainTog = Theme.addToggle(box, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically (auto-disables Dual-Train modes)", function(val)
+        if val then
+            Theme.syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
+        end
+    end)
+    local chOpts = { "0 - None" }
+    for _, c in ipairs(Registry.getBodyChains()) do
+        table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
+    end
+    local chDep = hub:addDependencyBox(box)
+    chDep:AddDropdown("tr_manual_chain_dd", {
+        Values = chOpts,
+        Default = Theme.findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
+        Text = "Manual Body Chain",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
+            Config.set("tr_manual_chain", id)
+            if Config.get("tr_auto_chain") ~= true then
+                TrainService.applyBodyChainNow(id)
+            end
+        end,
+    })
+    Theme.bindDependency(hub, chDep, { { autoChainTog or "tr_auto_chain", false } })
+end
+
+-- --- Public API ---
+function TabTraining.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Training", "zap")
+    ctx.trainingTab = tab
+
+    local leftTabbox = hub:addLeftTabbox(tab, "Training")
+    local pilotBox = (leftTabbox and leftTabbox:AddTab("Pilot")) or hub:addLeftGroupbox(tab, "Pilot", "zap")
+    local btBox = (leftTabbox and leftTabbox:AddTab("BT Ladder")) or hub:addLeftGroupbox(tab, "BT Ladder", "shield")
+    local dualBox = (leftTabbox and leftTabbox:AddTab("Dual & Aux")) or hub:addLeftGroupbox(tab, "Dual & Aux", "layers")
+
+    buildPilotSubTab(ctx, pilotBox)
+    buildBtLadderSubTab(ctx, btBox)
+    buildDualAuxSubTab(ctx, dualBox)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Zones & Loadout")
+    local zoneBox = (rightTabbox and rightTabbox:AddTab("Zone Control")) or hub:addRightGroupbox(tab, "Zone Control", "map-pin")
+    local loadBox = (rightTabbox and rightTabbox:AddTab("Weights & Chains")) or hub:addRightGroupbox(tab, "Weights & Chains", "layers")
+
+    buildZoneControlSubTab(ctx, zoneBox)
+    buildWeightsChainsSubTab(ctx, loadBox)
+end
+
+function TabTraining.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["trainTier2"] or 0)) < 2.0 then
+        return
+    end
+    lastRefreshAt["trainTier2"] = now
+
+    if ctx.trainEtaLabel and Theme.isLabelVisible(ctx.trainEtaLabel) then
+        local ok, txt = pcall(TabTraining.formatQuestEtaLine)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("trainEta", ctx.trainEtaLabel, txt)
+        end
+    end
+    if ctx.weightCapLabel and Theme.isLabelVisible(ctx.weightCapLabel) then
+        local ok, txt = pcall(TrainService.getWeightCapStatus)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("weightCap", ctx.weightCapLabel, txt)
+        end
+    end
+    if ctx.chainDbStatusLabel and Theme.isLabelVisible(ctx.chainDbStatusLabel) then
+        local ok, txt = pcall(TrainService.getChainDumbbellStatus)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, txt)
+        end
+    end
+end
+
+return TabTraining

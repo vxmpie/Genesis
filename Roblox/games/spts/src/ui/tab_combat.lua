@@ -1,0 +1,315 @@
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
+local QuestService = require("services/quest_service")
+local RepService = require("services/rep_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabCombat = {}
+
+-- --- Helpers ---
+local function buildHuntTargetOpts()
+    local opts = { "Auto Lowest" }
+    local zList = Registry.getMonsterZones()
+    if #zList > 0 then
+        for _, z in ipairs(zList) do
+            table.insert(opts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+        end
+    else
+        for i = 1, 10 do
+            table.insert(opts, "Zone " .. tostring(i))
+        end
+    end
+    return opts
+end
+
+local function buildMobBlitzSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
+    local zModeDd = box:AddDropdown("cb_zone_mode", {
+        Values = { "Auto Best Safe", "Shard Blitz (All Safe)", "Manual" },
+        Default = Config.get("cb_zone_mode"),
+        Text = "Monster Zone Mode",
+        Callback = function(val)
+            Config.set("cb_zone_mode", tostring(val))
+        end,
+    })
+
+    local zoneOpts = {}
+    for _, z in ipairs(Registry.getMonsterZones()) do
+        table.insert(zoneOpts, z.label)
+    end
+    if #zoneOpts == 0 then
+        table.insert(zoneOpts, "Zone 1")
+    end
+    local manualZoneDep = hub:addDependencyBox(box)
+    manualZoneDep:AddDropdown("cb_manual_zone_dd", {
+        Values = zoneOpts,
+        Default = Theme.findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
+        Text = "Manual Monster Zone",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
+            Config.set("cb_manual_zone", id)
+        end,
+    })
+    Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
+
+    Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
+    Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
+    local sweepTog = Theme.addToggle(box, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
+    local sweepDep = hub:addDependencyBox(box)
+    Theme.addSlider(sweepDep, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
+    Theme.bindDependency(hub, sweepDep, { { sweepTog or "cb_multi_zone_sweep", true } })
+
+    Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
+end
+
+local function buildHuntIndexSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.huntIndexBar = hub:addProgressBar(box, {
+        label = "Hunt Index Sets",
+        valueText = "0/10 Sets",
+        progress = 0,
+        state = "gold",
+    })
+    local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
+    ctx.huntIndexLabel = Theme.enableRichText(box:AddLabel({
+        Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
+        DoesWrap = true,
+    }))
+    Theme.addToggle(box, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
+
+    local targetOpts = buildHuntTargetOpts()
+    ctx.huntIndexTargetOpts = targetOpts
+    local savedTarget = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+    local savedZoneId = tonumber(string.match(savedTarget, "Zone (%d+)"))
+    box:AddDropdown("cb_hunt_index_target", {
+        Values = targetOpts,
+        Default = Theme.findOptionByPattern(targetOpts, savedZoneId, "Zone (%d+)"),
+        Text = "Target Hunt Index",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "Zone (%d+)"))
+            Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildHuntTargetOpts()
+            ctx.huntIndexTargetOpts = fresh
+            local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_hunt_index_target
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+            end
+        end)
+    end
+    box:AddDropdown("cb_hunt_index_after", {
+        Values = { "Continue Next Index", "Switch to Training", "Stop" },
+        Default = Config.get("cb_hunt_index_after"),
+        Text = "After Set Complete",
+        Callback = function(val)
+            Config.set("cb_hunt_index_after", tostring(val))
+        end,
+    })
+    box:AddButton({
+        Text = "Start Hunt Index Now",
+        Func = function()
+            Config.set("cb_hunt_index_enabled", true)
+            local tog = hub.Toggles and hub.Toggles.cb_hunt_index_enabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, true)
+            end
+            local claimed = QuestService.claimIndexSetsNow()
+            local msg = claimed > 0
+                and ("Claimed " .. tostring(claimed) .. " set(s) and started Hunt Index")
+                or "Auto Hunt Index started"
+            hub:notify("Hunt Index", msg, 3, "trophy")
+        end,
+    })
+end
+
+local function buildPvpRepSubTab(ctx, box)
+    local hub = ctx.hub
+    local okRep, repVal = pcall(RepService.getTelemetryText)
+    local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
+    ctx.repLabel = box:AddLabel({
+        Text = repInitText,
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
+    box:AddDropdown("rep_side", {
+        Values = { "Villain Farm", "Hero Farm" },
+        Default = Config.get("rep_side"),
+        Text = "Reputation Side",
+        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
+        Callback = function(val)
+            Config.set("rep_side", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
+    Theme.addToggle(box, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+    Theme.addToggle(box, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
+    Theme.addToggle(box, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
+
+    local safeTog = Theme.addToggle(box, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
+    local safeDep = hub:addDependencyBox(box)
+    Theme.addSlider(safeDep, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
+    Theme.bindDependency(hub, safeDep, { { safeTog or "rep_safe_only", true } })
+
+    box:AddDropdown("rep_position_mode", {
+        Values = { "Stick Behind", "Hover Above" },
+        Default = Config.get("rep_position_mode"),
+        Text = "PvP Positioning Mode",
+        Callback = function(val)
+            Config.set("rep_position_mode", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
+    local hopTog = Theme.addToggle(box, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
+    local hopDep = hub:addDependencyBox(box)
+    Theme.addSlider(hopDep, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
+    Theme.bindDependency(hub, hopDep, { { hopTog or "rep_hop_when_empty", true } })
+end
+
+local function buildStanceSkillsSubTab(ctx, box)
+    local hub = ctx.hub
+    box:AddDropdown("cb_position_mode", {
+        Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
+        Default = Config.get("cb_position_mode"),
+        Text = "Positioning Mode",
+        Callback = function(val)
+            Config.set("cb_position_mode", tostring(val))
+        end,
+    })
+    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
+    local skillModeDd = box:AddDropdown("cb_skill_mode", {
+        Values = { "Auto Smart", "Manual" },
+        Default = Config.get("cb_skill_mode"),
+        Text = "Skill Rotation Mode",
+        Callback = function(val)
+            Config.set("cb_skill_mode", tostring(val))
+        end,
+    })
+    local manualSkillDep = hub:addDependencyBox(box)
+    manualSkillDep:AddDropdown("cb_manual_skills", {
+        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+        Default = Theme.multiMapToArray(Config.get("cb_manual_skills")),
+        Multi = true,
+        Text = "Manual Skills",
+        Callback = function(val)
+            Config.set("cb_manual_skills", Theme.cleanMultiMap(val))
+        end,
+    })
+    Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
+
+    Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    Theme.addToggle(box, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
+    Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
+
+    local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
+    ctx.combatStrategyLabel = Theme.enableRichText(box:AddLabel({
+        Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
+        DoesWrap = true,
+    }))
+end
+
+local function buildSafetySubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
+    Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
+    local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
+    local hpRetreatDep = hub:addDependencyBox(box)
+    Theme.addSlider(hpRetreatDep, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
+    Theme.addSlider(hpRetreatDep, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
+    Theme.bindDependency(hub, hpRetreatDep, { { hpRetreatTog or "cb_hp_retreat_enabled", true } })
+end
+
+-- --- Public API ---
+function TabCombat.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Combat", "swords")
+    ctx.combatTab = tab
+
+    local function safeSection(name, fn)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        local okSec, secErr = pcall(fn)
+        if not okSec then
+            Watcher.recordAction("UI_ERR", "Combat/" .. tostring(name) .. ": " .. tostring(secErr))
+        end
+    end
+
+    local leftTabbox = hub:addLeftTabbox(tab, "Targets")
+    local mobBox = (leftTabbox and leftTabbox:AddTab("Mob & Blitz")) or hub:addLeftGroupbox(tab, "Mob & Blitz", "crosshair")
+    local idxBox = (leftTabbox and leftTabbox:AddTab("Hunt Index")) or hub:addLeftGroupbox(tab, "Hunt Index", "trophy")
+    local repBox = (leftTabbox and leftTabbox:AddTab("PvP Rep")) or hub:addLeftGroupbox(tab, "PvP Rep", "skull")
+
+    safeSection("Mob & Blitz", function()
+        buildMobBlitzSubTab(ctx, mobBox)
+    end)
+    safeSection("Hunt Index", function()
+        buildHuntIndexSubTab(ctx, idxBox)
+    end)
+    safeSection("PvP Rep", function()
+        buildPvpRepSubTab(ctx, repBox)
+    end)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Combat Engine")
+    local stanceBox = (rightTabbox and rightTabbox:AddTab("Stance & Skills")) or hub:addRightGroupbox(tab, "Stance & Skills", "sliders")
+    local safetyBox = (rightTabbox and rightTabbox:AddTab("Safety")) or hub:addRightGroupbox(tab, "Safety", "shield")
+
+    safeSection("Stance & Skills", function()
+        buildStanceSkillsSubTab(ctx, stanceBox)
+    end)
+    safeSection("Safety", function()
+        buildSafetySubTab(ctx, safetyBox)
+    end)
+end
+
+function TabCombat.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["combatTier2"] or 0)) < 2.0 then
+        return
+    end
+    lastRefreshAt["combatTier2"] = now
+
+    if ctx.repLabel and Theme.isLabelVisible(ctx.repLabel) then
+        local ok, txt = pcall(RepService.getTelemetryText)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("rep", ctx.repLabel, txt)
+        end
+    end
+    if ctx.combatStrategyLabel and Theme.isLabelVisible(ctx.combatStrategyLabel) then
+        local ok, txt = pcall(CombatService.getStrategySummary)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, txt)
+        end
+    end
+    if ctx.huntIndexLabel and Theme.isLabelVisible(ctx.huntIndexLabel) then
+        local ok, txt = pcall(CombatService.getHuntIndexTelemetryText)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("huntIndex", ctx.huntIndexLabel, txt)
+            if ctx.huntIndexBar then
+                local done, total = string.match(txt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    local pct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    pcall(ctx.huntIndexBar.setProgress, ctx.huntIndexBar, pct, "Hunt Index Sets", string.format("%s/%s Sets", done, total), "gold")
+                end
+            end
+        end
+    end
+    if ctx.hub and ctx.hub.Options and type(ctx.huntIndexTargetOpts) == "table" then
+        local idxDd = ctx.hub.Options.cb_hunt_index_target
+        local savedIdx = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+        local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+        local targetOpt = zoneNum and Theme.findOptionByPattern(ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+        if idxDd and targetOpt and idxDd.Value ~= targetOpt and type(idxDd.SetValue) == "function" then
+            pcall(idxDd.SetValue, idxDd, targetOpt)
+        end
+    end
+end
+
+return TabCombat

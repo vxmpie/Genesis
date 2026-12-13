@@ -18,6 +18,7 @@ local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
 local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
 local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
+local MAX_HIGH_SIGNAL = 30
 local FPS_SLOTS = 60
 
 -- --- Module ---
@@ -29,6 +30,7 @@ local frameCount = 0
 local renderConn = nil
 local buckets = {}
 local recentActions = {}
+local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
 
@@ -93,14 +95,22 @@ function Watcher.recordTiming(bucket, elapsedSec)
 end
 
 function Watcher.recordAction(tag, detail)
+    local tagStr = tostring(tag or "SYS")
     local msg = string.sub(tostring(detail or ""), 1, 160)
-    table.insert(recentActions, {
+    local entry = {
         t = os.date("%H:%M:%S"),
-        tag = tostring(tag or "SYS"),
+        tag = tagStr,
         detail = msg,
-    })
+    }
+    table.insert(recentActions, entry)
     if #recentActions > MAX_ACTIONS then
         table.remove(recentActions, 1)
+    end
+    if tagStr ~= "KILL" then
+        table.insert(highSignalActions, entry)
+        if #highSignalActions > MAX_HIGH_SIGNAL then
+            table.remove(highSignalActions, 1)
+        end
     end
 end
 
@@ -118,6 +128,35 @@ function Watcher.getRecentActionsText(limit)
     local startIdx = math.max(1, total - maxLines + 1)
     for i = total, startIdx, -1 do
         local entry = recentActions[i]
+        table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
+    end
+    return table.concat(lines, "\n")
+end
+
+function Watcher.getHighSignalActionsText(limit)
+    local maxLines = tonumber(limit) or 6
+    local lines = {}
+    local kills = tonumber(State.mobKills) or 0
+    if kills > 0 then
+        local elapsedSec = math.max(1, os.clock() - (State.startedAt or os.clock()))
+        local killRateHr = (kills / elapsedSec) * 3600
+        table.insert(lines, string.format(
+            "Combat Kills: %s (%s/hr) | Non-kill events below",
+            State.formatNumber(kills),
+            State.formatNumber(killRateHr)
+        ))
+    end
+    local total = #highSignalActions
+    if total == 0 then
+        if #lines == 0 then
+            return "No high-signal events recorded yet."
+        end
+        table.insert(lines, "No non-kill events recorded yet.")
+        return table.concat(lines, "\n")
+    end
+    local startIdx = math.max(1, total - maxLines + 1)
+    for i = total, startIdx, -1 do
+        local entry = highSignalActions[i]
         table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
     end
     return table.concat(lines, "\n")
@@ -523,6 +562,7 @@ function Watcher.destroy()
         end)
         renderConn = nil
     end
+    highSignalActions = {}
     perfMetaProvider = nil
 end
 

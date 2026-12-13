@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "ccef243",
-    builtAt = "2026-12-13 01:22",
+    commit = "8033fe7",
+    builtAt = "2026-12-13 09:49",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
         { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
         { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
         { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
@@ -38,7 +39,6 @@ return {
         { hash = "6381df2", date = "2026-12-12", message = "feat(spts): Phase 3.1 quest CPU fix, same-chain BT warp, QuestService fixes, and Dashboard redesign" },
         { hash = "b657000", date = "2026-12-12", message = "feat(spts): Phase 3 Dashboard audit, rolling ETA, Quest Priority Router, Live Events & TimeCoin HUD" },
         { hash = "f0f41b9", date = "2026-12-12", message = "build(spts): rebuild main.lua for phase 2.2 hotfix" },
-        { hash = "91d2d3d", date = "2026-12-12", message = "fix(spts): phase 2.2 shard blitz cooldowns, empty confirm, lower autofill, and aoe kill dedup" },
     },
 }
 end
@@ -23094,257 +23094,428 @@ end
 return State
 end
 
--- ================= MODULE: ui =================
-__modules["ui"] = function(require)
+-- ================= MODULE: ui/tab_combat =================
+__modules["ui/tab_combat"] = function(require)
 -- --- Modules ---
 local Config = require("config")
-local Movement = require("movement")
+local Registry = require("registry")
+local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
+local QuestService = require("services/quest_service")
+local RepService = require("services/rep_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabCombat = {}
+
+-- --- Helpers ---
+local function buildHuntTargetOpts()
+    local opts = { "Auto Lowest" }
+    local zList = Registry.getMonsterZones()
+    if #zList > 0 then
+        for _, z in ipairs(zList) do
+            table.insert(opts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+        end
+    else
+        for i = 1, 10 do
+            table.insert(opts, "Zone " .. tostring(i))
+        end
+    end
+    return opts
+end
+
+local function buildMobBlitzSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
+    local zModeDd = box:AddDropdown("cb_zone_mode", {
+        Values = { "Auto Best Safe", "Shard Blitz (All Safe)", "Manual" },
+        Default = Config.get("cb_zone_mode"),
+        Text = "Monster Zone Mode",
+        Callback = function(val)
+            Config.set("cb_zone_mode", tostring(val))
+        end,
+    })
+
+    local zoneOpts = {}
+    for _, z in ipairs(Registry.getMonsterZones()) do
+        table.insert(zoneOpts, z.label)
+    end
+    if #zoneOpts == 0 then
+        table.insert(zoneOpts, "Zone 1")
+    end
+    local manualZoneDep = hub:addDependencyBox(box)
+    manualZoneDep:AddDropdown("cb_manual_zone_dd", {
+        Values = zoneOpts,
+        Default = Theme.findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
+        Text = "Manual Monster Zone",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
+            Config.set("cb_manual_zone", id)
+        end,
+    })
+    Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
+
+    Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
+    Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
+    local sweepTog = Theme.addToggle(box, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
+    local sweepDep = hub:addDependencyBox(box)
+    Theme.addSlider(sweepDep, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
+    Theme.bindDependency(hub, sweepDep, { { sweepTog or "cb_multi_zone_sweep", true } })
+
+    Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
+end
+
+local function buildHuntIndexSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.huntIndexBar = hub:addProgressBar(box, {
+        label = "Hunt Index Sets",
+        valueText = "0/10 Sets",
+        progress = 0,
+        state = "gold",
+    })
+    local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
+    ctx.huntIndexLabel = Theme.enableRichText(box:AddLabel({
+        Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
+        DoesWrap = true,
+    }))
+    Theme.addToggle(box, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
+
+    local targetOpts = buildHuntTargetOpts()
+    ctx.huntIndexTargetOpts = targetOpts
+    local savedTarget = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+    local savedZoneId = tonumber(string.match(savedTarget, "Zone (%d+)"))
+    box:AddDropdown("cb_hunt_index_target", {
+        Values = targetOpts,
+        Default = Theme.findOptionByPattern(targetOpts, savedZoneId, "Zone (%d+)"),
+        Text = "Target Hunt Index",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "Zone (%d+)"))
+            Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildHuntTargetOpts()
+            ctx.huntIndexTargetOpts = fresh
+            local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_hunt_index_target
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+            end
+        end)
+    end
+    box:AddDropdown("cb_hunt_index_after", {
+        Values = { "Continue Next Index", "Switch to Training", "Stop" },
+        Default = Config.get("cb_hunt_index_after"),
+        Text = "After Set Complete",
+        Callback = function(val)
+            Config.set("cb_hunt_index_after", tostring(val))
+        end,
+    })
+    box:AddButton({
+        Text = "Start Hunt Index Now",
+        Func = function()
+            Config.set("cb_hunt_index_enabled", true)
+            local tog = hub.Toggles and hub.Toggles.cb_hunt_index_enabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, true)
+            end
+            local claimed = QuestService.claimIndexSetsNow()
+            local msg = claimed > 0
+                and ("Claimed " .. tostring(claimed) .. " set(s) and started Hunt Index")
+                or "Auto Hunt Index started"
+            hub:notify("Hunt Index", msg, 3, "trophy")
+        end,
+    })
+end
+
+local function buildPvpRepSubTab(ctx, box)
+    local hub = ctx.hub
+    local okRep, repVal = pcall(RepService.getTelemetryText)
+    local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
+    ctx.repLabel = box:AddLabel({
+        Text = repInitText,
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
+    box:AddDropdown("rep_side", {
+        Values = { "Villain Farm", "Hero Farm" },
+        Default = Config.get("rep_side"),
+        Text = "Reputation Side",
+        Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
+        Callback = function(val)
+            Config.set("rep_side", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
+    Theme.addToggle(box, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
+    Theme.addToggle(box, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
+    Theme.addToggle(box, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
+
+    local safeTog = Theme.addToggle(box, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
+    local safeDep = hub:addDependencyBox(box)
+    Theme.addSlider(safeDep, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
+    Theme.bindDependency(hub, safeDep, { { safeTog or "rep_safe_only", true } })
+
+    box:AddDropdown("rep_position_mode", {
+        Values = { "Stick Behind", "Hover Above" },
+        Default = Config.get("rep_position_mode"),
+        Text = "PvP Positioning Mode",
+        Callback = function(val)
+            Config.set("rep_position_mode", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
+    local hopTog = Theme.addToggle(box, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
+    local hopDep = hub:addDependencyBox(box)
+    Theme.addSlider(hopDep, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
+    Theme.bindDependency(hub, hopDep, { { hopTog or "rep_hop_when_empty", true } })
+end
+
+local function buildStanceSkillsSubTab(ctx, box)
+    local hub = ctx.hub
+    box:AddDropdown("cb_position_mode", {
+        Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
+        Default = Config.get("cb_position_mode"),
+        Text = "Positioning Mode",
+        Callback = function(val)
+            Config.set("cb_position_mode", tostring(val))
+        end,
+    })
+    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
+    local skillModeDd = box:AddDropdown("cb_skill_mode", {
+        Values = { "Auto Smart", "Manual" },
+        Default = Config.get("cb_skill_mode"),
+        Text = "Skill Rotation Mode",
+        Callback = function(val)
+            Config.set("cb_skill_mode", tostring(val))
+        end,
+    })
+    local manualSkillDep = hub:addDependencyBox(box)
+    manualSkillDep:AddDropdown("cb_manual_skills", {
+        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+        Default = Theme.multiMapToArray(Config.get("cb_manual_skills")),
+        Multi = true,
+        Text = "Manual Skills",
+        Callback = function(val)
+            Config.set("cb_manual_skills", Theme.cleanMultiMap(val))
+        end,
+    })
+    Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
+
+    Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    Theme.addToggle(box, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
+    Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
+
+    local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
+    ctx.combatStrategyLabel = Theme.enableRichText(box:AddLabel({
+        Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
+        DoesWrap = true,
+    }))
+end
+
+local function buildSafetySubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
+    Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
+    local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
+    local hpRetreatDep = hub:addDependencyBox(box)
+    Theme.addSlider(hpRetreatDep, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
+    Theme.addSlider(hpRetreatDep, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
+    Theme.bindDependency(hub, hpRetreatDep, { { hpRetreatTog or "cb_hp_retreat_enabled", true } })
+end
+
+-- --- Public API ---
+function TabCombat.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Combat", "swords")
+    ctx.combatTab = tab
+
+    local function safeSection(name, fn)
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
+        local okSec, secErr = pcall(fn)
+        if not okSec then
+            Watcher.recordAction("UI_ERR", "Combat/" .. tostring(name) .. ": " .. tostring(secErr))
+        end
+    end
+
+    local leftTabbox = hub:addLeftTabbox(tab, "Targets")
+    local mobBox = (leftTabbox and leftTabbox:AddTab("Mob & Blitz")) or hub:addLeftGroupbox(tab, "Mob & Blitz", "crosshair")
+    local idxBox = (leftTabbox and leftTabbox:AddTab("Hunt Index")) or hub:addLeftGroupbox(tab, "Hunt Index", "trophy")
+    local repBox = (leftTabbox and leftTabbox:AddTab("PvP Rep")) or hub:addLeftGroupbox(tab, "PvP Rep", "skull")
+
+    safeSection("Mob & Blitz", function()
+        buildMobBlitzSubTab(ctx, mobBox)
+    end)
+    safeSection("Hunt Index", function()
+        buildHuntIndexSubTab(ctx, idxBox)
+    end)
+    safeSection("PvP Rep", function()
+        buildPvpRepSubTab(ctx, repBox)
+    end)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Combat Engine")
+    local stanceBox = (rightTabbox and rightTabbox:AddTab("Stance & Skills")) or hub:addRightGroupbox(tab, "Stance & Skills", "sliders")
+    local safetyBox = (rightTabbox and rightTabbox:AddTab("Safety")) or hub:addRightGroupbox(tab, "Safety", "shield")
+
+    safeSection("Stance & Skills", function()
+        buildStanceSkillsSubTab(ctx, stanceBox)
+    end)
+    safeSection("Safety", function()
+        buildSafetySubTab(ctx, safetyBox)
+    end)
+end
+
+function TabCombat.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["combatTier2"] or 0)) < 2.0 then
+        return
+    end
+    lastRefreshAt["combatTier2"] = now
+
+    if ctx.repLabel and Theme.isLabelVisible(ctx.repLabel) then
+        local ok, txt = pcall(RepService.getTelemetryText)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("rep", ctx.repLabel, txt)
+        end
+    end
+    if ctx.combatStrategyLabel and Theme.isLabelVisible(ctx.combatStrategyLabel) then
+        local ok, txt = pcall(CombatService.getStrategySummary)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("combatStrategy", ctx.combatStrategyLabel, txt)
+        end
+    end
+    if ctx.huntIndexLabel and Theme.isLabelVisible(ctx.huntIndexLabel) then
+        local ok, txt = pcall(CombatService.getHuntIndexTelemetryText)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("huntIndex", ctx.huntIndexLabel, txt)
+            if ctx.huntIndexBar then
+                local done, total = string.match(txt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    local pct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    pcall(ctx.huntIndexBar.setProgress, ctx.huntIndexBar, pct, "Hunt Index Sets", string.format("%s/%s Sets", done, total), "gold")
+                end
+            end
+        end
+    end
+    if ctx.hub and ctx.hub.Options and type(ctx.huntIndexTargetOpts) == "table" then
+        local idxDd = ctx.hub.Options.cb_hunt_index_target
+        local savedIdx = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+        local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+        local targetOpt = zoneNum and Theme.findOptionByPattern(ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+        if idxDd and targetOpt and idxDd.Value ~= targetOpt and type(idxDd.SetValue) == "function" then
+            pcall(idxDd.SetValue, idxDd, targetOpt)
+        end
+    end
+end
+
+return TabCombat
+end
+
+-- ================= MODULE: ui/tab_command =================
+__modules["ui/tab_command"] = function(require)
+-- --- Modules ---
+local Config = require("config")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
-local GearService = require("services/gear_service")
-local KillLogService = require("services/killlog_service")
-local PerfService = require("services/perf_service")
 local QuestService = require("services/quest_service")
-local RadarService = require("services/radar_service")
-local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
-local UpgradeService = require("services/upgrade_service")
-local WebhookService = require("services/webhook_service")
-local UIHub = require("ui_hub")
-local UniversalDumper = require("universal_dumper")
-local UniversalTab = require("universal_tab")
-local okBi, BuildInfo = pcall(require, "build_info")
+local Theme = require("ui/theme")
 
 -- --- Module ---
-local UI = {
-    hub = nil,
-    universalCtrl = nil,
-    running = false,
-}
+local TabCommand = {}
 
--- --- UI Helpers ---
-local function enableRichText(label)
-    if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
-        pcall(function()
-            label.TextLabel.RichText = true
-        end)
-    end
-    return label
-end
-
-local function isLabelVisible(labelObj)
-    local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
-    if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
-        return false
-    end
-    local cur = tl
-    while cur and not cur:IsA("ScreenGui") do
-        if cur:IsA("GuiObject") and not cur.Visible then
-            return false
-        end
-        cur = cur.Parent
-    end
-    return true
-end
-
-local function cleanMultiMap(val)
-    local out = {}
-    if type(val) ~= "table" then
-        return out
-    end
-    for k, v in pairs(val) do
-        if type(k) == "string" and v == true then
-            out[k] = true
-        elseif type(k) == "number" and type(v) == "string" then
-            out[v] = true
-        end
-    end
-    return out
-end
-
-local function multiMapToArray(map)
-    local arr = {}
-    if type(map) ~= "table" then
-        return arr
-    end
-    for k, v in pairs(map) do
-        if type(k) == "string" and v == true then
-            table.insert(arr, k)
-        elseif type(k) == "number" and type(v) == "string" then
-            table.insert(arr, v)
-        end
-    end
-    table.sort(arr)
-    return arr
-end
-
-local function findOptionByPattern(opts, targetId, pattern)
-    if type(opts) ~= "table" or #opts == 0 then
-        return nil
-    end
-    local want = tonumber(targetId)
-    if want ~= nil then
-        for _, opt in ipairs(opts) do
-            local matched = tonumber(string.match(tostring(opt), pattern))
-            if matched == want then
-                return opt
+-- --- Helpers ---
+local function applyConfigPatch(hub, patch)
+    for k, v in pairs(patch) do
+        Config.set(k, v)
+        if type(v) == "boolean" then
+            local tog = hub and hub.Toggles and hub.Toggles[k]
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, v)
+            end
+        else
+            local opt = hub and hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, tostring(v))
             end
         end
     end
-    return opts[1]
-end
-
-local function copyText(str)
-    local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
-    if type(fn) ~= "function" then
-        return false
-    end
-    return pcall(fn, tostring(str or ""))
-end
-
-local toggleSyncGuard = false
-
-local function syncMutuallyExclusiveToggles(hub, activeKey, conflictKeys)
-    if toggleSyncGuard then
-        return
-    end
-    toggleSyncGuard = true
-    for _, k in ipairs(conflictKeys) do
-        Config.set(k, false)
-        local t = hub and hub.Toggles and hub.Toggles[k]
-        if t and type(t.SetValue) == "function" then
-            pcall(t.SetValue, t, false)
+    if hub and hub.Toggles then
+        if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+            pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+        end
+        if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+            pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
         end
     end
-    toggleSyncGuard = false
-end
-
-local function addToggle(box, idx, text, tooltip, onChange)
-    if not box then
-        return nil
+    if patch.pause_all ~= nil then
+        State.setPaused(patch.pause_all == true or State.updateGuardPaused == true)
     end
-    return box:AddToggle(idx, {
-        Text = text,
-        Default = Config.get(idx) == true,
-        Tooltip = tooltip,
-        Callback = function(val)
-            Config.set(idx, val == true)
-            if onChange then
-                onChange(val == true)
-            end
-        end,
-    })
 end
 
-local function addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onChange, tooltip)
-    if not box then
-        return nil
-    end
-    local def = math.clamp(tonumber(Config.get(idx)) or minVal, minVal, maxVal)
-    return box:AddSlider(idx, {
-        Text = text,
-        Default = def,
-        Min = minVal,
-        Max = maxVal,
-        Rounding = rounding or 0,
-        Suffix = suffix or "",
-        Compact = false,
-        Tooltip = tooltip,
-        Callback = function(val)
-            local num = tonumber(val) or minVal
-            Config.set(idx, num)
-            if onChange then
-                onChange(num)
-            end
-        end,
-    })
-end
-
-local function escapeRichText(str)
-    local s = tostring(str or "")
-    s = string.gsub(s, "&", "&amp;")
-    s = string.gsub(s, "<", "&lt;")
-    s = string.gsub(s, ">", "&gt;")
-    return s
-end
-
-local function formatQuestEtaLine()
-    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
-    if not okEta or type(eta) ~= "table" then
-        return "Quest Goal: All active prioritized goals met"
-    end
-    local qType = escapeRichText(eta.questLabel or eta.questType or "Quest")
-    if not eta.stat then
-        return string.format("Quest Goal: [%s] %s", qType, escapeRichText(eta.etaText or "Mob Kills"))
-    end
-    local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
-    return string.format(
-        "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
-        qType,
-        escapeRichText(eta.stat),
-        State.formatNumber(eta.current),
-        State.formatNumber(eta.req),
-        State.formatNumber(rateHr),
-        escapeRichText(eta.etaText or "Calculating...")
-    )
-end
-
-local function isFiniteNum(v)
-    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
-end
-
-local function formatDashStatusRichText()
-    local statusPill
+local function resolveHeroState()
+    local mode = tostring(State.activeMode or "Idle")
+    local doing = tostring(State.doing or "Idle")
+    local tag, state, accent
     if State.updateGuardPaused == true then
-        statusPill = '<font color="#F87171"><b>[UPDATE PAUSE]</b></font>'
+        tag, state, accent = "UPDATE PAUSE", "paused", "danger"
     elseif State.paused == true then
-        statusPill = '<font color="#F87171"><b>[PAUSED]</b></font>'
+        tag, state, accent = "PAUSED", "paused", "danger"
     elseif State.isEvading == true or State.isCombatRetreating == true then
-        statusPill = '<font color="#F87171"><b>[RETREATING]</b></font>'
+        tag, state, accent = "RETREAT", "retreat", "gold"
+    elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
+        tag, state, accent = "BLITZ", "blitz", "blitz"
     else
-        statusPill = '<font color="#4ADE80"><b>[ACTIVE]</b></font>'
+        tag, state, accent = "ACTIVE", "active", "active"
     end
 
-    local doing = escapeRichText(State.doing or "Idle")
     local zoneParts = {}
     local curZone = tostring(State.currentZone or "")
     local curTarget = tostring(State.combatTarget or "")
     if #curZone > 0 and curZone ~= "None" then
-        table.insert(zoneParts, "Zone: " .. escapeRichText(curZone))
+        table.insert(zoneParts, "Zone: " .. Theme.escapeRichText(curZone))
     end
     if #curTarget > 0 and curTarget ~= "None" then
-        table.insert(zoneParts, "Target: " .. escapeRichText(curTarget))
+        table.insert(zoneParts, "Target: " .. Theme.escapeRichText(curTarget))
     end
     local zoneLine = #zoneParts > 0
         and table.concat(zoneParts, " | ")
-        or '<font color="#9CA3AF">Zone: Idle</font>'
+        or '<font color="#94A3B8">Zone: Idle</font>'
 
     local rawHp = tonumber(State.getHpPercent())
-    local hpPct = isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-    local hpColor = hpPct >= 60 and "#4ADE80" or (hpPct >= 30 and "#F5B82E" or "#F87171")
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local hpColor = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
     local deaths = tonumber(State.deaths) or 0
     local dodges = (tonumber(State.proxDodgeCount) or 0)
         + (tonumber(State.uiDodgeCount) or 0)
         + (tonumber(State.mobDodgeCount) or 0)
-    local healthLine = string.format(
-        '<font color="%s">HP %d%%</font> | Deaths %d | Dodges %d',
+    local metrics = string.format(
+        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d",
+        zoneLine,
         hpColor,
         hpPct,
         deaths,
         dodges
     )
-
-    return string.format("%s %s\n%s\n%s", statusPill, doing, zoneLine, healthLine)
+    return {
+        title = string.format("%s - %s", mode, doing),
+        tag = tag,
+        state = state,
+        accent = accent,
+        metrics = metrics,
+    }
 end
 
-local function formatDashQuestEtaRichText()
+function TabCommand.formatQuestEtaRichText()
     local activeStat = select(1, TrainService.resolveTargetStat())
     local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
     local lines = {}
     if okEta and type(eta) == "table" then
-        local qLabel = escapeRichText(eta.questLabel or eta.questType or "Quest")
+        local qLabel = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
         local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
@@ -23352,29 +23523,29 @@ local function formatDashQuestEtaRichText()
             table.insert(lines, string.format(
                 '<font color="#60A5FA"><b>%s (%s)</b></font>: %s / %s (%.1f%%)',
                 qLabel,
-                escapeRichText(eta.stat),
+                Theme.escapeRichText(eta.stat),
                 State.formatNumber(cur),
                 State.formatNumber(req),
                 pct
             ))
             local rawRate = (tonumber(eta.ratePerSec) or 0) * 3600
-            local rateHr = isFiniteNum(rawRate) and math.max(0, rawRate) or 0
+            local rateHr = Theme.isFiniteNum(rawRate) and math.max(0, rawRate) or 0
             table.insert(lines, string.format(
                 '<font color="#F5B82E"><b>Live (45s): +%s/hr | ETA: %s</b></font>',
                 State.formatNumber(rateHr),
-                escapeRichText(eta.etaText or "Calculating...")
+                Theme.escapeRichText(eta.etaText or "Calculating...")
             ))
         else
             table.insert(lines, string.format('<font color="#60A5FA"><b>%s</b></font>', qLabel))
-            table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', escapeRichText(eta.etaText or "Mob Kills")))
+            table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', Theme.escapeRichText(eta.etaText or "Mob Kills")))
         end
     else
-        table.insert(lines, '<font color="#4ADE80"><b>All prioritized quest goals met</b></font>')
+        table.insert(lines, '<font color="#34D399"><b>All prioritized quest goals met</b></font>')
     end
 
     local okReady, isReady = pcall(QuestService.isMainQuestReady)
     if okReady and isReady == true then
-        table.insert(lines, '<font color="#4ADE80"><b>Main Quest: [READY TO CLAIM]</b></font>')
+        table.insert(lines, '<font color="#34D399"><b>Main Quest: [READY TO CLAIM]</b></font>')
     else
         local okMq, mqTargets = pcall(QuestService.getMainQuestTargets)
         local remParts = {}
@@ -23383,7 +23554,7 @@ local function formatDashQuestEtaRichText()
                 if t.met ~= true then
                     table.insert(remParts, string.format(
                         "%s %s/%s",
-                        escapeRichText(t.statCode or t.name or "?"),
+                        Theme.escapeRichText(t.statCode or t.name or "?"),
                         State.formatNumber(t.current),
                         State.formatNumber(t.req)
                     ))
@@ -23393,17 +23564,17 @@ local function formatDashQuestEtaRichText()
         if #remParts > 0 then
             table.insert(lines, "Main: " .. table.concat(remParts, " | "))
         else
-            table.insert(lines, '<font color="#9CA3AF">Main: Complete / Loading</font>')
+            table.insert(lines, '<font color="#94A3B8">Main: Complete / Loading</font>')
         end
     end
 
     return table.concat(lines, "\n")
 end
 
-local function formatDashCharacterRichText()
+function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
-    local dmgMult = isFiniteNum(rawDmg) and rawDmg or 1
+    local dmgMult = Theme.isFiniteNum(rawDmg) and rawDmg or 1
     local tc = State.getTimeCoinInfo() or {}
     local tcLine = tc.loaded
         and string.format(
@@ -23414,9 +23585,9 @@ local function formatDashCharacterRichText()
         )
         or "Time Coins: Syncing..."
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s',
+        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
-        escapeRichText(s.Rank or "Unknown"),
+        Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
         State.formatNumber(s.FS),
         State.formatNumber(s.BT),
@@ -23425,71 +23596,73 @@ local function formatDashCharacterRichText()
         State.formatNumber(s.JF),
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
-        escapeRichText(tcLine)
+        Theme.escapeRichText(tcLine),
+        Theme.escapeRichText(Theme.getActiveBoostsText()),
+        Theme.escapeRichText(Theme.getPassiveBonusText())
     )
 end
 
-local function formatDashSessionEventRichText()
+function TabCommand.formatSessionEventRichText()
     local gains = State.getSessionGains() or {}
     local rawElapsed = tonumber(gains.elapsedSec)
-    local elapsedSec = (isFiniteNum(rawElapsed) and rawElapsed > 0) and rawElapsed or 1
+    local elapsedSec = (Theme.isFiniteNum(rawElapsed) and rawElapsed > 0) and rawElapsed or 1
     local hours = elapsedSec / 3600
     local uptime = State.formatDuration(elapsedSec)
     local activeStat = State.activeTrainStat
     local gainParts = {}
     for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF", "Tokens", "Shards" }) do
         local g = tonumber(gains[k])
-        if isFiniteNum(g) and g > 0 then
+        if Theme.isFiniteNum(g) and g > 0 then
             local avgHr = g / hours
-            local avgStr = isFiniteNum(avgHr) and State.formatNumber(avgHr) or "0"
+            local avgStr = Theme.isFiniteNum(avgHr) and State.formatNumber(avgHr) or "0"
             local entry = string.format("%s: +%s (Avg %s/hr)", k, State.formatNumber(g), avgStr)
             if activeStat == k then
                 local liveSec = tonumber(State.getRollingRatePerSec(k))
-                local liveHr = (isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
-                if isFiniteNum(liveHr) and liveHr > 0 then
+                local liveHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+                if Theme.isFiniteNum(liveHr) and liveHr > 0 then
                     entry = entry .. string.format(" | Live: +%s/hr", State.formatNumber(liveHr))
                 end
             end
-            table.insert(gainParts, escapeRichText(entry))
+            table.insert(gainParts, Theme.escapeRichText(entry))
         end
     end
     local totalKills = tonumber(gains.Kills)
-    if isFiniteNum(totalKills) and totalKills > 0 then
+    if Theme.isFiniteNum(totalKills) and totalKills > 0 then
         local killAvg = totalKills / hours
-        local killAvgStr = isFiniteNum(killAvg) and string.format("%.1f", killAvg) or "0.0"
-        table.insert(gainParts, escapeRichText(string.format("Kills: +%d (Avg %s/hr)", math.floor(totalKills), killAvgStr)))
+        local killAvgStr = Theme.isFiniteNum(killAvg) and string.format("%.1f", killAvg) or "0.0"
+        table.insert(gainParts, Theme.escapeRichText(string.format("Kills: +%d (Avg %s/hr)", math.floor(totalKills), killAvgStr)))
     end
     local gainsLine = #gainParts > 0
         and table.concat(gainParts, "\n")
-        or '<font color="#9CA3AF">No gains yet</font>'
+        or '<font color="#94A3B8">No gains yet</font>'
 
     local snap = Registry.getLiveEventsSnapshot() or {}
     local evList = snap.activeEvents or {}
     local evTag = #evList > 0
-        and string.format("Event: %s (LIVE)", escapeRichText(table.concat(evList, ", ")))
+        and string.format("Event: %s (LIVE)", Theme.escapeRichText(table.concat(evList, ", ")))
         or "Event: None"
     local qParts = {}
     for _, q in ipairs(snap.quests or {}) do
         local pct = tonumber(q.readinessPct) or 0
         if q.done == true then
-            table.insert(qParts, string.format("%s [DONE]", escapeRichText(q.name or q.id)))
+            table.insert(qParts, string.format("%s [DONE]", Theme.escapeRichText(q.name or q.id)))
         elseif q.allMet == true then
-            table.insert(qParts, string.format('<font color="#4ADE80">%s %.1f%% [READY]</font>', escapeRichText(q.name or q.id), pct))
+            table.insert(qParts, string.format('<font color="#34D399">%s %.1f%% [READY]</font>', Theme.escapeRichText(q.name or q.id), pct))
         else
-            table.insert(qParts, string.format("%s %.1f%% [Locked]", escapeRichText(q.name or q.id), pct))
+            table.insert(qParts, string.format("%s %.1f%% [Locked]", Theme.escapeRichText(q.name or q.id), pct))
         end
     end
     local evLine = #qParts > 0 and (evTag .. " | " .. table.concat(qParts, ", ")) or evTag
 
     return string.format(
         '<font color="#60A5FA"><b>Session Summary (Since Reset)</b></font> | Uptime: <b>%s</b>\n%s\n%s',
-        escapeRichText(uptime),
+        Theme.escapeRichText(uptime),
         gainsLine,
         evLine
     )
 end
 
-local function formatDashSystemRichText()
+function TabCommand.formatActivityHeaderRichText()
     local perf = Watcher.getPerfSnapshot() or {}
     local fps = math.floor(tonumber(perf.fps) or 0)
     local ram = math.floor(tonumber(perf.ramMB) or 0)
@@ -23505,44 +23678,21 @@ local function formatDashSystemRichText()
     )
 end
 
-local function formatAutoStartRichText()
-    local st = State.getAutoStartStatus()
-    if st.activeForSPTS then
-        return string.format('<font color="#4ADE80"><b>24/7 Auto-Start:</b> %s (%s)</font>', escapeRichText(st.mode), escapeRichText(st.detail))
-    end
-    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', escapeRichText(st.mode), escapeRichText(st.detail))
-end
-
-local function formatRankProgressRichText()
-    local s = State.getAllStats()
-    local aliveMin = math.floor((tonumber(s.AliveTime) or 0) / 60)
-    local sq = State.getSquadPointsInfo()
-    local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#4ADE80">Outside SafeZone (Active)</font>'
-    return string.format(
-        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s | Ticks: %s\n%s',
-        escapeRichText(s.Rank),
-        State.getRankNumber(),
-        aliveMin,
-        State.formatNumber(s.TP),
-        escapeRichText(sq.gangName),
-        zoneState,
-        escapeRichText(TrainService.getNextRankETA())
-    )
-end
-
--- --- Tab 2: Dashboard ---
-local function buildDashStatusBox(ctx, tab)
+-- --- Section Builders ---
+local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
-    local box = hub:addLeftGroupbox(tab, "Live Status & Quick Controls", "activity")
-    ctx.dashStatusLabel = enableRichText(box:AddLabel({
-        Text = formatDashStatusRichText(),
-        DoesWrap = true,
-    }))
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
+    local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
+    local heroInit = resolveHeroState()
+    ctx.cmdHeroCard = hub:addHeroCard(opsBox, {
+        title = heroInit.title,
+        statusTag = heroInit.tag,
+        statusState = heroInit.state,
+        accent = heroInit.accent,
+        metrics = heroInit.metrics,
+    })
 
-    local pauseTog = addToggle(box, "pause_all", "Pause All", "Pause all training, combat, quest, and upgrade loops", function(val)
+    local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
+    local pauseTog = Theme.addToggle(ctrlBox, "pause_all", "Pause All", "Pause all training, combat, quest, and upgrade loops", function(val)
         State.setPaused(val == true or State.updateGuardPaused == true)
     end)
     if pauseTog and type(pauseTog.AddKeyPicker) == "function" then
@@ -23556,7 +23706,7 @@ local function buildDashStatusBox(ctx, tab)
         end)
     end
 
-    box:AddToggle("dash_tr_enabled", {
+    ctrlBox:AddToggle("dash_tr_enabled", {
         Text = "Auto-Train",
         Default = Config.get("tr_enabled") == true,
         Tooltip = "Synced toggle for Auto-Train",
@@ -23569,7 +23719,7 @@ local function buildDashStatusBox(ctx, tab)
         end,
     })
 
-    box:AddToggle("dash_cb_enabled", {
+    ctrlBox:AddToggle("dash_cb_enabled", {
         Text = "Auto-Combat",
         Default = Config.get("cb_enabled") == true,
         Tooltip = "Synced toggle for Auto-Mob Farm",
@@ -23582,13 +23732,13 @@ local function buildDashStatusBox(ctx, tab)
         end,
     })
 
-    addToggle(box, "ui_mini_hud", "Floating Mini HUD Pill", "Show compact floating FPS, mode, and zone pill", function(val)
+    Theme.addToggle(ctrlBox, "ui_mini_hud", "Floating Mini HUD Pill", "Show compact floating tactical Mini-HUD bar", function(val)
         if ctx.miniHudPill and type(ctx.miniHudPill.setVisible) == "function" then
             ctx.miniHudPill:setVisible(val)
         end
     end)
 
-    local panicBtn = hub:addPairedButtons(box, {
+    local _, panicBtn = hub:addPairedButtons(ctrlBox, {
         Text = "Reset Session",
         Func = function()
             State.captureBaseline()
@@ -23596,8 +23746,8 @@ local function buildDashStatusBox(ctx, tab)
             State.repKills = 0
             State.counterKills = 0
             State.deaths = 0
-            ctx.setLabelIfChanged("dashChar", ctx.dashCharLabel, formatDashCharacterRichText())
-            ctx.setLabelIfChanged("dashSession", ctx.dashSessionLabel, formatDashSessionEventRichText())
+            ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, TabCommand.formatCharacterRichText())
+            ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, TabCommand.formatSessionEventRichText())
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
         end,
     }, {
@@ -23628,12 +23778,11 @@ local function buildDashStatusBox(ctx, tab)
         end)
     end
 
-    hub:addPairedButtons(box, {
+    hub:addPairedButtons(ctrlBox, {
         Text = "Override Update Pause",
         Func = function()
             State.setUpdateGuardPaused(false, nil)
             State.setPaused(Config.get("pause_all") == true)
-            ctx.setLabelIfChanged("dashStatus", ctx.dashStatusLabel, formatDashStatusRichText())
             Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
             hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
         end,
@@ -23652,808 +23801,348 @@ local function buildDashStatusBox(ctx, tab)
     })
 end
 
-local function buildDashQuestBox(ctx, tab)
+local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
-    local box = hub:addLeftGroupbox(tab, "Quest & Training ETA", "target")
-    ctx.dashQuestLabel = enableRichText(box:AddLabel({
-        Text = formatDashQuestEtaRichText(),
-        DoesWrap = true,
-    }))
-end
-
-local function buildDashCharacterBox(ctx, tab)
-    local hub = ctx.hub
-    local box = hub:addRightGroupbox(tab, "Character & Wallet", "user")
-    ctx.dashCharLabel = enableRichText(box:AddLabel({
-        Text = formatDashCharacterRichText(),
-        DoesWrap = true,
-    }))
-end
-
-local function buildDashSessionEventBox(ctx, tab)
-    local hub = ctx.hub
-    local box = hub:addRightGroupbox(tab, "Session Summary & Live Event", "bar-chart-2")
-    ctx.dashSessionLabel = enableRichText(box:AddLabel({
-        Text = formatDashSessionEventRichText(),
-        DoesWrap = true,
-    }))
-end
-
-local function buildDashSystemActivityBox(ctx, tab)
-    local hub = ctx.hub
-    local box = hub:addRightGroupbox(tab, "System & Recent Activity", "terminal")
-    ctx.dashSystemLabel = enableRichText(box:AddLabel({
-        Text = formatDashSystemRichText(),
-        DoesWrap = true,
-    }))
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
-    ctx.actionLogLabel = box:AddLabel({
-        Text = Watcher.getRecentActionsText(5),
-        DoesWrap = true,
-    })
-    hub:addPairedButtons(box, {
-        Text = "Run Live Self-Test",
-        Func = function()
-            local okCall, ok, summary = pcall(Watcher.runSelfTest, {
-                State = State,
-                Registry = Registry,
-                Config = Config,
-                TrainService = TrainService,
-                CombatService = CombatService,
-                RepService = RepService,
-                QuestService = QuestService,
-                UpgradeService = UpgradeService,
-                GearService = GearService,
-                KillLogService = KillLogService,
-                RadarService = RadarService,
-                PerfService = PerfService,
-            })
-            if not okCall then
-                Watcher.recordAction("SELFTEST_ERR", tostring(ok))
-                hub:notify("Self-Test Error", tostring(ok), 5, "alert-triangle")
-                return
-            end
-            hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Dump Diagnostics",
-        Func = function()
-            local ok, res = Watcher.dumpNow()
-            hub:notify("Diagnostics", ok and ("Saved " .. tostring(res)) or ("Failed: " .. tostring(res)), 3, ok and "check" or "alert-triangle")
-        end,
-    })
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
-    ctx.autoStartLabel = enableRichText(box:AddLabel({
-        Text = formatAutoStartRichText(),
-        DoesWrap = true,
-    }))
-    hub:addPairedButtons(box, {
-        Text = "Auto-Start: SPTS",
-        Func = function()
-            local ok = State.setAutoStart("This Game")
-            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
-            hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Auto-Start: All Games",
-        Func = function()
-            local ok = State.setAutoStart("All Games")
-            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, formatAutoStartRichText())
-            hub:notify("Auto-Start", ok and "Set autostart.json to All Games" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
-        end,
-    })
-end
-
-local function buildDashboardTab(ctx)
-    local hub = ctx.hub
-    local tab = hub:addTab("Dashboard", "activity")
-    ctx.dashboardTab = tab
-
-    buildDashStatusBox(ctx, tab)
-    buildDashQuestBox(ctx, tab)
-    buildDashCharacterBox(ctx, tab)
-    buildDashSessionEventBox(ctx, tab)
-    buildDashSystemActivityBox(ctx, tab)
-end
-
--- --- Tab 3: Training ---
-local function buildTrainingTab(ctx)
-    local hub = ctx.hub
-    local tab = hub:addTab("Training", "zap")
-
-    local autoBox = hub:addLeftGroupbox(tab, "Auto Training & Quest Pilot", "zap")
-    addToggle(autoBox, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
-    autoBox:AddDropdown("tr_mode", {
-        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
-        Default = Config.get("tr_mode"),
-        Text = "Training Mode",
-        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
-        Callback = function(val)
-            Config.set("tr_mode", tostring(val))
-        end,
-    })
-    addToggle(autoBox, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
-    ctx.trainEtaLabel = enableRichText(autoBox:AddLabel({
-        Text = formatQuestEtaLine(),
-        DoesWrap = true,
-    }))
-    autoBox:AddDropdown("tr_stat", {
-        Values = { "FS", "BT", "PP", "MS", "JF" },
-        Default = Config.get("tr_stat"),
-        Text = "Single Stat Target",
-        Callback = function(val)
-            Config.set("tr_stat", tostring(val))
-        end,
-    })
-    autoBox:AddDropdown("tr_fallback_stat", {
-        Values = { "PP", "BT", "FS", "MS", "JF" },
-        Default = Config.get("tr_fallback_stat"),
-        Text = "Fallback Stat After Quests",
-        Callback = function(val)
-            Config.set("tr_fallback_stat", tostring(val))
-        end,
-    })
-
-    autoBox:AddDropdown("tr_bt_mode", {
-        Values = { "Safe AFK", "Death-Train" },
-        Default = Config.get("tr_bt_mode"),
-        Text = "BT Training Mode",
-        Callback = function(val)
-            Config.set("tr_bt_mode", tostring(val))
-        end,
-    })
-    addSlider(autoBox, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    addToggle(autoBox, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
-    addSlider(autoBox, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
-    addSlider(autoBox, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
-    addSlider(autoBox, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
-    addSlider(autoBox, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
-    addToggle(autoBox, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
-        if val then
-            syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
-            TrainService.unequipChainIfNeeded()
-        end
-    end)
-    addToggle(autoBox, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT (auto-disables Body Chain)", function(val)
-        if val then
-            syncMutuallyExclusiveToggles(hub, "tr_dual_bt_pp_fly", { "tr_auto_chain" })
-            TrainService.unequipChainIfNeeded()
-        end
-    end)
-    addToggle(autoBox, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
-    autoBox:AddDropdown("tr_dumbbell_fallback_spot", {
-        Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
-        Default = Config.get("tr_dumbbell_fallback_spot"),
-        Text = "Dumbbell Fallback Spot",
-        Tooltip = "Where to lift Dumbbell when mob zones are empty, on Shard Blitz cooldown, or unsafe",
-        Callback = function(val)
-            Config.set("tr_dumbbell_fallback_spot", tostring(val))
-        end,
-    })
-    addToggle(autoBox, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
-    autoBox:AddDropdown("tr_ms_jf_method", {
-        Values = { "Remote", "Gym AFK" },
-        Default = Config.get("tr_ms_jf_method"),
-        Text = "MS/JF Method",
-        Callback = function(val)
-            Config.set("tr_ms_jf_method", tostring(val))
-        end,
-    })
-
-    local zoneBox = hub:addRightGroupbox(tab, "Zone Selection (Auto / Manual)", "map-pin")
-    zoneBox:AddDropdown("tr_zone_mode", {
-        Values = { "Auto Best", "Manual" },
-        Default = Config.get("tr_zone_mode"),
-        Text = "Zone Selection Mode",
-        Callback = function(val)
-            Config.set("tr_zone_mode", tostring(val))
-        end,
-    })
-    for _, spec in ipairs({
-        { stat = "FS", key = "tr_manual_zone_fs", label = "Manual [FS] Area" },
-        { stat = "BT", key = "tr_manual_zone_bt", label = "Manual [BT] Area" },
-        { stat = "PP", key = "tr_manual_zone_pp", label = "Manual [PP] Area" },
-    }) do
-        local opts = { "(Auto)" }
-        for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
-            table.insert(opts, area.label)
-        end
-        local saved = tostring(Config.get(spec.key) or "")
-        zoneBox:AddDropdown(spec.key, {
-            Values = opts,
-            Default = (#saved > 0) and saved or "(Auto)",
-            Text = spec.label,
-            Callback = function(val)
-                Config.set(spec.key, val == "(Auto)" and "" or tostring(val))
+    local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
+    local presets = {
+        {
+            id = "quest_pilot",
+            label = "Quest Pilot",
+            accent = "active",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    tr_enabled = true,
+                    cb_enabled = false,
+                    cb_hunt_index_enabled = false,
+                    tr_mode = "Quest Priority Auto",
+                    q_follow_priority_in_train = true,
+                    tr_bt_mode = "Safe AFK",
+                    tr_bt_hp_retreat = true,
+                    cb_quest_override = true,
+                    up_buy_mode = "Match Active Training",
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("quest_pilot")
+                end
+                Watcher.recordAction("PRESET", "Activated Quest Pilot")
+                hub:notify("Preset", "Mode: Quest Pilot activated", 2, "zap")
             end,
-        })
-    end
-
-    local queueBox = hub:addRightGroupbox(tab, "Target Queue Goals", "target")
-    for _, item in ipairs({
-        { key = "tr_target_fs", label = "Target FS (e.g. 1B)" },
-        { key = "tr_target_bt", label = "Target BT (e.g. 1B)" },
-        { key = "tr_target_pp", label = "Target PP (e.g. 1B)" },
-        { key = "tr_target_ms", label = "Target MS (e.g. 1M)" },
-        { key = "tr_target_jf", label = "Target JF (e.g. 1M)" },
-    }) do
-        queueBox:AddInput(item.key, {
-            Default = tostring(Config.get(item.key) or ""),
-            Text = item.label,
-            Finished = true,
-            Callback = function(val)
-                Config.set(item.key, tostring(val))
+        },
+        {
+            id = "shard_blitz",
+            label = "Shard Blitz",
+            accent = "blitz",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    cb_enabled = true,
+                    tr_enabled = false,
+                    cb_hunt_index_enabled = false,
+                    cb_zone_mode = "Shard Blitz (All Safe)",
+                    cb_prioritize_mob_over_train = true,
+                    cb_hold_dumbbell = true,
+                    tr_dumbbell_farm_mobs = true,
+                    cb_mob_auto_dodge = true,
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("shard_blitz")
+                end
+                Watcher.recordAction("PRESET", "Activated Shard Blitz")
+                hub:notify("Preset", "Mode: Shard Blitz activated", 2, "swords")
             end,
-        })
-    end
+        },
+        {
+            id = "bt_death",
+            label = "BT Death-Train",
+            accent = "gold",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    tr_enabled = true,
+                    cb_enabled = false,
+                    cb_hunt_index_enabled = false,
+                    tr_mode = "Single Stat",
+                    tr_stat = "BT",
+                    tr_bt_mode = "Death-Train",
+                    tr_bt_hp_retreat = true,
+                    tr_auto_chain = true,
+                    tr_dual_bt_fs = false,
+                    tr_dual_bt_pp_fly = false,
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("bt_death")
+                end
+                Watcher.recordAction("PRESET", "Activated BT Death-Train")
+                hub:notify("Preset", "Mode: BT Death-Train activated", 2, "shield")
+            end,
+        },
+        {
+            id = "hunt_index",
+            label = "Hunt Index",
+            accent = "gold",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    cb_hunt_index_enabled = true,
+                    cb_hunt_index_target = "Auto Lowest",
+                    cb_hunt_index_after = "Continue Next Index",
+                    q_auto_index = true,
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("hunt_index")
+                end
+                Watcher.recordAction("PRESET", "Activated Hunt Index")
+                hub:notify("Preset", "Mode: Hunt Index activated", 2, "trophy")
+            end,
+        },
+        {
+            id = "potato_stealth",
+            label = "Potato Stealth",
+            accent = "muted",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    perf_extreme_afk = true,
+                    perf_vfx_nuke = true,
+                    perf_hide_drop_vfx = true,
+                    surv_auto_invis = true,
+                    surv_auto_conceal_aura = true,
+                    surv_human_input_ping = true,
+                    surv_block_game_rejoin = true,
+                    surv_crowd_hop_enabled = true,
+                })
+                pcall(TrainService.applyOptimalGameSettings)
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("potato_stealth")
+                end
+                Watcher.recordAction("PRESET", "Activated Potato Stealth")
+                hub:notify("Preset", "Mode: Potato Stealth activated", 2, "cpu")
+            end,
+        },
+    }
+    ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
 end
 
--- --- Tab 4: Weights & Gear ---
-local function buildWeightsGearTab(ctx)
+local function buildGoalAndTelemetry(ctx, tab)
     local hub = ctx.hub
-    local tab = hub:addTab("Weights & Gear", "layers")
+    local goalBox = hub:addRightGroupbox(tab, "Goal & Live Rate", "target")
+    ctx.cmdGoalBar = hub:addProgressBar(goalBox, {
+        label = "Active Goal",
+        valueText = "0%",
+        progress = 0,
+        state = "gold",
+    })
+    ctx.cmdSparkChart = hub:addSparkChart(goalBox, {
+        title = "Live Rate",
+        readout = "0/hr",
+        bars = 14,
+        height = 42,
+        color = "gold",
+    })
+    ctx.cmdQuestLabel = Theme.enableRichText(goalBox:AddLabel({
+        Text = TabCommand.formatQuestEtaRichText(),
+        DoesWrap = true,
+    }))
 
-    local wBox = hub:addLeftGroupbox(tab, "Leg Weights, Dumbbells & Chains", "layers")
-    ctx.weightCapLabel = wBox:AddLabel({
-        Text = TrainService.getWeightCapStatus(),
+    local charBox = hub:addRightGroupbox(tab, "Character & Wallet", "user")
+    ctx.cmdCharLabel = Theme.enableRichText(charBox:AddLabel({
+        Text = TabCommand.formatCharacterRichText(),
+        DoesWrap = true,
+    }))
+
+    local sessBox = hub:addRightGroupbox(tab, "Session Summary & Live Events", "bar-chart-2")
+    ctx.cmdSessionLabel = Theme.enableRichText(sessBox:AddLabel({
+        Text = TabCommand.formatSessionEventRichText(),
+        DoesWrap = true,
+    }))
+
+    local actBox = hub:addRightGroupbox(tab, "Recent Activity", "terminal")
+    ctx.cmdActivityHeaderLabel = Theme.enableRichText(actBox:AddLabel({
+        Text = TabCommand.formatActivityHeaderRichText(),
+        DoesWrap = true,
+    }))
+    if type(actBox.AddDivider) == "function" then
+        actBox:AddDivider()
+    end
+    ctx.actionLogLabel = actBox:AddLabel({
+        Text = Watcher.getHighSignalActionsText(6),
         DoesWrap = true,
     })
+end
 
-    addToggle(wBox, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
-        TrainService.resetWeightSessionCap()
-    end)
-    local legOpts = { "0 - None" }
-    for _, w in ipairs(Registry.getLegWeights()) do
-        table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
-    end
-    wBox:AddDropdown("tr_manual_weight_dd", {
-        Values = legOpts,
-        Default = findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
-        Text = "Manual Leg Weight",
-        Callback = function(val)
-            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
-            Config.set("tr_manual_weight", id)
-            if Config.get("tr_auto_weight") ~= true then
-                TrainService.applyLegWeightNow(id)
-            end
-        end,
-    })
-    wBox:AddButton({
-        Text = "Apply Manual Weight",
-        Func = function()
-            TrainService.resetWeightSessionCap()
-            local id = tonumber(Config.get("tr_manual_weight")) or 0
-            TrainService.applyLegWeightNow(id)
-            hub:notify("Leg Weight", "Applied Leg Weight tier " .. tostring(id), 2, "check")
-        end,
-    })
+-- --- Public API ---
+function TabCommand.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Command", "activity")
+    ctx.commandTab = tab
 
-    if type(wBox.AddDivider) == "function" then
-        wBox:AddDivider()
-    end
+    buildHeroAndControls(ctx, tab)
+    buildPresetSwitcher(ctx, tab)
+    buildGoalAndTelemetry(ctx, tab)
+end
 
-    ctx.chainDbStatusLabel = wBox:AddLabel({
-        Text = TrainService.getChainDumbbellStatus(),
-        DoesWrap = true,
-    })
-
-    addToggle(wBox, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
-    local dbOpts = { "0 - None" }
-    for _, d in ipairs(Registry.getDumbbells()) do
-        table.insert(dbOpts, tostring(d.id) .. " - " .. d.label)
-    end
-    wBox:AddDropdown("tr_manual_db_dd", {
-        Values = dbOpts,
-        Default = findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
-        Text = "Manual Dumbbell",
-        Callback = function(val)
-            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
-            Config.set("tr_manual_dumbbell", id)
-            if Config.get("tr_auto_dumbbell") ~= true then
-                TrainService.applyDumbbellNow(id)
-            end
-        end,
-    })
-
-    addToggle(wBox, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically (auto-disables Dual-Train modes)", function(val)
-        if val then
-            syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
-        end
-    end)
-    local chOpts = { "0 - None" }
-    for _, c in ipairs(Registry.getBodyChains()) do
-        table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
-    end
-    wBox:AddDropdown("tr_manual_chain_dd", {
-        Values = chOpts,
-        Default = findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
-        Text = "Manual Body Chain",
-        Callback = function(val)
-            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
-            Config.set("tr_manual_chain", id)
-            if Config.get("tr_auto_chain") ~= true then
-                TrainService.applyBodyChainNow(id)
-            end
-        end,
-    })
-
-    local eqBox = hub:addRightGroupbox(tab, "Equipment Auto-Manager", "package")
-    addToggle(eqBox, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
-    addToggle(eqBox, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
-    hub:addPairedButtons(eqBox, {
-        Text = "Equip Best Now",
-        Func = function()
-            GearService.equipBestNow()
-            hub:notify("Gear", "Equipped best equipment", 2, "check")
-        end,
-    }, {
-        Text = "Unequip All",
-        Risky = true,
-        Func = function()
-            GearService.unequipAllNow()
-            hub:notify("Gear", "Unequipped all equipment", 2, "trash-2")
-        end,
-    })
-
-    local skinBox = hub:addRightGroupbox(tab, "Skin Slots (1.24)", "sparkles")
-    local skinLookup = {}
-    local function buildSkinOpts()
-        local opts = {}
-        skinLookup = {}
-        for _, item in ipairs(GearService.getEquippableSkinItems()) do
-            local opt = string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName)
-            skinLookup[opt] = {
-                uid = tostring(item.uid),
-                slotName = tostring(item.slotName),
-            }
-            table.insert(opts, opt)
-        end
-        if #opts == 0 then
-            table.insert(opts, "(No Skins Found)")
-        end
-        return opts
-    end
-    local skinOpts = buildSkinOpts()
-    local selectedSkinOpt = skinOpts[1]
-    local skinDd = skinBox:AddDropdown("gear_skin_select_dd", {
-        Values = skinOpts,
-        Default = skinOpts[1],
-        Text = "Select Skin Item",
-        Callback = function(val)
-            selectedSkinOpt = tostring(val)
-        end,
-    })
-    hub:addPairedButtons(skinBox, {
-        Text = "Equip Skin",
-        Func = function()
-            local entry = skinLookup[tostring(selectedSkinOpt)]
-            if entry and entry.uid and #entry.uid > 0 then
-                local ok = GearService.equipSkin(entry.uid)
-                hub:notify("Skins", ok and ("Equipped skin " .. entry.uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
-            end
-        end,
-    }, {
-        Text = "Unequip Slot",
-        Func = function()
-            local entry = skinLookup[tostring(selectedSkinOpt)]
-            if entry and entry.slotName and #entry.slotName > 0 then
-                local ok = GearService.unequipSkin(entry.slotName)
-                hub:notify("Skins", ok and ("Unequipped slot " .. entry.slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
-            end
-        end,
-    })
-    hub:addPairedButtons(skinBox, {
-        Text = "Save Preset",
-        Func = function()
-            local count = GearService.saveSkinPreset()
-            hub:notify("Skins", string.format("Saved %d skin slot(s)", count), 2, "save")
-        end,
-    }, {
-        Text = "Apply Preset",
-        Func = function()
-            task.spawn(function()
-                local count = GearService.applySkinPreset()
-                hub:notify("Skins", string.format("Applied %d skin slot(s)", count), 2, "check")
-            end)
-        end,
-    })
-    skinBox:AddButton({
-        Text = "Refresh Skins List",
-        Func = function()
-            local fresh = buildSkinOpts()
-            selectedSkinOpt = fresh[1]
-            if skinDd and type(skinDd.SetValues) == "function" then
-                pcall(skinDd.SetValues, skinDd, fresh)
-                pcall(skinDd.SetValue, skinDd, fresh[1])
-            end
-        end,
-    })
-    skinBox:AddButton({
-        Text = "Unequip All Skins",
-        Risky = true,
-        Func = function()
-            local ok = GearService.unequipAllSkinsNow()
-            hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
-        end,
-    })
-    if type(ctx.dynamicRefreshers) == "table" then
-        table.insert(ctx.dynamicRefreshers, function()
-            local fresh = buildSkinOpts()
-            selectedSkinOpt = fresh[1]
-            if skinDd and type(skinDd.SetValues) == "function" then
-                pcall(skinDd.SetValues, skinDd, fresh)
-                pcall(skinDd.SetValue, skinDd, fresh[1])
-            end
+function TabCommand.refresh(ctx, now, lastRefreshAt)
+    if ctx.cmdHeroCard then
+        local h = resolveHeroState()
+        pcall(function()
+            ctx.cmdHeroCard:setTitle(h.title)
+            ctx.cmdHeroCard:setStatus(h.tag, h.state)
+            ctx.cmdHeroCard:setAccent(h.accent)
+            ctx.cmdHeroCard:setMetrics(h.metrics)
         end)
     end
-end
 
--- --- Tab 5: Combat & Mobs ---
-local function buildHuntIndexBox(ctx, tab)
-    local hub = ctx.hub
-    local idxBox = hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "trophy")
-        or hub:addRightGroupbox(tab, "Auto Complete Hunt Index", "award")
-    if not idxBox then
-        return
-    end
-    local okIdx, idxInitText = pcall(CombatService.getHuntIndexTelemetryText)
-    ctx.huntIndexLabel = enableRichText(idxBox:AddLabel({
-        Text = (okIdx and type(idxInitText) == "string") and idxInitText or "<b>Hunt Index:</b> Ready",
-        DoesWrap = true,
-    }))
-    addToggle(idxBox, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
-
-    local function buildHuntTargetOpts()
-        local opts = { "Auto Lowest" }
-        local zList = Registry.getMonsterZones()
-        if #zList > 0 then
-            for _, z in ipairs(zList) do
-                table.insert(opts, string.format("Zone %d: %s", z.id, tostring(z.monsterName or z.name)))
+    if ctx.cmdGoalBar and ctx.cmdSparkChart then
+        local mode = tostring(State.activeMode or "Idle")
+        if mode == "Combat" then
+            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
+            local rawHp = tonumber(State.getHpPercent())
+            local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+            local zoneLabel = tostring(State.currentZone or "Combat")
+            local barPct = hpPct
+            local leftTxt = "Combat: " .. zoneLabel
+            local rightTxt = string.format("HP %d%%", hpPct)
+            if okIdx and type(idxTxt) == "string" and Config.get("cb_hunt_index_enabled") == true then
+                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    barPct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    leftTxt = "Hunt Index"
+                    rightTxt = string.format("%s/%s Sets", done, total)
+                end
             end
+            pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, barPct, leftTxt, rightTxt, "blitz")
+
+            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+            local sampleVal = shardHr
+            local readout = string.format("+%s Shards/hr", State.formatNumber(shardHr))
+            if shardHr <= 0 then
+                local gains = State.getSessionGains() or {}
+                local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+                local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+                sampleVal = killHr
+                readout = string.format("%s Kills/hr", State.formatNumber(killHr))
+            end
+            pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "blitz")
+            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
         else
-            for i = 1, 10 do
-                table.insert(opts, "Zone " .. tostring(i))
+            local activeStat = select(1, TrainService.resolveTargetStat())
+            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+            if okEta and type(eta) == "table" and eta.stat then
+                local cur = tonumber(eta.current) or 0
+                local req = tonumber(eta.req) or 0
+                local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
+                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+                local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
+                local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
+                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
+                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "gold")
+                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+            else
+                local statKey = tostring(activeStat or "FS")
+                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, 100, "Quest Goals Met", statKey .. " Fallback", "active")
+                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "active")
+                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
             end
         end
-        return opts
     end
-    local targetOpts = buildHuntTargetOpts()
-    ctx.huntIndexTargetOpts = targetOpts
-    local savedTarget = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
-    local savedZoneId = tonumber(string.match(savedTarget, "Zone (%d+)"))
-    idxBox:AddDropdown("cb_hunt_index_target", {
-        Values = targetOpts,
-        Default = findOptionByPattern(targetOpts, savedZoneId, "Zone (%d+)"),
-        Text = "Target Hunt Index",
-        Callback = function(val)
-            local id = tonumber(string.match(tostring(val), "Zone (%d+)"))
-            Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
-        end,
-    })
-    if type(ctx.dynamicRefreshers) == "table" then
-        table.insert(ctx.dynamicRefreshers, function()
-            local fresh = buildHuntTargetOpts()
-            ctx.huntIndexTargetOpts = fresh
-            local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_hunt_index_target
-            if dd and type(dd.SetValues) == "function" then
-                pcall(dd.SetValues, dd, fresh)
+
+    if ctx.cmdActivityHeaderLabel and Theme.isLabelVisible(ctx.cmdActivityHeaderLabel) then
+        local ok, txt = pcall(TabCommand.formatActivityHeaderRichText)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("cmdActHdr", ctx.cmdActivityHeaderLabel, txt)
+        end
+    end
+    if ctx.actionLogLabel and Theme.isLabelVisible(ctx.actionLogLabel) then
+        local ok, txt = pcall(Watcher.getHighSignalActionsText, 6)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("actionLog", ctx.actionLogLabel, txt)
+        end
+    end
+
+    if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["cmdTier2"] = now
+        if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
+            local ok, txt = pcall(TabCommand.formatQuestEtaRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdQuest", ctx.cmdQuestLabel, txt)
             end
-        end)
-    end
-    idxBox:AddDropdown("cb_hunt_index_after", {
-        Values = { "Continue Next Index", "Switch to Training", "Stop" },
-        Default = Config.get("cb_hunt_index_after"),
-        Text = "After Set Complete",
-        Callback = function(val)
-            Config.set("cb_hunt_index_after", tostring(val))
-        end,
-    })
-    idxBox:AddButton({
-        Text = "Start Hunt Index Now",
-        Func = function()
-            Config.set("cb_hunt_index_enabled", true)
-            local tog = hub.Toggles and hub.Toggles.cb_hunt_index_enabled
-            if tog and type(tog.SetValue) == "function" then
-                pcall(tog.SetValue, tog, true)
+        end
+        if ctx.cmdCharLabel and Theme.isLabelVisible(ctx.cmdCharLabel) then
+            local ok, txt = pcall(TabCommand.formatCharacterRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, txt)
             end
-            local claimed = QuestService.claimIndexSetsNow()
-            local msg = claimed > 0
-                and ("Claimed " .. tostring(claimed) .. " set(s) and started Hunt Index")
-                or "Auto Hunt Index started"
-            hub:notify("Hunt Index", msg, 3, "trophy")
-        end,
-    })
-end
-
-local function buildCombatTab(ctx)
-    local hub = ctx.hub
-    local tab = hub:addTab("Combat & Mobs", "swords")
-
-    local function safeSection(name, fn)
-        if type(hub.ensureIdentity) == "function" then
-            hub:ensureIdentity()
-        end
-        local okSec, secErr = pcall(fn)
-        if not okSec then
-            Watcher.recordAction("UI_ERR", "Combat/" .. tostring(name) .. ": " .. tostring(secErr))
         end
     end
 
-    safeSection("Mob / Gang Farm", function()
-        local cbBox = hub:addLeftGroupbox(tab, "Mob / Gang Farm", "crosshair")
-        addToggle(cbBox, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
-        cbBox:AddDropdown("cb_zone_mode", {
-            Values = { "Auto Best Safe", "Shard Blitz (All Safe)", "Manual" },
-            Default = Config.get("cb_zone_mode"),
-            Text = "Monster Zone Mode",
-            Callback = function(val)
-                Config.set("cb_zone_mode", tostring(val))
-            end,
-        })
-        local zoneOpts = {}
-        for _, z in ipairs(Registry.getMonsterZones()) do
-            table.insert(zoneOpts, z.label)
+    if (now - (lastRefreshAt["cmdTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["cmdTier3"] = now
+        if ctx.cmdSessionLabel and Theme.isLabelVisible(ctx.cmdSessionLabel) then
+            local ok, txt = pcall(TabCommand.formatSessionEventRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, txt)
+            end
         end
-        if #zoneOpts == 0 then
-            table.insert(zoneOpts, "Zone 1")
-        end
-        cbBox:AddDropdown("cb_manual_zone_dd", {
-            Values = zoneOpts,
-            Default = findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
-            Text = "Manual Monster Zone",
-            Callback = function(val)
-                local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
-                Config.set("cb_manual_zone", id)
-            end,
-        })
-        addToggle(cbBox, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-        addToggle(cbBox, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-        addToggle(cbBox, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
-        addSlider(cbBox, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
-        addToggle(cbBox, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
-        addToggle(cbBox, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
-    end)
-
-    safeSection("Positioning & Skill Rotation", function()
-        local posBox = hub:addRightGroupbox(tab, "Positioning & Skill Rotation", "sliders")
-        posBox:AddDropdown("cb_position_mode", {
-            Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
-            Default = Config.get("cb_position_mode"),
-            Text = "Positioning Mode",
-            Callback = function(val)
-                Config.set("cb_position_mode", tostring(val))
-            end,
-        })
-        addSlider(posBox, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
-        posBox:AddDropdown("cb_skill_mode", {
-            Values = { "Auto Smart", "Manual" },
-            Default = Config.get("cb_skill_mode"),
-            Text = "Skill Rotation Mode",
-            Callback = function(val)
-                Config.set("cb_skill_mode", tostring(val))
-            end,
-        })
-        posBox:AddDropdown("cb_manual_skills", {
-            Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
-            Default = multiMapToArray(Config.get("cb_manual_skills")),
-            Multi = true,
-            Text = "Manual Skills",
-            Callback = function(val)
-                Config.set("cb_manual_skills", cleanMultiMap(val))
-            end,
-        })
-        addToggle(posBox, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
-        addToggle(posBox, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
-        addToggle(posBox, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
-        addToggle(posBox, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
-        addSlider(posBox, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
-        addSlider(posBox, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
-        addToggle(posBox, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
-        addToggle(posBox, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
-        local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
-        if type(hub.ensureIdentity) == "function" then
-            hub:ensureIdentity()
-        end
-        ctx.combatStrategyLabel = enableRichText(posBox:AddLabel({
-            Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
-            DoesWrap = true,
-        }))
-    end)
-
-    safeSection("Auto Complete Hunt Index", function()
-        buildHuntIndexBox(ctx, tab)
-    end)
-
-    safeSection("Auto Reputation / PvP Hunter", function()
-        local okRep, repVal = pcall(RepService.getTelemetryText)
-        local repInitText = (okRep and type(repVal) == "string" and #repVal > 0) and repVal or "Rep: Loading..."
-        if type(hub.ensureIdentity) == "function" then
-            hub:ensureIdentity()
-        end
-        local repBox = hub:addLeftGroupbox(tab, "Auto Reputation / PvP Hunter", "skull")
-        ctx.repLabel = repBox:AddLabel({
-            Text = repInitText,
-            DoesWrap = true,
-        })
-        addToggle(repBox, "rep_enabled", "Enable Auto Rep Farm", "Hunt Villain or Hero players automatically with safety checks")
-        repBox:AddDropdown("rep_side", {
-            Values = { "Villain Farm", "Hero Farm" },
-            Default = Config.get("rep_side"),
-            Text = "Reputation Side",
-            Tooltip = "Villain Farm hunts Innocents/Heroes; Hero Farm hunts Villains with DmgVillains only",
-            Callback = function(val)
-                Config.set("rep_side", tostring(val))
-            end,
-        })
-        addToggle(repBox, "rep_include_innocent", "Include Innocents", "Allow hunting Innocent players when in Villain Farm mode")
-        addToggle(repBox, "rep_skip_friends", "Skip Friends", "Never attack players on your Roblox friends list")
-        addToggle(repBox, "rep_skip_allies", "Skip Ally Squads", "Never attack Ally Squad members (Update 1.24)")
-        addToggle(repBox, "rep_prioritize_revenge", "Prioritize Revenge", "Prefer KillLog Revenge / Squad Revenge targets first")
-        addToggle(repBox, "rep_safe_only", "Anti-Reflect Safe Only", "Only engage players whose MaxHealth is safely below your FS/PP")
-        addSlider(repBox, "rep_fs_safety_mult", "FS Safety Multiplier", 1.0, 5.0, 1, "x")
-        repBox:AddDropdown("rep_position_mode", {
-            Values = { "Stick Behind", "Hover Above" },
-            Default = Config.get("rep_position_mode"),
-            Text = "PvP Positioning Mode",
-            Callback = function(val)
-                Config.set("rep_position_mode", tostring(val))
-            end,
-        })
-        addToggle(repBox, "rep_train_when_empty", "Train When No Targets", "Yield cleanly to Combat/Training when no valid PvP targets exist")
-        addToggle(repBox, "rep_hop_when_empty", "Auto-Hop When Empty", "Server hop if no valid PvP targets appear before cooldown")
-        addSlider(repBox, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
-    end)
-end
-
--- --- Tab 6: Survival & PvP ---
-local function buildSurvivalTab(ctx)
-    local hub = ctx.hub
-    local tab = hub:addTab("Survival & PvP", "shield-alert")
-
-    local survBox = hub:addLeftGroupbox(tab, "Respawn, Stealth & HP Evade", "shield")
-    addToggle(survBox, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
-    addToggle(survBox, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
-    addToggle(survBox, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
-    addToggle(survBox, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
-    addToggle(survBox, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
-    addToggle(survBox, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
-    survBox:AddButton({
-        Text = "Toggle Conceal Aura Now",
-        Func = function()
-            local ok = TrainService.toggleConcealAuraNow()
-            hub:notify("Aura", ok and "Fired ConcealRevealAura" or "Failed to fire remote", 2, ok and "check" or "alert-triangle")
-        end,
-    })
-    addToggle(survBox, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
-    addToggle(survBox, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
-    addToggle(survBox, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
-    addToggle(survBox, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
-    addToggle(survBox, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
-    addSlider(survBox, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
-    addToggle(survBox, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
-    addSlider(survBox, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
-    addSlider(survBox, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
-    addToggle(survBox, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
-    addToggle(survBox, "surv_counter_protect_good_rep", "Protect Good Rep in Auto-Counter", "Skip Auto-Counter on Innocent/Hero attackers to avoid Lawbreaker status in 1.25")
-    addSlider(survBox, "surv_auto_counter_timeout", "Auto-Counter Max Chase (s)", 3, 12, 0, "s")
-    survBox:AddDropdown("surv_evade_dest", {
-        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
-        Default = Config.get("surv_evade_dest"),
-        Text = "Evade Destination",
-        Callback = function(val)
-            Config.set("surv_evade_dest", tostring(val))
-        end,
-    })
-    survBox:AddButton({
-        Text = "Apply AFK Game Settings",
-        Func = function()
-            local sent = TrainService.applyOptimalGameSettings()
-            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
-        end,
-    })
-
-    local proxBox = hub:addRightGroupbox(tab, "Proximity Auto-Dodge & Server Hop", "radar")
-    addToggle(proxBox, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
-    proxBox:AddDropdown("surv_admin_action", {
-        Values = { "Pause & Alert", "Server Hop" },
-        Default = Config.get("surv_admin_action"),
-        Text = "Admin Guard Action",
-        Callback = function(val)
-            Config.set("surv_admin_action", tostring(val))
-        end,
-    })
-    for _, proxProf in ipairs({
-        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
-        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
-    }) do
-        if type(proxBox.AddDivider) == "function" then
-            proxBox:AddDivider()
-        end
-        proxBox:AddLabel({ Text = proxProf.title })
-        addToggle(proxBox, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
-        addSlider(proxBox, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
-        proxBox:AddDropdown(proxProf.prefix .. "action", {
-            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
-            Default = Config.get(proxProf.prefix .. "action"),
-            Text = "When Player In Radius",
-            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server",
-            Callback = function(val)
-                Config.set(proxProf.prefix .. "action", tostring(val))
-            end,
-        })
-        addToggle(proxBox, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
-        addToggle(proxBox, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        addToggle(proxBox, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
     end
-    addToggle(proxBox, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
-    proxBox:AddSlider("surv_hop_max_players", {
-        Text = "Low-Pop Max Players",
-        Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
-        Min = 1,
-        Max = 18,
-        Rounding = 0,
-        Suffix = " plrs",
-        Compact = false,
-        Tooltip = "Max players including yourself (e.g. 2 hops at 3+ players, 1 seeks solo)",
-        Callback = function(val)
-            Config.set("surv_hop_max_players", tonumber(val) or 10)
-        end,
-    })
-    addToggle(proxBox, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
-    addSlider(proxBox, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
-    proxBox:AddDropdown("surv_crowd_hop_fallback", {
-        Values = { "Smart (Lower Only)", "Strict (<= Cap Only)", "Always Lowest" },
-        Default = Config.get("surv_crowd_hop_fallback"),
-        Text = "Crowd Hop Fallback",
-        Callback = function(val)
-            Config.set("surv_crowd_hop_fallback", tostring(val))
-        end,
-    })
-    addToggle(proxBox, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
-    addSlider(proxBox, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
-    addSlider(proxBox, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
-
-    hub:addPairedButtons(proxBox, {
-        Text = "Evade Sky Perch",
-        Func = function()
-            Movement.tpToSkyPerch()
-            hub:notify("Survival", "Warped to Sky Perch (In-Bounds)", 2, "shield")
-        end,
-    }, {
-        Text = "Low-Pop Hop Now",
-        Func = function()
-            TrainService.triggerServerHop("Manual Low-Pop Hop")
-        end,
-    })
 end
 
--- --- Tab 7: Quests & Ranks ---
-local function formatQuestPriorityRichText()
-    local line = formatQuestEtaLine()
+return TabCommand
+end
+
+-- ================= MODULE: ui/tab_progression =================
+__modules["ui/tab_progression"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local Registry = require("registry")
+local State = require("state")
+local GearService = require("services/gear_service")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabProgression = {}
+
+-- --- Formatters ---
+function TabProgression.formatQuestPriorityRichText()
     local nextTarget = QuestService.getNextPrioritizedTarget()
     if not nextTarget then
-        return '<font color="#4ADE80"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
+        return '<font color="#34D399"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
+    end
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    local line = "Quest Goal: Active"
+    if okEta and type(eta) == "table" and eta.stat then
+        local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+        line = string.format(
+            "Goal: %s %s / %s | %s/h | ETA: %s",
+            Theme.escapeRichText(eta.stat),
+            State.formatNumber(eta.current),
+            State.formatNumber(eta.req),
+            State.formatNumber(rateHr),
+            Theme.escapeRichText(eta.etaText or "?")
+        )
     end
     return string.format(
         '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',
-        escapeRichText(nextTarget.questType),
-        escapeRichText(nextTarget.name),
-        escapeRichText(nextTarget.statCode or "Mob"),
+        Theme.escapeRichText(nextTarget.questType),
+        Theme.escapeRichText(nextTarget.name),
+        Theme.escapeRichText(nextTarget.statCode or "Mob"),
         line
     )
 end
 
-local function formatLiveEventsRichText()
+function TabProgression.formatLiveEventsRichText()
     local snap = Registry.getLiveEventsSnapshot()
     local evList = snap.activeEvents or {}
     local evBanner = #evList > 0 and (table.concat(evList, ", ") .. " Event: LIVE") or "No Active Live Events"
     local lines = {
-        string.format('<font color="#F87171"><b>%s</b></font>', escapeRichText(evBanner)),
-        string.format("Weekend x2 Stats: %s", escapeRichText(snap.weekendStatus or "Unknown")),
+        string.format('<font color="#F87171"><b>%s</b></font>', Theme.escapeRichText(evBanner)),
+        string.format("Weekend x2 Stats: %s", Theme.escapeRichText(snap.weekendStatus or "Unknown")),
     }
     local npcs = snap.npcs or {}
     if #npcs > 0 then
@@ -24461,7 +24150,7 @@ local function formatLiveEventsRichText()
         for _, n in ipairs(npcs) do
             table.insert(npcNames, string.format("%s (%s)", n.name, n.kind))
         end
-        table.insert(lines, "Event NPCs: " .. escapeRichText(table.concat(npcNames, ", ")))
+        table.insert(lines, "Event NPCs: " .. Theme.escapeRichText(table.concat(npcNames, ", ")))
     end
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
@@ -24469,14 +24158,14 @@ local function formatLiveEventsRichText()
             or (q.allMet and "Ready to Claim" or ((q.readinessPct >= minReady) and "Eligible to Farm" or "Locked - Need More Power"))
         table.insert(lines, string.format(
             "<b>%s</b> [%s] (Readiness: %.2f%%)",
-            escapeRichText(q.name),
-            escapeRichText(statusTxt),
+            Theme.escapeRichText(q.name),
+            Theme.escapeRichText(statusTxt),
             tonumber(q.readinessPct) or 0
         ))
         for _, g in ipairs(q.goals or {}) do
             table.insert(lines, string.format(
                 "  %s: %s / %s (%.2f%%)",
-                escapeRichText(g.statCode),
+                Theme.escapeRichText(g.statCode),
                 State.formatNumber(g.current),
                 State.formatNumber(g.req),
                 tonumber(g.pct) or 0
@@ -24486,47 +24175,129 @@ local function formatLiveEventsRichText()
     return table.concat(lines, "\n")
 end
 
-local function buildQuestPriorityBox(ctx, tab)
-    local hub = ctx.hub
-    local prioBox = hub:addRightGroupbox(tab, "Quest Priority Router", "list-ordered")
-    if not prioBox then
-        return
+function TabProgression.formatRankProgressRichText()
+    local s = State.getAllStats()
+    local aliveMin = math.floor((tonumber(s.AliveTime) or 0) / 60)
+    local sq = State.getSquadPointsInfo()
+    local squadExtra = ""
+    local okGang, gStr = pcall(function()
+        local data = State.getClientData()
+        local gang = type(data) == "table" and data.Gang or nil
+        local info = type(gang) == "table" and gang.Info or nil
+        if type(info) ~= "table" then
+            return ""
+        end
+        local members = type(info.Members) == "table" and #info.Members or (tonumber(info.MemberCount) or 0)
+        local squadTp = tonumber(info.TotalPower or info.TP) or 0
+        if members > 0 or squadTp > 0 then
+            return string.format(" (%d members | TP %s)", members, State.formatNumber(squadTp))
+        end
+        return ""
+    end)
+    if okGang and type(gStr) == "string" then
+        squadExtra = gStr
     end
-    ctx.questPriorityLabel = enableRichText(prioBox:AddLabel({
-        Text = formatQuestPriorityRichText(),
+    local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#34D399">Outside SafeZone (Active)</font>'
+    return string.format(
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        Theme.escapeRichText(s.Rank),
+        State.getRankNumber(),
+        aliveMin,
+        State.formatNumber(s.TP),
+        Theme.escapeRichText(sq.gangName),
+        Theme.escapeRichText(squadExtra),
+        zoneState,
+        Theme.escapeRichText(TrainService.getNextRankETA())
+    )
+end
+
+-- --- Sub-Tab Builders ---
+local function buildQuestsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.questBar = hub:addProgressBar(box, {
+        label = "Sath Main Quest",
+        valueText = "0%",
+        progress = 0,
+        state = "gold",
+    })
+    ctx.questLabel = Theme.enableRichText(box:AddLabel({
+        Text = QuestService.getDetailedMainQuestText(),
+        DoesWrap = true,
+    }))
+    Theme.addToggle(box, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
+    Theme.addToggle(box, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
+    Theme.addToggle(box, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
+    Theme.addToggle(box, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
+    Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
+    Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
+
+    hub:addPairedButtons(box, {
+        Text = "Claim Main Now",
+        Func = function()
+            local ok = QuestService.claimMainNow(true)
+            hub:notify("Quests", ok and "Claimed Sath Main Quest" or "Sath turn-in did not advance quest", 2, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Claim Daily/Weekly",
+        Func = function()
+            local c = QuestService.claimDailyNow() + QuestService.claimWeeklyNow()
+            hub:notify("Quests", "Claimed " .. tostring(c) .. " periodic quest(s)", 2, "check")
+        end,
+    })
+
+    hub:addPairedButtons(box, {
+        Text = "Claim Collections",
+        Func = function()
+            local c = QuestService.claimCollectionsNow()
+            hub:notify("Collection", "Claimed " .. tostring(c) .. " item reward(s)", 2, "sparkles")
+        end,
+    }, {
+        Text = "Claim Index Sets",
+        Func = function()
+            local c = QuestService.claimIndexSetsNow()
+            hub:notify("Hunt Index", "Claimed " .. tostring(c) .. " set reward(s)", 2, "sparkles")
+        end,
+    })
+end
+
+local function buildPrioritySubTab(ctx, box)
+    ctx.questPriorityLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabProgression.formatQuestPriorityRichText(),
         DoesWrap = true,
     }))
     local choices = { "Daily", "Main", "Weekly", "Special", "None" }
     for idx = 1, 4 do
         local key = "q_priority_" .. tostring(idx)
-        prioBox:AddDropdown(key, {
+        box:AddDropdown(key, {
             Values = choices,
             Default = Config.get(key),
             Text = "Quest Priority #" .. tostring(idx),
             Callback = function(val)
                 Config.set(key, tostring(val))
                 if ctx.questPriorityLabel then
-                    ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText())
+                    ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, TabProgression.formatQuestPriorityRichText())
                 end
             end,
         })
     end
 end
 
-local function buildLiveEventsBox(ctx, tab)
+local function buildLiveEventsSubTab(ctx, box)
     local hub = ctx.hub
-    local evBox = hub:addRightGroupbox(tab, "Live Events & Special Skills", "flame")
-    if not evBox then
-        return
-    end
-    ctx.liveEventsLabel = enableRichText(evBox:AddLabel({
-        Text = formatLiveEventsRichText(),
+    ctx.liveEventsBar = hub:addProgressBar(box, {
+        label = "Event Readiness",
+        valueText = "0%",
+        progress = 0,
+        state = "blitz",
+    })
+    ctx.liveEventsLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabProgression.formatLiveEventsRichText(),
         DoesWrap = true,
     }))
-    addToggle(evBox, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
-    addSlider(evBox, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
-    addToggle(evBox, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
-    hub:addPairedButtons(evBox, {
+    Theme.addToggle(box, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
+    Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
+    Theme.addToggle(box, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
+    hub:addPairedButtons(box, {
         Text = "TP to Frost Wraith",
         Func = function()
             local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
@@ -24567,7 +24338,7 @@ local function buildLiveEventsBox(ctx, tab)
         end
         table.sort(modeOpts)
         if #modeOpts > 0 then
-            evBox:AddDropdown("special_skill_mode_dd", {
+            box:AddDropdown("special_skill_mode_dd", {
                 Values = modeOpts,
                 Default = modeOpts[1],
                 Text = "Special Skill Mode",
@@ -24579,86 +24350,35 @@ local function buildLiveEventsBox(ctx, tab)
                 end,
             })
         else
-            evBox:AddLabel({
+            box:AddLabel({
                 Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
                 DoesWrap = true,
             })
         end
     else
-        evBox:AddLabel({
+        box:AddLabel({
             Text = "Special Skill Mode: No Special Skills unlocked yet",
             DoesWrap = true,
         })
     end
 end
 
-local function buildQuestsRanksTab(ctx)
-    local hub = ctx.hub
-    local tab = hub:addTab("Quests & Ranks", "award")
-
-    local qBox = hub:addLeftGroupbox(tab, "Sath Main Quest & Claims", "check-circle")
-    ctx.questLabel = enableRichText(qBox:AddLabel({
-        Text = QuestService.getDetailedMainQuestText(),
+local function buildRankSquadSubTab(ctx, box)
+    ctx.rankLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabProgression.formatRankProgressRichText(),
         DoesWrap = true,
     }))
-    addToggle(qBox, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
-    addToggle(qBox, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
-    addToggle(qBox, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
-    addToggle(qBox, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
-    addToggle(qBox, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
-    addToggle(qBox, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
-
-    hub:addPairedButtons(qBox, {
-        Text = "Claim Main Now",
-        Func = function()
-            local ok = QuestService.claimMainNow(true)
-            hub:notify("Quests", ok and "Claimed Sath Main Quest" or "Sath turn-in did not advance quest", 2, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Claim Daily/Weekly",
-        Func = function()
-            local c = QuestService.claimDailyNow() + QuestService.claimWeeklyNow()
-            hub:notify("Quests", "Claimed " .. tostring(c) .. " periodic quest(s)", 2, "check")
-        end,
-    })
-
-    hub:addPairedButtons(qBox, {
-        Text = "Claim Collections",
-        Func = function()
-            local c = QuestService.claimCollectionsNow()
-            hub:notify("Collection", "Claimed " .. tostring(c) .. " item reward(s)", 2, "sparkles")
-        end,
-    }, {
-        Text = "Claim Index Sets",
-        Func = function()
-            local c = QuestService.claimIndexSetsNow()
-            hub:notify("Hunt Index", "Claimed " .. tostring(c) .. " set reward(s)", 2, "sparkles")
-        end,
-    })
-
-    local rankBox = hub:addRightGroupbox(tab, "Rank & Alive-Time Progress", "crown")
-    ctx.rankLabel = enableRichText(rankBox:AddLabel({
-        Text = formatRankProgressRichText(),
-        DoesWrap = true,
-    }))
-
-    pcall(buildQuestPriorityBox, ctx, tab)
-    pcall(buildLiveEventsBox, ctx, tab)
 end
 
--- --- Tab 8: Upgrades & Shop ---
-local function buildUpgradesShopTab(ctx)
+local function buildMultipliersSubTab(ctx, box)
     local hub = ctx.hub
-    local tab = hub:addTab("Upgrades & Shop", "trending-up")
-
-    local upBox = hub:addLeftGroupbox(tab, "Stat Multiplier Upgrades", "trending-up")
-    addToggle(upBox, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
-    ctx.upgradeStatusLabel = upBox:AddLabel({
+    Theme.addToggle(box, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    ctx.upgradeStatusLabel = box:AddLabel({
         Text = UpgradeService.getAutoStatusText(),
         DoesWrap = true,
     })
-    addToggle(upBox, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
-    upBox:AddDropdown("up_buy_mode", {
+    Theme.addToggle(box, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
+    local buyModeDd = box:AddDropdown("up_buy_mode", {
         Values = { "Match Active Training", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
         Text = "Auto-Buy Mode",
@@ -24667,10 +24387,22 @@ local function buildUpgradesShopTab(ctx)
         end,
     })
 
+    local cheapestDep = hub:addDependencyBox(box)
+    cheapestDep:AddDropdown("up_multi_stats", {
+        Values = { "FS", "BT", "PP", "MS", "JF" },
+        Default = Theme.multiMapToArray(Config.get("up_multi_stats")),
+        Multi = true,
+        Text = "Cheapest-Mode Stats",
+        Callback = function(val)
+            Config.set("up_multi_stats", Theme.cleanMultiMap(val))
+        end,
+    })
+    Theme.bindDependency(hub, cheapestDep, { { buyModeDd or "up_buy_mode", "Cheapest First" } })
+
     local prioChoices = { "PP", "BT", "FS", "MS", "JF", "None" }
     for idx = 1, 5 do
         local key = "up_priority_" .. tostring(idx)
-        upBox:AddDropdown(key, {
+        box:AddDropdown(key, {
             Values = prioChoices,
             Default = Config.get(key),
             Text = "Priority #" .. tostring(idx),
@@ -24680,16 +24412,7 @@ local function buildUpgradesShopTab(ctx)
         })
     end
 
-    upBox:AddDropdown("up_multi_stats", {
-        Values = { "FS", "BT", "PP", "MS", "JF" },
-        Default = multiMapToArray(Config.get("up_multi_stats")),
-        Multi = true,
-        Text = "Cheapest-Mode Stats",
-        Callback = function(val)
-            Config.set("up_multi_stats", cleanMultiMap(val))
-        end,
-    })
-    upBox:AddInput("up_token_reserve", {
+    box:AddInput("up_token_reserve", {
         Default = tostring(Config.get("up_token_reserve") or 0),
         Text = "Keep Tokens Buffer",
         Numeric = true,
@@ -24701,7 +24424,7 @@ local function buildUpgradesShopTab(ctx)
 
     ctx.upgradeBtns = {}
     for _, code in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
-        ctx.upgradeBtns[code] = upBox:AddButton({
+        ctx.upgradeBtns[code] = box:AddButton({
             Text = UpgradeService.getButtonLabel(code),
             Func = function()
                 local price = UpgradeService.getUpgradeInfo(code)
@@ -24715,15 +24438,136 @@ local function buildUpgradesShopTab(ctx)
             end,
         })
     end
-    upBox:AddButton({
+    box:AddButton({
         Text = "Upgrade Enabled Now",
         Func = function()
             local n = UpgradeService.upgradeAllAffordable()
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
         end,
     })
+end
 
-    local packBox = hub:addRightGroupbox(tab, "Shard Packs & Exclusive Shop", "shopping-bag")
+local function buildGearSkinsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.loadoutLabel = box:AddLabel({
+        Text = Theme.getEquippedLoadoutText(),
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
+    Theme.addToggle(box, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
+    hub:addPairedButtons(box, {
+        Text = "Equip Best Now",
+        Func = function()
+            GearService.equipBestNow()
+            hub:notify("Gear", "Equipped best equipment", 2, "check")
+        end,
+    }, {
+        Text = "Unequip All",
+        Risky = true,
+        Func = function()
+            GearService.unequipAllNow()
+            hub:notify("Gear", "Unequipped all equipment", 2, "trash-2")
+        end,
+    })
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
+    end
+
+    local skinLookup = {}
+    local function buildSkinOpts()
+        local opts = {}
+        skinLookup = {}
+        for _, item in ipairs(GearService.getEquippableSkinItems()) do
+            local opt = string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName)
+            skinLookup[opt] = {
+                uid = tostring(item.uid),
+                slotName = tostring(item.slotName),
+            }
+            table.insert(opts, opt)
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Skins Found)")
+        end
+        return opts
+    end
+    local skinOpts = buildSkinOpts()
+    local selectedSkinOpt = skinOpts[1]
+    local skinDd = box:AddDropdown("gear_skin_select_dd", {
+        Values = skinOpts,
+        Default = skinOpts[1],
+        Text = "Select Skin Item",
+        Callback = function(val)
+            selectedSkinOpt = tostring(val)
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Equip Skin",
+        Func = function()
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.uid and #entry.uid > 0 then
+                local ok = GearService.equipSkin(entry.uid)
+                hub:notify("Skins", ok and ("Equipped skin " .. entry.uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Unequip Slot",
+        Func = function()
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.slotName and #entry.slotName > 0 then
+                local ok = GearService.unequipSkin(entry.slotName)
+                hub:notify("Skins", ok and ("Unequipped slot " .. entry.slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Save Preset",
+        Func = function()
+            local count = GearService.saveSkinPreset()
+            hub:notify("Skins", string.format("Saved %d skin slot(s)", count), 2, "save")
+        end,
+    }, {
+        Text = "Apply Preset",
+        Func = function()
+            task.spawn(function()
+                local count = GearService.applySkinPreset()
+                hub:notify("Skins", string.format("Applied %d skin slot(s)", count), 2, "check")
+            end)
+        end,
+    })
+    box:AddButton({
+        Text = "Refresh Skins List",
+        Func = function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end,
+    })
+    box:AddButton({
+        Text = "Unequip All Skins",
+        Risky = true,
+        Func = function()
+            local ok = GearService.unequipAllSkinsNow()
+            hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end)
+    end
+end
+
+local function buildPacksShopSubTab(ctx, box)
+    local hub = ctx.hub
     local packOpts = {}
     for _, p in ipairs(Registry.getPacks()) do
         table.insert(packOpts, p.label)
@@ -24732,16 +24576,16 @@ local function buildUpgradesShopTab(ctx)
         table.insert(packOpts, "#1 Default Pack")
     end
     ctx.packOpts = packOpts
-    packBox:AddDropdown("pack_select_dd", {
+    box:AddDropdown("pack_select_dd", {
         Values = packOpts,
-        Default = findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
+        Default = Theme.findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
         Text = "Shard Collector Pack",
         Callback = function(val)
             local id = tonumber(string.match(tostring(val), "^#(%d+)")) or 1
             Config.set("pack_id", id)
         end,
     })
-    packBox:AddDropdown("pack_roll_count_dd", {
+    box:AddDropdown("pack_roll_count_dd", {
         Values = { "1", "3", "9" },
         Default = tostring(Config.get("pack_roll_count") or 1),
         Text = "Roll Count",
@@ -24749,11 +24593,11 @@ local function buildUpgradesShopTab(ctx)
             Config.set("pack_roll_count", tonumber(val) or 1)
         end,
     })
-    addToggle(packBox, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
-    addToggle(packBox, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal and CraftFrame during rolls")
-    addToggle(packBox, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
-    addToggle(packBox, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
-    packBox:AddInput("pack_shard_reserve", {
+    Theme.addToggle(box, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
+    Theme.addToggle(box, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal and CraftFrame during rolls")
+    Theme.addToggle(box, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
+    Theme.addToggle(box, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
+    box:AddInput("pack_shard_reserve", {
         Default = tostring(Config.get("pack_shard_reserve") or 0),
         Text = "Shard Reserve Floor",
         Numeric = true,
@@ -24762,7 +24606,7 @@ local function buildUpgradesShopTab(ctx)
             Config.set("pack_shard_reserve", tonumber(val) or 0)
         end,
     })
-    packBox:AddButton({
+    box:AddButton({
         Text = "Roll Selected Pack Now",
         Func = function()
             local id = tonumber(Config.get("pack_id")) or 1
@@ -24772,8 +24616,8 @@ local function buildUpgradesShopTab(ctx)
         end,
     })
 
-    if type(packBox.AddDivider) == "function" then
-        packBox:AddDivider()
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
     end
 
     local shopItems = Registry.getShopItems()
@@ -24787,7 +24631,7 @@ local function buildUpgradesShopTab(ctx)
         table.insert(shopOpts, "(No Shop Items Loaded)")
     end
     local selectedShopLabel = shopOpts[1]
-    packBox:AddDropdown("shop_item_dd", {
+    box:AddDropdown("shop_item_dd", {
         Values = shopOpts,
         Default = shopOpts[1],
         Text = "Exclusive Shop Item",
@@ -24795,7 +24639,7 @@ local function buildUpgradesShopTab(ctx)
             selectedShopLabel = tostring(val)
         end,
     })
-    packBox:AddButton({
+    box:AddButton({
         Text = "Buy Selected Shop Item",
         Func = function()
             local id = shopLookup[selectedShopLabel]
@@ -24809,12 +24653,285 @@ local function buildUpgradesShopTab(ctx)
     })
 end
 
--- --- Tab 9: Radar & Travel ---
-local function buildRadarTravelTab(ctx)
+-- --- Public API ---
+function TabProgression.build(ctx)
     local hub = ctx.hub
-    local tab = hub:addTab("Radar & Travel", "compass")
+    local tab = hub:addTab("Progression", "award")
+    ctx.progressionTab = tab
 
-    local radarBox = hub:addLeftGroupbox(tab, "Player Radar & Threat Inspector", "radar")
+    local leftTabbox = hub:addLeftTabbox(tab, "Quests & Rank")
+    local qBox = (leftTabbox and leftTabbox:AddTab("Quests")) or hub:addLeftGroupbox(tab, "Quests", "check-circle")
+    local prioBox = (leftTabbox and leftTabbox:AddTab("Priority")) or hub:addLeftGroupbox(tab, "Priority", "list-ordered")
+    local evBox = (leftTabbox and leftTabbox:AddTab("Live Events")) or hub:addLeftGroupbox(tab, "Live Events", "flame")
+    local rankBox = (leftTabbox and leftTabbox:AddTab("Rank & Squad")) or hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
+
+    buildQuestsSubTab(ctx, qBox)
+    pcall(buildPrioritySubTab, ctx, prioBox)
+    pcall(buildLiveEventsSubTab, ctx, evBox)
+    buildRankSquadSubTab(ctx, rankBox)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Economy & Gear")
+    local upBox = (rightTabbox and rightTabbox:AddTab("Multipliers")) or hub:addRightGroupbox(tab, "Multipliers", "trending-up")
+    local gearBox = (rightTabbox and rightTabbox:AddTab("Gear & Skins")) or hub:addRightGroupbox(tab, "Gear & Skins", "package")
+    local packBox = (rightTabbox and rightTabbox:AddTab("Packs & Shop")) or hub:addRightGroupbox(tab, "Packs & Shop", "shopping-bag")
+
+    buildMultipliersSubTab(ctx, upBox)
+    buildGearSkinsSubTab(ctx, gearBox)
+    buildPacksShopSubTab(ctx, packBox)
+end
+
+function TabProgression.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["progTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["progTier2"] = now
+
+        if ctx.questLabel and Theme.isLabelVisible(ctx.questLabel) then
+            local ok, txt = pcall(QuestService.getDetailedMainQuestText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("quest", ctx.questLabel, txt)
+                if ctx.questBar then
+                    local okT, targets = pcall(QuestService.getMainQuestTargets)
+                    if okT and type(targets) == "table" and #targets > 0 then
+                        local sumPct = 0
+                        for _, t in ipairs(targets) do
+                            local req = math.max(1, tonumber(t.req) or 1)
+                            sumPct = sumPct + math.clamp(((tonumber(t.current) or 0) / req) * 100, 0, 100)
+                        end
+                        local avgPct = sumPct / #targets
+                        pcall(ctx.questBar.setProgress, ctx.questBar, avgPct, "Sath Main Quest", string.format("%.1f%%", avgPct), avgPct >= 100 and "active" or "gold")
+                    end
+                end
+            end
+        end
+        if ctx.questPriorityLabel and Theme.isLabelVisible(ctx.questPriorityLabel) then
+            local ok, txt = pcall(TabProgression.formatQuestPriorityRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, txt)
+            end
+        end
+        if ctx.liveEventsLabel and Theme.isLabelVisible(ctx.liveEventsLabel) then
+            local ok, txt = pcall(TabProgression.formatLiveEventsRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("liveEvents", ctx.liveEventsLabel, txt)
+                if ctx.liveEventsBar then
+                    local snap = Registry.getLiveEventsSnapshot() or {}
+                    local q = snap.quests and snap.quests[1]
+                    local pct = q and (tonumber(q.readinessPct) or 0) or 0
+                    local qName = q and tostring(q.name or "Event") or "No Active Event"
+                    pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                end
+            end
+        end
+        if ctx.rankLabel and Theme.isLabelVisible(ctx.rankLabel) then
+            local ok, txt = pcall(TabProgression.formatRankProgressRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("rank", ctx.rankLabel, txt)
+            end
+        end
+        if ctx.upgradeStatusLabel and Theme.isLabelVisible(ctx.upgradeStatusLabel) then
+            local ok, txt = pcall(UpgradeService.getAutoStatusText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, txt)
+            end
+        end
+    end
+
+    if (now - (lastRefreshAt["progTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["progTier3"] = now
+        if ctx.loadoutLabel and Theme.isLabelVisible(ctx.loadoutLabel) then
+            local ok, txt = pcall(Theme.getEquippedLoadoutText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("loadout", ctx.loadoutLabel, txt)
+            end
+        end
+        if type(ctx.upgradeBtns) == "table" then
+            for code, btn in pairs(ctx.upgradeBtns) do
+                if type(btn) == "table" and type(btn.SetText) == "function" then
+                    local txt = UpgradeService.getButtonLabel(code)
+                    if ctx.lastBtnTexts[code] ~= txt then
+                        ctx.lastBtnTexts[code] = txt
+                        pcall(btn.SetText, btn, txt)
+                    end
+                end
+            end
+        end
+        if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then
+            local dd = ctx.hub.Options.pack_select_dd
+            local targetOpt = Theme.findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
+            if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
+                pcall(dd.SetValue, dd, targetOpt)
+            end
+        end
+    end
+end
+
+return TabProgression
+end
+
+-- ================= MODULE: ui/tab_survival =================
+__modules["ui/tab_survival"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local Registry = require("registry")
+local KillLogService = require("services/killlog_service")
+local RadarService = require("services/radar_service")
+local TrainService = require("services/train_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabSurvival = {}
+
+-- --- Helpers ---
+local function buildStealthBootSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
+    Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
+    Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
+    Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
+    Theme.addToggle(box, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
+    box:AddButton({
+        Text = "Toggle Conceal Aura Now",
+        Func = function()
+            local ok = TrainService.toggleConcealAuraNow()
+            hub:notify("Aura", ok and "Fired ConcealRevealAura" or "Failed to fire remote", 2, ok and "check" or "alert-triangle")
+        end,
+    })
+    Theme.addToggle(box, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
+    Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
+    Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
+    Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
+    box:AddButton({
+        Text = "Apply AFK Game Settings",
+        Func = function()
+            local sent = TrainService.applyOptimalGameSettings()
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+        end,
+    })
+end
+
+local function buildEvadeCounterSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
+    box:AddDropdown("surv_admin_action", {
+        Values = { "Pause & Alert", "Server Hop" },
+        Default = Config.get("surv_admin_action"),
+        Text = "Admin Guard Action",
+        Callback = function(val)
+            Config.set("surv_admin_action", tostring(val))
+        end,
+    })
+
+    local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
+    local lowHpDep = hub:addDependencyBox(box)
+    Theme.addSlider(lowHpDep, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
+    Theme.bindDependency(hub, lowHpDep, { { lowHpTog or "surv_low_hp_evade", true } })
+
+    box:AddDropdown("surv_evade_dest", {
+        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
+        Default = Config.get("surv_evade_dest"),
+        Text = "Evade Destination",
+        Callback = function(val)
+            Config.set("surv_evade_dest", tostring(val))
+        end,
+    })
+
+    local uiDodgeTog = Theme.addToggle(box, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
+    local uiDodgeDep = hub:addDependencyBox(box)
+    Theme.addSlider(uiDodgeDep, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
+    Theme.addSlider(uiDodgeDep, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
+    Theme.bindDependency(hub, uiDodgeDep, { { uiDodgeTog or "surv_ui_dodge", true } })
+
+    local counterTog = Theme.addToggle(box, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
+    local counterDep = hub:addDependencyBox(box)
+    Theme.addToggle(counterDep, "surv_counter_protect_good_rep", "Protect Good Rep in Auto-Counter", "Skip Auto-Counter on Innocent/Hero attackers to avoid Lawbreaker status in 1.25")
+    Theme.addSlider(counterDep, "surv_auto_counter_timeout", "Auto-Counter Max Chase (s)", 3, 12, 0, "s")
+    Theme.bindDependency(hub, counterDep, { { counterTog or "surv_auto_counter", true } })
+end
+
+local function buildProximityHopSubTab(ctx, box)
+    local hub = ctx.hub
+    for _, proxProf in ipairs({
+        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
+        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+    }) do
+        box:AddLabel({ Text = proxProf.title })
+        local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
+        local pDep = hub:addDependencyBox(box)
+        Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
+        pDep:AddDropdown(proxProf.prefix .. "action", {
+            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
+            Default = Config.get(proxProf.prefix .. "action"),
+            Text = "When Player In Radius",
+            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server; Sky Perch (In-Bounds) = evade upward in-bounds",
+            Callback = function(val)
+                Config.set(proxProf.prefix .. "action", tostring(val))
+            end,
+        })
+        Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
+        Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
+        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
+        if type(box.AddDivider) == "function" then
+            box:AddDivider()
+        end
+    end
+
+    Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
+    box:AddSlider("surv_hop_max_players", {
+        Text = "Low-Pop Max Players",
+        Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
+        Min = 1,
+        Max = 18,
+        Rounding = 0,
+        Suffix = " plrs",
+        Compact = false,
+        Tooltip = "Max players including yourself (e.g. 2 hops at 3+ players, 1 seeks solo)",
+        Callback = function(val)
+            Config.set("surv_hop_max_players", tonumber(val) or 10)
+        end,
+    })
+
+    local crowdTog = Theme.addToggle(box, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
+    local crowdDep = hub:addDependencyBox(box)
+    Theme.addSlider(crowdDep, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
+    crowdDep:AddDropdown("surv_crowd_hop_fallback", {
+        Values = { "Smart (Lower Only)", "Strict (<= Cap Only)", "Always Lowest" },
+        Default = Config.get("surv_crowd_hop_fallback"),
+        Text = "Crowd Hop Fallback",
+        Callback = function(val)
+            Config.set("surv_crowd_hop_fallback", tostring(val))
+        end,
+    })
+    Theme.bindDependency(hub, crowdDep, { { crowdTog or "surv_crowd_hop_enabled", true } })
+
+    local griefTog = Theme.addToggle(box, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
+    local griefDep = hub:addDependencyBox(box)
+    Theme.addSlider(griefDep, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
+    Theme.addSlider(griefDep, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
+    Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true } })
+
+    ctx.lastHopLabel = box:AddLabel({
+        Text = Theme.getLastHopSummary(),
+        DoesWrap = true,
+    })
+
+    hub:addPairedButtons(box, {
+        Text = "Evade Sky Perch",
+        Func = function()
+            Movement.tpToSkyPerch()
+            hub:notify("Survival", "Warped to Sky Perch (In-Bounds)", 2, "shield")
+        end,
+    }, {
+        Text = "Low-Pop Hop Now",
+        Func = function()
+            TrainService.triggerServerHop("Manual Low-Pop Hop")
+        end,
+    })
+end
+
+local function buildPlayerRadarSubTab(ctx, box)
+    local hub = ctx.hub
     local function buildPlayerOpts()
         local list = RadarService.getPlayerList()
         local opts = {}
@@ -24829,7 +24946,7 @@ local function buildRadarTravelTab(ctx)
 
     local plrOpts = buildPlayerOpts()
     ctx.selectedRadarPlayer = RadarService.findPlayerByName(plrOpts[1])
-    local plrDd = radarBox:AddDropdown("radar_player_dd", {
+    local plrDd = box:AddDropdown("radar_player_dd", {
         Values = plrOpts,
         Default = plrOpts[1],
         Text = "Select Player",
@@ -24841,7 +24958,7 @@ local function buildRadarTravelTab(ctx)
         end,
     })
 
-    ctx.radarLabel = enableRichText(radarBox:AddLabel({
+    ctx.radarLabel = Theme.enableRichText(box:AddLabel({
         Text = "Loading player info...",
         DoesWrap = true,
     }))
@@ -24853,7 +24970,7 @@ local function buildRadarTravelTab(ctx)
         end)
     end)
 
-    radarBox:AddToggle("radar_spectate", {
+    box:AddToggle("radar_spectate", {
         Text = "Spectate Selected Player",
         Default = false,
         Tooltip = "Focus camera on selected player; toggle off to restore",
@@ -24866,7 +24983,7 @@ local function buildRadarTravelTab(ctx)
         end,
     })
 
-    hub:addPairedButtons(radarBox, {
+    hub:addPairedButtons(box, {
         Text = "TP to Player",
         Func = function()
             if ctx.selectedRadarPlayer and RadarService.tpToPlayer(ctx.selectedRadarPlayer) then
@@ -24889,14 +25006,16 @@ local function buildRadarTravelTab(ctx)
             end
         end,
     })
+end
 
-    local klBox = hub:addLeftGroupbox(tab, "Defeat Log / Revenge / Squad (1.24)", "shield")
-    ctx.killLogLabel = enableRichText(klBox:AddLabel({
+local function buildKillLogSquadSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.killLogLabel = Theme.enableRichText(box:AddLabel({
         Text = KillLogService.getSummaryText(),
         DoesWrap = true,
     }))
-    addToggle(klBox, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
-    klBox:AddDropdown("surv_threat_alert_action", {
+    Theme.addToggle(box, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    box:AddDropdown("surv_threat_alert_action", {
         Values = { "Alert Only", "Evade", "Server Hop" },
         Default = Config.get("surv_threat_alert_action"),
         Text = "KillLog Threat Action",
@@ -24905,7 +25024,7 @@ local function buildRadarTravelTab(ctx)
             Config.set("surv_threat_alert_action", tostring(val))
         end,
     })
-    hub:addPairedButtons(klBox, {
+    hub:addPairedButtons(box, {
         Text = "Refresh KillLog",
         Func = function()
             KillLogService.refresh()
@@ -24922,7 +25041,7 @@ local function buildRadarTravelTab(ctx)
             end
         end,
     })
-    hub:addPairedButtons(klBox, {
+    hub:addPairedButtons(box, {
         Text = "Save BlackList",
         Func = function()
             if ctx.selectedRadarPlayer then
@@ -24939,7 +25058,7 @@ local function buildRadarTravelTab(ctx)
             end
         end,
     })
-    klBox:AddButton({
+    box:AddButton({
         Text = "Toggle Player Tag",
         Func = function()
             if ctx.selectedRadarPlayer then
@@ -24948,8 +25067,10 @@ local function buildRadarTravelTab(ctx)
             end
         end,
     })
+end
 
-    local tpBox = hub:addRightGroupbox(tab, "Quick-Teleport Hub", "map")
+local function buildQuickTravelSubTab(ctx, box)
+    local hub = ctx.hub
     local tpOpts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
     local tpLookup = {}
     for _, statKey in ipairs({ "FS", "BT", "PP" }) do
@@ -24980,7 +25101,7 @@ local function buildRadarTravelTab(ctx)
     end
 
     local selectedTp = tpOpts[1]
-    tpBox:AddDropdown("quick_tp_dd", {
+    box:AddDropdown("quick_tp_dd", {
         Values = tpOpts,
         Default = tpOpts[1],
         Text = "Destination",
@@ -24988,7 +25109,7 @@ local function buildRadarTravelTab(ctx)
             selectedTp = tostring(val)
         end,
     })
-    tpBox:AddButton({
+    box:AddButton({
         Text = "Teleport Now",
         Func = function()
             if selectedTp == "SafeZone" then
@@ -25017,28 +25138,129 @@ local function buildRadarTravelTab(ctx)
     })
 end
 
--- --- Tab 10: Perf & Webhook ---
-local function buildPerfWebhookTab(ctx)
+-- --- Public API ---
+function TabSurvival.build(ctx)
     local hub = ctx.hub
-    local tab = hub:addTab("Perf & Webhook", "cpu")
+    local tab = hub:addTab("Survival", "shield-alert")
+    ctx.survivalTab = tab
 
-    local perfBox = hub:addLeftGroupbox(tab, "AFK, FPS & Privacy", "cpu")
-    addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
+    local leftTabbox = hub:addLeftTabbox(tab, "Protection")
+    local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth & Boot")) or hub:addLeftGroupbox(tab, "Stealth & Boot", "shield")
+    local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade & Counter")) or hub:addLeftGroupbox(tab, "Evade & Counter", "zap")
+    local proxBox = (leftTabbox and leftTabbox:AddTab("Proximity & Hop")) or hub:addLeftGroupbox(tab, "Proximity & Hop", "radar")
+
+    buildStealthBootSubTab(ctx, stealthBox)
+    buildEvadeCounterSubTab(ctx, evadeBox)
+    buildProximityHopSubTab(ctx, proxBox)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")
+    local radarBox = (rightTabbox and rightTabbox:AddTab("Player Radar")) or hub:addRightGroupbox(tab, "Player Radar", "radar")
+    local klBox = (rightTabbox and rightTabbox:AddTab("KillLog & Squad")) or hub:addRightGroupbox(tab, "KillLog & Squad", "shield")
+    local tpBox = (rightTabbox and rightTabbox:AddTab("Quick Travel")) or hub:addRightGroupbox(tab, "Quick Travel", "map")
+
+    buildPlayerRadarSubTab(ctx, radarBox)
+    buildKillLogSquadSubTab(ctx, klBox)
+    buildQuickTravelSubTab(ctx, tpBox)
+end
+
+function TabSurvival.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["survTier2"] = now
+        if ctx.radarLabel and Theme.isLabelVisible(ctx.radarLabel) then
+            local ok, txt = pcall(RadarService.formatInspectText, ctx.selectedRadarPlayer)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("radar", ctx.radarLabel, txt)
+            end
+        end
+        if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then
+            local ok, txt = pcall(KillLogService.getSummaryText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("killlog", ctx.killLogLabel, txt)
+            end
+        end
+    end
+
+    if (now - (lastRefreshAt["survTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["survTier3"] = now
+        if ctx.lastHopLabel and Theme.isLabelVisible(ctx.lastHopLabel) then
+            local ok, txt = pcall(Theme.getLastHopSummary)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("lastHop", ctx.lastHopLabel, txt)
+            end
+        end
+    end
+end
+
+return TabSurvival
+end
+
+-- ================= MODULE: ui/tab_system =================
+__modules["ui/tab_system"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
+local GearService = require("services/gear_service")
+local KillLogService = require("services/killlog_service")
+local PerfService = require("services/perf_service")
+local QuestService = require("services/quest_service")
+local RadarService = require("services/radar_service")
+local RepService = require("services/rep_service")
+local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
+local WebhookService = require("services/webhook_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabSystem = {}
+
+-- --- Formatters ---
+function TabSystem.formatSystemRichText()
+    local perf = Watcher.getPerfSnapshot() or {}
+    local fps = math.floor(tonumber(perf.fps) or 0)
+    local ram = math.floor(tonumber(perf.ramMB) or 0)
+    local elapsedMin = math.max(1 / 60, (os.clock() - (State.startedAt or os.clock())) / 60)
+    local remRate = math.floor((tonumber(State.remoteCount) or 0) / elapsedMin)
+    local ver = tonumber(game.PlaceVersion) or 0
+    return string.format(
+        '<font color="#60A5FA"><b>FPS %d | RAM %d MB | Remotes %d/m | v%d</b></font>',
+        fps,
+        ram,
+        remRate,
+        ver
+    )
+end
+
+function TabSystem.formatAutoStartRichText()
+    local st = State.getAutoStartStatus()
+    if st.activeForSPTS then
+        return string.format('<font color="#34D399"><b>24/7 Auto-Start:</b> %s (%s)</font>', Theme.escapeRichText(st.mode), Theme.escapeRichText(st.detail))
+    end
+    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', Theme.escapeRichText(st.mode), Theme.escapeRichText(st.detail))
+end
+
+-- --- Sub-Builders ---
+local function buildPerfAfkBox(ctx, tab)
+    local hub = ctx.hub
+    local perfBox = hub:addLeftGroupbox(tab, "Performance & AFK", "cpu")
+    Theme.addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
+    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
         PerfService.applyHideDropVfx(val)
     end)
-    addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
+    Theme.addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
     end)
-    addToggle(perfBox, "perf_3d_disabled", "Disable 3D Rendering", "Turn off 3D viewport rendering for ultra-low GPU/RAM usage", function(val)
+    Theme.addToggle(perfBox, "perf_3d_disabled", "Disable 3D Rendering", "Turn off 3D viewport rendering for ultra-low GPU/RAM usage", function(val)
         PerfService.set3dRenderDisabled(val)
     end)
-    addToggle(perfBox, "perf_streamer_privacy", "Streamer Privacy Mode", "Hide overhead name tag and PlayerList while recording", function(val)
+    Theme.addToggle(perfBox, "perf_streamer_privacy", "Streamer Privacy Mode", "Hide overhead name tag and PlayerList while recording", function(val)
         PerfService.applyStreamerPrivacy(val)
     end)
-    addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
+    Theme.addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
     perfBox:AddButton({
         Text = "Restore 3D Render",
@@ -25048,10 +25270,12 @@ local function buildPerfWebhookTab(ctx)
             hub:notify("Render", "3D Rendering restored", 2, "check")
         end,
     })
+end
 
-    local whBox = hub:addRightGroupbox(tab, "Discord Webhook Telemetry", "bell")
-    addToggle(whBox, "wh_enabled", "Scheduled Webhook", "Send periodic session stats embed to Discord")
-    whBox:AddInput("wh_url", {
+local function buildWebhookSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "wh_enabled", "Scheduled Webhook", "Send periodic session stats embed to Discord")
+    box:AddInput("wh_url", {
         Default = tostring(Config.get("wh_url") or ""),
         Text = "Discord Webhook URL",
         Finished = true,
@@ -25059,9 +25283,9 @@ local function buildPerfWebhookTab(ctx)
             Config.set("wh_url", tostring(val))
         end,
     })
-    addSlider(whBox, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
-    addToggle(whBox, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
-    hub:addPairedButtons(whBox, {
+    Theme.addSlider(box, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
+    Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
+    hub:addPairedButtons(box, {
         Text = "Send Test",
         Func = function()
             local ok, err = WebhookService.sendTest()
@@ -25076,214 +25300,968 @@ local function buildPerfWebhookTab(ctx)
     })
 end
 
--- --- Tab 11: Settings (Native Obsidian SaveManager & ThemeManager) ---
-local function buildSettingsTab(ctx, onUnload)
+local function buildDiagnosticsSubTab(ctx, box)
     local hub = ctx.hub
-    local settingsTab = hub:attachSettingsTab({
-        folder = "GenesisHub",
-        subFolder = "SPTS",
-        description = "Themes, SaveManager Profiles, Autoload, Keybinds & Diagnostics",
-        onUnload = onUnload,
-        onBeforeTeleport = function()
-            Config.flushIfDirty(true)
+    ctx.dashSystemLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabSystem.formatSystemRichText(),
+        DoesWrap = true,
+    }))
+
+    hub:addPairedButtons(box, {
+        Text = "Run Live Self-Test",
+        Func = function()
+            local okCall, ok, summary = pcall(Watcher.runSelfTest, {
+                State = State,
+                Registry = Registry,
+                Config = Config,
+                TrainService = TrainService,
+                CombatService = CombatService,
+                RepService = RepService,
+                QuestService = QuestService,
+                UpgradeService = UpgradeService,
+                GearService = GearService,
+                KillLogService = KillLogService,
+                RadarService = RadarService,
+                PerfService = PerfService,
+            })
+            if not okCall then
+                Watcher.recordAction("SELFTEST_ERR", tostring(ok))
+                hub:notify("Self-Test Error", tostring(ok), 5, "alert-triangle")
+                return
+            end
+            hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Dump Diag JSON",
+        Func = function()
+            local ok, res = Watcher.dumpNow()
+            hub:notify("Diagnostics", ok and ("Saved " .. tostring(res)) or ("Failed: " .. tostring(res)), 3, ok and "check" or "alert-triangle")
         end,
     })
 
-    if settingsTab and settingsTab._menuGroup then
-        pcall(function()
-            settingsTab._menuGroup:AddToggle("ui_keybind_menu", {
-                Text = "Show Keybind Menu",
-                Default = false,
-                Tooltip = "Display clickable floating keybind list",
-                Callback = function(val)
-                    hub:setKeybindMenuVisible(val == true)
-                end,
-            })
-        end)
+    hub:addPairedButtons(box, {
+        Text = "Copy Diag Summary",
+        Func = function()
+            local s = State.getAllStats()
+            local c = Registry.getDiscoveredCounts()
+            local summary = string.format(
+                "SPTS v5 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
+                tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
+            )
+            local ok = Theme.copyText(summary)
+            hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Save spts.json Now",
+        Func = function()
+            local ok = Config.save()
+            hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
+        end,
+    })
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
     end
 
-    if settingsTab then
-        local diagBox = (settingsTab._rightTabbox and settingsTab._rightTabbox:AddTab("Debug"))
-            or hub:addRightGroupbox(settingsTab, "Diagnostics & Watcher", "terminal")
-        if diagBox then
-            hub:addPairedButtons(diagBox, {
-                Text = "Dump Diag JSON",
-                Func = function()
-                    local ok, res = Watcher.dumpNow()
-                    hub:notify("Diagnostics", ok and ("Saved " .. tostring(res)) or ("Failed: " .. tostring(res)), 3, ok and "check" or "alert-triangle")
-                end,
-            }, {
-                Text = "Copy Diag Summary",
-                Func = function()
-                    local s = State.getAllStats()
-                    local c = Registry.getDiscoveredCounts()
-                    local summary = string.format(
-                        "SPTS v4 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
-                        tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
-                        tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
-                    )
-                    local ok = copyText(summary)
-                    hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
-                end,
-            })
-            hub:addPairedButtons(diagBox, {
-                Text = "Save spts.json Now",
-                Func = function()
-                    local ok = Config.save()
-                    hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
-                end,
-            }, {
-                Text = "Run Live Self-Test",
-                Func = function()
-                    local okCall, ok, summary = pcall(Watcher.runSelfTest, {
-                        State = State,
-                        Registry = Registry,
-                        Config = Config,
-                        TrainService = TrainService,
-                        CombatService = CombatService,
-                        RepService = RepService,
-                        QuestService = QuestService,
-                        UpgradeService = UpgradeService,
-                        GearService = GearService,
-                        KillLogService = KillLogService,
-                        RadarService = RadarService,
-                        PerfService = PerfService,
-                    })
-                    if not okCall then
-                        Watcher.recordAction("SELFTEST_ERR", tostring(ok))
-                        hub:notify("Self-Test Error", tostring(ok), 5, "alert-triangle")
-                        return
-                    end
-                    hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
-                end,
-            })
+    ctx.autoStartLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabSystem.formatAutoStartRichText(),
+        DoesWrap = true,
+    }))
+    hub:addPairedButtons(box, {
+        Text = "Auto-Start: SPTS",
+        Func = function()
+            local ok = State.setAutoStart("This Game")
+            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
+            hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Auto-Start: All Games",
+        Func = function()
+            local ok = State.setAutoStart("All Games")
+            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
+            hub:notify("Auto-Start", ok and "Set autostart.json to All Games" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
+        end,
+    })
+end
+
+-- --- Public API ---
+function TabSystem.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("System", "cpu")
+    ctx.systemTab = tab
+
+    buildPerfAfkBox(ctx, tab)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Telemetry & Debug")
+    local whBox = (rightTabbox and rightTabbox:AddTab("Webhook")) or hub:addRightGroupbox(tab, "Webhook", "bell")
+    local diagBox = (rightTabbox and rightTabbox:AddTab("Diagnostics")) or hub:addRightGroupbox(tab, "Diagnostics", "terminal")
+
+    buildWebhookSubTab(ctx, whBox)
+    buildDiagnosticsSubTab(ctx, diagBox)
+end
+
+function TabSystem.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["sysTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["sysTier2"] = now
+        if ctx.dashSystemLabel and Theme.isLabelVisible(ctx.dashSystemLabel) then
+            local ok, txt = pcall(TabSystem.formatSystemRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("dashSystem", ctx.dashSystemLabel, txt)
+            end
+        end
+    end
+
+    if (now - (lastRefreshAt["sysTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["sysTier3"] = now
+        if ctx.autoStartLabel and Theme.isLabelVisible(ctx.autoStartLabel) then
+            local ok, txt = pcall(TabSystem.formatAutoStartRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, txt)
+            end
         end
     end
 end
 
--- --- Live UI Refresh Loop ---
-local function startLiveRefreshLoop(ctx)
-    local lastRefreshAt = {}
-    task.spawn(function()
-        while UI.running and State.running do
-            local t0 = os.clock()
-            local perf = Watcher.getPerfSnapshot()
-            if ctx.miniHudPill and Config.get("ui_mini_hud") == true then
-                pcall(function()
-                    local fpsVal = tonumber(perf and perf.fps) or 0
-                    ctx.miniHudPill:setText(string.format("FPS %d | %s | %s", fpsVal, tostring(State.activeMode or "Idle"), tostring(State.currentZone or "None")))
-                end)
+return TabSystem
+end
+
+-- ================= MODULE: ui/tab_training =================
+__modules["ui/tab_training"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabTraining = {}
+
+-- --- Helpers ---
+function TabTraining.formatQuestEtaLine()
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    if not okEta or type(eta) ~= "table" then
+        return "Quest Goal: All active prioritized goals met"
+    end
+    local qType = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
+    if not eta.stat then
+        return string.format("Quest Goal: [%s] %s", qType, Theme.escapeRichText(eta.etaText or "Mob Kills"))
+    end
+    local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+    return string.format(
+        "Quest Goal: [%s] %s %s / %s | Rate: %s/h | ETA: %s",
+        qType,
+        Theme.escapeRichText(eta.stat),
+        State.formatNumber(eta.current),
+        State.formatNumber(eta.req),
+        State.formatNumber(rateHr),
+        Theme.escapeRichText(eta.etaText or "Calculating...")
+    )
+end
+
+local function buildPilotSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
+    local modeDd = box:AddDropdown("tr_mode", {
+        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
+        Default = Config.get("tr_mode"),
+        Text = "Training Mode",
+        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
+        Callback = function(val)
+            Config.set("tr_mode", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
+    ctx.trainEtaLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabTraining.formatQuestEtaLine(),
+        DoesWrap = true,
+    }))
+    box:AddDropdown("tr_fallback_stat", {
+        Values = { "PP", "BT", "FS", "MS", "JF" },
+        Default = Config.get("tr_fallback_stat"),
+        Text = "Fallback Stat After Quests",
+        Callback = function(val)
+            Config.set("tr_fallback_stat", tostring(val))
+        end,
+    })
+
+    local singleDep = hub:addDependencyBox(box)
+    singleDep:AddDropdown("tr_stat", {
+        Values = { "FS", "BT", "PP", "MS", "JF" },
+        Default = Config.get("tr_stat"),
+        Text = "Single Stat Target",
+        Callback = function(val)
+            Config.set("tr_stat", tostring(val))
+        end,
+    })
+    Theme.bindDependency(hub, singleDep, { { modeDd or "tr_mode", "Single Stat" } })
+
+    local queueDep = hub:addDependencyBox(box)
+    for _, item in ipairs({
+        { key = "tr_target_fs", label = "Target FS (e.g. 1B)" },
+        { key = "tr_target_bt", label = "Target BT (e.g. 1B)" },
+        { key = "tr_target_pp", label = "Target PP (e.g. 1B)" },
+        { key = "tr_target_ms", label = "Target MS (e.g. 1M)" },
+        { key = "tr_target_jf", label = "Target JF (e.g. 1M)" },
+    }) do
+        queueDep:AddInput(item.key, {
+            Default = tostring(Config.get(item.key) or ""),
+            Text = item.label,
+            Finished = true,
+            Callback = function(val)
+                Config.set(item.key, tostring(val))
+            end,
+        })
+    end
+    Theme.bindDependency(hub, queueDep, { { modeDd or "tr_mode", "Target Queue" } })
+end
+
+local function buildBtLadderSubTab(ctx, box)
+    local hub = ctx.hub
+    box:AddDropdown("tr_bt_mode", {
+        Values = { "Safe AFK", "Death-Train" },
+        Default = Config.get("tr_bt_mode"),
+        Text = "BT Training Mode",
+        Callback = function(val)
+            Config.set("tr_bt_mode", tostring(val))
+        end,
+    })
+    Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    local retreatTog = Theme.addToggle(box, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
+    local retreatDep = hub:addDependencyBox(box)
+    Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
+    Theme.addSlider(retreatDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
+    Theme.addSlider(retreatDep, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
+    Theme.addSlider(retreatDep, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
+    Theme.bindDependency(hub, retreatDep, { { retreatTog or "tr_bt_hp_retreat", true } })
+end
+
+local function buildDualAuxSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
+    box:AddDropdown("tr_dumbbell_fallback_spot", {
+        Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
+        Default = Config.get("tr_dumbbell_fallback_spot"),
+        Text = "Dumbbell Fallback Spot",
+        Tooltip = "Where to lift Dumbbell when mob zones are empty, on Shard Blitz cooldown, or unsafe",
+        Callback = function(val)
+            Config.set("tr_dumbbell_fallback_spot", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
+        if val then
+            Theme.syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
+    Theme.addToggle(box, "tr_dual_bt_pp_fly", "Dual-Train BT + Fly Meditate", "When no Dumbbell is owned, activate Fly + Meditate inside BT zone for x10 PP + BT (auto-disables Body Chain)", function(val)
+        if val then
+            Theme.syncMutuallyExclusiveToggles(hub, "tr_dual_bt_pp_fly", { "tr_auto_chain" })
+            TrainService.unequipChainIfNeeded()
+        end
+    end)
+    Theme.addToggle(box, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
+    box:AddDropdown("tr_ms_jf_method", {
+        Values = { "Remote", "Gym AFK" },
+        Default = Config.get("tr_ms_jf_method"),
+        Text = "MS/JF Method",
+        Callback = function(val)
+            Config.set("tr_ms_jf_method", tostring(val))
+        end,
+    })
+end
+
+local function buildZoneControlSubTab(ctx, box)
+    local hub = ctx.hub
+    local zoneModeDd = box:AddDropdown("tr_zone_mode", {
+        Values = { "Auto Best", "Manual" },
+        Default = Config.get("tr_zone_mode"),
+        Text = "Zone Selection Mode",
+        Callback = function(val)
+            Config.set("tr_zone_mode", tostring(val))
+        end,
+    })
+    local manualDep = hub:addDependencyBox(box)
+    for _, spec in ipairs({
+        { stat = "FS", key = "tr_manual_zone_fs", label = "Manual [FS] Area" },
+        { stat = "BT", key = "tr_manual_zone_bt", label = "Manual [BT] Area" },
+        { stat = "PP", key = "tr_manual_zone_pp", label = "Manual [PP] Area" },
+    }) do
+        local opts = { "(Auto)" }
+        for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
+            table.insert(opts, area.label)
+        end
+        local saved = tostring(Config.get(spec.key) or "")
+        manualDep:AddDropdown(spec.key, {
+            Values = opts,
+            Default = (#saved > 0) and saved or "(Auto)",
+            Text = spec.label,
+            Callback = function(val)
+                Config.set(spec.key, val == "(Auto)" and "" or tostring(val))
+            end,
+        })
+    end
+    Theme.bindDependency(hub, manualDep, { { zoneModeDd or "tr_zone_mode", "Manual" } })
+end
+
+local function buildWeightsChainsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.weightCapLabel = box:AddLabel({
+        Text = TrainService.getWeightCapStatus(),
+        DoesWrap = true,
+    })
+
+    local autoWeightTog = Theme.addToggle(box, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
+        TrainService.resetWeightSessionCap()
+    end)
+    local legOpts = { "0 - None" }
+    for _, w in ipairs(Registry.getLegWeights()) do
+        table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
+    end
+    local weightDep = hub:addDependencyBox(box)
+    weightDep:AddDropdown("tr_manual_weight_dd", {
+        Values = legOpts,
+        Default = Theme.findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
+        Text = "Manual Leg Weight",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
+            Config.set("tr_manual_weight", id)
+            if Config.get("tr_auto_weight") ~= true then
+                TrainService.applyLegWeightNow(id)
             end
-            if ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() then
-                local now = os.clock()
-                local function safeRefresh(key, lbl, fn, minIntervalSec)
-                    if not lbl or not isLabelVisible(lbl) then
-                        return
-                    end
-                    local interval = minIntervalSec or 0
-                    if interval > 0 then
-                        if (now - (lastRefreshAt[key] or 0)) < interval then
-                            return
-                        end
-                        lastRefreshAt[key] = now
-                    end
-                    local ok, txt = pcall(fn)
-                    if ok and type(txt) == "string" then
-                        ctx.setLabelIfChanged(key, lbl, txt)
-                    end
-                end
-                safeRefresh("dashStatus", ctx.dashStatusLabel, formatDashStatusRichText, 0)
-                safeRefresh("dashQuest", ctx.dashQuestLabel, formatDashQuestEtaRichText, 2.0)
-                safeRefresh("dashChar", ctx.dashCharLabel, formatDashCharacterRichText, 0)
-                safeRefresh("dashSession", ctx.dashSessionLabel, formatDashSessionEventRichText, 2.0)
-                safeRefresh("dashSystem", ctx.dashSystemLabel, formatDashSystemRichText, 0)
-                safeRefresh("autoStart", ctx.autoStartLabel, formatAutoStartRichText, 4.0)
-                safeRefresh("actionLog", ctx.actionLogLabel, function()
-                    return Watcher.getRecentActionsText(5)
-                end, 0)
-                safeRefresh("trainEta", ctx.trainEtaLabel, formatQuestEtaLine, 2.0)
-                safeRefresh("weightCap", ctx.weightCapLabel, TrainService.getWeightCapStatus, 2.0)
-                safeRefresh("chainDbStatus", ctx.chainDbStatusLabel, TrainService.getChainDumbbellStatus, 2.0)
-                safeRefresh("quest", ctx.questLabel, QuestService.getDetailedMainQuestText, 2.0)
-                safeRefresh("questPriority", ctx.questPriorityLabel, formatQuestPriorityRichText, 2.0)
-                safeRefresh("liveEvents", ctx.liveEventsLabel, formatLiveEventsRichText, 2.0)
-                safeRefresh("rank", ctx.rankLabel, formatRankProgressRichText, 2.0)
-                safeRefresh("radar", ctx.radarLabel, function()
-                    return RadarService.formatInspectText(ctx.selectedRadarPlayer)
-                end, 2.0)
-                safeRefresh("killlog", ctx.killLogLabel, KillLogService.getSummaryText, 2.0)
-                safeRefresh("rep", ctx.repLabel, RepService.getTelemetryText, 2.0)
-                safeRefresh("huntIndex", ctx.huntIndexLabel, CombatService.getHuntIndexTelemetryText, 2.5)
-                safeRefresh("combatStrategy", ctx.combatStrategyLabel, CombatService.getStrategySummary, 2.0)
-                safeRefresh("upgradeStatus", ctx.upgradeStatusLabel, UpgradeService.getAutoStatusText, 2.0)
-                if ctx.hub and ctx.hub.Toggles then
-                    for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
-                        local tog = ctx.hub.Toggles[syncKey]
-                        local cfgVal = Config.get(syncKey) == true
-                        if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
-                            pcall(tog.SetValue, tog, cfgVal)
-                        end
-                    end
-                    for _, pair in ipairs({
-                        { cfg = "tr_enabled", id = "dash_tr_enabled" },
-                        { cfg = "cb_enabled", id = "dash_cb_enabled" },
-                    }) do
-                        local tog = ctx.hub.Toggles[pair.id]
-                        local cfgVal = Config.get(pair.cfg) == true
-                        if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
-                            pcall(tog.SetValue, tog, cfgVal)
-                        end
-                    end
-                end
-                if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then
-                    local dd = ctx.hub.Options.pack_select_dd
-                    local targetOpt = findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
-                    if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
-                        pcall(dd.SetValue, dd, targetOpt)
-                    end
-                end
-                if ctx.hub and ctx.hub.Options and type(ctx.huntIndexTargetOpts) == "table" then
-                    local idxDd = ctx.hub.Options.cb_hunt_index_target
-                    local savedIdx = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
-                    local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
-                    local targetOpt = zoneNum and findOptionByPattern(ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
-                    if idxDd and targetOpt and idxDd.Value ~= targetOpt and type(idxDd.SetValue) == "function" then
-                        pcall(idxDd.SetValue, idxDd, targetOpt)
-                    end
-                end
-                if type(ctx.upgradeBtns) == "table" and (now - (lastRefreshAt["upgradeBtns"] or 0)) >= 2.0 then
-                    lastRefreshAt["upgradeBtns"] = now
-                    for code, btn in pairs(ctx.upgradeBtns) do
-                        if type(btn) == "table" and type(btn.SetText) == "function" then
-                            local txt = UpgradeService.getButtonLabel(code)
-                            if ctx.lastBtnTexts[code] ~= txt then
-                                ctx.lastBtnTexts[code] = txt
-                                pcall(btn.SetText, btn, txt)
-                            end
-                        end
+        end,
+    })
+    weightDep:AddButton({
+        Text = "Apply Manual Weight",
+        Func = function()
+            TrainService.resetWeightSessionCap()
+            local id = tonumber(Config.get("tr_manual_weight")) or 0
+            TrainService.applyLegWeightNow(id)
+            hub:notify("Leg Weight", "Applied Leg Weight tier " .. tostring(id), 2, "check")
+        end,
+    })
+    Theme.bindDependency(hub, weightDep, { { autoWeightTog or "tr_auto_weight", false } })
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
+    end
+
+    ctx.chainDbStatusLabel = box:AddLabel({
+        Text = TrainService.getChainDumbbellStatus(),
+        DoesWrap = true,
+    })
+
+    local autoDbTog = Theme.addToggle(box, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
+    local dbOpts = { "0 - None" }
+    for _, d in ipairs(Registry.getDumbbells()) do
+        table.insert(dbOpts, tostring(d.id) .. " - " .. d.label)
+    end
+    local dbDep = hub:addDependencyBox(box)
+    dbDep:AddDropdown("tr_manual_db_dd", {
+        Values = dbOpts,
+        Default = Theme.findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
+        Text = "Manual Dumbbell",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
+            Config.set("tr_manual_dumbbell", id)
+            if Config.get("tr_auto_dumbbell") ~= true then
+                TrainService.applyDumbbellNow(id)
+            end
+        end,
+    })
+    Theme.bindDependency(hub, dbDep, { { autoDbTog or "tr_auto_dumbbell", false } })
+
+    local autoChainTog = Theme.addToggle(box, "tr_auto_chain", "Auto Best Body Chain", "Equip highest profitable BT Lock Chain automatically (auto-disables Dual-Train modes)", function(val)
+        if val then
+            Theme.syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
+        end
+    end)
+    local chOpts = { "0 - None" }
+    for _, c in ipairs(Registry.getBodyChains()) do
+        table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
+    end
+    local chDep = hub:addDependencyBox(box)
+    chDep:AddDropdown("tr_manual_chain_dd", {
+        Values = chOpts,
+        Default = Theme.findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
+        Text = "Manual Body Chain",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
+            Config.set("tr_manual_chain", id)
+            if Config.get("tr_auto_chain") ~= true then
+                TrainService.applyBodyChainNow(id)
+            end
+        end,
+    })
+    Theme.bindDependency(hub, chDep, { { autoChainTog or "tr_auto_chain", false } })
+end
+
+-- --- Public API ---
+function TabTraining.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Training", "zap")
+    ctx.trainingTab = tab
+
+    local leftTabbox = hub:addLeftTabbox(tab, "Training")
+    local pilotBox = (leftTabbox and leftTabbox:AddTab("Pilot")) or hub:addLeftGroupbox(tab, "Pilot", "zap")
+    local btBox = (leftTabbox and leftTabbox:AddTab("BT Ladder")) or hub:addLeftGroupbox(tab, "BT Ladder", "shield")
+    local dualBox = (leftTabbox and leftTabbox:AddTab("Dual & Aux")) or hub:addLeftGroupbox(tab, "Dual & Aux", "layers")
+
+    buildPilotSubTab(ctx, pilotBox)
+    buildBtLadderSubTab(ctx, btBox)
+    buildDualAuxSubTab(ctx, dualBox)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Zones & Loadout")
+    local zoneBox = (rightTabbox and rightTabbox:AddTab("Zone Control")) or hub:addRightGroupbox(tab, "Zone Control", "map-pin")
+    local loadBox = (rightTabbox and rightTabbox:AddTab("Weights & Chains")) or hub:addRightGroupbox(tab, "Weights & Chains", "layers")
+
+    buildZoneControlSubTab(ctx, zoneBox)
+    buildWeightsChainsSubTab(ctx, loadBox)
+end
+
+function TabTraining.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["trainTier2"] or 0)) < 2.0 then
+        return
+    end
+    lastRefreshAt["trainTier2"] = now
+
+    if ctx.trainEtaLabel and Theme.isLabelVisible(ctx.trainEtaLabel) then
+        local ok, txt = pcall(TabTraining.formatQuestEtaLine)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("trainEta", ctx.trainEtaLabel, txt)
+        end
+    end
+    if ctx.weightCapLabel and Theme.isLabelVisible(ctx.weightCapLabel) then
+        local ok, txt = pcall(TrainService.getWeightCapStatus)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("weightCap", ctx.weightCapLabel, txt)
+        end
+    end
+    if ctx.chainDbStatusLabel and Theme.isLabelVisible(ctx.chainDbStatusLabel) then
+        local ok, txt = pcall(TrainService.getChainDumbbellStatus)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, txt)
+        end
+    end
+end
+
+return TabTraining
+end
+
+-- ================= MODULE: ui/theme =================
+__modules["ui/theme"] = function(require)
+-- --- Services ---
+local HttpService = game:GetService("HttpService")
+
+-- --- Modules ---
+local Config = require("config")
+local State = require("state")
+
+-- --- Module ---
+local Theme = {
+    GOLD = "#F5B82E",
+    GREEN = "#34D399",
+    BLUE = "#60A5FA",
+    RED = "#F87171",
+    PURPLE = "#C084FC",
+    MUTED = "#94A3B8",
+    TEXT = "#F1F5F9",
+}
+
+local toggleSyncGuard = false
+local hopCacheText = "Last Hop: None"
+local hopCacheAt = -100
+local HOP_HISTORY_PATH = "GenesisHub/diagnostics/rejoin_history.json"
+local HOP_CACHE_TTL = 15
+
+-- --- Formatting & Validation Helpers ---
+function Theme.escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
+function Theme.isFiniteNum(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+function Theme.enableRichText(label)
+    if type(label) == "table" and label.TextLabel and typeof(label.TextLabel) == "Instance" then
+        pcall(function()
+            label.TextLabel.RichText = true
+        end)
+    end
+    return label
+end
+
+function Theme.isLabelVisible(labelObj)
+    local tl = type(labelObj) == "table" and labelObj.TextLabel or nil
+    if not tl or typeof(tl) ~= "Instance" or not tl:IsA("GuiObject") then
+        return false
+    end
+    local cur = tl
+    while cur and not cur:IsA("ScreenGui") do
+        if cur:IsA("GuiObject") and not cur.Visible then
+            return false
+        end
+        cur = cur.Parent
+    end
+    return true
+end
+
+function Theme.cleanMultiMap(val)
+    local out = {}
+    if type(val) ~= "table" then
+        return out
+    end
+    for k, v in pairs(val) do
+        if type(k) == "string" and v == true then
+            out[k] = true
+        elseif type(k) == "number" and type(v) == "string" then
+            out[v] = true
+        end
+    end
+    return out
+end
+
+function Theme.multiMapToArray(map)
+    local arr = {}
+    if type(map) ~= "table" then
+        return arr
+    end
+    for k, v in pairs(map) do
+        if type(k) == "string" and v == true then
+            table.insert(arr, k)
+        elseif type(k) == "number" and type(v) == "string" then
+            table.insert(arr, v)
+        end
+    end
+    table.sort(arr)
+    return arr
+end
+
+function Theme.findOptionByPattern(opts, targetId, pattern)
+    if type(opts) ~= "table" or #opts == 0 then
+        return nil
+    end
+    local want = tonumber(targetId)
+    if want ~= nil then
+        for _, opt in ipairs(opts) do
+            local matched = tonumber(string.match(tostring(opt), pattern))
+            if matched == want then
+                return opt
+            end
+        end
+    end
+    return opts[1]
+end
+
+function Theme.copyText(str)
+    local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+    if type(fn) ~= "function" then
+        return false
+    end
+    return pcall(fn, tostring(str or ""))
+end
+
+-- --- Control Builders ---
+function Theme.syncMutuallyExclusiveToggles(hub, activeKey, conflictKeys)
+    if toggleSyncGuard then
+        return
+    end
+    toggleSyncGuard = true
+    for _, k in ipairs(conflictKeys) do
+        if k ~= activeKey then
+            Config.set(k, false)
+            local t = hub and hub.Toggles and hub.Toggles[k]
+            if t and type(t.SetValue) == "function" then
+                pcall(t.SetValue, t, false)
+            end
+        end
+    end
+    toggleSyncGuard = false
+end
+
+function Theme.addToggle(box, idx, text, tooltip, onChange)
+    if not box then
+        return nil
+    end
+    return box:AddToggle(idx, {
+        Text = text,
+        Default = Config.get(idx) == true,
+        Tooltip = tooltip,
+        Callback = function(val)
+            Config.set(idx, val == true)
+            if onChange then
+                onChange(val == true)
+            end
+        end,
+    })
+end
+
+function Theme.addSlider(box, idx, text, minVal, maxVal, rounding, suffix, onChange, tooltip)
+    if not box then
+        return nil
+    end
+    local def = math.clamp(tonumber(Config.get(idx)) or minVal, minVal, maxVal)
+    return box:AddSlider(idx, {
+        Text = text,
+        Default = def,
+        Min = minVal,
+        Max = maxVal,
+        Rounding = rounding or 0,
+        Suffix = suffix or "",
+        Compact = false,
+        Tooltip = tooltip,
+        Callback = function(val)
+            local num = tonumber(val) or minVal
+            Config.set(idx, num)
+            if onChange then
+                onChange(num)
+            end
+        end,
+    })
+end
+
+function Theme.bindDependency(hub, container, deps)
+    if type(container) ~= "table" or type(container.SetupDependencies) ~= "function" then
+        return false
+    end
+    if type(deps) ~= "table" or #deps == 0 then
+        return false
+    end
+    local resolved = {}
+    for _, entry in ipairs(deps) do
+        if type(entry) == "table" and entry[1] ~= nil and entry[2] ~= nil then
+            local elem = entry[1]
+            if type(elem) == "string" and hub then
+                elem = (hub.Toggles and hub.Toggles[elem]) or (hub.Options and hub.Options[elem]) or nil
+            end
+            if type(elem) == "table" then
+                table.insert(resolved, { elem, entry[2] })
+            else
+                return false
+            end
+        end
+    end
+    if #resolved == 0 then
+        return false
+    end
+    local ok = pcall(container.SetupDependencies, container, resolved)
+    return ok == true
+end
+
+-- --- Live ClientPlrData Snapshot Formatters ---
+function Theme.getActiveBoostsText()
+    local ok, text = pcall(function()
+        local data = State.getClientData()
+        local inv = type(data) == "table" and data.Inventory or nil
+        if type(inv) ~= "table" then
+            return "Boosts: Syncing..."
+        end
+        local parts = {}
+        local vip = inv.Vip
+        if type(vip) == "table" and vip.HaveVip == true then
+            local left = tonumber(vip.TimeLeft) or 0
+            local vipStr = left > 0 and ("VIP (" .. State.formatDuration(left) .. ")") or "VIP"
+            table.insert(parts, vipStr)
+        end
+        if inv.X2ShardDrop == true or (tonumber(inv.X2ShardDrop) or 0) > 0 then
+            table.insert(parts, "x2 Shard")
+        end
+        if inv.X2ArmorDropRate == true or (tonumber(inv.X2ArmorDropRate) or 0) > 0 then
+            table.insert(parts, "x2 Armor")
+        end
+        if inv.x2SkillSpeed == true or (tonumber(inv.x2SkillSpeed) or 0) > 0 then
+            table.insert(parts, "x2 SkillSpd")
+        end
+        if #parts == 0 then
+            return "Boosts: None active"
+        end
+        return "Boosts: " .. table.concat(parts, " | ")
+    end)
+    return (ok and type(text) == "string") and text or "Boosts: N/A"
+end
+
+function Theme.getPassiveBonusText()
+    local ok, text = pcall(function()
+        local data = State.getClientData()
+        local pb = type(data) == "table" and data.PassiveBonus or nil
+        if type(pb) ~= "table" then
+            return "Passive: Syncing..."
+        end
+        local entries = {
+            { key = "FistStrength", tag = "FS" },
+            { key = "BodyToughness", tag = "BT" },
+            { key = "PsychicPower", tag = "PP" },
+            { key = "MaxHealth", tag = "HP" },
+            { key = "Damage", tag = "DMG" },
+        }
+        local parts = {}
+        for _, e in ipairs(entries) do
+            local v = tonumber(pb[e.key])
+            if Theme.isFiniteNum(v) and v > 0 then
+                table.insert(parts, string.format("%s +%s", e.tag, State.formatNumber(v)))
+            end
+        end
+        if #parts == 0 then
+            return "Passive: None"
+        end
+        return "Passive: " .. table.concat(parts, " | ")
+    end)
+    return (ok and type(text) == "string") and text or "Passive: N/A"
+end
+
+local function countMapEntries(tbl)
+    if type(tbl) ~= "table" then
+        return 0
+    end
+    local n = 0
+    for _, v in pairs(tbl) do
+        if v ~= nil and v ~= false then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+function Theme.getEquippedLoadoutText()
+    local ok, text = pcall(function()
+        local data = State.getClientData()
+        if type(data) ~= "table" then
+            return "Loadout: Syncing..."
+        end
+        local eq = type(data.Equipment) == "table" and data.Equipment or {}
+        local slots = { "Helmet", "Body", "Shoulder", "Hand", "Leg", "Wing", "Aura" }
+        local eqParts = {}
+        for _, slot in ipairs(slots) do
+            local val = eq[slot]
+            local name = type(val) == "table" and (val.Name or val.Id or val.ItemId) or val
+            if name ~= nil and tostring(name) ~= "" and tostring(name) ~= "None" then
+                table.insert(eqParts, string.format("%s=%s", slot, tostring(name)))
+            else
+                table.insert(eqParts, string.format("%s=-", slot))
+            end
+        end
+        local unlocks = type(data.UnlocksLog) == "table" and data.UnlocksLog or {}
+        local setsCount = countMapEntries(unlocks.SetItemLog)
+        local itemCount = countMapEntries(unlocks.ItemIndex)
+        return string.format(
+            "Equipped: %s\nUnlocks: %d Sets | %d Index Items",
+            table.concat(eqParts, ", "),
+            setsCount,
+            itemCount
+        )
+    end)
+    return (ok and type(text) == "string") and text or "Loadout: N/A"
+end
+
+function Theme.getLastHopSummary()
+    local now = os.clock()
+    if (now - hopCacheAt) < HOP_CACHE_TTL then
+        return hopCacheText
+    end
+    hopCacheAt = now
+    local ok, res = pcall(function()
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then
+            return "Last Hop: Unavailable"
+        end
+        if not isfile(HOP_HISTORY_PATH) then
+            return "Last Hop: None recorded"
+        end
+        local raw = readfile(HOP_HISTORY_PATH)
+        if type(raw) ~= "string" or #raw == 0 then
+            return "Last Hop: None recorded"
+        end
+        local decoded = HttpService:JSONDecode(raw)
+        if type(decoded) ~= "table" or #decoded == 0 then
+            return "Last Hop: None recorded"
+        end
+        local last = decoded[#decoded]
+        if type(last) ~= "table" then
+            return "Last Hop: None recorded"
+        end
+        local reason = tostring(last.reason or last.tag or "Hop")
+        local ts = tostring(last.t or last.timestamp or "?")
+        local plrs = tonumber(last.players)
+        if plrs then
+            return string.format("Last Hop: %s (%d plrs) @ %s", reason, plrs, ts)
+        end
+        return string.format("Last Hop: %s @ %s", reason, ts)
+    end)
+    hopCacheText = (ok and type(res) == "string") and res or "Last Hop: N/A"
+    return hopCacheText
+end
+
+return Theme
+end
+
+-- ================= MODULE: ui =================
+__modules["ui"] = function(require)
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
+local PerfService = require("services/perf_service")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local UIHub = require("ui_hub")
+local UniversalDumper = require("universal_dumper")
+local UniversalTab = require("universal_tab")
+local Theme = require("ui/theme")
+local TabCommand = require("ui/tab_command")
+local TabTraining = require("ui/tab_training")
+local TabCombat = require("ui/tab_combat")
+local TabSurvival = require("ui/tab_survival")
+local TabProgression = require("ui/tab_progression")
+local TabSystem = require("ui/tab_system")
+local okBi, BuildInfo = pcall(require, "build_info")
+
+-- --- Module ---
+local UI = {
+    hub = nil,
+    universalCtrl = nil,
+    tabChangedUnsub = nil,
+    running = false,
+}
+
+local TAB_REFRESHERS = {
+    Command = TabCommand.refresh,
+    Training = TabTraining.refresh,
+    Combat = TabCombat.refresh,
+    Survival = TabSurvival.refresh,
+    Progression = TabProgression.refresh,
+    System = TabSystem.refresh,
+}
+
+-- --- Mini-HUD Helpers ---
+local function updateMiniHud(ctx, perf)
+    local pill = ctx.miniHudPill
+    if not pill or Config.get("ui_mini_hud") ~= true then
+        return
+    end
+    pcall(function()
+        local fps = math.floor(tonumber(perf and perf.fps) or 0)
+        local rawHp = tonumber(State.getHpPercent())
+        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+        local mode = tostring(State.activeMode or "Idle")
+        local doing = tostring(State.doing or "Idle")
+        local activeLabel = (doing ~= "" and doing ~= "Idle") and doing or mode
+
+        local status = "idle"
+        if State.paused == true or State.updateGuardPaused == true then
+            status = "paused"
+        elseif State.isEvading == true or State.isCombatRetreating == true then
+            status = "retreat"
+        elseif mode == "Combat" or mode == "Training" then
+            status = "active"
+        end
+        if type(pill.setStatus) == "function" then
+            pill:setStatus(status)
+        end
+
+        local line1 = string.format("%s | HP %d%% | %d FPS", activeLabel, hpPct, fps)
+        local line2 = ""
+        local pct = nil
+
+        if mode == "Combat" then
+            local gains = State.getSessionGains() or {}
+            local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+            local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+            local zone = tostring(State.currentZone or "None")
+            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(killHr), State.formatNumber(shardHr), zone)
+            pct = hpPct
+            if Config.get("cb_hunt_index_enabled") == true then
+                local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
+                if okIdx and type(idxTxt) == "string" then
+                    local done, total = string.match(idxTxt, "(%d+)/(%d+)")
+                    if done and total and tonumber(total) > 0 then
+                        pct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
                     end
                 end
             end
-            Watcher.recordTiming("ui_refresh", os.clock() - t0)
-            task.wait(1.0)
+        else
+            local activeStat = select(1, TrainService.resolveTargetStat())
+            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+            if okEta and type(eta) == "table" and eta.stat then
+                local cur = tonumber(eta.current) or 0
+                local req = math.max(1, tonumber(eta.req) or 1)
+                local qPct = math.clamp((cur / req) * 100, 0, 100)
+                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+                line2 = string.format(
+                    "%s (%.0f%%) | +%s/hr | ETA %s",
+                    tostring(eta.stat),
+                    qPct,
+                    State.formatNumber(rateHr),
+                    tostring(eta.etaText or "?")
+                )
+                pct = qPct
+            else
+                local statKey = tostring(activeStat or "FS")
+                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+                line2 = string.format("%s | +%s/hr | %s", statKey, State.formatNumber(rateHr), tostring(State.currentZone or "Idle"))
+            end
+        end
+
+        if type(pill.setText) == "function" then
+            pill:setText(line1, line2)
+        end
+        if type(pill.setProgress) == "function" then
+            pill:setProgress(pct)
         end
     end)
 end
 
--- --- Lifecycle ---
-function UI.init(onUnload)
-    local hub = UIHub.create({
-        title = "GENESIS",
-        footer = "SPTS - Genesis Hub",
-        folder = "GenesisHub",
-        subFolder = "SPTS",
-        onUnload = onUnload,
-        onBeforeTeleport = function()
-            Config.flushIfDirty(true)
-        end,
-    })
-    UI.hub = hub
+local function setupMiniHud(hub)
+    local pill = hub:addDraggablePill("GENESIS SPTS | Booting...", "activity")
+    if not pill then
+        return nil
+    end
+    pill:setVisible(Config.get("ui_mini_hud") == true)
+    if type(pill.setQuickActions) == "function" then
+        pill:setQuickActions({
+            {
+                label = "Pause",
+                onClick = function()
+                    local nextVal = not (Config.get("pause_all") == true)
+                    Config.set("pause_all", nextVal)
+                    State.setPaused(nextVal or State.updateGuardPaused == true)
+                    local tog = hub.Toggles and hub.Toggles.pause_all
+                    if tog and type(tog.SetValue) == "function" then
+                        pcall(tog.SetValue, tog, nextVal)
+                    end
+                    hub:notify("Genesis", nextVal and "Paused all loops" or "Resumed automation", 2, nextVal and "pause" or "play")
+                end,
+            },
+            {
+                label = "Panic",
+                accent = "danger",
+                onClick = function()
+                    TrainService.panicSafeZone()
+                    Config.set("pause_all", true)
+                    State.setPaused(true)
+                    local tog = hub.Toggles and hub.Toggles.pause_all
+                    if tog and type(tog.SetValue) == "function" then
+                        pcall(tog.SetValue, tog, true)
+                    end
+                end,
+            },
+        })
+    end
+    return pill
+end
 
+-- --- Service & Universal Wiring ---
+local function bindServices(hub)
     local function notifyFn(title, text, dur, icon)
         hub:notify(title, text, dur, icon)
     end
@@ -25291,20 +26269,27 @@ function UI.init(onUnload)
     PerfService.setNotifier(notifyFn)
     CombatService.setNotifier(notifyFn)
 
-    if hub.isFallback then
-        hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
-        return
+    local function makeToggleSync()
+        return function(key, val)
+            local tog = hub.Toggles and hub.Toggles[key]
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, val == true)
+            end
+        end
     end
+    PerfService.setToggleSync(makeToggleSync())
+    CombatService.setToggleSync(makeToggleSync())
+    TrainService.setToggleSync(makeToggleSync())
 
-    UI.running = true
+    Watcher.setPerfMetaProvider(function()
+        return {
+            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            perf = PerfService.getStats(),
+        }
+    end)
+end
 
-    local splash = UIHub.createLoading(hub, {
-        Title = "GENESIS SPTS",
-        Icon = "zap",
-        TotalSteps = 5,
-    })
-    splash:setStep(1, "Loading Universal Core...")
-
+local function attachUniversalTab(hub)
     local okUniv, univCtrl = pcall(function()
         return UniversalTab.attach(hub, {
             dumper = UniversalDumper,
@@ -25367,39 +26352,124 @@ function UI.init(onUnload)
         UI.universalCtrl = univCtrl
         PerfService.setUniversalController(univCtrl)
     end
+end
 
-    PerfService.setToggleSync(function(key, val)
-        local tog = hub.Toggles and hub.Toggles[key]
-        if tog and type(tog.SetValue) == "function" then
-            pcall(tog.SetValue, tog, val == true)
-        end
-    end)
-    CombatService.setToggleSync(function(key, val)
-        local tog = hub.Toggles and hub.Toggles[key]
-        if tog and type(tog.SetValue) == "function" then
-            pcall(tog.SetValue, tog, val == true)
-        end
-    end)
-    TrainService.setToggleSync(function(key, val)
-        local tog = hub.Toggles and hub.Toggles[key]
-        if tog and type(tog.SetValue) == "function" then
-            pcall(tog.SetValue, tog, val == true)
-        end
-    end)
+local function attachSettingsTab(hub, onUnload)
+    local settingsTab = hub:attachSettingsTab({
+        folder = "GenesisHub",
+        subFolder = "SPTS",
+        description = "Themes, SaveManager Profiles, Autoload, Keybinds & Diagnostics",
+        onUnload = onUnload,
+        onBeforeTeleport = function()
+            Config.flushIfDirty(true)
+        end,
+    })
 
-    Watcher.setPerfMetaProvider(function()
-        return {
-            uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
-            perf = PerfService.getStats(),
-        }
+    if settingsTab and settingsTab._menuGroup then
+        pcall(function()
+            settingsTab._menuGroup:AddToggle("ui_keybind_menu", {
+                Text = "Show Keybind Menu",
+                Default = false,
+                Tooltip = "Display clickable floating keybind list",
+                Callback = function(val)
+                    hub:setKeybindMenuVisible(val == true)
+                end,
+            })
+        end)
+    end
+end
+
+-- --- Active-Tab-Gated Refresh Loop ---
+local function syncCoreToggles(hub)
+    if not hub or not hub.Toggles then
+        return
+    end
+    for _, syncKey in ipairs({ "pause_all", "cb_hunt_index_enabled", "cb_enabled", "tr_enabled" }) do
+        local tog = hub.Toggles[syncKey]
+        local cfgVal = Config.get(syncKey) == true
+        if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, cfgVal)
+        end
+    end
+    for _, pair in ipairs({
+        { cfg = "tr_enabled", id = "dash_tr_enabled" },
+        { cfg = "cb_enabled", id = "dash_cb_enabled" },
+    }) do
+        local tog = hub.Toggles[pair.id]
+        local cfgVal = Config.get(pair.cfg) == true
+        if tog and tog.Value ~= cfgVal and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, cfgVal)
+        end
+    end
+end
+
+local function refreshActiveTab(ctx, lastRefreshAt)
+    local hub = ctx.hub
+    if not hub or type(hub.isVisible) ~= "function" or not hub:isVisible() then
+        return
+    end
+    local activeTab = (type(hub.getActiveTabName) == "function" and hub:getActiveTabName()) or "Command"
+    local now = os.clock()
+    local refresher = TAB_REFRESHERS[activeTab]
+    if type(refresher) == "function" then
+        pcall(refresher, ctx, now, lastRefreshAt)
+    end
+    syncCoreToggles(hub)
+end
+
+local function startLiveRefreshLoop(ctx)
+    local lastRefreshAt = {}
+    if ctx.hub and type(ctx.hub.onTabChanged) == "function" then
+        UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
+            lastRefreshAt = {}
+            refreshActiveTab(ctx, lastRefreshAt)
+        end)
+    end
+    task.spawn(function()
+        while UI.running and State.running do
+            local t0 = os.clock()
+            local perf = Watcher.getPerfSnapshot()
+            updateMiniHud(ctx, perf)
+            refreshActiveTab(ctx, lastRefreshAt)
+            Watcher.recordTiming("ui_refresh", os.clock() - t0)
+            task.wait(1.0)
+        end
     end)
+end
+
+-- --- Lifecycle ---
+function UI.init(onUnload)
+    local hub = UIHub.create({
+        title = "GENESIS",
+        footer = "SPTS - Genesis Hub",
+        folder = "GenesisHub",
+        subFolder = "SPTS",
+        onUnload = onUnload,
+        onBeforeTeleport = function()
+            Config.flushIfDirty(true)
+        end,
+    })
+    UI.hub = hub
+    bindServices(hub)
+
+    if hub.isFallback then
+        hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
+        return
+    end
+
+    UI.running = true
+    local splash = UIHub.createLoading(hub, {
+        Title = "GENESIS SPTS",
+        Icon = "zap",
+        TotalSteps = 5,
+    })
 
     local lastTexts = {}
     local ctx = {
         hub = hub,
         lastBtnTexts = {},
         dynamicRefreshers = {},
-        miniHudPill = hub:addDraggablePill("FPS -- | SPTS Ready", "activity"),
+        miniHudPill = setupMiniHud(hub),
         setLabelIfChanged = function(key, lbl, txt)
             if not lbl or type(lbl.SetText) ~= "function" or lastTexts[key] == txt then
                 return
@@ -25408,9 +26478,6 @@ function UI.init(onUnload)
             pcall(lbl.SetText, lbl, txt)
         end,
     }
-    if ctx.miniHudPill then
-        ctx.miniHudPill:setVisible(Config.get("ui_mini_hud") == true)
-    end
 
     local function safeBuildTab(tabName, fn)
         if type(hub.ensureIdentity) == "function" then
@@ -25424,37 +26491,39 @@ function UI.init(onUnload)
     end
 
     local okTabs, tabsErr = pcall(function()
-        splash:setStep(2, "Building Dashboard, Training & Gear...")
-        safeBuildTab("Dashboard", buildDashboardTab)
-        safeBuildTab("Training", buildTrainingTab)
-        safeBuildTab("Weights & Gear", buildWeightsGearTab)
+        splash:setStep(1, "Building Command & Training...")
+        safeBuildTab("Command", TabCommand.build)
+        safeBuildTab("Training", TabTraining.build)
 
-        splash:setStep(3, "Building Combat, Survival & Quests...")
-        safeBuildTab("Combat & Mobs", buildCombatTab)
-        safeBuildTab("Survival & PvP", buildSurvivalTab)
-        safeBuildTab("Quests & Ranks", buildQuestsRanksTab)
+        splash:setStep(2, "Building Combat & Survival...")
+        safeBuildTab("Combat", TabCombat.build)
+        safeBuildTab("Survival", TabSurvival.build)
 
-        splash:setStep(4, "Building Upgrades, Radar & Perf...")
-        safeBuildTab("Upgrades & Shop", buildUpgradesShopTab)
-        safeBuildTab("Radar & Travel", buildRadarTravelTab)
-        safeBuildTab("Perf & Webhook", buildPerfWebhookTab)
+        splash:setStep(3, "Building Progression & System...")
+        safeBuildTab("Progression", TabProgression.build)
+        safeBuildTab("System", TabSystem.build)
+
+        splash:setStep(4, "Loading Universal Core...")
+        attachUniversalTab(hub)
 
         splash:setStep(5, "Attaching Settings & SaveManager...")
-        safeBuildTab("Settings", function(c)
-            buildSettingsTab(c, onUnload)
-        end)
+        attachSettingsTab(hub, onUnload)
     end)
     splash:finish()
     if not okTabs then
         Watcher.recordAction("UI_ERR", "UI.init: " .. tostring(tabsErr))
     end
 
-    hub:selectTab(ctx.dashboardTab)
+    hub:selectTab(ctx.commandTab)
     startLiveRefreshLoop(ctx)
 end
 
 function UI.destroy()
     UI.running = false
+    if type(UI.tabChangedUnsub) == "function" then
+        pcall(UI.tabChangedUnsub)
+    end
+    UI.tabChangedUnsub = nil
     TrainService.setNotifier(nil)
     PerfService.setNotifier(nil)
     CombatService.setNotifier(nil)
@@ -25501,6 +26570,7 @@ local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
 local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
 local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
+local MAX_HIGH_SIGNAL = 30
 local FPS_SLOTS = 60
 
 -- --- Module ---
@@ -25512,6 +26582,7 @@ local frameCount = 0
 local renderConn = nil
 local buckets = {}
 local recentActions = {}
+local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
 
@@ -25576,14 +26647,22 @@ function Watcher.recordTiming(bucket, elapsedSec)
 end
 
 function Watcher.recordAction(tag, detail)
+    local tagStr = tostring(tag or "SYS")
     local msg = string.sub(tostring(detail or ""), 1, 160)
-    table.insert(recentActions, {
+    local entry = {
         t = os.date("%H:%M:%S"),
-        tag = tostring(tag or "SYS"),
+        tag = tagStr,
         detail = msg,
-    })
+    }
+    table.insert(recentActions, entry)
     if #recentActions > MAX_ACTIONS then
         table.remove(recentActions, 1)
+    end
+    if tagStr ~= "KILL" then
+        table.insert(highSignalActions, entry)
+        if #highSignalActions > MAX_HIGH_SIGNAL then
+            table.remove(highSignalActions, 1)
+        end
     end
 end
 
@@ -25601,6 +26680,35 @@ function Watcher.getRecentActionsText(limit)
     local startIdx = math.max(1, total - maxLines + 1)
     for i = total, startIdx, -1 do
         local entry = recentActions[i]
+        table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
+    end
+    return table.concat(lines, "\n")
+end
+
+function Watcher.getHighSignalActionsText(limit)
+    local maxLines = tonumber(limit) or 6
+    local lines = {}
+    local kills = tonumber(State.mobKills) or 0
+    if kills > 0 then
+        local elapsedSec = math.max(1, os.clock() - (State.startedAt or os.clock()))
+        local killRateHr = (kills / elapsedSec) * 3600
+        table.insert(lines, string.format(
+            "Combat Kills: %s (%s/hr) | Non-kill events below",
+            State.formatNumber(kills),
+            State.formatNumber(killRateHr)
+        ))
+    end
+    local total = #highSignalActions
+    if total == 0 then
+        if #lines == 0 then
+            return "No high-signal events recorded yet."
+        end
+        table.insert(lines, "No non-kill events recorded yet.")
+        return table.concat(lines, "\n")
+    end
+    local startIdx = math.max(1, total - maxLines + 1)
+    for i = total, startIdx, -1 do
+        local entry = highSignalActions[i]
         table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
     end
     return table.concat(lines, "\n")
@@ -26006,6 +27114,7 @@ function Watcher.destroy()
         end)
         renderConn = nil
     end
+    highSignalActions = {}
     perfMetaProvider = nil
 end
 

@@ -1,0 +1,675 @@
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabCommand = {}
+
+-- --- Helpers ---
+local function applyConfigPatch(hub, patch)
+    for k, v in pairs(patch) do
+        Config.set(k, v)
+        if type(v) == "boolean" then
+            local tog = hub and hub.Toggles and hub.Toggles[k]
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, v)
+            end
+        else
+            local opt = hub and hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, tostring(v))
+            end
+        end
+    end
+    if hub and hub.Toggles then
+        if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+            pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+        end
+        if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+            pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
+        end
+    end
+    if patch.pause_all ~= nil then
+        State.setPaused(patch.pause_all == true or State.updateGuardPaused == true)
+    end
+end
+
+local function resolveHeroState()
+    local mode = tostring(State.activeMode or "Idle")
+    local doing = tostring(State.doing or "Idle")
+    local tag, state, accent
+    if State.updateGuardPaused == true then
+        tag, state, accent = "UPDATE PAUSE", "paused", "danger"
+    elseif State.paused == true then
+        tag, state, accent = "PAUSED", "paused", "danger"
+    elseif State.isEvading == true or State.isCombatRetreating == true then
+        tag, state, accent = "RETREAT", "retreat", "gold"
+    elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
+        tag, state, accent = "BLITZ", "blitz", "blitz"
+    else
+        tag, state, accent = "ACTIVE", "active", "active"
+    end
+
+    local zoneParts = {}
+    local curZone = tostring(State.currentZone or "")
+    local curTarget = tostring(State.combatTarget or "")
+    if #curZone > 0 and curZone ~= "None" then
+        table.insert(zoneParts, "Zone: " .. Theme.escapeRichText(curZone))
+    end
+    if #curTarget > 0 and curTarget ~= "None" then
+        table.insert(zoneParts, "Target: " .. Theme.escapeRichText(curTarget))
+    end
+    local zoneLine = #zoneParts > 0
+        and table.concat(zoneParts, " | ")
+        or '<font color="#94A3B8">Zone: Idle</font>'
+
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local hpColor = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
+    local deaths = tonumber(State.deaths) or 0
+    local dodges = (tonumber(State.proxDodgeCount) or 0)
+        + (tonumber(State.uiDodgeCount) or 0)
+        + (tonumber(State.mobDodgeCount) or 0)
+    local metrics = string.format(
+        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d",
+        zoneLine,
+        hpColor,
+        hpPct,
+        deaths,
+        dodges
+    )
+    return {
+        title = string.format("%s - %s", mode, doing),
+        tag = tag,
+        state = state,
+        accent = accent,
+        metrics = metrics,
+    }
+end
+
+function TabCommand.formatQuestEtaRichText()
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    local lines = {}
+    if okEta and type(eta) == "table" then
+        local qLabel = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
+        local cur = tonumber(eta.current) or 0
+        local req = tonumber(eta.req) or 0
+        local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
+        if eta.stat then
+            table.insert(lines, string.format(
+                '<font color="#60A5FA"><b>%s (%s)</b></font>: %s / %s (%.1f%%)',
+                qLabel,
+                Theme.escapeRichText(eta.stat),
+                State.formatNumber(cur),
+                State.formatNumber(req),
+                pct
+            ))
+            local rawRate = (tonumber(eta.ratePerSec) or 0) * 3600
+            local rateHr = Theme.isFiniteNum(rawRate) and math.max(0, rawRate) or 0
+            table.insert(lines, string.format(
+                '<font color="#F5B82E"><b>Live (45s): +%s/hr | ETA: %s</b></font>',
+                State.formatNumber(rateHr),
+                Theme.escapeRichText(eta.etaText or "Calculating...")
+            ))
+        else
+            table.insert(lines, string.format('<font color="#60A5FA"><b>%s</b></font>', qLabel))
+            table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', Theme.escapeRichText(eta.etaText or "Mob Kills")))
+        end
+    else
+        table.insert(lines, '<font color="#34D399"><b>All prioritized quest goals met</b></font>')
+    end
+
+    local okReady, isReady = pcall(QuestService.isMainQuestReady)
+    if okReady and isReady == true then
+        table.insert(lines, '<font color="#34D399"><b>Main Quest: [READY TO CLAIM]</b></font>')
+    else
+        local okMq, mqTargets = pcall(QuestService.getMainQuestTargets)
+        local remParts = {}
+        if okMq and type(mqTargets) == "table" then
+            for _, t in ipairs(mqTargets) do
+                if t.met ~= true then
+                    table.insert(remParts, string.format(
+                        "%s %s/%s",
+                        Theme.escapeRichText(t.statCode or t.name or "?"),
+                        State.formatNumber(t.current),
+                        State.formatNumber(t.req)
+                    ))
+                end
+            end
+        end
+        if #remParts > 0 then
+            table.insert(lines, "Main: " .. table.concat(remParts, " | "))
+        else
+            table.insert(lines, '<font color="#94A3B8">Main: Complete / Loading</font>')
+        end
+    end
+
+    return table.concat(lines, "\n")
+end
+
+function TabCommand.formatCharacterRichText()
+    local s = State.getAllStats() or {}
+    local rawDmg = tonumber(State.getDamageMultiplier())
+    local dmgMult = Theme.isFiniteNum(rawDmg) and rawDmg or 1
+    local tc = State.getTimeCoinInfo() or {}
+    local tcLine = tc.loaded
+        and string.format(
+            "Time Coins: %s (+%d/hr, next ~%dm)",
+            State.formatNumber(tc.coins),
+            tonumber(tc.coinsPerHour) or 0,
+            tonumber(tc.nextCoinMin) or 0
+        )
+        or "Time Coins: Syncing..."
+    return string.format(
+        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        State.formatNumber(s.TP),
+        Theme.escapeRichText(s.Rank or "Unknown"),
+        State.formatNumber(dmgMult),
+        State.formatNumber(s.FS),
+        State.formatNumber(s.BT),
+        State.formatNumber(s.PP),
+        State.formatNumber(s.MS),
+        State.formatNumber(s.JF),
+        State.formatNumber(s.Tokens),
+        State.formatNumber(s.Shards),
+        Theme.escapeRichText(tcLine),
+        Theme.escapeRichText(Theme.getActiveBoostsText()),
+        Theme.escapeRichText(Theme.getPassiveBonusText())
+    )
+end
+
+function TabCommand.formatSessionEventRichText()
+    local gains = State.getSessionGains() or {}
+    local rawElapsed = tonumber(gains.elapsedSec)
+    local elapsedSec = (Theme.isFiniteNum(rawElapsed) and rawElapsed > 0) and rawElapsed or 1
+    local hours = elapsedSec / 3600
+    local uptime = State.formatDuration(elapsedSec)
+    local activeStat = State.activeTrainStat
+    local gainParts = {}
+    for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF", "Tokens", "Shards" }) do
+        local g = tonumber(gains[k])
+        if Theme.isFiniteNum(g) and g > 0 then
+            local avgHr = g / hours
+            local avgStr = Theme.isFiniteNum(avgHr) and State.formatNumber(avgHr) or "0"
+            local entry = string.format("%s: +%s (Avg %s/hr)", k, State.formatNumber(g), avgStr)
+            if activeStat == k then
+                local liveSec = tonumber(State.getRollingRatePerSec(k))
+                local liveHr = (Theme.isFiniteNum(liveSec) and liveSec > 0) and (liveSec * 3600) or 0
+                if Theme.isFiniteNum(liveHr) and liveHr > 0 then
+                    entry = entry .. string.format(" | Live: +%s/hr", State.formatNumber(liveHr))
+                end
+            end
+            table.insert(gainParts, Theme.escapeRichText(entry))
+        end
+    end
+    local totalKills = tonumber(gains.Kills)
+    if Theme.isFiniteNum(totalKills) and totalKills > 0 then
+        local killAvg = totalKills / hours
+        local killAvgStr = Theme.isFiniteNum(killAvg) and string.format("%.1f", killAvg) or "0.0"
+        table.insert(gainParts, Theme.escapeRichText(string.format("Kills: +%d (Avg %s/hr)", math.floor(totalKills), killAvgStr)))
+    end
+    local gainsLine = #gainParts > 0
+        and table.concat(gainParts, "\n")
+        or '<font color="#94A3B8">No gains yet</font>'
+
+    local snap = Registry.getLiveEventsSnapshot() or {}
+    local evList = snap.activeEvents or {}
+    local evTag = #evList > 0
+        and string.format("Event: %s (LIVE)", Theme.escapeRichText(table.concat(evList, ", ")))
+        or "Event: None"
+    local qParts = {}
+    for _, q in ipairs(snap.quests or {}) do
+        local pct = tonumber(q.readinessPct) or 0
+        if q.done == true then
+            table.insert(qParts, string.format("%s [DONE]", Theme.escapeRichText(q.name or q.id)))
+        elseif q.allMet == true then
+            table.insert(qParts, string.format('<font color="#34D399">%s %.1f%% [READY]</font>', Theme.escapeRichText(q.name or q.id), pct))
+        else
+            table.insert(qParts, string.format("%s %.1f%% [Locked]", Theme.escapeRichText(q.name or q.id), pct))
+        end
+    end
+    local evLine = #qParts > 0 and (evTag .. " | " .. table.concat(qParts, ", ")) or evTag
+
+    return string.format(
+        '<font color="#60A5FA"><b>Session Summary (Since Reset)</b></font> | Uptime: <b>%s</b>\n%s\n%s',
+        Theme.escapeRichText(uptime),
+        gainsLine,
+        evLine
+    )
+end
+
+function TabCommand.formatActivityHeaderRichText()
+    local perf = Watcher.getPerfSnapshot() or {}
+    local fps = math.floor(tonumber(perf.fps) or 0)
+    local ram = math.floor(tonumber(perf.ramMB) or 0)
+    local elapsedMin = math.max(1 / 60, (os.clock() - (State.startedAt or os.clock())) / 60)
+    local remRate = math.floor((tonumber(State.remoteCount) or 0) / elapsedMin)
+    local ver = tonumber(game.PlaceVersion) or 0
+    return string.format(
+        '<font color="#60A5FA"><b>FPS %d | RAM %d MB | Remotes %d/m | v%d</b></font>',
+        fps,
+        ram,
+        remRate,
+        ver
+    )
+end
+
+-- --- Section Builders ---
+local function buildHeroAndControls(ctx, tab)
+    local hub = ctx.hub
+    local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
+    local heroInit = resolveHeroState()
+    ctx.cmdHeroCard = hub:addHeroCard(opsBox, {
+        title = heroInit.title,
+        statusTag = heroInit.tag,
+        statusState = heroInit.state,
+        accent = heroInit.accent,
+        metrics = heroInit.metrics,
+    })
+
+    local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
+    local pauseTog = Theme.addToggle(ctrlBox, "pause_all", "Pause All", "Pause all training, combat, quest, and upgrade loops", function(val)
+        State.setPaused(val == true or State.updateGuardPaused == true)
+    end)
+    if pauseTog and type(pauseTog.AddKeyPicker) == "function" then
+        pcall(function()
+            pauseTog:AddKeyPicker("PauseAllKey", {
+                Default = "P",
+                SyncToggleState = true,
+                Mode = "Toggle",
+                Text = "Pause All",
+            })
+        end)
+    end
+
+    ctrlBox:AddToggle("dash_tr_enabled", {
+        Text = "Auto-Train",
+        Default = Config.get("tr_enabled") == true,
+        Tooltip = "Synced toggle for Auto-Train",
+        Callback = function(val)
+            Config.set("tr_enabled", val == true)
+            local mainTog = hub.Toggles and hub.Toggles.tr_enabled
+            if mainTog and mainTog.Value ~= (val == true) and type(mainTog.SetValue) == "function" then
+                pcall(mainTog.SetValue, mainTog, val == true)
+            end
+        end,
+    })
+
+    ctrlBox:AddToggle("dash_cb_enabled", {
+        Text = "Auto-Combat",
+        Default = Config.get("cb_enabled") == true,
+        Tooltip = "Synced toggle for Auto-Mob Farm",
+        Callback = function(val)
+            Config.set("cb_enabled", val == true)
+            local mainTog = hub.Toggles and hub.Toggles.cb_enabled
+            if mainTog and mainTog.Value ~= (val == true) and type(mainTog.SetValue) == "function" then
+                pcall(mainTog.SetValue, mainTog, val == true)
+            end
+        end,
+    })
+
+    Theme.addToggle(ctrlBox, "ui_mini_hud", "Floating Mini HUD Pill", "Show compact floating tactical Mini-HUD bar", function(val)
+        if ctx.miniHudPill and type(ctx.miniHudPill.setVisible) == "function" then
+            ctx.miniHudPill:setVisible(val)
+        end
+    end)
+
+    local _, panicBtn = hub:addPairedButtons(ctrlBox, {
+        Text = "Reset Session",
+        Func = function()
+            State.captureBaseline()
+            State.mobKills = 0
+            State.repKills = 0
+            State.counterKills = 0
+            State.deaths = 0
+            ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, TabCommand.formatCharacterRichText())
+            ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, TabCommand.formatSessionEventRichText())
+            hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
+        end,
+    }, {
+        Text = "Panic SafeZone",
+        Risky = true,
+        Func = function()
+            TrainService.panicSafeZone()
+            local tog = hub.Toggles and hub.Toggles.pause_all
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, true)
+            end
+        end,
+    })
+    if panicBtn and type(panicBtn.AddKeyPicker) == "function" then
+        pcall(function()
+            panicBtn:AddKeyPicker("PanicSafeKey", {
+                Default = "Backquote",
+                Mode = "Toggle",
+                Text = "Panic SafeZone",
+                Callback = function()
+                    TrainService.panicSafeZone()
+                    local tog = hub.Toggles and hub.Toggles.pause_all
+                    if tog and type(tog.SetValue) == "function" then
+                        pcall(tog.SetValue, tog, true)
+                    end
+                end,
+            })
+        end)
+    end
+
+    hub:addPairedButtons(ctrlBox, {
+        Text = "Override Update Pause",
+        Func = function()
+            State.setUpdateGuardPaused(false, nil)
+            State.setPaused(Config.get("pause_all") == true)
+            Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
+            hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
+        end,
+    }, {
+        Text = "Refresh Discovery",
+        Func = function()
+            Registry.refresh()
+            State.requestDataRefresh()
+            if type(ctx.dynamicRefreshers) == "table" then
+                for _, fn in ipairs(ctx.dynamicRefreshers) do
+                    pcall(fn)
+                end
+            end
+            hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
+        end,
+    })
+end
+
+local function buildPresetSwitcher(ctx, tab)
+    local hub = ctx.hub
+    local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
+    local presets = {
+        {
+            id = "quest_pilot",
+            label = "Quest Pilot",
+            accent = "active",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    tr_enabled = true,
+                    cb_enabled = false,
+                    cb_hunt_index_enabled = false,
+                    tr_mode = "Quest Priority Auto",
+                    q_follow_priority_in_train = true,
+                    tr_bt_mode = "Safe AFK",
+                    tr_bt_hp_retreat = true,
+                    cb_quest_override = true,
+                    up_buy_mode = "Match Active Training",
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("quest_pilot")
+                end
+                Watcher.recordAction("PRESET", "Activated Quest Pilot")
+                hub:notify("Preset", "Mode: Quest Pilot activated", 2, "zap")
+            end,
+        },
+        {
+            id = "shard_blitz",
+            label = "Shard Blitz",
+            accent = "blitz",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    cb_enabled = true,
+                    tr_enabled = false,
+                    cb_hunt_index_enabled = false,
+                    cb_zone_mode = "Shard Blitz (All Safe)",
+                    cb_prioritize_mob_over_train = true,
+                    cb_hold_dumbbell = true,
+                    tr_dumbbell_farm_mobs = true,
+                    cb_mob_auto_dodge = true,
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("shard_blitz")
+                end
+                Watcher.recordAction("PRESET", "Activated Shard Blitz")
+                hub:notify("Preset", "Mode: Shard Blitz activated", 2, "swords")
+            end,
+        },
+        {
+            id = "bt_death",
+            label = "BT Death-Train",
+            accent = "gold",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    tr_enabled = true,
+                    cb_enabled = false,
+                    cb_hunt_index_enabled = false,
+                    tr_mode = "Single Stat",
+                    tr_stat = "BT",
+                    tr_bt_mode = "Death-Train",
+                    tr_bt_hp_retreat = true,
+                    tr_auto_chain = true,
+                    tr_dual_bt_fs = false,
+                    tr_dual_bt_pp_fly = false,
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("bt_death")
+                end
+                Watcher.recordAction("PRESET", "Activated BT Death-Train")
+                hub:notify("Preset", "Mode: BT Death-Train activated", 2, "shield")
+            end,
+        },
+        {
+            id = "hunt_index",
+            label = "Hunt Index",
+            accent = "gold",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    pause_all = false,
+                    cb_hunt_index_enabled = true,
+                    cb_hunt_index_target = "Auto Lowest",
+                    cb_hunt_index_after = "Continue Next Index",
+                    q_auto_index = true,
+                })
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("hunt_index")
+                end
+                Watcher.recordAction("PRESET", "Activated Hunt Index")
+                hub:notify("Preset", "Mode: Hunt Index activated", 2, "trophy")
+            end,
+        },
+        {
+            id = "potato_stealth",
+            label = "Potato Stealth",
+            accent = "muted",
+            onClick = function()
+                applyConfigPatch(hub, {
+                    perf_extreme_afk = true,
+                    perf_vfx_nuke = true,
+                    perf_hide_drop_vfx = true,
+                    surv_auto_invis = true,
+                    surv_auto_conceal_aura = true,
+                    surv_human_input_ping = true,
+                    surv_block_game_rejoin = true,
+                    surv_crowd_hop_enabled = true,
+                })
+                pcall(TrainService.applyOptimalGameSettings)
+                if ctx.cmdPresetGrid then
+                    ctx.cmdPresetGrid:setActive("potato_stealth")
+                end
+                Watcher.recordAction("PRESET", "Activated Potato Stealth")
+                hub:notify("Preset", "Mode: Potato Stealth activated", 2, "cpu")
+            end,
+        },
+    }
+    ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
+end
+
+local function buildGoalAndTelemetry(ctx, tab)
+    local hub = ctx.hub
+    local goalBox = hub:addRightGroupbox(tab, "Goal & Live Rate", "target")
+    ctx.cmdGoalBar = hub:addProgressBar(goalBox, {
+        label = "Active Goal",
+        valueText = "0%",
+        progress = 0,
+        state = "gold",
+    })
+    ctx.cmdSparkChart = hub:addSparkChart(goalBox, {
+        title = "Live Rate",
+        readout = "0/hr",
+        bars = 14,
+        height = 42,
+        color = "gold",
+    })
+    ctx.cmdQuestLabel = Theme.enableRichText(goalBox:AddLabel({
+        Text = TabCommand.formatQuestEtaRichText(),
+        DoesWrap = true,
+    }))
+
+    local charBox = hub:addRightGroupbox(tab, "Character & Wallet", "user")
+    ctx.cmdCharLabel = Theme.enableRichText(charBox:AddLabel({
+        Text = TabCommand.formatCharacterRichText(),
+        DoesWrap = true,
+    }))
+
+    local sessBox = hub:addRightGroupbox(tab, "Session Summary & Live Events", "bar-chart-2")
+    ctx.cmdSessionLabel = Theme.enableRichText(sessBox:AddLabel({
+        Text = TabCommand.formatSessionEventRichText(),
+        DoesWrap = true,
+    }))
+
+    local actBox = hub:addRightGroupbox(tab, "Recent Activity", "terminal")
+    ctx.cmdActivityHeaderLabel = Theme.enableRichText(actBox:AddLabel({
+        Text = TabCommand.formatActivityHeaderRichText(),
+        DoesWrap = true,
+    }))
+    if type(actBox.AddDivider) == "function" then
+        actBox:AddDivider()
+    end
+    ctx.actionLogLabel = actBox:AddLabel({
+        Text = Watcher.getHighSignalActionsText(6),
+        DoesWrap = true,
+    })
+end
+
+-- --- Public API ---
+function TabCommand.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Command", "activity")
+    ctx.commandTab = tab
+
+    buildHeroAndControls(ctx, tab)
+    buildPresetSwitcher(ctx, tab)
+    buildGoalAndTelemetry(ctx, tab)
+end
+
+function TabCommand.refresh(ctx, now, lastRefreshAt)
+    if ctx.cmdHeroCard then
+        local h = resolveHeroState()
+        pcall(function()
+            ctx.cmdHeroCard:setTitle(h.title)
+            ctx.cmdHeroCard:setStatus(h.tag, h.state)
+            ctx.cmdHeroCard:setAccent(h.accent)
+            ctx.cmdHeroCard:setMetrics(h.metrics)
+        end)
+    end
+
+    if ctx.cmdGoalBar and ctx.cmdSparkChart then
+        local mode = tostring(State.activeMode or "Idle")
+        if mode == "Combat" then
+            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
+            local rawHp = tonumber(State.getHpPercent())
+            local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+            local zoneLabel = tostring(State.currentZone or "Combat")
+            local barPct = hpPct
+            local leftTxt = "Combat: " .. zoneLabel
+            local rightTxt = string.format("HP %d%%", hpPct)
+            if okIdx and type(idxTxt) == "string" and Config.get("cb_hunt_index_enabled") == true then
+                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    barPct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    leftTxt = "Hunt Index"
+                    rightTxt = string.format("%s/%s Sets", done, total)
+                end
+            end
+            pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, barPct, leftTxt, rightTxt, "blitz")
+
+            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+            local sampleVal = shardHr
+            local readout = string.format("+%s Shards/hr", State.formatNumber(shardHr))
+            if shardHr <= 0 then
+                local gains = State.getSessionGains() or {}
+                local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+                local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+                sampleVal = killHr
+                readout = string.format("%s Kills/hr", State.formatNumber(killHr))
+            end
+            pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "blitz")
+            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
+        else
+            local activeStat = select(1, TrainService.resolveTargetStat())
+            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+            if okEta and type(eta) == "table" and eta.stat then
+                local cur = tonumber(eta.current) or 0
+                local req = tonumber(eta.req) or 0
+                local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
+                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+                local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
+                local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
+                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
+                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "gold")
+                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+            else
+                local statKey = tostring(activeStat or "FS")
+                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, 100, "Quest Goals Met", statKey .. " Fallback", "active")
+                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "active")
+                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, string.format("+%s/hr", State.formatNumber(rateHr)))
+            end
+        end
+    end
+
+    if ctx.cmdActivityHeaderLabel and Theme.isLabelVisible(ctx.cmdActivityHeaderLabel) then
+        local ok, txt = pcall(TabCommand.formatActivityHeaderRichText)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("cmdActHdr", ctx.cmdActivityHeaderLabel, txt)
+        end
+    end
+    if ctx.actionLogLabel and Theme.isLabelVisible(ctx.actionLogLabel) then
+        local ok, txt = pcall(Watcher.getHighSignalActionsText, 6)
+        if ok and type(txt) == "string" then
+            ctx.setLabelIfChanged("actionLog", ctx.actionLogLabel, txt)
+        end
+    end
+
+    if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["cmdTier2"] = now
+        if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
+            local ok, txt = pcall(TabCommand.formatQuestEtaRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdQuest", ctx.cmdQuestLabel, txt)
+            end
+        end
+        if ctx.cmdCharLabel and Theme.isLabelVisible(ctx.cmdCharLabel) then
+            local ok, txt = pcall(TabCommand.formatCharacterRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, txt)
+            end
+        end
+    end
+
+    if (now - (lastRefreshAt["cmdTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["cmdTier3"] = now
+        if ctx.cmdSessionLabel and Theme.isLabelVisible(ctx.cmdSessionLabel) then
+            local ok, txt = pcall(TabCommand.formatSessionEventRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, txt)
+            end
+        end
+    end
+end
+
+return TabCommand

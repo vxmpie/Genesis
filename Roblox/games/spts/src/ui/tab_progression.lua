@@ -1,0 +1,671 @@
+-- --- Modules ---
+local Config = require("config")
+local Movement = require("movement")
+local Registry = require("registry")
+local State = require("state")
+local GearService = require("services/gear_service")
+local QuestService = require("services/quest_service")
+local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
+local Theme = require("ui/theme")
+
+-- --- Module ---
+local TabProgression = {}
+
+-- --- Formatters ---
+function TabProgression.formatQuestPriorityRichText()
+    local nextTarget = QuestService.getNextPrioritizedTarget()
+    if not nextTarget then
+        return '<font color="#34D399"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
+    end
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    local line = "Quest Goal: Active"
+    if okEta and type(eta) == "table" and eta.stat then
+        local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
+        line = string.format(
+            "Goal: %s %s / %s | %s/h | ETA: %s",
+            Theme.escapeRichText(eta.stat),
+            State.formatNumber(eta.current),
+            State.formatNumber(eta.req),
+            State.formatNumber(rateHr),
+            Theme.escapeRichText(eta.etaText or "?")
+        )
+    end
+    return string.format(
+        '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive: [%s] %s (%s)\n%s',
+        Theme.escapeRichText(nextTarget.questType),
+        Theme.escapeRichText(nextTarget.name),
+        Theme.escapeRichText(nextTarget.statCode or "Mob"),
+        line
+    )
+end
+
+function TabProgression.formatLiveEventsRichText()
+    local snap = Registry.getLiveEventsSnapshot()
+    local evList = snap.activeEvents or {}
+    local evBanner = #evList > 0 and (table.concat(evList, ", ") .. " Event: LIVE") or "No Active Live Events"
+    local lines = {
+        string.format('<font color="#F87171"><b>%s</b></font>', Theme.escapeRichText(evBanner)),
+        string.format("Weekend x2 Stats: %s", Theme.escapeRichText(snap.weekendStatus or "Unknown")),
+    }
+    local npcs = snap.npcs or {}
+    if #npcs > 0 then
+        local npcNames = {}
+        for _, n in ipairs(npcs) do
+            table.insert(npcNames, string.format("%s (%s)", n.name, n.kind))
+        end
+        table.insert(lines, "Event NPCs: " .. Theme.escapeRichText(table.concat(npcNames, ", ")))
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    for _, q in ipairs(snap.quests or {}) do
+        local statusTxt = q.done and "Completed"
+            or (q.allMet and "Ready to Claim" or ((q.readinessPct >= minReady) and "Eligible to Farm" or "Locked - Need More Power"))
+        table.insert(lines, string.format(
+            "<b>%s</b> [%s] (Readiness: %.2f%%)",
+            Theme.escapeRichText(q.name),
+            Theme.escapeRichText(statusTxt),
+            tonumber(q.readinessPct) or 0
+        ))
+        for _, g in ipairs(q.goals or {}) do
+            table.insert(lines, string.format(
+                "  %s: %s / %s (%.2f%%)",
+                Theme.escapeRichText(g.statCode),
+                State.formatNumber(g.current),
+                State.formatNumber(g.req),
+                tonumber(g.pct) or 0
+            ))
+        end
+    end
+    return table.concat(lines, "\n")
+end
+
+function TabProgression.formatRankProgressRichText()
+    local s = State.getAllStats()
+    local aliveMin = math.floor((tonumber(s.AliveTime) or 0) / 60)
+    local sq = State.getSquadPointsInfo()
+    local squadExtra = ""
+    local okGang, gStr = pcall(function()
+        local data = State.getClientData()
+        local gang = type(data) == "table" and data.Gang or nil
+        local info = type(gang) == "table" and gang.Info or nil
+        if type(info) ~= "table" then
+            return ""
+        end
+        local members = type(info.Members) == "table" and #info.Members or (tonumber(info.MemberCount) or 0)
+        local squadTp = tonumber(info.TotalPower or info.TP) or 0
+        if members > 0 or squadTp > 0 then
+            return string.format(" (%d members | TP %s)", members, State.formatNumber(squadTp))
+        end
+        return ""
+    end)
+    if okGang and type(gStr) == "string" then
+        squadExtra = gStr
+    end
+    local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#34D399">Outside SafeZone (Active)</font>'
+    return string.format(
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        Theme.escapeRichText(s.Rank),
+        State.getRankNumber(),
+        aliveMin,
+        State.formatNumber(s.TP),
+        Theme.escapeRichText(sq.gangName),
+        Theme.escapeRichText(squadExtra),
+        zoneState,
+        Theme.escapeRichText(TrainService.getNextRankETA())
+    )
+end
+
+-- --- Sub-Tab Builders ---
+local function buildQuestsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.questBar = hub:addProgressBar(box, {
+        label = "Sath Main Quest",
+        valueText = "0%",
+        progress = 0,
+        state = "gold",
+    })
+    ctx.questLabel = Theme.enableRichText(box:AddLabel({
+        Text = QuestService.getDetailedMainQuestText(),
+        DoesWrap = true,
+    }))
+    Theme.addToggle(box, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
+    Theme.addToggle(box, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
+    Theme.addToggle(box, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
+    Theme.addToggle(box, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
+    Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
+    Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
+
+    hub:addPairedButtons(box, {
+        Text = "Claim Main Now",
+        Func = function()
+            local ok = QuestService.claimMainNow(true)
+            hub:notify("Quests", ok and "Claimed Sath Main Quest" or "Sath turn-in did not advance quest", 2, ok and "check" or "alert-triangle")
+        end,
+    }, {
+        Text = "Claim Daily/Weekly",
+        Func = function()
+            local c = QuestService.claimDailyNow() + QuestService.claimWeeklyNow()
+            hub:notify("Quests", "Claimed " .. tostring(c) .. " periodic quest(s)", 2, "check")
+        end,
+    })
+
+    hub:addPairedButtons(box, {
+        Text = "Claim Collections",
+        Func = function()
+            local c = QuestService.claimCollectionsNow()
+            hub:notify("Collection", "Claimed " .. tostring(c) .. " item reward(s)", 2, "sparkles")
+        end,
+    }, {
+        Text = "Claim Index Sets",
+        Func = function()
+            local c = QuestService.claimIndexSetsNow()
+            hub:notify("Hunt Index", "Claimed " .. tostring(c) .. " set reward(s)", 2, "sparkles")
+        end,
+    })
+end
+
+local function buildPrioritySubTab(ctx, box)
+    ctx.questPriorityLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabProgression.formatQuestPriorityRichText(),
+        DoesWrap = true,
+    }))
+    local choices = { "Daily", "Main", "Weekly", "Special", "None" }
+    for idx = 1, 4 do
+        local key = "q_priority_" .. tostring(idx)
+        box:AddDropdown(key, {
+            Values = choices,
+            Default = Config.get(key),
+            Text = "Quest Priority #" .. tostring(idx),
+            Callback = function(val)
+                Config.set(key, tostring(val))
+                if ctx.questPriorityLabel then
+                    ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, TabProgression.formatQuestPriorityRichText())
+                end
+            end,
+        })
+    end
+end
+
+local function buildLiveEventsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.liveEventsBar = hub:addProgressBar(box, {
+        label = "Event Readiness",
+        valueText = "0%",
+        progress = 0,
+        state = "blitz",
+    })
+    ctx.liveEventsLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabProgression.formatLiveEventsRichText(),
+        DoesWrap = true,
+    }))
+    Theme.addToggle(box, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
+    Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
+    Theme.addToggle(box, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
+    hub:addPairedButtons(box, {
+        Text = "TP to Frost Wraith",
+        Func = function()
+            local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
+            hub:notify("Live Event", ok and "Warped to Frost Wraith" or tostring(err), 2, ok and "compass" or "alert-triangle")
+        end,
+    }, {
+        Text = "TP to Demon Broker",
+        Func = function()
+            local ok, err = QuestService.tpToSpecialNpc("DemonBroker")
+            hub:notify("Live Event", ok and "Warped to Demon Broker" or tostring(err), 2, ok and "compass" or "alert-triangle")
+        end,
+    })
+
+    local skills = Registry.getUnlockedSkills()
+    local specialList = type(skills) == "table" and skills.SpecialSkills or {}
+    if type(specialList) == "table" and #specialList > 0 then
+        local modeOpts = {}
+        local modeLookup = {}
+        local sCfg = Registry.getSpecialSkillConfig()
+        for _, skillId in ipairs(specialList) do
+            local modes = nil
+            if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
+                local okM, resM = pcall(sCfg.GetModes, skillId)
+                if okM and type(resM) == "table" then
+                    modes = resM
+                end
+            end
+            if type(modes) == "table" then
+                for k, v in pairs(modes) do
+                    local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
+                    if mName then
+                        local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
+                        table.insert(modeOpts, opt)
+                        modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                    end
+                end
+            end
+        end
+        table.sort(modeOpts)
+        if #modeOpts > 0 then
+            box:AddDropdown("special_skill_mode_dd", {
+                Values = modeOpts,
+                Default = modeOpts[1],
+                Text = "Special Skill Mode",
+                Callback = function(val)
+                    local item = modeLookup[tostring(val)]
+                    if item then
+                        State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+                    end
+                end,
+            })
+        else
+            box:AddLabel({
+                Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
+                DoesWrap = true,
+            })
+        end
+    else
+        box:AddLabel({
+            Text = "Special Skill Mode: No Special Skills unlocked yet",
+            DoesWrap = true,
+        })
+    end
+end
+
+local function buildRankSquadSubTab(ctx, box)
+    ctx.rankLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabProgression.formatRankProgressRichText(),
+        DoesWrap = true,
+    }))
+end
+
+local function buildMultipliersSubTab(ctx, box)
+    local hub = ctx.hub
+    Theme.addToggle(box, "up_auto_multi", "Auto Buy Multipliers", "Automatically upgrade stat multipliers using Tokens")
+    ctx.upgradeStatusLabel = box:AddLabel({
+        Text = UpgradeService.getAutoStatusText(),
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
+    local buyModeDd = box:AddDropdown("up_buy_mode", {
+        Values = { "Match Active Training", "Priority Order", "Cheapest First" },
+        Default = Config.get("up_buy_mode"),
+        Text = "Auto-Buy Mode",
+        Callback = function(val)
+            Config.set("up_buy_mode", tostring(val))
+        end,
+    })
+
+    local cheapestDep = hub:addDependencyBox(box)
+    cheapestDep:AddDropdown("up_multi_stats", {
+        Values = { "FS", "BT", "PP", "MS", "JF" },
+        Default = Theme.multiMapToArray(Config.get("up_multi_stats")),
+        Multi = true,
+        Text = "Cheapest-Mode Stats",
+        Callback = function(val)
+            Config.set("up_multi_stats", Theme.cleanMultiMap(val))
+        end,
+    })
+    Theme.bindDependency(hub, cheapestDep, { { buyModeDd or "up_buy_mode", "Cheapest First" } })
+
+    local prioChoices = { "PP", "BT", "FS", "MS", "JF", "None" }
+    for idx = 1, 5 do
+        local key = "up_priority_" .. tostring(idx)
+        box:AddDropdown(key, {
+            Values = prioChoices,
+            Default = Config.get(key),
+            Text = "Priority #" .. tostring(idx),
+            Callback = function(val)
+                Config.set(key, tostring(val))
+            end,
+        })
+    end
+
+    box:AddInput("up_token_reserve", {
+        Default = tostring(Config.get("up_token_reserve") or 0),
+        Text = "Keep Tokens Buffer",
+        Numeric = true,
+        Finished = true,
+        Callback = function(val)
+            Config.set("up_token_reserve", tonumber(val) or 0)
+        end,
+    })
+
+    ctx.upgradeBtns = {}
+    for _, code in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+        ctx.upgradeBtns[code] = box:AddButton({
+            Text = UpgradeService.getButtonLabel(code),
+            Func = function()
+                local price = UpgradeService.getUpgradeInfo(code)
+                local ok = UpgradeService.upgradeStat(code)
+                hub:notify(
+                    "Multiplier",
+                    ok and ("Upgraded " .. code .. " (" .. State.formatNumber(price) .. " Tokens)") or ("Cannot upgrade " .. code .. " (need " .. State.formatNumber(price) .. ")"),
+                    2,
+                    ok and "check" or "alert-triangle"
+                )
+            end,
+        })
+    end
+    box:AddButton({
+        Text = "Upgrade Enabled Now",
+        Func = function()
+            local n = UpgradeService.upgradeAllAffordable()
+            hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
+        end,
+    })
+end
+
+local function buildGearSkinsSubTab(ctx, box)
+    local hub = ctx.hub
+    ctx.loadoutLabel = box:AddLabel({
+        Text = Theme.getEquippedLoadoutText(),
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
+    Theme.addToggle(box, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
+    hub:addPairedButtons(box, {
+        Text = "Equip Best Now",
+        Func = function()
+            GearService.equipBestNow()
+            hub:notify("Gear", "Equipped best equipment", 2, "check")
+        end,
+    }, {
+        Text = "Unequip All",
+        Risky = true,
+        Func = function()
+            GearService.unequipAllNow()
+            hub:notify("Gear", "Unequipped all equipment", 2, "trash-2")
+        end,
+    })
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
+    end
+
+    local skinLookup = {}
+    local function buildSkinOpts()
+        local opts = {}
+        skinLookup = {}
+        for _, item in ipairs(GearService.getEquippableSkinItems()) do
+            local opt = string.format("%s | %s [%s]", tostring(item.uid), item.name, item.slotName)
+            skinLookup[opt] = {
+                uid = tostring(item.uid),
+                slotName = tostring(item.slotName),
+            }
+            table.insert(opts, opt)
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Skins Found)")
+        end
+        return opts
+    end
+    local skinOpts = buildSkinOpts()
+    local selectedSkinOpt = skinOpts[1]
+    local skinDd = box:AddDropdown("gear_skin_select_dd", {
+        Values = skinOpts,
+        Default = skinOpts[1],
+        Text = "Select Skin Item",
+        Callback = function(val)
+            selectedSkinOpt = tostring(val)
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Equip Skin",
+        Func = function()
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.uid and #entry.uid > 0 then
+                local ok = GearService.equipSkin(entry.uid)
+                hub:notify("Skins", ok and ("Equipped skin " .. entry.uid) or "Equip skin failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    }, {
+        Text = "Unequip Slot",
+        Func = function()
+            local entry = skinLookup[tostring(selectedSkinOpt)]
+            if entry and entry.slotName and #entry.slotName > 0 then
+                local ok = GearService.unequipSkin(entry.slotName)
+                hub:notify("Skins", ok and ("Unequipped slot " .. entry.slotName) or "Unequip failed/throttled", 2, ok and "check" or "alert-triangle")
+            end
+        end,
+    })
+    hub:addPairedButtons(box, {
+        Text = "Save Preset",
+        Func = function()
+            local count = GearService.saveSkinPreset()
+            hub:notify("Skins", string.format("Saved %d skin slot(s)", count), 2, "save")
+        end,
+    }, {
+        Text = "Apply Preset",
+        Func = function()
+            task.spawn(function()
+                local count = GearService.applySkinPreset()
+                hub:notify("Skins", string.format("Applied %d skin slot(s)", count), 2, "check")
+            end)
+        end,
+    })
+    box:AddButton({
+        Text = "Refresh Skins List",
+        Func = function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end,
+    })
+    box:AddButton({
+        Text = "Unequip All Skins",
+        Risky = true,
+        Func = function()
+            local ok = GearService.unequipAllSkinsNow()
+            hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildSkinOpts()
+            selectedSkinOpt = fresh[1]
+            if skinDd and type(skinDd.SetValues) == "function" then
+                pcall(skinDd.SetValues, skinDd, fresh)
+                pcall(skinDd.SetValue, skinDd, fresh[1])
+            end
+        end)
+    end
+end
+
+local function buildPacksShopSubTab(ctx, box)
+    local hub = ctx.hub
+    local packOpts = {}
+    for _, p in ipairs(Registry.getPacks()) do
+        table.insert(packOpts, p.label)
+    end
+    if #packOpts == 0 then
+        table.insert(packOpts, "#1 Default Pack")
+    end
+    ctx.packOpts = packOpts
+    box:AddDropdown("pack_select_dd", {
+        Values = packOpts,
+        Default = Theme.findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
+        Text = "Shard Collector Pack",
+        Callback = function(val)
+            local id = tonumber(string.match(tostring(val), "^#(%d+)")) or 1
+            Config.set("pack_id", id)
+        end,
+    })
+    box:AddDropdown("pack_roll_count_dd", {
+        Values = { "1", "3", "9" },
+        Default = tostring(Config.get("pack_roll_count") or 1),
+        Text = "Roll Count",
+        Callback = function(val)
+            Config.set("pack_roll_count", tonumber(val) or 1)
+        end,
+    })
+    Theme.addToggle(box, "pack_auto_roll", "Auto Roll Selected Pack", "Roll selected pack automatically while Shards exceed reserve")
+    Theme.addToggle(box, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal and CraftFrame during rolls")
+    Theme.addToggle(box, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
+    Theme.addToggle(box, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
+    box:AddInput("pack_shard_reserve", {
+        Default = tostring(Config.get("pack_shard_reserve") or 0),
+        Text = "Shard Reserve Floor",
+        Numeric = true,
+        Finished = true,
+        Callback = function(val)
+            Config.set("pack_shard_reserve", tonumber(val) or 0)
+        end,
+    })
+    box:AddButton({
+        Text = "Roll Selected Pack Now",
+        Func = function()
+            local id = tonumber(Config.get("pack_id")) or 1
+            local cnt = tonumber(Config.get("pack_roll_count")) or 1
+            GearService.rollPack(id, cnt)
+            hub:notify("Shard Pack", string.format("Rolled Pack #%d x%d", id, cnt), 2, "sparkles")
+        end,
+    })
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
+    end
+
+    local shopItems = Registry.getShopItems()
+    local shopOpts = {}
+    local shopLookup = {}
+    for _, it in ipairs(shopItems) do
+        table.insert(shopOpts, it.label)
+        shopLookup[it.label] = it.id
+    end
+    if #shopOpts == 0 then
+        table.insert(shopOpts, "(No Shop Items Loaded)")
+    end
+    local selectedShopLabel = shopOpts[1]
+    box:AddDropdown("shop_item_dd", {
+        Values = shopOpts,
+        Default = shopOpts[1],
+        Text = "Exclusive Shop Item",
+        Callback = function(val)
+            selectedShopLabel = tostring(val)
+        end,
+    })
+    box:AddButton({
+        Text = "Buy Selected Shop Item",
+        Func = function()
+            local id = shopLookup[selectedShopLabel]
+            if id then
+                GearService.buyShopItem(id)
+                hub:notify("Shop", "Requested purchase: " .. selectedShopLabel, 3, "shopping-bag")
+            else
+                hub:notify("Shop", "No valid shop item selected", 2, "alert-triangle")
+            end
+        end,
+    })
+end
+
+-- --- Public API ---
+function TabProgression.build(ctx)
+    local hub = ctx.hub
+    local tab = hub:addTab("Progression", "award")
+    ctx.progressionTab = tab
+
+    local leftTabbox = hub:addLeftTabbox(tab, "Quests & Rank")
+    local qBox = (leftTabbox and leftTabbox:AddTab("Quests")) or hub:addLeftGroupbox(tab, "Quests", "check-circle")
+    local prioBox = (leftTabbox and leftTabbox:AddTab("Priority")) or hub:addLeftGroupbox(tab, "Priority", "list-ordered")
+    local evBox = (leftTabbox and leftTabbox:AddTab("Live Events")) or hub:addLeftGroupbox(tab, "Live Events", "flame")
+    local rankBox = (leftTabbox and leftTabbox:AddTab("Rank & Squad")) or hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
+
+    buildQuestsSubTab(ctx, qBox)
+    pcall(buildPrioritySubTab, ctx, prioBox)
+    pcall(buildLiveEventsSubTab, ctx, evBox)
+    buildRankSquadSubTab(ctx, rankBox)
+
+    local rightTabbox = hub:addRightTabbox(tab, "Economy & Gear")
+    local upBox = (rightTabbox and rightTabbox:AddTab("Multipliers")) or hub:addRightGroupbox(tab, "Multipliers", "trending-up")
+    local gearBox = (rightTabbox and rightTabbox:AddTab("Gear & Skins")) or hub:addRightGroupbox(tab, "Gear & Skins", "package")
+    local packBox = (rightTabbox and rightTabbox:AddTab("Packs & Shop")) or hub:addRightGroupbox(tab, "Packs & Shop", "shopping-bag")
+
+    buildMultipliersSubTab(ctx, upBox)
+    buildGearSkinsSubTab(ctx, gearBox)
+    buildPacksShopSubTab(ctx, packBox)
+end
+
+function TabProgression.refresh(ctx, now, lastRefreshAt)
+    if (now - (lastRefreshAt["progTier2"] or 0)) >= 2.0 then
+        lastRefreshAt["progTier2"] = now
+
+        if ctx.questLabel and Theme.isLabelVisible(ctx.questLabel) then
+            local ok, txt = pcall(QuestService.getDetailedMainQuestText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("quest", ctx.questLabel, txt)
+                if ctx.questBar then
+                    local okT, targets = pcall(QuestService.getMainQuestTargets)
+                    if okT and type(targets) == "table" and #targets > 0 then
+                        local sumPct = 0
+                        for _, t in ipairs(targets) do
+                            local req = math.max(1, tonumber(t.req) or 1)
+                            sumPct = sumPct + math.clamp(((tonumber(t.current) or 0) / req) * 100, 0, 100)
+                        end
+                        local avgPct = sumPct / #targets
+                        pcall(ctx.questBar.setProgress, ctx.questBar, avgPct, "Sath Main Quest", string.format("%.1f%%", avgPct), avgPct >= 100 and "active" or "gold")
+                    end
+                end
+            end
+        end
+        if ctx.questPriorityLabel and Theme.isLabelVisible(ctx.questPriorityLabel) then
+            local ok, txt = pcall(TabProgression.formatQuestPriorityRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("questPriority", ctx.questPriorityLabel, txt)
+            end
+        end
+        if ctx.liveEventsLabel and Theme.isLabelVisible(ctx.liveEventsLabel) then
+            local ok, txt = pcall(TabProgression.formatLiveEventsRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("liveEvents", ctx.liveEventsLabel, txt)
+                if ctx.liveEventsBar then
+                    local snap = Registry.getLiveEventsSnapshot() or {}
+                    local q = snap.quests and snap.quests[1]
+                    local pct = q and (tonumber(q.readinessPct) or 0) or 0
+                    local qName = q and tostring(q.name or "Event") or "No Active Event"
+                    pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
+                end
+            end
+        end
+        if ctx.rankLabel and Theme.isLabelVisible(ctx.rankLabel) then
+            local ok, txt = pcall(TabProgression.formatRankProgressRichText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("rank", ctx.rankLabel, txt)
+            end
+        end
+        if ctx.upgradeStatusLabel and Theme.isLabelVisible(ctx.upgradeStatusLabel) then
+            local ok, txt = pcall(UpgradeService.getAutoStatusText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, txt)
+            end
+        end
+    end
+
+    if (now - (lastRefreshAt["progTier3"] or 0)) >= 4.0 then
+        lastRefreshAt["progTier3"] = now
+        if ctx.loadoutLabel and Theme.isLabelVisible(ctx.loadoutLabel) then
+            local ok, txt = pcall(Theme.getEquippedLoadoutText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("loadout", ctx.loadoutLabel, txt)
+            end
+        end
+        if type(ctx.upgradeBtns) == "table" then
+            for code, btn in pairs(ctx.upgradeBtns) do
+                if type(btn) == "table" and type(btn.SetText) == "function" then
+                    local txt = UpgradeService.getButtonLabel(code)
+                    if ctx.lastBtnTexts[code] ~= txt then
+                        ctx.lastBtnTexts[code] = txt
+                        pcall(btn.SetText, btn, txt)
+                    end
+                end
+            end
+        end
+        if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then
+            local dd = ctx.hub.Options.pack_select_dd
+            local targetOpt = Theme.findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
+            if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
+                pcall(dd.SetValue, dd, targetOpt)
+            end
+        end
+    end
+end
+
+return TabProgression
