@@ -225,6 +225,8 @@ function Watcher.dumpNow()
     end
 
     local klSummary = KillLogService.getThreatSummary()
+    local klDefeatStats = KillLogService.getDefeatLogStats()
+    local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
         version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
@@ -277,6 +279,9 @@ function Watcher.dumpNow()
             enemyCount = klSummary.enemyCount or 0,
             defeatLogCount = #KillLogService.getDefeatLogEntries(),
             savedBlackListCount = #KillLogService.getBlackListEntries(),
+            afkDefeatCount = klDefeatStats.afkDefeatCount or 0,
+            maxAliveLostMin = klDefeatStats.maxAliveLostMin or 0,
+            squadOnlineCount = klSquadOnline.onlineCount or 0,
             dataStatus = klSummary.dataStatus or "",
             relStatus = klSummary.relStatus or "",
         },

@@ -369,6 +369,12 @@ local function buildKillLogSquadSubTab(ctx, box)
         DoesWrap = true,
     }))
     Theme.addToggle(box, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    Theme.addToggle(box, "squad_hide_online", "Hide Squad Online", "Hide your online status from squad members (opt-in)", function(val)
+        KillLogService.setSquadPrivacy("HideSquadOnline", val)
+    end)
+    Theme.addToggle(box, "squad_hide_power", "Hide Squad Power", "Hide your power stat from squad members (opt-in)", function(val)
+        KillLogService.setSquadPrivacy("HideSquadPower", val)
+    end)
     box:AddDropdown("surv_threat_alert_action", {
         Values = { "Alert Only", "Evade", "Server Hop" },
         Default = Config.get("surv_threat_alert_action"),

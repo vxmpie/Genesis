@@ -669,9 +669,14 @@ function State.getSquadPointsInfo()
         gangName = gangVal
         inSquad = true
     elseif type(gangVal) == "table" then
-        local name = gangVal.Name or gangVal.GangName or gangVal.Tag
-        if type(name) == "string" and #name > 0 then
+        local gangId = tonumber(gangVal.Id)
+        local info = type(gangVal.Info) == "table" and gangVal.Info or nil
+        local name = (info and info.GangName) or gangVal.Name or gangVal.GangName or gangVal.Tag
+        if (gangId == nil or gangId > 0) and type(name) == "string" and #name > 0 then
             gangName = name
+            inSquad = true
+        elseif gangId and gangId > 0 then
+            gangName = "Squad #" .. tostring(gangId)
             inSquad = true
         end
     end

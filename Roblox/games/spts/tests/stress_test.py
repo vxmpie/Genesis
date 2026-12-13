@@ -1773,6 +1773,32 @@ def test_phase3_sovereign_command_layer() -> None:
         and "cmdSparkPush" in cmd_src_chk,
     )
 
+    cfg_v1529 = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    kl_v1529 = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    watcher_v1529 = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    check(
+        "v1529 Squad Privacy, Warp, SquadMembers & AT/TR Defeat Log contracts",
+        "squad_hide_online = false" in cfg_v1529
+        and "squad_hide_power = false" in cfg_v1529
+        and "HideSquadOnline" in kl_v1529
+        and "HideSquadPower" in kl_v1529
+        and "function KillLogService.setSquadPrivacy(" in kl_v1529
+        and "SquadWarpRequest" in kl_v1529
+        and "function KillLogService.warpToSquadMember(" in kl_v1529
+        and "SquadMembers" in kl_v1529
+        and "function KillLogService.getSquadOnlineSummary(" in kl_v1529
+        and "row.AT" in kl_v1529
+        and "row.TR == true" in kl_v1529
+        and "function KillLogService.getDefeatLogStats(" in kl_v1529
+        and "gangVal.Info" in state_src_chk
+        and "GangName" in state_src_chk
+        and "squad_hide_online" in surv_radar_src
+        and "squad_hide_power" in surv_radar_src
+        and "afkDefeatCount =" in watcher_v1529
+        and "maxAliveLostMin =" in watcher_v1529
+        and "squadOnlineCount =" in watcher_v1529,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")

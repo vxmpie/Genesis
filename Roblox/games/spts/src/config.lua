@@ -91,6 +91,8 @@ local DEFAULTS = {
     surv_admin_action = "Pause & Alert",
     surv_threat_alert_action = "Alert Only",
     squad_prevent_ally_dmg = true,
+    squad_hide_online = false,
+    squad_hide_power = false,
 
     -- --- Combat & Mob Farm ---
     cb_enabled = false,

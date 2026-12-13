@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "856d3d7",
-    builtAt = "2026-12-13 14:55",
+    commit = "197e90f",
+    builtAt = "2026-12-13 17:39",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "197e90f", date = "2026-12-13", message = "fix(ui_hub): prevent GENESIS window header title from truncating" },
         { hash = "856d3d7", date = "2026-12-13", message = "fix(spts): auto-refresh radar players and fix spark chart metric scaling" },
         { hash = "89c61f2", date = "2026-12-13", message = "fix(spts): sync SlamHammer one-hit formula to v1524 in canOneHitFS" },
         { hash = "757f8f2", date = "2026-12-13", message = "feat(spts): wire verified v1524 HideNameOnBoards and HideAura settings guards" },
@@ -38,7 +39,6 @@ return {
         { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
         { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
         { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
-        { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
     },
 }
 end
@@ -10015,6 +10015,8 @@ local DEFAULTS = {
     surv_admin_action = "Pause & Alert",
     surv_threat_alert_action = "Alert Only",
     squad_prevent_ally_dmg = true,
+    squad_hide_online = false,
+    squad_hide_power = false,
 
     -- --- Combat & Mob Farm ---
     cb_enabled = false,
@@ -16070,7 +16072,19 @@ local AUTO_REFRESH_SEC = 10.0
 local KillLogService = {}
 
 local remoteConn = nil
+local squadRemoteConn = nil
+local boundSquadRemote = nil
 local appliedAllyFriendlyFire = false
+local appliedSquadPrivacy = {
+    HideSquadOnline = false,
+    HideSquadPower = false,
+}
+local squadOnlineState = {
+    onlineCount = 0,
+    hereCount = 0,
+    warpableCount = 0,
+    updatedAt = 0,
+}
 local boundRemote = nil
 local marksByUid = {}
 local squadCountsById = {}
@@ -16229,6 +16243,86 @@ local function syncAllyFriendlyFire()
     end
 end
 
+local function onSquadMembersEvent(...)
+    local args = { ... }
+    if type(args[1]) == "table" then
+        args = args[1]
+    end
+    if args[1] ~= "SquadMembers" then
+        return
+    end
+    local payload = args[2]
+    if type(payload) ~= "table" or type(payload.On) ~= "table" then
+        return
+    end
+    local sqInfo = State.getSquadPointsInfo()
+    local hereCount = sqInfo.inSquad and 1 or 0
+    local warpableCount = 0
+    local selfUid = LocalPlayer and LocalPlayer.UserId or nil
+    for k, status in pairs(payload.On) do
+        local uid = tonumber(k)
+        local st = tonumber(status)
+        if not (selfUid and uid == selfUid) then
+            if st == 3 then
+                hereCount = hereCount + 1
+            elseif st == 1 or st == 2 then
+                warpableCount = warpableCount + 1
+            end
+        end
+    end
+    squadOnlineState = {
+        onlineCount = hereCount + warpableCount,
+        hereCount = hereCount,
+        warpableCount = warpableCount,
+        updatedAt = os.clock(),
+    }
+end
+
+local function bindSquadRemoteEvents()
+    local remote = State.getRemote()
+    if not remote or not remote:IsA("RemoteEvent") then
+        return false
+    end
+    if boundSquadRemote == remote and squadRemoteConn then
+        return true
+    end
+    if squadRemoteConn then
+        pcall(function()
+            squadRemoteConn:Disconnect()
+        end)
+        squadRemoteConn = nil
+    end
+    boundSquadRemote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(onSquadMembersEvent)
+    end)
+    if ok and conn then
+        squadRemoteConn = conn
+        return true
+    end
+    return false
+end
+
+local function syncSquadPrivacySetting(cfgKey, settingKey)
+    if Config.get(cfgKey) ~= true then
+        appliedSquadPrivacy[settingKey] = false
+        return
+    end
+    local data = State.getClientData()
+    local settings = type(data) == "table" and data.Settings or nil
+    if (type(settings) == "table" and settings[settingKey] == true) or appliedSquadPrivacy[settingKey] then
+        return
+    end
+    if State.fireRemoteThrottled("setting_" .. settingKey, 3.0, { "Setting", settingKey, true }) then
+        appliedSquadPrivacy[settingKey] = true
+    end
+end
+
+local function syncSquadPrivacy()
+    syncSquadPrivacySetting("squad_hide_online", "HideSquadOnline")
+    syncSquadPrivacySetting("squad_hide_power", "HideSquadPower")
+end
+
 -- --- Public Actions ---
 function KillLogService.isAvailable()
     return getKillLogRemote() ~= nil
@@ -16269,6 +16363,27 @@ function KillLogService.toggleTag(uid)
         return false, "invalid uid"
     end
     return fireKillLogAction("Tag", numUid)
+end
+
+function KillLogService.setSquadPrivacy(settingKey, enabled)
+    if settingKey ~= "HideSquadOnline" and settingKey ~= "HideSquadPower" then
+        return false, "invalid setting key"
+    end
+    local val = enabled == true
+    local ok, err = State.fireRemoteThrottled("setting_" .. settingKey, 1.0, { "Setting", settingKey, val })
+    if ok then
+        appliedSquadPrivacy[settingKey] = val
+    end
+    return ok, err
+end
+
+function KillLogService.warpToSquadMember(uid)
+    local numUid = tonumber(uid)
+    if not numUid then
+        return false, "invalid uid"
+    end
+    _G.GenesisIntentionalTeleportAt = os.clock()
+    return State.fireRemoteThrottled("squad_warp", 5.0, { "SquadWarpRequest", tostring(numUid) })
 end
 
 -- --- Queries ---
@@ -16406,6 +16521,49 @@ function KillLogService.getBlackListEntries()
     return out
 end
 
+function KillLogService.getDefeatLogStats()
+    local afkDefeatCount = 0
+    local highLossCount = 0
+    local criticalLossCount = 0
+    local maxAliveLostMin = 0
+    local worstKillerName = ""
+    if type(defeatLogData) == "table" then
+        for _, row in pairs(defeatLogData) do
+            if type(row) == "table" then
+                local at = tonumber(row.AT) or 0
+                if at >= 1440 then
+                    criticalLossCount = criticalLossCount + 1
+                elseif at >= 300 then
+                    highLossCount = highLossCount + 1
+                end
+                if row.TR == true then
+                    afkDefeatCount = afkDefeatCount + 1
+                end
+                if at > maxAliveLostMin then
+                    maxAliveLostMin = at
+                    worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                end
+            end
+        end
+    end
+    return {
+        afkDefeatCount = afkDefeatCount,
+        highLossCount = highLossCount,
+        criticalLossCount = criticalLossCount,
+        maxAliveLostMin = maxAliveLostMin,
+        worstKillerName = worstKillerName,
+    }
+end
+
+function KillLogService.getSquadOnlineSummary()
+    return {
+        onlineCount = squadOnlineState.onlineCount,
+        hereCount = squadOnlineState.hereCount,
+        warpableCount = squadOnlineState.warpableCount,
+        updatedAt = squadOnlineState.updatedAt,
+    }
+end
+
 function KillLogService.getThreatSummary()
     local revengePlayers = {}
     local blackListPlayers = {}
@@ -16460,6 +16618,31 @@ function KillLogService.getSummaryText()
         ),
         string.format("Defeat Log: %d | Saved BlackList: %d", logCount, blTotal),
     }
+    local dStats = KillLogService.getDefeatLogStats()
+    if dStats.maxAliveLostMin > 0 or dStats.afkDefeatCount > 0 then
+        local color = "#94A3B8"
+        if dStats.maxAliveLostMin >= 1440 then
+            color = "#C084FC"
+        elseif dStats.maxAliveLostMin >= 300 then
+            color = "#FB923C"
+        end
+        table.insert(lines, string.format(
+            '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d</font>',
+            color,
+            math.floor(dStats.maxAliveLostMin),
+            dStats.afkDefeatCount,
+            dStats.highLossCount,
+            dStats.criticalLossCount
+        ))
+    end
+    if squadOnlineState.updatedAt > 0 then
+        table.insert(lines, string.format(
+            "Squad Online: %d (Here=%d, Warp=%d)",
+            squadOnlineState.onlineCount,
+            squadOnlineState.hereCount,
+            squadOnlineState.warpableCount
+        ))
+    end
     if #relStatusText > 0 then
         table.insert(lines, "Squad Relation: " .. relStatusText)
     elseif #dataStatusText > 0 then
@@ -16480,13 +16663,26 @@ function KillLogService.init()
     relStatusText = ""
     actionCooldowns = {}
     lastAutoRefreshAt = 0
+    appliedSquadPrivacy = {
+        HideSquadOnline = false,
+        HideSquadPower = false,
+    }
+    squadOnlineState = {
+        onlineCount = 0,
+        hereCount = 0,
+        warpableCount = 0,
+        updatedAt = 0,
+    }
     bindRemoteEvents()
+    bindSquadRemoteEvents()
     pcall(KillLogService.refresh)
 end
 
 function KillLogService.step()
     bindRemoteEvents()
+    bindSquadRemoteEvents()
     syncAllyFriendlyFire()
+    syncSquadPrivacy()
     local now = os.clock()
     if (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
         lastAutoRefreshAt = now
@@ -16501,7 +16697,14 @@ function KillLogService.destroy()
         end)
         remoteConn = nil
     end
+    if squadRemoteConn then
+        pcall(function()
+            squadRemoteConn:Disconnect()
+        end)
+        squadRemoteConn = nil
+    end
     boundRemote = nil
+    boundSquadRemote = nil
     marksByUid = {}
     squadCountsById = {}
     squadRelByUid = {}
@@ -23433,9 +23636,14 @@ function State.getSquadPointsInfo()
         gangName = gangVal
         inSquad = true
     elseif type(gangVal) == "table" then
-        local name = gangVal.Name or gangVal.GangName or gangVal.Tag
-        if type(name) == "string" and #name > 0 then
+        local gangId = tonumber(gangVal.Id)
+        local info = type(gangVal.Info) == "table" and gangVal.Info or nil
+        local name = (info and info.GangName) or gangVal.Name or gangVal.GangName or gangVal.Tag
+        if (gangId == nil or gangId > 0) and type(name) == "string" and #name > 0 then
             gangName = name
+            inSquad = true
+        elseif gangId and gangId > 0 then
+            gangName = "Squad #" .. tostring(gangId)
             inSquad = true
         end
     end
@@ -26481,6 +26689,12 @@ local function buildKillLogSquadSubTab(ctx, box)
         DoesWrap = true,
     }))
     Theme.addToggle(box, "squad_prevent_ally_dmg", "Prevent Damage to Ally Squads", "Keep game AllyFriendlyFire setting enabled")
+    Theme.addToggle(box, "squad_hide_online", "Hide Squad Online", "Hide your online status from squad members (opt-in)", function(val)
+        KillLogService.setSquadPrivacy("HideSquadOnline", val)
+    end)
+    Theme.addToggle(box, "squad_hide_power", "Hide Squad Power", "Hide your power stat from squad members (opt-in)", function(val)
+        KillLogService.setSquadPrivacy("HideSquadPower", val)
+    end)
     box:AddDropdown("surv_threat_alert_action", {
         Values = { "Alert Only", "Evade", "Server Hop" },
         Default = Config.get("surv_threat_alert_action"),
@@ -28553,6 +28767,8 @@ function Watcher.dumpNow()
     end
 
     local klSummary = KillLogService.getThreatSummary()
+    local klDefeatStats = KillLogService.getDefeatLogStats()
+    local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
         version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
@@ -28605,6 +28821,9 @@ function Watcher.dumpNow()
             enemyCount = klSummary.enemyCount or 0,
             defeatLogCount = #KillLogService.getDefeatLogEntries(),
             savedBlackListCount = #KillLogService.getBlackListEntries(),
+            afkDefeatCount = klDefeatStats.afkDefeatCount or 0,
+            maxAliveLostMin = klDefeatStats.maxAliveLostMin or 0,
+            squadOnlineCount = klSquadOnline.onlineCount or 0,
             dataStatus = klSummary.dataStatus or "",
             relStatus = klSummary.relStatus or "",
         },
