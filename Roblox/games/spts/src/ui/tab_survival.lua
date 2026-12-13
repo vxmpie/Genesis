@@ -2,6 +2,8 @@
 local Config = require("config")
 local Movement = require("movement")
 local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
 local KillLogService = require("services/killlog_service")
 local RadarService = require("services/radar_service")
 local TrainService = require("services/train_service")
@@ -149,13 +151,15 @@ local function buildProximityHopSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Evade Sky Perch",
+        Text = "Evade Sky",
+        Tooltip = "Evade to Sky Perch (In-Bounds)",
         Func = function()
             Movement.tpToSkyPerch()
             hub:notify("Survival", "Warped to Sky Perch (In-Bounds)", 2, "shield")
         end,
     }, {
-        Text = "Low-Pop Hop Now",
+        Text = "Hop Now",
+        Tooltip = "Trigger manual Low-Pop Server Hop now",
         Func = function()
             TrainService.triggerServerHop("Manual Low-Pop Hop")
         end,
@@ -252,15 +256,17 @@ local function buildPlayerRadarSubTab(ctx, box)
         end,
     })
 
-    local heroInit = resolveRadarHeroState(ctx.selectedRadarPlayer)
     ctx.radarHeroCard = hub:addHeroCard(box, {
-        title = heroInit.title,
-        statusTag = heroInit.tag,
-        statusState = heroInit.state,
-        accent = heroInit.accent,
-        metrics = heroInit.metrics,
+        title = "No Target Selected",
+        statusTag = "IDLE",
+        statusState = "idle",
+        accent = "muted",
+        metrics = '<font color="#94A3B8">Select a player to inspect live telemetry.</font>',
     })
     task.defer(function()
+        if type(hub.ensureIdentity) == "function" then
+            hub:ensureIdentity()
+        end
         pcall(updateRadarCard, ctx)
     end)
 
@@ -278,7 +284,8 @@ local function buildPlayerRadarSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "TP to Player",
+        Text = "TP Player",
+        Tooltip = "Teleport to selected player",
         Func = function()
             if ctx.selectedRadarPlayer and RadarService.tpToPlayer(ctx.selectedRadarPlayer) then
                 hub:notify("Radar", "Teleported to " .. ctx.selectedRadarPlayer.Name, 2, "compass")
@@ -287,7 +294,8 @@ local function buildPlayerRadarSubTab(ctx, box)
             end
         end,
     }, {
-        Text = "Refresh Players",
+        Text = "Refresh",
+        Tooltip = "Refresh player list in current server",
         Func = function()
             local fresh = buildPlayerOpts()
             if plrDd and type(plrDd.SetValues) == "function" then
@@ -317,7 +325,8 @@ local function buildKillLogSquadSubTab(ctx, box)
         end,
     })
     hub:addPairedButtons(box, {
-        Text = "Refresh KillLog",
+        Text = "Refresh Log",
+        Tooltip = "Refresh KillLog entries from server",
         Func = function()
             KillLogService.refresh()
             if ctx.killLogLabel then
@@ -325,7 +334,8 @@ local function buildKillLogSquadSubTab(ctx, box)
             end
         end,
     }, {
-        Text = "Warp Revenge",
+        Text = "Warp Rev",
+        Tooltip = "Warp to selected player for Revenge",
         Func = function()
             if ctx.selectedRadarPlayer then
                 local ok = KillLogService.warpToRevenge(ctx.selectedRadarPlayer.UserId)
@@ -334,7 +344,8 @@ local function buildKillLogSquadSubTab(ctx, box)
         end,
     })
     hub:addPairedButtons(box, {
-        Text = "Save BlackList",
+        Text = "Blacklist",
+        Tooltip = "Save selected player to BlackList",
         Func = function()
             if ctx.selectedRadarPlayer then
                 local ok = KillLogService.saveToBlackList(ctx.selectedRadarPlayer.UserId)
@@ -342,7 +353,8 @@ local function buildKillLogSquadSubTab(ctx, box)
             end
         end,
     }, {
-        Text = "Remove BlackList",
+        Text = "Unblacklist",
+        Tooltip = "Remove selected player from BlackList",
         Func = function()
             if ctx.selectedRadarPlayer then
                 local ok = KillLogService.removeFromBlackList(ctx.selectedRadarPlayer.UserId)
@@ -441,18 +453,30 @@ function TabSurvival.build(ctx)
     local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade")) or hub:addLeftGroupbox(tab, "Evade", "zap")
     local proxBox = (leftTabbox and leftTabbox:AddTab("Prox")) or hub:addLeftGroupbox(tab, "Prox", "radar")
 
-    buildStealthBootSubTab(ctx, stealthBox)
-    buildEvadeCounterSubTab(ctx, evadeBox)
-    buildProximityHopSubTab(ctx, proxBox)
+    Theme.safeSection(hub, Watcher, "Survival/Stealth", function()
+        buildStealthBootSubTab(ctx, stealthBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Survival/Evade", function()
+        buildEvadeCounterSubTab(ctx, evadeBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Survival/Prox", function()
+        buildProximityHopSubTab(ctx, proxBox)
+    end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")
     local radarBox = (rightTabbox and rightTabbox:AddTab("Radar")) or hub:addRightGroupbox(tab, "Radar", "radar")
     local klBox = (rightTabbox and rightTabbox:AddTab("KillLog")) or hub:addRightGroupbox(tab, "KillLog", "shield")
     local tpBox = (rightTabbox and rightTabbox:AddTab("Travel")) or hub:addRightGroupbox(tab, "Travel", "map")
 
-    buildPlayerRadarSubTab(ctx, radarBox)
-    buildKillLogSquadSubTab(ctx, klBox)
-    buildQuickTravelSubTab(ctx, tpBox)
+    Theme.safeSection(hub, Watcher, "Survival/Radar", function()
+        buildPlayerRadarSubTab(ctx, radarBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Survival/KillLog", function()
+        buildKillLogSquadSubTab(ctx, klBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Survival/Travel", function()
+        buildQuickTravelSubTab(ctx, tpBox)
+    end)
 end
 
 function TabSurvival.refresh(ctx, now, lastRefreshAt)

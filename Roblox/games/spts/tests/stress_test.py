@@ -1620,6 +1620,71 @@ def test_phase2_5_visual_polish() -> None:
     )
 
 
+def test_phase2_6_hotfix() -> None:
+    theme_src = (SPTS_SRC / "ui" / "theme.lua").read_text(encoding="utf-8")
+    surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 2.6 Survival Crash Fix: State imported, Theme.safeSection isolates all 6 sub-tabs, & radar init deferred",
+        'local State = require("state")' in surv_src
+        and "function Theme.safeSection(" in theme_src
+        and '"Survival/Radar"' in surv_src
+        and '"Survival/KillLog"' in surv_src
+        and '"Survival/Travel"' in surv_src
+        and '"Survival/Stealth"' in surv_src
+        and '"Survival/Evade"' in surv_src
+        and '"Survival/Prox"' in surv_src
+        and "task.defer(function()" in surv_src
+        and "hub:ensureIdentity()" in surv_src,
+    )
+
+    required_hub_methods = [
+        "function hub:addHeroCard(",
+        "function hub:addProgressBar(",
+        "function hub:addSparkChart(",
+        "function hub:addPresetGrid(",
+        "function hub:addSectionHeader(",
+    ]
+    missing_identity = []
+    for sig in required_hub_methods:
+        idx = ui_hub_src.find(sig)
+        if idx == -1:
+            missing_identity.append(f"{sig}(missing)")
+            continue
+        snippet = ui_hub_src[idx : idx + 120]
+        if "self:ensureIdentity()" not in snippet:
+            missing_identity.append(sig)
+    check(
+        "Phase 2.6 Identity Guards: ui_hub widget builders call self:ensureIdentity()",
+        len(missing_identity) == 0,
+        ", ".join(missing_identity) or f"{len(required_hub_methods)} builders guarded",
+    )
+
+    check(
+        "Phase 2.6 Typography Lock: Font.fromEnum passed to CreateWindow & sweepScreenGuiFonts active",
+        "Font = Font.fromEnum(DEFAULT_FONT_ENUM)" in ui_hub_src
+        and "local function sweepScreenGuiFonts(" in ui_hub_src
+        and "sweepScreenGuiFonts(Library)" in ui_hub_src,
+    )
+
+    tab_files = sorted((SPTS_SRC / "ui").glob("tab_*.lua"))
+    long_paired = []
+    for path in tab_files:
+        src = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"hub:addPairedButtons\s*\((.*?)\n\s*\}\)", src, re.S):
+            body = m.group(1)
+            for tm in re.finditer(r'Text\s*=\s*"([^"]+)"', body):
+                label = tm.group(1)
+                if len(label) > 13:
+                    long_paired.append(f"{path.name}:{label}({len(label)})")
+    check(
+        "Phase 2.6 Paired Button Readability: all paired button labels <= 13 chars",
+        len(long_paired) == 0,
+        ", ".join(long_paired) or f"{len(tab_files)} tab files clean",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1639,6 +1704,7 @@ def main() -> int:
     test_phase1_hybrid_ui_shell()
     test_phase2_spts_v5_ui()
     test_phase2_5_visual_polish()
+    test_phase2_6_hotfix()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

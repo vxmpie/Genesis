@@ -238,13 +238,7 @@ function TabCombat.build(ctx)
     ctx.combatTab = tab
 
     local function safeSection(name, fn)
-        if type(hub.ensureIdentity) == "function" then
-            hub:ensureIdentity()
-        end
-        local okSec, secErr = pcall(fn)
-        if not okSec then
-            Watcher.recordAction("UI_ERR", "Combat/" .. tostring(name) .. ": " .. tostring(secErr))
-        end
+        Theme.safeSection(hub, Watcher, "Combat/" .. tostring(name), fn)
     end
 
     local leftTabbox = hub:addLeftTabbox(tab, "Targets")

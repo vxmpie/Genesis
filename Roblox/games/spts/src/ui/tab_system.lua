@@ -89,12 +89,14 @@ local function buildWebhookSubTab(ctx, box)
     Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
     hub:addPairedButtons(box, {
         Text = "Send Test",
+        Tooltip = "Send test webhook embed",
         Func = function()
             local ok, err = WebhookService.sendTest()
             hub:notify("Webhook", ok and "Test webhook queued" or tostring(err), 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Send Summary Now",
+        Text = "Send Now",
+        Tooltip = "Send session summary embed now",
         Func = function()
             local ok, err = WebhookService.sendSummaryNow(Watcher.getPerfSnapshot().fps)
             hub:notify("Webhook", ok and "Summary embed queued" or tostring(err), 3, ok and "check" or "alert-triangle")
@@ -110,7 +112,8 @@ local function buildDiagnosticsSubTab(ctx, box)
     }))
 
     hub:addPairedButtons(box, {
-        Text = "Run Live Self-Test",
+        Text = "Self-Test",
+        Tooltip = "Run live SPTS diagnostics self-test",
         Func = function()
             local okCall, ok, summary = pcall(Watcher.runSelfTest, {
                 State = State,
@@ -134,7 +137,8 @@ local function buildDiagnosticsSubTab(ctx, box)
             hub:notify("Self-Test", tostring(summary), 4, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Dump Diag JSON",
+        Text = "Dump Diag",
+        Tooltip = "Dump diagnostics JSON snapshot to disk",
         Func = function()
             local ok, res = Watcher.dumpNow()
             hub:notify("Diagnostics", ok and ("Saved " .. tostring(res)) or ("Failed: " .. tostring(res)), 3, ok and "check" or "alert-triangle")
@@ -142,7 +146,8 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Copy Diag Summary",
+        Text = "Copy Diag",
+        Tooltip = "Copy diagnostic summary to clipboard",
         Func = function()
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
@@ -155,7 +160,8 @@ local function buildDiagnosticsSubTab(ctx, box)
             hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Save spts.json Now",
+        Text = "Save JSON",
+        Tooltip = "Save GenesisHub/settings/spts.json now",
         Func = function()
             local ok = Config.save()
             hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
@@ -171,14 +177,16 @@ local function buildDiagnosticsSubTab(ctx, box)
         DoesWrap = true,
     }))
     hub:addPairedButtons(box, {
-        Text = "Auto-Start: SPTS",
+        Text = "Auto: SPTS",
+        Tooltip = "Set autostart.json to SPTS (This Game)",
         Func = function()
             local ok = State.setAutoStart("This Game")
             ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
             hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Auto-Start: All Games",
+        Text = "Auto: All",
+        Tooltip = "Set autostart.json to All Games",
         Func = function()
             local ok = State.setAutoStart("All Games")
             ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
@@ -193,14 +201,20 @@ function TabSystem.build(ctx)
     local tab = hub:addTab("System", "cpu")
     ctx.systemTab = tab
 
-    buildPerfAfkBox(ctx, tab)
+    Theme.safeSection(hub, Watcher, "System/PerfAfk", function()
+        buildPerfAfkBox(ctx, tab)
+    end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Telemetry & Debug")
     local whBox = (rightTabbox and rightTabbox:AddTab("Webhook")) or hub:addRightGroupbox(tab, "Webhook", "bell")
     local diagBox = (rightTabbox and rightTabbox:AddTab("Debug")) or hub:addRightGroupbox(tab, "Debug", "terminal")
 
-    buildWebhookSubTab(ctx, whBox)
-    buildDiagnosticsSubTab(ctx, diagBox)
+    Theme.safeSection(hub, Watcher, "System/Webhook", function()
+        buildWebhookSubTab(ctx, whBox)
+    end)
+    Theme.safeSection(hub, Watcher, "System/Debug", function()
+        buildDiagnosticsSubTab(ctx, diagBox)
+    end)
 end
 
 function TabSystem.refresh(ctx, now, lastRefreshAt)

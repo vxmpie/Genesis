@@ -3,6 +3,7 @@ local Config = require("config")
 local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
+local Watcher = require("watcher")
 local GearService = require("services/gear_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
@@ -138,13 +139,15 @@ local function buildQuestsSubTab(ctx, box)
 
     hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
-        Text = "Claim Main Now",
+        Text = "Claim Main",
+        Tooltip = "Claim Sath Main Quest now",
         Func = function()
             local ok = QuestService.claimMainNow(true)
             hub:notify("Quests", ok and "Claimed Sath Main Quest" or "Sath turn-in did not advance quest", 2, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Claim Daily/Weekly",
+        Text = "Daily/Wk",
+        Tooltip = "Claim completed Daily and Weekly quests",
         Func = function()
             local c = QuestService.claimDailyNow() + QuestService.claimWeeklyNow()
             hub:notify("Quests", "Claimed " .. tostring(c) .. " periodic quest(s)", 2, "check")
@@ -152,13 +155,15 @@ local function buildQuestsSubTab(ctx, box)
     })
 
     hub:addPairedButtons(box, {
-        Text = "Claim Collections",
+        Text = "Claim Coll",
+        Tooltip = "Claim discovered Item Collection rewards",
         Func = function()
             local c = QuestService.claimCollectionsNow()
             hub:notify("Collection", "Claimed " .. tostring(c) .. " item reward(s)", 2, "sparkles")
         end,
     }, {
-        Text = "Claim Index Sets",
+        Text = "Claim Idx",
+        Tooltip = "Claim completed 5-piece Hunt Index set rewards",
         Func = function()
             local c = QuestService.claimIndexSetsNow()
             hub:notify("Hunt Index", "Claimed " .. tostring(c) .. " set reward(s)", 2, "sparkles")
@@ -204,13 +209,15 @@ local function buildLiveEventsSubTab(ctx, box)
     Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
     Theme.addToggle(box, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
     hub:addPairedButtons(box, {
-        Text = "TP to Frost Wraith",
+        Text = "Frost NPC",
+        Tooltip = "Teleport to Frost Wraith special event NPC",
         Func = function()
             local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
             hub:notify("Live Event", ok and "Warped to Frost Wraith" or tostring(err), 2, ok and "compass" or "alert-triangle")
         end,
     }, {
-        Text = "TP to Demon Broker",
+        Text = "Demon NPC",
+        Tooltip = "Teleport to Demon Broker special event NPC",
         Func = function()
             local ok, err = QuestService.tpToSpecialNpc("DemonBroker")
             hub:notify("Live Event", ok and "Warped to Demon Broker" or tostring(err), 2, ok and "compass" or "alert-triangle")
@@ -363,13 +370,15 @@ local function buildGearSkinsSubTab(ctx, box)
     Theme.addToggle(box, "gear_auto_best", "Auto Equip Best Gear", "Monitors data.Items (excluding Shard) and auto-equips best")
     Theme.addToggle(box, "gear_auto_best_on_stat_switch", "Auto Equip Best on Stat Switch (Presence)", "Syncs 1.25 Presence gear 1.5s after training stat switches")
     hub:addPairedButtons(box, {
-        Text = "Equip Best Now",
+        Text = "Equip Best",
+        Tooltip = "Equip best available equipment now",
         Func = function()
             GearService.equipBestNow()
             hub:notify("Gear", "Equipped best equipment", 2, "check")
         end,
     }, {
-        Text = "Unequip All",
+        Text = "Unequip",
+        Tooltip = "Unequip all equipment slots",
         Risky = true,
         Func = function()
             GearService.unequipAllNow()
@@ -408,6 +417,7 @@ local function buildGearSkinsSubTab(ctx, box)
     })
     hub:addPairedButtons(box, {
         Text = "Equip Skin",
+        Tooltip = "Equip selected skin item",
         Func = function()
             local entry = skinLookup[tostring(selectedSkinOpt)]
             if entry and entry.uid and #entry.uid > 0 then
@@ -416,7 +426,8 @@ local function buildGearSkinsSubTab(ctx, box)
             end
         end,
     }, {
-        Text = "Unequip Slot",
+        Text = "Unequip",
+        Tooltip = "Unequip selected skin slot",
         Func = function()
             local entry = skinLookup[tostring(selectedSkinOpt)]
             if entry and entry.slotName and #entry.slotName > 0 then
@@ -426,13 +437,15 @@ local function buildGearSkinsSubTab(ctx, box)
         end,
     })
     hub:addPairedButtons(box, {
-        Text = "Save Preset",
+        Text = "Save Set",
+        Tooltip = "Save current skin preset",
         Func = function()
             local count = GearService.saveSkinPreset()
             hub:notify("Skins", string.format("Saved %d skin slot(s)", count), 2, "save")
         end,
     }, {
-        Text = "Apply Preset",
+        Text = "Apply Set",
+        Tooltip = "Apply saved skin preset",
         Func = function()
             task.spawn(function()
                 local count = GearService.applySkinPreset()
@@ -569,21 +582,35 @@ function TabProgression.build(ctx)
     local prioBox = (leftTabbox and leftTabbox:AddTab("Priority")) or hub:addLeftGroupbox(tab, "Priority", "list-ordered")
     local evBox = (leftTabbox and leftTabbox:AddTab("Events")) or hub:addLeftGroupbox(tab, "Events", "flame")
 
-    buildQuestsSubTab(ctx, qBox)
-    pcall(buildPrioritySubTab, ctx, prioBox)
-    pcall(buildLiveEventsSubTab, ctx, evBox)
+    Theme.safeSection(hub, Watcher, "Progression/Quests", function()
+        buildQuestsSubTab(ctx, qBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Progression/Priority", function()
+        buildPrioritySubTab(ctx, prioBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Progression/Events", function()
+        buildLiveEventsSubTab(ctx, evBox)
+    end)
 
     local rankBox = hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
-    buildRankSquadSubTab(ctx, rankBox)
+    Theme.safeSection(hub, Watcher, "Progression/RankSquad", function()
+        buildRankSquadSubTab(ctx, rankBox)
+    end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Economy & Gear")
     local upBox = (rightTabbox and rightTabbox:AddTab("Stats")) or hub:addRightGroupbox(tab, "Stats", "trending-up")
     local gearBox = (rightTabbox and rightTabbox:AddTab("Gear")) or hub:addRightGroupbox(tab, "Gear", "package")
     local packBox = (rightTabbox and rightTabbox:AddTab("Shop")) or hub:addRightGroupbox(tab, "Shop", "shopping-bag")
 
-    buildMultipliersSubTab(ctx, upBox)
-    buildGearSkinsSubTab(ctx, gearBox)
-    buildPacksShopSubTab(ctx, packBox)
+    Theme.safeSection(hub, Watcher, "Progression/Stats", function()
+        buildMultipliersSubTab(ctx, upBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Progression/Gear", function()
+        buildGearSkinsSubTab(ctx, gearBox)
+    end)
+    Theme.safeSection(hub, Watcher, "Progression/Shop", function()
+        buildPacksShopSubTab(ctx, packBox)
+    end)
 end
 
 function TabProgression.refresh(ctx, now, lastRefreshAt)

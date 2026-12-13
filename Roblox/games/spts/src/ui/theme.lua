@@ -106,6 +106,22 @@ function Theme.findOptionByPattern(opts, targetId, pattern)
     return opts[1]
 end
 
+function Theme.safeSection(hub, watcher, sectionName, fn)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
+    local ok, err = pcall(fn)
+    if hub and type(hub.ensureIdentity) == "function" then
+        hub:ensureIdentity()
+    end
+    if not ok then
+        if watcher and type(watcher.recordAction) == "function" then
+            pcall(watcher.recordAction, "UI_ERR", tostring(sectionName or "Section") .. ": " .. tostring(err))
+        end
+    end
+    return ok, err
+end
+
 function Theme.copyText(str)
     local fn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
     if type(fn) ~= "function" then

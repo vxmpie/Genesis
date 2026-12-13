@@ -84,8 +84,20 @@ local function resolveHeroState()
         deaths,
         dodges
     )
+    local heroTitle = mode
+    if string.find(doing, "Blitz", 1, true) then
+        heroTitle = "Shard Blitz"
+    elseif doing ~= "" and doing ~= "Idle" and doing ~= mode then
+        if string.find(string.lower(doing), string.lower(mode), 1, true) then
+            heroTitle = doing
+        elseif string.find(string.lower(mode), "train", 1, true) and string.find(string.lower(doing), "train", 1, true) then
+            heroTitle = doing
+        else
+            heroTitle = doing
+        end
+    end
     return {
-        title = string.format("%s - %s", mode, doing),
+        title = heroTitle,
         tag = tag,
         state = state,
         accent = accent,
@@ -322,7 +334,8 @@ local function buildHeroAndControls(ctx, tab)
     end)
 
     local _, panicBtn = hub:addPairedButtons(ctrlBox, {
-        Text = "Reset Session",
+        Text = "Reset",
+        Tooltip = "Reset session baseline counters and telemetry",
         Func = function()
             State.captureBaseline()
             State.mobKills = 0
@@ -334,7 +347,8 @@ local function buildHeroAndControls(ctx, tab)
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
         end,
     }, {
-        Text = "Panic SafeZone",
+        Text = "Panic",
+        Tooltip = "Panic teleport to SafeZone and pause all loops",
         Risky = true,
         Func = function()
             TrainService.panicSafeZone()
@@ -362,7 +376,8 @@ local function buildHeroAndControls(ctx, tab)
     end
 
     hub:addPairedButtons(ctrlBox, {
-        Text = "Override Update Pause",
+        Text = "Override",
+        Tooltip = "Override Update Pause and resume automation",
         Func = function()
             State.setUpdateGuardPaused(false, nil)
             State.setPaused(Config.get("pause_all") == true)
@@ -370,7 +385,8 @@ local function buildHeroAndControls(ctx, tab)
             hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
         end,
     }, {
-        Text = "Refresh Discovery",
+        Text = "Refresh",
+        Tooltip = "Refresh Discovery: re-scan live SPTS modules and Workspace",
         Func = function()
             Registry.refresh()
             State.requestDataRefresh()
@@ -559,9 +575,15 @@ function TabCommand.build(ctx)
     local tab = hub:addTab("Command", "activity")
     ctx.commandTab = tab
 
-    buildHeroAndControls(ctx, tab)
-    buildPresetSwitcher(ctx, tab)
-    buildGoalAndTelemetry(ctx, tab)
+    Theme.safeSection(hub, Watcher, "Command/HeroAndControls", function()
+        buildHeroAndControls(ctx, tab)
+    end)
+    Theme.safeSection(hub, Watcher, "Command/Presets", function()
+        buildPresetSwitcher(ctx, tab)
+    end)
+    Theme.safeSection(hub, Watcher, "Command/Telemetry", function()
+        buildGoalAndTelemetry(ctx, tab)
+    end)
 end
 
 function TabCommand.refresh(ctx, now, lastRefreshAt)

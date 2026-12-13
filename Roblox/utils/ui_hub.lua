@@ -491,23 +491,68 @@ local function applyDefaultScheme(Library)
     Library.Scheme.Font = Font.fromEnum(DEFAULT_FONT_ENUM)
 end
 
+local function isMonospaceFont(fontFace, fontEnum)
+    if typeof(fontFace) == "Font" and type(fontFace.Family) == "string" then
+        local fam = string.lower(fontFace.Family)
+        if string.find(fam, "inconsolata", 1, true)
+            or string.find(fam, "roboto mono", 1, true)
+            or string.find(fam, "robotomono", 1, true)
+            or string.find(fam, "code", 1, true)
+            or string.find(fam, "ubuntu", 1, true)
+            or string.find(fam, "arcade", 1, true)
+        then
+            return true
+        end
+    end
+    if typeof(fontEnum) == "EnumItem" and fontEnum == Enum.Font.Code then
+        return true
+    end
+    return false
+end
+
+local function sweepScreenGuiFonts(Library)
+    if type(Library) ~= "table" or not Library.ScreenGui then
+        return
+    end
+    elevateIdentity()
+    local targetFont = Font.fromEnum(DEFAULT_FONT_ENUM)
+    local okDesc, descs = pcall(function()
+        return Library.ScreenGui:GetDescendants()
+    end)
+    if not okDesc or type(descs) ~= "table" then
+        return
+    end
+    for _, inst in ipairs(descs) do
+        if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+            local okF, ff = pcall(function()
+                return inst.FontFace
+            end)
+            local okE, fe = pcall(function()
+                return inst.Font
+            end)
+            if (okF and isMonospaceFont(ff, okE and fe or nil)) or (okE and fe == Enum.Font.Code) then
+                pcall(function()
+                    inst.FontFace = targetFont
+                end)
+            end
+        end
+    end
+end
+
 local function enforceTypographyLock(Library, force)
     if type(Library) ~= "table" then
         return
     end
+    elevateIdentity()
     pcall(function()
         local scheme = Library.Scheme
+        local targetFont = Font.fromEnum(DEFAULT_FONT_ENUM)
         local shouldReset = force == true
         if not shouldReset and type(scheme) == "table" and scheme.Font ~= nil then
             local f = scheme.Font
-            if typeof(f) == "Font" and type(f.Family) == "string" then
-                if string.find(string.lower(f.Family), "inconsolata", 1, true)
-                    or string.find(string.lower(f.Family), "roboto mono", 1, true)
-                    or string.find(string.lower(f.Family), "code", 1, true)
-                then
-                    shouldReset = true
-                end
-            elseif typeof(f) == "EnumItem" and f == Enum.Font.Code then
+            if typeof(f) == "EnumItem" then
+                shouldReset = true
+            elseif typeof(f) == "Font" and isMonospaceFont(f, nil) then
                 shouldReset = true
             end
         elseif not shouldReset and (type(scheme) ~= "table" or scheme.Font == nil) then
@@ -515,10 +560,11 @@ local function enforceTypographyLock(Library, force)
         end
 
         if shouldReset then
+            if type(scheme) == "table" then
+                scheme.Font = targetFont
+            end
             if type(Library.SetFont) == "function" then
-                Library:SetFont(DEFAULT_FONT_ENUM)
-            elseif type(scheme) == "table" then
-                scheme.Font = Font.fromEnum(DEFAULT_FONT_ENUM)
+                Library:SetFont(targetFont)
             end
         end
 
@@ -527,6 +573,8 @@ local function enforceTypographyLock(Library, force)
                 pcall(Library.Options.FontFace.SetValue, Library.Options.FontFace, DEFAULT_FONT_NAME)
             end
         end
+
+        sweepScreenGuiFonts(Library)
     end)
 end
 
@@ -888,6 +936,7 @@ local function sanitizeFiniteNumber(val, defaultVal)
 end
 
 local function resolveGroupContainer(box)
+    elevateIdentity()
     if type(box) ~= "table" then
         return nil
     end
@@ -899,6 +948,7 @@ local function resolveGroupContainer(box)
 end
 
 local function resizeGroupContainer(box)
+    elevateIdentity()
     if type(box) ~= "table" then
         return
     end
@@ -1082,22 +1132,26 @@ local function buildHeroCard(box, opts)
 
     local ctrl = {}
     function ctrl:setTitle(text)
+        elevateIdentity()
         pcall(function()
             titleLabel.Text = tostring(text or "")
         end)
     end
     function ctrl:setStatus(tag, state)
+        elevateIdentity()
         pcall(function()
             applyStatus(tag, state)
         end)
     end
     function ctrl:setMetrics(richText)
+        elevateIdentity()
         pcall(function()
             metricsLabel.Text = tostring(richText or "")
             resizeGroupContainer(box)
         end)
     end
     function ctrl:setAccent(colorOrState)
+        elevateIdentity()
         pcall(function()
             accentBar.BackgroundColor3 = resolveSemanticColor(colorOrState, "F5B82E")
         end)
@@ -1225,6 +1279,7 @@ local function buildProgressBar(box, opts)
     local tweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
     local ctrl = {}
     function ctrl:setProgress(pct, leftText, rightText, state)
+        elevateIdentity()
         pcall(function()
             local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
             if leftText ~= nil then
@@ -1375,6 +1430,7 @@ local function buildSparkChart(box, opts)
 
     local ctrl = {}
     function ctrl:push(val, readoutText)
+        elevateIdentity()
         pcall(function()
             local cleanVal = math.max(0, sanitizeFiniteNumber(val, 0))
             for i = 1, barCount - 1 do
@@ -1388,6 +1444,7 @@ local function buildSparkChart(box, opts)
         end)
     end
     function ctrl:setSeries(series, readoutText)
+        elevateIdentity()
         pcall(function()
             local list = type(series) == "table" and series or {}
             local len = #list
@@ -1454,18 +1511,24 @@ local function buildPresetGrid(box, presets, opts)
         return ctrl
     end
 
+    local rowHeight = 30
+    local rowGap = 6
+    local colGap = 6
+    local validPresets = {}
+    for _, preset in ipairs(presets) do
+        if type(preset) == "table" then
+            table.insert(validPresets, preset)
+        end
+    end
+    local totalCount = #validPresets
+    local rowCount = math.max(1, math.ceil(totalCount / cols))
+    local totalHeight = (rowCount * rowHeight) + ((rowCount - 1) * rowGap)
+
     local gridFrame = Instance.new("Frame")
     gridFrame.Name = "GenesisPresetGrid"
-    gridFrame.Size = UDim2.new(1, 0, 0, 0)
-    gridFrame.AutomaticSize = Enum.AutomaticSize.Y
+    gridFrame.Size = UDim2.new(1, 0, 0, totalHeight)
     gridFrame.BackgroundTransparency = 1
     gridFrame.Parent = container
-
-    local gridLayout = Instance.new("UIGridLayout")
-    gridLayout.CellSize = UDim2.new(1 / cols, -4, 0, 30)
-    gridLayout.CellPadding = UDim2.fromOffset(6, 6)
-    gridLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    gridLayout.Parent = gridFrame
 
     local activeId = opts.activeId
     local itemsById = {}
@@ -1483,47 +1546,55 @@ local function buildPresetGrid(box, presets, opts)
         end
     end
 
-    for idx, preset in ipairs(presets) do
-        if type(preset) == "table" then
-            local id = preset.id ~= nil and preset.id or tostring(idx)
-            local btn = Instance.new("TextButton")
-            btn.Name = "Preset_" .. tostring(id)
+    for idx, preset in ipairs(validPresets) do
+        local id = preset.id ~= nil and preset.id or tostring(idx)
+        local rowIdx = math.floor((idx - 1) / cols)
+        local colIdx = (idx - 1) % cols
+        local itemsInRow = math.min(cols, totalCount - (rowIdx * cols))
+        local widthScale = 1 / itemsInRow
+        local padAdjust = (itemsInRow > 1) and (-colGap * (itemsInRow - 1) / itemsInRow) or 0
+        local xOffset = (itemsInRow > 1) and (colIdx * (colGap / itemsInRow)) or 0
+        local yOffset = rowIdx * (rowHeight + rowGap)
+
+        local btn = Instance.new("TextButton")
+        btn.Name = "Preset_" .. tostring(id)
+        btn.Size = UDim2.new(widthScale, math.floor(padAdjust), 0, rowHeight)
+        btn.Position = UDim2.new(colIdx * widthScale, math.floor(xOffset), 0, yOffset)
+        btn.BackgroundColor3 = idleBg
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Font = Enum.Font.GothamBold
+        btn.TextSize = 11
+        btn.TextColor3 = Color3.fromHex("F1F5F9")
+        btn.TextTruncate = Enum.TextTruncate.AtEnd
+        btn.Text = tostring(preset.label or id)
+        btn.Parent = gridFrame
+
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, 6)
+        c.Parent = btn
+
+        local s = Instance.new("UIStroke")
+        local accentCol = preset.accent and resolveSemanticColor(preset.accent, "222633") or defaultBorder
+        s.Color = accentCol
+        s.Thickness = 1
+        s.Parent = btn
+
+        itemsById[id] = { button = btn, stroke = s, baseBorder = accentCol }
+
+        table.insert(conns, btn.MouseEnter:Connect(function()
+            btn.BackgroundColor3 = hoverBg
+        end))
+        table.insert(conns, btn.MouseLeave:Connect(function()
             btn.BackgroundColor3 = idleBg
-            btn.BorderSizePixel = 0
-            btn.AutoButtonColor = false
-            btn.Font = Enum.Font.GothamBold
-            btn.TextSize = 11
-            btn.TextColor3 = Color3.fromHex("F1F5F9")
-            btn.Text = tostring(preset.label or id)
-            btn.LayoutOrder = idx
-            btn.Parent = gridFrame
-
-            local c = Instance.new("UICorner")
-            c.CornerRadius = UDim.new(0, 6)
-            c.Parent = btn
-
-            local s = Instance.new("UIStroke")
-            local accentCol = preset.accent and resolveSemanticColor(preset.accent, "222633") or defaultBorder
-            s.Color = accentCol
-            s.Thickness = 1
-            s.Parent = btn
-
-            itemsById[id] = { button = btn, stroke = s, baseBorder = accentCol }
-
-            table.insert(conns, btn.MouseEnter:Connect(function()
-                btn.BackgroundColor3 = hoverBg
-            end))
-            table.insert(conns, btn.MouseLeave:Connect(function()
-                btn.BackgroundColor3 = idleBg
-            end))
-            table.insert(conns, btn.MouseButton1Click:Connect(function()
-                activeId = id
-                updateActiveBorders()
-                if type(preset.onClick) == "function" then
-                    pcall(preset.onClick, id)
-                end
-            end))
-        end
+        end))
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            activeId = id
+            updateActiveBorders()
+            if type(preset.onClick) == "function" then
+                pcall(preset.onClick, id)
+            end
+        end))
     end
 
     updateActiveBorders()
@@ -1531,6 +1602,7 @@ local function buildPresetGrid(box, presets, opts)
 
     local ctrl = {}
     function ctrl:setActive(id)
+        elevateIdentity()
         pcall(function()
             activeId = id
             updateActiveBorders()
@@ -1807,6 +1879,7 @@ local function buildMiniHudPill(hub, text, _icon)
         screenGui = gui,
     }
     function pill:setText(line1, line2)
+        elevateIdentity()
         pcall(function()
             line1Label.Text = tostring(line1 or "")
             if type(line2) == "string" and #line2 > 0 then
@@ -1819,6 +1892,7 @@ local function buildMiniHudPill(hub, text, _icon)
         end)
     end
     function pill:setStatus(state)
+        elevateIdentity()
         pcall(function()
             local col = resolveSemanticColor(state or "idle", "64748B")
             statusDot.BackgroundColor3 = col
@@ -1826,6 +1900,7 @@ local function buildMiniHudPill(hub, text, _icon)
         end)
     end
     function pill:setProgress(pct)
+        elevateIdentity()
         pcall(function()
             if pct == nil then
                 progTrack.Visible = false
@@ -2074,27 +2149,40 @@ local function buildSectionHeader(box, title)
 end
 
 local function stylePairedButtonVisuals(btn)
+    elevateIdentity()
     if type(btn) ~= "table" then
         return
     end
     pcall(function()
         if btn.Base and typeof(btn.Base) == "Instance" and btn.Base:IsA("GuiObject") then
             btn.Base.ClipsDescendants = true
+            local pad = btn.Base:FindFirstChildOfClass("UIPadding")
+            if pad then
+                pad.PaddingLeft = UDim.new(0, 3)
+                pad.PaddingRight = UDim.new(0, 3)
+            end
         end
         if btn.Content and typeof(btn.Content) == "Instance" and btn.Content:IsA("GuiObject") then
             btn.Content.ClipsDescendants = true
+            local cpad = btn.Content:FindFirstChildOfClass("UIPadding")
+            if cpad then
+                cpad.PaddingLeft = UDim.new(0, 2)
+                cpad.PaddingRight = UDim.new(0, 2)
+            end
         end
         if btn.Label and typeof(btn.Label) == "Instance" and btn.Label:IsA("TextLabel") then
+            btn.Label.Size = UDim2.new(1, -4, 1, 0)
             btn.Label.TextTruncate = Enum.TextTruncate.AtEnd
             btn.Label.TextWrapped = false
             btn.Label.TextScaled = false
             btn.Label.TextSize = 12
-            btn.Label.Font = DEFAULT_FONT_ENUM
+            btn.Label.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
         end
     end)
 end
 
 function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
+    elevateIdentity()
     if not container or type(container.AddButton) ~= "function" then
         return nil, nil
     end
@@ -2626,7 +2714,7 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
-        Font = DEFAULT_FONT_ENUM,
+        Font = Font.fromEnum(DEFAULT_FONT_ENUM),
         CornerRadius = 10,
         EnableSidebarResize = true,
         TabSwipeFrom = "auto",
@@ -2681,6 +2769,7 @@ function UIHub.create(opts)
     Window._genesisSaveManager = SaveManager
 
     applyComboWickStyling(Library, Window, floatingToggle)
+    enforceTypographyLock(Library, true)
 
     local origTitle = opts.title or "Genesis Hub"
     local origFooter = opts.footer or "Genesis Suite"
@@ -2746,6 +2835,7 @@ function UIHub.create(opts)
     end
 
     function hub:addTab(name, icon, description)
+        self:ensureIdentity()
         local tab = nil
         if type(description) == "string" and #description > 0 then
             tab = safeCall(self.Window.AddTab, self.Window, {
@@ -2792,6 +2882,7 @@ function UIHub.create(opts)
     end
 
     function hub:addDraggablePill(text, icon)
+        self:ensureIdentity()
         local pill = buildMiniHudPill(self, text, icon)
         if pill then
             table.insert(self._floats, pill)
@@ -2833,10 +2924,12 @@ function UIHub.create(opts)
     end
 
     function hub:addPairedButtons(container, primarySpec, secondarySpec)
+        self:ensureIdentity()
         return UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     end
 
     function hub:addSectionHeader(box, title)
+        self:ensureIdentity()
         local ctrl = buildSectionHeader(box, title)
         if type(ctrl) == "table" and type(ctrl.destroy) == "function" then
             table.insert(self._widgets, ctrl)
@@ -2852,10 +2945,12 @@ function UIHub.create(opts)
     end
 
     function hub:addLeftGroupbox(tab, name, icon, collapsed, disableCollapsing)
+        self:ensureIdentity()
         return addGroupbox(tab, 1, name, icon, collapsed, disableCollapsing)
     end
 
     function hub:addRightGroupbox(tab, name, icon, collapsed, disableCollapsing)
+        self:ensureIdentity()
         return addGroupbox(tab, 2, name, icon, collapsed, disableCollapsing)
     end
 
@@ -2940,14 +3035,17 @@ function UIHub.create(opts)
     end
 
     function hub:addLeftTabbox(tab, name)
+        self:ensureIdentity()
         return addTabbox(tab, "Left", name)
     end
 
     function hub:addRightTabbox(tab, name)
+        self:ensureIdentity()
         return addTabbox(tab, "Right", name)
     end
 
     function hub:addDependencyBox(container)
+        self:ensureIdentity()
         if not container then
             return nil
         end
@@ -2959,24 +3057,28 @@ function UIHub.create(opts)
     end
 
     function hub:addHeroCard(box, cardOpts)
+        self:ensureIdentity()
         local ctrl = buildHeroCard(box, cardOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
 
     function hub:addProgressBar(box, barOpts)
+        self:ensureIdentity()
         local ctrl = buildProgressBar(box, barOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
 
     function hub:addSparkChart(box, chartOpts)
+        self:ensureIdentity()
         local ctrl = buildSparkChart(box, chartOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
 
     function hub:addPresetGrid(box, presets, gridOpts)
+        self:ensureIdentity()
         local ctrl = buildPresetGrid(box, presets, gridOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
