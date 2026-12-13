@@ -467,8 +467,9 @@ local function fixWindowHeaderTitle(Library, titleText)
     pcall(function()
         elevateIdentity()
         for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") and inst.Text == wanted and inst.TextSize >= 18 then
-                inst.TextSize = 15
+            if inst:IsA("TextLabel") and inst.Text == wanted then
+                inst.TextSize = 14
+                inst.TextScaled = false
                 inst.TextTruncate = Enum.TextTruncate.None
                 inst.TextWrapped = false
                 inst.AutomaticSize = Enum.AutomaticSize.X
@@ -477,6 +478,9 @@ local function fixWindowHeaderTitle(Library, titleText)
                 local holder = inst.Parent
                 if holder and holder:IsA("GuiObject") then
                     holder.ClipsDescendants = false
+                    if holder.Parent and holder.Parent:IsA("GuiObject") then
+                        holder.Parent.ClipsDescendants = false
+                    end
                 end
                 break
             end

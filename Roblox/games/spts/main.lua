@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "89c61f2",
-    builtAt = "2026-12-13 14:22",
+    commit = "856d3d7",
+    builtAt = "2026-12-13 14:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "856d3d7", date = "2026-12-13", message = "fix(spts): auto-refresh radar players and fix spark chart metric scaling" },
         { hash = "89c61f2", date = "2026-12-13", message = "fix(spts): sync SlamHammer one-hit formula to v1524 in canOneHitFS" },
         { hash = "757f8f2", date = "2026-12-13", message = "feat(spts): wire verified v1524 HideNameOnBoards and HideAura settings guards" },
         { hash = "0849854", date = "2026-12-13", message = "fix(spts): v1524 stabilization, identity guards, BootUiErrors self-test, quest_auto perf, BT WARP throttle" },
@@ -38,7 +39,6 @@ return {
         { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
         { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
         { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
-        { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
     },
 }
 end
@@ -514,8 +514,9 @@ local function fixWindowHeaderTitle(Library, titleText)
     pcall(function()
         elevateIdentity()
         for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") and inst.Text == wanted and inst.TextSize >= 18 then
-                inst.TextSize = 15
+            if inst:IsA("TextLabel") and inst.Text == wanted then
+                inst.TextSize = 14
+                inst.TextScaled = false
                 inst.TextTruncate = Enum.TextTruncate.None
                 inst.TextWrapped = false
                 inst.AutomaticSize = Enum.AutomaticSize.X
@@ -524,6 +525,9 @@ local function fixWindowHeaderTitle(Library, titleText)
                 local holder = inst.Parent
                 if holder and holder:IsA("GuiObject") then
                     holder.ClipsDescendants = false
+                    if holder.Parent and holder.Parent:IsA("GuiObject") then
+                        holder.Parent.ClipsDescendants = false
+                    end
                 end
                 break
             end
