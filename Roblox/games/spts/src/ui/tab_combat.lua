@@ -28,6 +28,7 @@ end
 
 local function buildMobBlitzSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "TARGETING")
     Theme.addToggle(box, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
     local zModeDd = box:AddDropdown("cb_zone_mode", {
         Values = { "Auto Best Safe", "Shard Blitz (All Safe)", "Manual" },
@@ -57,6 +58,7 @@ local function buildMobBlitzSubTab(ctx, box)
     })
     Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
 
+    hub:addSectionHeader(box, "SWEEP & PRIORITY")
     Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
     Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
     local sweepTog = Theme.addToggle(box, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
@@ -176,6 +178,7 @@ end
 
 local function buildStanceSkillsSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "STANCE")
     box:AddDropdown("cb_position_mode", {
         Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
         Default = Config.get("cb_position_mode"),
@@ -185,6 +188,7 @@ local function buildStanceSkillsSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
+    hub:addSectionHeader(box, "SKILL ROTATION")
     local skillModeDd = box:AddDropdown("cb_skill_mode", {
         Values = { "Auto Smart", "Manual" },
         Default = Config.get("cb_skill_mode"),
@@ -244,25 +248,25 @@ function TabCombat.build(ctx)
     end
 
     local leftTabbox = hub:addLeftTabbox(tab, "Targets")
-    local mobBox = (leftTabbox and leftTabbox:AddTab("Mob & Blitz")) or hub:addLeftGroupbox(tab, "Mob & Blitz", "crosshair")
-    local idxBox = (leftTabbox and leftTabbox:AddTab("Hunt Index")) or hub:addLeftGroupbox(tab, "Hunt Index", "trophy")
-    local repBox = (leftTabbox and leftTabbox:AddTab("PvP Rep")) or hub:addLeftGroupbox(tab, "PvP Rep", "skull")
+    local mobBox = (leftTabbox and leftTabbox:AddTab("Mobs")) or hub:addLeftGroupbox(tab, "Mobs", "crosshair")
+    local idxBox = (leftTabbox and leftTabbox:AddTab("Index")) or hub:addLeftGroupbox(tab, "Index", "trophy")
+    local repBox = (leftTabbox and leftTabbox:AddTab("PvP")) or hub:addLeftGroupbox(tab, "PvP", "skull")
 
-    safeSection("Mob & Blitz", function()
+    safeSection("Mobs", function()
         buildMobBlitzSubTab(ctx, mobBox)
     end)
-    safeSection("Hunt Index", function()
+    safeSection("Index", function()
         buildHuntIndexSubTab(ctx, idxBox)
     end)
-    safeSection("PvP Rep", function()
+    safeSection("PvP", function()
         buildPvpRepSubTab(ctx, repBox)
     end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Combat Engine")
-    local stanceBox = (rightTabbox and rightTabbox:AddTab("Stance & Skills")) or hub:addRightGroupbox(tab, "Stance & Skills", "sliders")
+    local stanceBox = (rightTabbox and rightTabbox:AddTab("Skills")) or hub:addRightGroupbox(tab, "Skills", "sliders")
     local safetyBox = (rightTabbox and rightTabbox:AddTab("Safety")) or hub:addRightGroupbox(tab, "Safety", "shield")
 
-    safeSection("Stance & Skills", function()
+    safeSection("Skills", function()
         buildStanceSkillsSubTab(ctx, stanceBox)
     end)
     safeSection("Safety", function()

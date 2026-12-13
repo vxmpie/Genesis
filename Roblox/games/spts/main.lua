@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "8033fe7",
-    builtAt = "2026-12-13 09:49",
+    commit = "7a21229",
+    builtAt = "2026-12-13 10:37",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
         { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
         { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
         { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
@@ -38,7 +39,6 @@ return {
         { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
         { hash = "6381df2", date = "2026-12-12", message = "feat(spts): Phase 3.1 quest CPU fix, same-chain BT warp, QuestService fixes, and Dashboard redesign" },
         { hash = "b657000", date = "2026-12-12", message = "feat(spts): Phase 3 Dashboard audit, rolling ETA, Quest Priority Router, Live Events & TimeCoin HUD" },
-        { hash = "f0f41b9", date = "2026-12-12", message = "build(spts): rebuild main.lua for phase 2.2 hotfix" },
     },
 }
 end
@@ -65,13 +65,17 @@ local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
 local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
+local DEFAULT_FONT_ENUM = Enum.Font.GothamMedium
+local DEFAULT_FONT_NAME = "GothamMedium"
+
 local OBSIDIAN_SOVEREIGN_HEX = {
     FontColor = "f1f5f9",
-    MainColor = "12141b",
-    AccentColor = "f5b82e",
-    BackgroundColor = "0b0c10",
-    OutlineColor = "222633",
+    MainColor = "141821",
+    AccentColor = "eab308",
+    BackgroundColor = "090b0f",
+    OutlineColor = "252b3b",
     BackgroundImage = "",
+    FontFace = DEFAULT_FONT_NAME,
 }
 
 local GENESIS_GOLD_HEX = {
@@ -81,6 +85,7 @@ local GENESIS_GOLD_HEX = {
     BackgroundColor = "0d0d0f",
     OutlineColor = "2c2820",
     BackgroundImage = "",
+    FontFace = DEFAULT_FONT_NAME,
 }
 
 local GENESIS_THEMES = {
@@ -104,6 +109,7 @@ local GENESIS_THEMES = {
             BackgroundColor = "0a0e14",
             OutlineColor = "1e2d3d",
             BackgroundImage = "",
+            FontFace = DEFAULT_FONT_NAME,
         },
     },
     {
@@ -116,6 +122,7 @@ local GENESIS_THEMES = {
             BackgroundColor = "090f0d",
             OutlineColor = "1e322b",
             BackgroundImage = "",
+            FontFace = DEFAULT_FONT_NAME,
         },
     },
     {
@@ -128,6 +135,7 @@ local GENESIS_THEMES = {
             BackgroundColor = "100a0c",
             OutlineColor = "331d23",
             BackgroundImage = "",
+            FontFace = DEFAULT_FONT_NAME,
         },
     },
 }
@@ -527,6 +535,46 @@ local function applyDefaultScheme(Library)
     Library.Scheme.AccentColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
     Library.Scheme.FontColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor)
     Library.Scheme.BackgroundImage = ""
+    Library.Scheme.Font = Font.fromEnum(DEFAULT_FONT_ENUM)
+end
+
+local function enforceTypographyLock(Library, force)
+    if type(Library) ~= "table" then
+        return
+    end
+    pcall(function()
+        local scheme = Library.Scheme
+        local shouldReset = force == true
+        if not shouldReset and type(scheme) == "table" and scheme.Font ~= nil then
+            local f = scheme.Font
+            if typeof(f) == "Font" and type(f.Family) == "string" then
+                if string.find(string.lower(f.Family), "inconsolata", 1, true)
+                    or string.find(string.lower(f.Family), "roboto mono", 1, true)
+                    or string.find(string.lower(f.Family), "code", 1, true)
+                then
+                    shouldReset = true
+                end
+            elseif typeof(f) == "EnumItem" and f == Enum.Font.Code then
+                shouldReset = true
+            end
+        elseif not shouldReset and (type(scheme) ~= "table" or scheme.Font == nil) then
+            shouldReset = true
+        end
+
+        if shouldReset then
+            if type(Library.SetFont) == "function" then
+                Library:SetFont(DEFAULT_FONT_ENUM)
+            elseif type(scheme) == "table" then
+                scheme.Font = Font.fromEnum(DEFAULT_FONT_ENUM)
+            end
+        end
+
+        if Library.Options and Library.Options.FontFace and type(Library.Options.FontFace.SetValue) == "function" then
+            if shouldReset or tostring(Library.Options.FontFace.Value or "") == "Code" then
+                pcall(Library.Options.FontFace.SetValue, Library.Options.FontFace, DEFAULT_FONT_NAME)
+            end
+        end
+    end)
 end
 
 local function buildFallbackGui(titleText, onUnload)
@@ -731,6 +779,106 @@ local function addGroupbox(tab, side, name, icon, collapsed, disableCollapsing)
     return box
 end
 
+local function hardenTabboxSubTabHeader(subTab, tabbox)
+    if type(subTab) ~= "table" then
+        return
+    end
+    local btnHolder = subTab.ButtonHolder
+    local underline = nil
+    if btnHolder and typeof(btnHolder) == "Instance" and btnHolder:IsA("GuiObject") then
+        pcall(function()
+            btnHolder.ClipsDescendants = true
+            local pad = btnHolder:FindFirstChild("GenesisTabHeaderPad")
+            if not pad then
+                pad = Instance.new("UIPadding")
+                pad.Name = "GenesisTabHeaderPad"
+                pad.Parent = btnHolder
+            end
+            pad.PaddingLeft = UDim.new(0, 4)
+            pad.PaddingRight = UDim.new(0, 4)
+
+            for _, desc in ipairs(btnHolder:GetDescendants()) do
+                if desc:IsA("Frame") then
+                    desc.ClipsDescendants = true
+                    if desc.AutomaticSize == Enum.AutomaticSize.X then
+                        desc.AutomaticSize = Enum.AutomaticSize.None
+                        desc.Size = UDim2.new(1, 0, 0, 18)
+                    end
+                elseif desc:IsA("TextLabel") then
+                    desc.AutomaticSize = Enum.AutomaticSize.None
+                    desc.Size = UDim2.new(1, 0, 0, 18)
+                    desc.TextTruncate = Enum.TextTruncate.AtEnd
+                    desc.TextWrapped = false
+                    desc.TextScaled = false
+                    desc.TextSize = 12
+                    desc.Font = DEFAULT_FONT_ENUM
+                    desc.TextXAlignment = Enum.TextXAlignment.Center
+                end
+            end
+
+            underline = btnHolder:FindFirstChild("GenesisTabUnderline")
+            if not underline then
+                underline = Instance.new("Frame")
+                underline.Name = "GenesisTabUnderline"
+                underline.AnchorPoint = Vector2.new(0.5, 1)
+                underline.Position = UDim2.new(0.5, 0, 1, 0)
+                underline.Size = UDim2.new(0.75, 0, 0, 2)
+                underline.BackgroundColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
+                underline.BorderSizePixel = 0
+                underline.ZIndex = (btnHolder.ZIndex or 1) + 2
+                local uc = Instance.new("UICorner")
+                uc.CornerRadius = UDim.new(0, 2)
+                uc.Parent = underline
+                underline.Parent = btnHolder
+            end
+            underline.Visible = (tabbox and tabbox.ActiveTab == subTab) or false
+        end)
+    end
+
+    if type(subTab.Show) == "function" and not subTab._genesisHeaderHooked then
+        subTab._genesisHeaderHooked = true
+        local origShow = subTab.Show
+        subTab.Show = function(selfSub, ...)
+            local res = table.pack(origShow(selfSub, ...))
+            pcall(function()
+                if underline and underline.Parent then
+                    underline.Visible = true
+                end
+            end)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(subTab.Hide) == "function" and not subTab._genesisHideHooked then
+        subTab._genesisHideHooked = true
+        local origHide = subTab.Hide
+        subTab.Hide = function(selfSub, ...)
+            local res = table.pack(origHide(selfSub, ...))
+            pcall(function()
+                if underline and underline.Parent then
+                    underline.Visible = false
+                end
+            end)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+end
+
+local function wrapTabboxHardening(tb)
+    if type(tb) ~= "table" or type(tb.AddTab) ~= "function" or tb._genesisAddTabWrapped then
+        return tb
+    end
+    tb._genesisAddTabWrapped = true
+    local origAddTab = tb.AddTab
+    tb.AddTab = function(selfTb, subName, iconName, maxHeight)
+        local subTab = origAddTab(selfTb, subName, iconName, maxHeight)
+        if subTab then
+            hardenTabboxSubTabHeader(subTab, selfTb)
+        end
+        return subTab
+    end
+    return tb
+end
+
 local function addTabbox(tab, side, name)
     if not tab then
         return nil
@@ -748,7 +896,7 @@ local function addTabbox(tab, side, name)
         end
     end
     if tb then
-        return tb
+        return wrapTabboxHardening(tb)
     end
     local fallbackBox = addGroupbox(tab, side == "Right" and 2 or 1, name, nil, false, false)
     if fallbackBox and type(fallbackBox.AddTab) ~= "function" then
@@ -1909,20 +2057,104 @@ function UIHub.createLoading(hubOrLibrary, opts)
     return wrapper
 end
 
+local function buildSectionHeader(box, title)
+    local cleanTitle = string.upper(tostring(title or ""))
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, string.format('<font color="#94A3B8" size="11"><b>%s</b></font>', cleanTitle))
+        if type(lbl) == "table" and lbl.TextLabel and typeof(lbl.TextLabel) == "Instance" then
+            pcall(function()
+                lbl.TextLabel.RichText = true
+            end)
+        end
+        return lbl
+    end
+
+    local row = Instance.new("Frame")
+    row.Name = "GenesisSectionHeader"
+    row.Size = UDim2.new(1, 0, 0, 20)
+    row.BackgroundTransparency = 1
+    row.BorderSizePixel = 0
+    row.Parent = container
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 4)
+    pad.PaddingBottom = UDim.new(0, 2)
+    pad.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Name = "Title"
+    lbl.Size = UDim2.new(1, 0, 1, -1)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextColor3 = Color3.fromHex("94A3B8")
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextYAlignment = Enum.TextYAlignment.Bottom
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.TextWrapped = false
+    lbl.Text = cleanTitle
+    lbl.Parent = row
+
+    local hairline = Instance.new("Frame")
+    hairline.Name = "Hairline"
+    hairline.AnchorPoint = Vector2.new(0, 1)
+    hairline.Position = UDim2.new(0, 0, 1, 0)
+    hairline.Size = UDim2.new(1, 0, 0, 1)
+    hairline.BackgroundColor3 = Color3.fromHex("252B3B")
+    hairline.BorderSizePixel = 0
+    hairline.Parent = row
+
+    resizeGroupContainer(box)
+    return {
+        frame = row,
+        label = lbl,
+        destroy = function()
+            pcall(function()
+                if row and row.Parent then
+                    row:Destroy()
+                end
+                resizeGroupContainer(box)
+            end)
+        end,
+    }
+end
+
+local function stylePairedButtonVisuals(btn)
+    if type(btn) ~= "table" then
+        return
+    end
+    pcall(function()
+        if btn.Base and typeof(btn.Base) == "Instance" and btn.Base:IsA("GuiObject") then
+            btn.Base.ClipsDescendants = true
+        end
+        if btn.Content and typeof(btn.Content) == "Instance" and btn.Content:IsA("GuiObject") then
+            btn.Content.ClipsDescendants = true
+        end
+        if btn.Label and typeof(btn.Label) == "Instance" and btn.Label:IsA("TextLabel") then
+            btn.Label.TextTruncate = Enum.TextTruncate.AtEnd
+            btn.Label.TextWrapped = false
+            btn.Label.TextScaled = false
+            btn.Label.TextSize = 12
+            btn.Label.Font = DEFAULT_FONT_ENUM
+        end
+    end)
+end
+
 function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     if not container or type(container.AddButton) ~= "function" then
         return nil, nil
     end
-    local t1 = type(primarySpec) == "table" and tostring(primarySpec.Text or "") or ""
-    local t2 = type(secondarySpec) == "table" and tostring(secondarySpec.Text or "") or ""
     local primaryBtn = safeCall(container.AddButton, container, primarySpec)
     local secondaryBtn = nil
-    if #t1 <= 11 and #t2 <= 11 and primaryBtn and type(primaryBtn.AddButton) == "function" then
+    if primaryBtn and type(primaryBtn.AddButton) == "function" then
         secondaryBtn = safeCall(primaryBtn.AddButton, primaryBtn, secondarySpec)
     end
     if not secondaryBtn then
         secondaryBtn = safeCall(container.AddButton, container, secondarySpec)
     end
+    stylePairedButtonVisuals(primaryBtn)
+    stylePairedButtonVisuals(secondaryBtn)
     return primaryBtn, secondaryBtn
 end
 
@@ -2240,17 +2472,20 @@ function UIHub.attachSettingsTab(window, opts)
                 AccentColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor),
                 FontColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor),
                 BackgroundImage = "",
+                FontFace = DEFAULT_FONT_NAME,
             })
             if themeGroup then
                 ThemeManager:ApplyToGroupbox(themeGroup)
             else
                 ThemeManager:ApplyToTab(settingsTab)
             end
+            enforceTypographyLock(Library, false)
             if type(ThemeManager.UpdateTheme) == "function" and not ThemeManager._genesisRimHooked then
                 ThemeManager._genesisRimHooked = true
                 local origUpdate = ThemeManager.UpdateTheme
                 ThemeManager.UpdateTheme = function(self, ...)
                     local res = table.pack(origUpdate(self, ...))
+                    enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
                     return table.unpack(res, 1, res.n)
                 end
@@ -2260,6 +2495,7 @@ function UIHub.attachSettingsTab(window, opts)
                 local origApply = ThemeManager.ApplyTheme
                 ThemeManager.ApplyTheme = function(self, ...)
                     local res = table.pack(origApply(self, ...))
+                    enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
                     return table.unpack(res, 1, res.n)
                 end
@@ -2267,6 +2503,7 @@ function UIHub.attachSettingsTab(window, opts)
             pcall(function()
                 ThemeManager:LoadDefault()
             end)
+            enforceTypographyLock(Library, false)
             applyMainFrameRim(Library)
         end)
     end
@@ -2397,6 +2634,9 @@ local function makeFallbackHub(fallbackGui, Library)
         addPairedButtons = function()
             return nil, nil
         end,
+        addSectionHeader = function()
+            return nil
+        end,
         isVisible = function(self)
             return self.fallbackGui ~= nil and self.fallbackGui.Parent ~= nil
         end,
@@ -2433,7 +2673,7 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
-        Font = Enum.Font.Gotham,
+        Font = DEFAULT_FONT_ENUM,
         CornerRadius = 10,
         EnableSidebarResize = true,
         TabSwipeFrom = "auto",
@@ -2641,6 +2881,14 @@ function UIHub.create(opts)
 
     function hub:addPairedButtons(container, primarySpec, secondarySpec)
         return UIHub.addPairedButtons(container, primarySpec, secondarySpec)
+    end
+
+    function hub:addSectionHeader(box, title)
+        local ctrl = buildSectionHeader(box, title)
+        if type(ctrl) == "table" and type(ctrl.destroy) == "function" then
+            table.insert(self._widgets, ctrl)
+        end
+        return ctrl
     end
 
     function hub:addSubTab(tab, name, icon)
@@ -17274,6 +17522,8 @@ local Watcher = require("watcher")
 -- --- Module ---
 local RadarService = {}
 
+RadarService.INSPECT_TOOLTIP = "Ignores spoofable Rank Badge; enemy FS/PP is server-private."
+
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
 
@@ -17430,26 +17680,26 @@ end
 function RadarService.formatInspectText(plr)
     local info = RadarService.inspectPlayer(plr)
     if not info then
-        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect un-spoofable server telemetry.'
+        return '<font color="#94A3B8"><b>No Target Selected</b></font>\nSelect a player to inspect live telemetry.'
     end
-    local distStr = (info.dist >= 0) and (tostring(info.dist) .. " studs") or "No Character"
-    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None visible"
+    local distStr = (info.dist >= 0) and (tostring(info.dist) .. "m") or "?"
+    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     return string.format(
-        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Real Rep: %s | Dist: %s\nHP: %s / %s (MaxHP = BT Proxy)\nSafeZone: %s | Invisible: %s\nVisible Gear/Auras: %s\nNote: Ignores spoofable Rank Badge; enemy FS/PP is server-private.\nVerdict: <font color="%s"><b>%s</b></font>',
+        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s',
         info.verdictColor,
         info.name,
         info.displayName,
+        distStr,
+        info.verdictColor,
+        info.verdict,
         info.status,
         repStr,
-        distStr,
-        State.formatNumber(info.hp),
-        State.formatNumber(info.maxHp),
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
-        gearStr,
-        info.verdictColor,
-        info.verdict
+        State.formatNumber(info.hp),
+        State.formatNumber(info.maxHp),
+        gearStr
     )
 end
 
@@ -23126,6 +23376,7 @@ end
 
 local function buildMobBlitzSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "TARGETING")
     Theme.addToggle(box, "cb_enabled", "Enable Auto-Mob Farm", "Target monster zones and rotate unlocked skills")
     local zModeDd = box:AddDropdown("cb_zone_mode", {
         Values = { "Auto Best Safe", "Shard Blitz (All Safe)", "Manual" },
@@ -23155,6 +23406,7 @@ local function buildMobBlitzSubTab(ctx, box)
     })
     Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
 
+    hub:addSectionHeader(box, "SWEEP & PRIORITY")
     Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
     Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
     local sweepTog = Theme.addToggle(box, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
@@ -23274,6 +23526,7 @@ end
 
 local function buildStanceSkillsSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "STANCE")
     box:AddDropdown("cb_position_mode", {
         Values = { "Auto Smart (Hover / FS Orbit)", "Hover Above", "FS Orbit (Close)", "Bullet Kite (Far)", "Melee Dip" },
         Default = Config.get("cb_position_mode"),
@@ -23283,6 +23536,7 @@ local function buildStanceSkillsSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
+    hub:addSectionHeader(box, "SKILL ROTATION")
     local skillModeDd = box:AddDropdown("cb_skill_mode", {
         Values = { "Auto Smart", "Manual" },
         Default = Config.get("cb_skill_mode"),
@@ -23342,25 +23596,25 @@ function TabCombat.build(ctx)
     end
 
     local leftTabbox = hub:addLeftTabbox(tab, "Targets")
-    local mobBox = (leftTabbox and leftTabbox:AddTab("Mob & Blitz")) or hub:addLeftGroupbox(tab, "Mob & Blitz", "crosshair")
-    local idxBox = (leftTabbox and leftTabbox:AddTab("Hunt Index")) or hub:addLeftGroupbox(tab, "Hunt Index", "trophy")
-    local repBox = (leftTabbox and leftTabbox:AddTab("PvP Rep")) or hub:addLeftGroupbox(tab, "PvP Rep", "skull")
+    local mobBox = (leftTabbox and leftTabbox:AddTab("Mobs")) or hub:addLeftGroupbox(tab, "Mobs", "crosshair")
+    local idxBox = (leftTabbox and leftTabbox:AddTab("Index")) or hub:addLeftGroupbox(tab, "Index", "trophy")
+    local repBox = (leftTabbox and leftTabbox:AddTab("PvP")) or hub:addLeftGroupbox(tab, "PvP", "skull")
 
-    safeSection("Mob & Blitz", function()
+    safeSection("Mobs", function()
         buildMobBlitzSubTab(ctx, mobBox)
     end)
-    safeSection("Hunt Index", function()
+    safeSection("Index", function()
         buildHuntIndexSubTab(ctx, idxBox)
     end)
-    safeSection("PvP Rep", function()
+    safeSection("PvP", function()
         buildPvpRepSubTab(ctx, repBox)
     end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Combat Engine")
-    local stanceBox = (rightTabbox and rightTabbox:AddTab("Stance & Skills")) or hub:addRightGroupbox(tab, "Stance & Skills", "sliders")
+    local stanceBox = (rightTabbox and rightTabbox:AddTab("Skills")) or hub:addRightGroupbox(tab, "Skills", "sliders")
     local safetyBox = (rightTabbox and rightTabbox:AddTab("Safety")) or hub:addRightGroupbox(tab, "Safety", "shield")
 
-    safeSection("Stance & Skills", function()
+    safeSection("Skills", function()
         buildStanceSkillsSubTab(ctx, stanceBox)
     end)
     safeSection("Safety", function()
@@ -24224,6 +24478,7 @@ local function buildQuestsSubTab(ctx, box)
         Text = QuestService.getDetailedMainQuestText(),
         DoesWrap = true,
     }))
+    hub:addSectionHeader(box, "AUTO CLAIMS")
     Theme.addToggle(box, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
     Theme.addToggle(box, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     Theme.addToggle(box, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
@@ -24231,6 +24486,7 @@ local function buildQuestsSubTab(ctx, box)
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
 
+    hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
         Text = "Claim Main Now",
         Func = function()
@@ -24449,6 +24705,7 @@ end
 
 local function buildGearSkinsSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "EQUIPMENT")
     ctx.loadoutLabel = box:AddLabel({
         Text = Theme.getEquippedLoadoutText(),
         DoesWrap = true,
@@ -24470,9 +24727,7 @@ local function buildGearSkinsSubTab(ctx, box)
         end,
     })
 
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
+    hub:addSectionHeader(box, "SKIN SLOTS")
 
     local skinLookup = {}
     local function buildSkinOpts()
@@ -24659,21 +24914,22 @@ function TabProgression.build(ctx)
     local tab = hub:addTab("Progression", "award")
     ctx.progressionTab = tab
 
-    local leftTabbox = hub:addLeftTabbox(tab, "Quests & Rank")
+    local leftTabbox = hub:addLeftTabbox(tab, "Quests")
     local qBox = (leftTabbox and leftTabbox:AddTab("Quests")) or hub:addLeftGroupbox(tab, "Quests", "check-circle")
     local prioBox = (leftTabbox and leftTabbox:AddTab("Priority")) or hub:addLeftGroupbox(tab, "Priority", "list-ordered")
-    local evBox = (leftTabbox and leftTabbox:AddTab("Live Events")) or hub:addLeftGroupbox(tab, "Live Events", "flame")
-    local rankBox = (leftTabbox and leftTabbox:AddTab("Rank & Squad")) or hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
+    local evBox = (leftTabbox and leftTabbox:AddTab("Events")) or hub:addLeftGroupbox(tab, "Events", "flame")
 
     buildQuestsSubTab(ctx, qBox)
     pcall(buildPrioritySubTab, ctx, prioBox)
     pcall(buildLiveEventsSubTab, ctx, evBox)
+
+    local rankBox = hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
     buildRankSquadSubTab(ctx, rankBox)
 
     local rightTabbox = hub:addRightTabbox(tab, "Economy & Gear")
-    local upBox = (rightTabbox and rightTabbox:AddTab("Multipliers")) or hub:addRightGroupbox(tab, "Multipliers", "trending-up")
-    local gearBox = (rightTabbox and rightTabbox:AddTab("Gear & Skins")) or hub:addRightGroupbox(tab, "Gear & Skins", "package")
-    local packBox = (rightTabbox and rightTabbox:AddTab("Packs & Shop")) or hub:addRightGroupbox(tab, "Packs & Shop", "shopping-bag")
+    local upBox = (rightTabbox and rightTabbox:AddTab("Stats")) or hub:addRightGroupbox(tab, "Stats", "trending-up")
+    local gearBox = (rightTabbox and rightTabbox:AddTab("Gear")) or hub:addRightGroupbox(tab, "Gear", "package")
+    local packBox = (rightTabbox and rightTabbox:AddTab("Shop")) or hub:addRightGroupbox(tab, "Shop", "shopping-bag")
 
     buildMultipliersSubTab(ctx, upBox)
     buildGearSkinsSubTab(ctx, gearBox)
@@ -24784,10 +25040,12 @@ local TabSurvival = {}
 -- --- Helpers ---
 local function buildStealthBootSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "BOOT & RECOVERY")
     Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
     Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
     Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    hub:addSectionHeader(box, "STEALTH & AURA")
     Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
     Theme.addToggle(box, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
     box:AddButton({
@@ -24798,6 +25056,7 @@ local function buildStealthBootSubTab(ctx, box)
         end,
     })
     Theme.addToggle(box, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
+    hub:addSectionHeader(box, "ANTI-AFK & WORLD")
     Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
@@ -24812,6 +25071,7 @@ end
 
 local function buildEvadeCounterSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "ADMIN & HP EVADE")
     Theme.addToggle(box, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
     box:AddDropdown("surv_admin_action", {
         Values = { "Pause & Alert", "Server Hop" },
@@ -24836,6 +25096,7 @@ local function buildEvadeCounterSubTab(ctx, box)
         end,
     })
 
+    hub:addSectionHeader(box, "ULTRA INSTINCT & COUNTER")
     local uiDodgeTog = Theme.addToggle(box, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
     local uiDodgeDep = hub:addDependencyBox(box)
     Theme.addSlider(uiDodgeDep, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
@@ -24852,10 +25113,10 @@ end
 local function buildProximityHopSubTab(ctx, box)
     local hub = ctx.hub
     for _, proxProf in ipairs({
-        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
-        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+        { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
+        { title = "WHILE FARMING MOBS", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
     }) do
-        box:AddLabel({ Text = proxProf.title })
+        hub:addSectionHeader(box, proxProf.title)
         local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
         local pDep = hub:addDependencyBox(box)
         Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
@@ -24872,11 +25133,9 @@ local function buildProximityHopSubTab(ctx, box)
         Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
         Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
-        if type(box.AddDivider) == "function" then
-            box:AddDivider()
-        end
     end
 
+    hub:addSectionHeader(box, "SERVER HOP")
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     box:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
@@ -24930,6 +25189,69 @@ local function buildProximityHopSubTab(ctx, box)
     })
 end
 
+local function resolveRadarHeroState(plr)
+    local info = RadarService.inspectPlayer(plr)
+    if not info then
+        return {
+            title = "No Target Selected",
+            tag = "IDLE",
+            state = "idle",
+            accent = "muted",
+            metrics = '<font color="#94A3B8">Select a player to inspect live telemetry.</font>',
+        }
+    end
+    local distStr = (info.dist >= 0) and (tostring(info.dist) .. "m") or "?"
+    local title = string.format("%s (%s) - %s", info.name, info.displayName, distStr)
+    local tag = "UNKNOWN"
+    local state = "idle"
+    local accent = "muted"
+    if info.verdict == "YOU CAN 1-SHOT (FS)" then
+        tag, state, accent = "1-SHOT (FS)", "active", "active"
+    elseif info.verdict == "YOU CAN MELT (PP)" then
+        tag, state, accent = "MELT (PP)", "active", "active"
+    elseif info.verdict == "EVEN FIGHT" then
+        tag, state, accent = "CAUTION", "gold", "gold"
+    elseif info.verdict == "HIGH REFLECT / DANGER" then
+        tag, state, accent = "DANGER", "danger", "danger"
+    elseif info.verdict == "SAFE ZONE" then
+        tag, state, accent = "SAFE ZONE", "info", "info"
+    end
+    local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
+    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
+    local metrics = string.format(
+        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s",
+        Theme.escapeRichText(info.status),
+        Theme.escapeRichText(repStr),
+        info.inSafeZone and "Yes" or "No",
+        info.isInvisible and "Yes" or "No",
+        State.formatNumber(info.hp),
+        State.formatNumber(info.maxHp),
+        Theme.escapeRichText(gearStr)
+    )
+    return {
+        title = title,
+        tag = tag,
+        state = state,
+        accent = accent,
+        metrics = metrics,
+    }
+end
+
+local function updateRadarCard(ctx)
+    if not ctx.radarHeroCard then
+        return
+    end
+    local ok, h = pcall(resolveRadarHeroState, ctx.selectedRadarPlayer)
+    if ok and type(h) == "table" then
+        pcall(function()
+            ctx.radarHeroCard:setTitle(h.title)
+            ctx.radarHeroCard:setStatus(h.tag, h.state)
+            ctx.radarHeroCard:setAccent(h.accent)
+            ctx.radarHeroCard:setMetrics(h.metrics)
+        end)
+    end
+end
+
 local function buildPlayerRadarSubTab(ctx, box)
     local hub = ctx.hub
     local function buildPlayerOpts()
@@ -24950,24 +25272,23 @@ local function buildPlayerRadarSubTab(ctx, box)
         Values = plrOpts,
         Default = plrOpts[1],
         Text = "Select Player",
+        Tooltip = RadarService.INSPECT_TOOLTIP,
         Callback = function(val)
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(tostring(val))
-            if ctx.radarLabel then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
+            updateRadarCard(ctx)
         end,
     })
 
-    ctx.radarLabel = Theme.enableRichText(box:AddLabel({
-        Text = "Loading player info...",
-        DoesWrap = true,
-    }))
+    local heroInit = resolveRadarHeroState(ctx.selectedRadarPlayer)
+    ctx.radarHeroCard = hub:addHeroCard(box, {
+        title = heroInit.title,
+        statusTag = heroInit.tag,
+        statusState = heroInit.state,
+        accent = heroInit.accent,
+        metrics = heroInit.metrics,
+    })
     task.defer(function()
-        pcall(function()
-            if ctx.radarLabel then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
-        end)
+        pcall(updateRadarCard, ctx)
     end)
 
     box:AddToggle("radar_spectate", {
@@ -25001,9 +25322,7 @@ local function buildPlayerRadarSubTab(ctx, box)
                 pcall(plrDd.SetValue, plrDd, fresh[1])
             end
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
-            if ctx.radarLabel then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
+            updateRadarCard(ctx)
         end,
     })
 end
@@ -25145,18 +25464,18 @@ function TabSurvival.build(ctx)
     ctx.survivalTab = tab
 
     local leftTabbox = hub:addLeftTabbox(tab, "Protection")
-    local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth & Boot")) or hub:addLeftGroupbox(tab, "Stealth & Boot", "shield")
-    local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade & Counter")) or hub:addLeftGroupbox(tab, "Evade & Counter", "zap")
-    local proxBox = (leftTabbox and leftTabbox:AddTab("Proximity & Hop")) or hub:addLeftGroupbox(tab, "Proximity & Hop", "radar")
+    local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth")) or hub:addLeftGroupbox(tab, "Stealth", "shield")
+    local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade")) or hub:addLeftGroupbox(tab, "Evade", "zap")
+    local proxBox = (leftTabbox and leftTabbox:AddTab("Prox")) or hub:addLeftGroupbox(tab, "Prox", "radar")
 
     buildStealthBootSubTab(ctx, stealthBox)
     buildEvadeCounterSubTab(ctx, evadeBox)
     buildProximityHopSubTab(ctx, proxBox)
 
     local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")
-    local radarBox = (rightTabbox and rightTabbox:AddTab("Player Radar")) or hub:addRightGroupbox(tab, "Player Radar", "radar")
-    local klBox = (rightTabbox and rightTabbox:AddTab("KillLog & Squad")) or hub:addRightGroupbox(tab, "KillLog & Squad", "shield")
-    local tpBox = (rightTabbox and rightTabbox:AddTab("Quick Travel")) or hub:addRightGroupbox(tab, "Quick Travel", "map")
+    local radarBox = (rightTabbox and rightTabbox:AddTab("Radar")) or hub:addRightGroupbox(tab, "Radar", "radar")
+    local klBox = (rightTabbox and rightTabbox:AddTab("KillLog")) or hub:addRightGroupbox(tab, "KillLog", "shield")
+    local tpBox = (rightTabbox and rightTabbox:AddTab("Travel")) or hub:addRightGroupbox(tab, "Travel", "map")
 
     buildPlayerRadarSubTab(ctx, radarBox)
     buildKillLogSquadSubTab(ctx, klBox)
@@ -25166,11 +25485,8 @@ end
 function TabSurvival.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
         lastRefreshAt["survTier2"] = now
-        if ctx.radarLabel and Theme.isLabelVisible(ctx.radarLabel) then
-            local ok, txt = pcall(RadarService.formatInspectText, ctx.selectedRadarPlayer)
-            if ok and type(txt) == "string" then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, txt)
-            end
+        if ctx.radarHeroCard then
+            updateRadarCard(ctx)
         end
         if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then
             local ok, txt = pcall(KillLogService.getSummaryText)
@@ -25395,7 +25711,7 @@ function TabSystem.build(ctx)
 
     local rightTabbox = hub:addRightTabbox(tab, "Telemetry & Debug")
     local whBox = (rightTabbox and rightTabbox:AddTab("Webhook")) or hub:addRightGroupbox(tab, "Webhook", "bell")
-    local diagBox = (rightTabbox and rightTabbox:AddTab("Diagnostics")) or hub:addRightGroupbox(tab, "Diagnostics", "terminal")
+    local diagBox = (rightTabbox and rightTabbox:AddTab("Debug")) or hub:addRightGroupbox(tab, "Debug", "terminal")
 
     buildWebhookSubTab(ctx, whBox)
     buildDiagnosticsSubTab(ctx, diagBox)
@@ -25463,6 +25779,7 @@ end
 
 local function buildPilotSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "AUTOMATION")
     Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
     local modeDd = box:AddDropdown("tr_mode", {
         Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
@@ -25478,6 +25795,7 @@ local function buildPilotSubTab(ctx, box)
         Text = TabTraining.formatQuestEtaLine(),
         DoesWrap = true,
     }))
+    hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },
         Default = Config.get("tr_fallback_stat"),
@@ -25608,6 +25926,7 @@ end
 
 local function buildWeightsChainsSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "LEG WEIGHTS")
     ctx.weightCapLabel = box:AddLabel({
         Text = TrainService.getWeightCapStatus(),
         DoesWrap = true,
@@ -25644,9 +25963,7 @@ local function buildWeightsChainsSubTab(ctx, box)
     })
     Theme.bindDependency(hub, weightDep, { { autoWeightTog or "tr_auto_weight", false } })
 
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
+    hub:addSectionHeader(box, "DUMBBELL & CHAIN")
 
     ctx.chainDbStatusLabel = box:AddLabel({
         Text = TrainService.getChainDumbbellStatus(),
@@ -25706,16 +26023,16 @@ function TabTraining.build(ctx)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Training")
     local pilotBox = (leftTabbox and leftTabbox:AddTab("Pilot")) or hub:addLeftGroupbox(tab, "Pilot", "zap")
-    local btBox = (leftTabbox and leftTabbox:AddTab("BT Ladder")) or hub:addLeftGroupbox(tab, "BT Ladder", "shield")
-    local dualBox = (leftTabbox and leftTabbox:AddTab("Dual & Aux")) or hub:addLeftGroupbox(tab, "Dual & Aux", "layers")
+    local btBox = (leftTabbox and leftTabbox:AddTab("BT")) or hub:addLeftGroupbox(tab, "BT", "shield")
+    local dualBox = (leftTabbox and leftTabbox:AddTab("Dual")) or hub:addLeftGroupbox(tab, "Dual", "layers")
 
     buildPilotSubTab(ctx, pilotBox)
     buildBtLadderSubTab(ctx, btBox)
     buildDualAuxSubTab(ctx, dualBox)
 
     local rightTabbox = hub:addRightTabbox(tab, "Zones & Loadout")
-    local zoneBox = (rightTabbox and rightTabbox:AddTab("Zone Control")) or hub:addRightGroupbox(tab, "Zone Control", "map-pin")
-    local loadBox = (rightTabbox and rightTabbox:AddTab("Weights & Chains")) or hub:addRightGroupbox(tab, "Weights & Chains", "layers")
+    local zoneBox = (rightTabbox and rightTabbox:AddTab("Zones")) or hub:addRightGroupbox(tab, "Zones", "map-pin")
+    local loadBox = (rightTabbox and rightTabbox:AddTab("Weights")) or hub:addRightGroupbox(tab, "Weights", "layers")
 
     buildZoneControlSubTab(ctx, zoneBox)
     buildWeightsChainsSubTab(ctx, loadBox)

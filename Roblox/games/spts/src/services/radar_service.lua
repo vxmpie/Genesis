@@ -12,6 +12,8 @@ local Watcher = require("watcher")
 -- --- Module ---
 local RadarService = {}
 
+RadarService.INSPECT_TOOLTIP = "Ignores spoofable Rank Badge; enemy FS/PP is server-private."
+
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
 
@@ -168,26 +170,26 @@ end
 function RadarService.formatInspectText(plr)
     local info = RadarService.inspectPlayer(plr)
     if not info then
-        return '<font color="#94A3B8"><b>Player Threat Inspector</b></font>\nSelect a player to inspect un-spoofable server telemetry.'
+        return '<font color="#94A3B8"><b>No Target Selected</b></font>\nSelect a player to inspect live telemetry.'
     end
-    local distStr = (info.dist >= 0) and (tostring(info.dist) .. " studs") or "No Character"
-    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None visible"
+    local distStr = (info.dist >= 0) and (tostring(info.dist) .. "m") or "?"
+    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     return string.format(
-        '<font color="%s"><b>%s (%s)</b></font>\nStatus: %s | Real Rep: %s | Dist: %s\nHP: %s / %s (MaxHP = BT Proxy)\nSafeZone: %s | Invisible: %s\nVisible Gear/Auras: %s\nNote: Ignores spoofable Rank Badge; enemy FS/PP is server-private.\nVerdict: <font color="%s"><b>%s</b></font>',
+        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s',
         info.verdictColor,
         info.name,
         info.displayName,
+        distStr,
+        info.verdictColor,
+        info.verdict,
         info.status,
         repStr,
-        distStr,
-        State.formatNumber(info.hp),
-        State.formatNumber(info.maxHp),
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
-        gearStr,
-        info.verdictColor,
-        info.verdict
+        State.formatNumber(info.hp),
+        State.formatNumber(info.maxHp),
+        gearStr
     )
 end
 

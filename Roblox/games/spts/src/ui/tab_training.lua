@@ -33,6 +33,7 @@ end
 
 local function buildPilotSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "AUTOMATION")
     Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
     local modeDd = box:AddDropdown("tr_mode", {
         Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
@@ -48,6 +49,7 @@ local function buildPilotSubTab(ctx, box)
         Text = TabTraining.formatQuestEtaLine(),
         DoesWrap = true,
     }))
+    hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },
         Default = Config.get("tr_fallback_stat"),
@@ -178,6 +180,7 @@ end
 
 local function buildWeightsChainsSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "LEG WEIGHTS")
     ctx.weightCapLabel = box:AddLabel({
         Text = TrainService.getWeightCapStatus(),
         DoesWrap = true,
@@ -214,9 +217,7 @@ local function buildWeightsChainsSubTab(ctx, box)
     })
     Theme.bindDependency(hub, weightDep, { { autoWeightTog or "tr_auto_weight", false } })
 
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
+    hub:addSectionHeader(box, "DUMBBELL & CHAIN")
 
     ctx.chainDbStatusLabel = box:AddLabel({
         Text = TrainService.getChainDumbbellStatus(),
@@ -276,16 +277,16 @@ function TabTraining.build(ctx)
 
     local leftTabbox = hub:addLeftTabbox(tab, "Training")
     local pilotBox = (leftTabbox and leftTabbox:AddTab("Pilot")) or hub:addLeftGroupbox(tab, "Pilot", "zap")
-    local btBox = (leftTabbox and leftTabbox:AddTab("BT Ladder")) or hub:addLeftGroupbox(tab, "BT Ladder", "shield")
-    local dualBox = (leftTabbox and leftTabbox:AddTab("Dual & Aux")) or hub:addLeftGroupbox(tab, "Dual & Aux", "layers")
+    local btBox = (leftTabbox and leftTabbox:AddTab("BT")) or hub:addLeftGroupbox(tab, "BT", "shield")
+    local dualBox = (leftTabbox and leftTabbox:AddTab("Dual")) or hub:addLeftGroupbox(tab, "Dual", "layers")
 
     buildPilotSubTab(ctx, pilotBox)
     buildBtLadderSubTab(ctx, btBox)
     buildDualAuxSubTab(ctx, dualBox)
 
     local rightTabbox = hub:addRightTabbox(tab, "Zones & Loadout")
-    local zoneBox = (rightTabbox and rightTabbox:AddTab("Zone Control")) or hub:addRightGroupbox(tab, "Zone Control", "map-pin")
-    local loadBox = (rightTabbox and rightTabbox:AddTab("Weights & Chains")) or hub:addRightGroupbox(tab, "Weights & Chains", "layers")
+    local zoneBox = (rightTabbox and rightTabbox:AddTab("Zones")) or hub:addRightGroupbox(tab, "Zones", "map-pin")
+    local loadBox = (rightTabbox and rightTabbox:AddTab("Weights")) or hub:addRightGroupbox(tab, "Weights", "layers")
 
     buildZoneControlSubTab(ctx, zoneBox)
     buildWeightsChainsSubTab(ctx, loadBox)

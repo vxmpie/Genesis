@@ -1402,8 +1402,8 @@ def test_crowd_and_prox_hop_contracts() -> None:
         'Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" }' in ui_src
         and 'Text = "When Player In Radius"' in ui_src
         and "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server" in ui_src
-        and '"While Training"' in ui_src
-        and '"While Farming Monsters"' in ui_src,
+        and "WHILE TRAINING" in ui_src
+        and "WHILE FARMING MOBS" in ui_src,
     )
 
     cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
@@ -1560,6 +1560,66 @@ def test_phase2_spts_v5_ui() -> None:
     )
 
 
+def test_phase2_5_visual_polish() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    check(
+        "Phase 2.5 UI Hub: addSectionHeader exported & implemented",
+        "function hub:addSectionHeader(" in ui_hub_src
+        and "local function buildSectionHeader(" in ui_hub_src
+        and "addSectionHeader = function()" in ui_hub_src,
+    )
+    check(
+        "Phase 2.5 UI Hub: Tabbox header hardening (ClipsDescendants + TextTruncate + underline)",
+        "local function hardenTabboxSubTabHeader(" in ui_hub_src
+        and "local function wrapTabboxHardening(" in ui_hub_src
+        and "btnHolder.ClipsDescendants = true" in ui_hub_src
+        and "Enum.TextTruncate.AtEnd" in ui_hub_src
+        and "GenesisTabUnderline" in ui_hub_src,
+    )
+    check(
+        "Phase 2.5 UI Hub: Typography Lock (GothamMedium) re-applied after ThemeManager setup",
+        "local function enforceTypographyLock(" in ui_hub_src
+        and 'DEFAULT_FONT_NAME = "GothamMedium"' in ui_hub_src
+        and "FontFace = DEFAULT_FONT_NAME" in ui_hub_src
+        and ui_hub_src.count("enforceTypographyLock(Library, false)") >= 3,
+    )
+    check(
+        "Phase 2.5 UI Hub: addPairedButtons removes <=11 char guard for true side-by-side rows",
+        "#t1 <= 11" not in ui_hub_src
+        and "stylePairedButtonVisuals(primaryBtn)" in ui_hub_src
+        and "stylePairedButtonVisuals(secondaryBtn)" in ui_hub_src,
+    )
+
+    tab_files = sorted((SPTS_SRC / "ui").glob("tab_*.lua"))
+    long_headers = []
+    tabbox_overflow = []
+    for path in tab_files:
+        src = path.read_text(encoding="utf-8")
+        for m in re.finditer(r':AddTab\("([^"]+)"\)', src):
+            label = m.group(1)
+            if len(label) > 9:
+                long_headers.append(f"{path.name}:{label}({len(label)})")
+        for bm in re.finditer(r"(leftTabbox|rightTabbox)\s*=\s*hub:add(?:Left|Right)Tabbox\([^)]+\)(.*?)(?=\n\s*local\s+(?:leftTabbox|rightTabbox)|function\s+\w+\.\w+|$)", src, re.S):
+            var_name = bm.group(1)
+            body = bm.group(2)
+            cnt = len(re.findall(rf"\b{var_name}:AddTab\(", body))
+            if cnt > 3:
+                tabbox_overflow.append(f"{path.name}:{var_name}={cnt}")
+    check(
+        "Phase 2.5 Tabbox Guard: all :AddTab labels <= 9 chars & max 3 tabs per Tabbox",
+        len(long_headers) == 0 and len(tabbox_overflow) == 0,
+        f"long={long_headers}, overflow={tabbox_overflow}" if (long_headers or tabbox_overflow) else f"{len(tab_files)} tabs verified",
+    )
+
+    surv_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    check(
+        "Phase 2.5 Radar Card: uses hub:addHeroCard with compact tactical metrics",
+        "ctx.radarHeroCard = hub:addHeroCard(" in surv_src
+        and "resolveRadarHeroState(" in surv_src
+        and "Ignores spoofable Rank Badge" not in surv_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1578,6 +1638,7 @@ def main() -> int:
     test_crowd_and_prox_hop_contracts()
     test_phase1_hybrid_ui_shell()
     test_phase2_spts_v5_ui()
+    test_phase2_5_visual_polish()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

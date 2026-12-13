@@ -197,7 +197,7 @@ function TabSystem.build(ctx)
 
     local rightTabbox = hub:addRightTabbox(tab, "Telemetry & Debug")
     local whBox = (rightTabbox and rightTabbox:AddTab("Webhook")) or hub:addRightGroupbox(tab, "Webhook", "bell")
-    local diagBox = (rightTabbox and rightTabbox:AddTab("Diagnostics")) or hub:addRightGroupbox(tab, "Diagnostics", "terminal")
+    local diagBox = (rightTabbox and rightTabbox:AddTab("Debug")) or hub:addRightGroupbox(tab, "Debug", "terminal")
 
     buildWebhookSubTab(ctx, whBox)
     buildDiagnosticsSubTab(ctx, diagBox)

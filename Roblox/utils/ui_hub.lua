@@ -18,13 +18,17 @@ local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
 local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 
+local DEFAULT_FONT_ENUM = Enum.Font.GothamMedium
+local DEFAULT_FONT_NAME = "GothamMedium"
+
 local OBSIDIAN_SOVEREIGN_HEX = {
     FontColor = "f1f5f9",
-    MainColor = "12141b",
-    AccentColor = "f5b82e",
-    BackgroundColor = "0b0c10",
-    OutlineColor = "222633",
+    MainColor = "141821",
+    AccentColor = "eab308",
+    BackgroundColor = "090b0f",
+    OutlineColor = "252b3b",
     BackgroundImage = "",
+    FontFace = DEFAULT_FONT_NAME,
 }
 
 local GENESIS_GOLD_HEX = {
@@ -34,6 +38,7 @@ local GENESIS_GOLD_HEX = {
     BackgroundColor = "0d0d0f",
     OutlineColor = "2c2820",
     BackgroundImage = "",
+    FontFace = DEFAULT_FONT_NAME,
 }
 
 local GENESIS_THEMES = {
@@ -57,6 +62,7 @@ local GENESIS_THEMES = {
             BackgroundColor = "0a0e14",
             OutlineColor = "1e2d3d",
             BackgroundImage = "",
+            FontFace = DEFAULT_FONT_NAME,
         },
     },
     {
@@ -69,6 +75,7 @@ local GENESIS_THEMES = {
             BackgroundColor = "090f0d",
             OutlineColor = "1e322b",
             BackgroundImage = "",
+            FontFace = DEFAULT_FONT_NAME,
         },
     },
     {
@@ -81,6 +88,7 @@ local GENESIS_THEMES = {
             BackgroundColor = "100a0c",
             OutlineColor = "331d23",
             BackgroundImage = "",
+            FontFace = DEFAULT_FONT_NAME,
         },
     },
 }
@@ -480,6 +488,46 @@ local function applyDefaultScheme(Library)
     Library.Scheme.AccentColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
     Library.Scheme.FontColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor)
     Library.Scheme.BackgroundImage = ""
+    Library.Scheme.Font = Font.fromEnum(DEFAULT_FONT_ENUM)
+end
+
+local function enforceTypographyLock(Library, force)
+    if type(Library) ~= "table" then
+        return
+    end
+    pcall(function()
+        local scheme = Library.Scheme
+        local shouldReset = force == true
+        if not shouldReset and type(scheme) == "table" and scheme.Font ~= nil then
+            local f = scheme.Font
+            if typeof(f) == "Font" and type(f.Family) == "string" then
+                if string.find(string.lower(f.Family), "inconsolata", 1, true)
+                    or string.find(string.lower(f.Family), "roboto mono", 1, true)
+                    or string.find(string.lower(f.Family), "code", 1, true)
+                then
+                    shouldReset = true
+                end
+            elseif typeof(f) == "EnumItem" and f == Enum.Font.Code then
+                shouldReset = true
+            end
+        elseif not shouldReset and (type(scheme) ~= "table" or scheme.Font == nil) then
+            shouldReset = true
+        end
+
+        if shouldReset then
+            if type(Library.SetFont) == "function" then
+                Library:SetFont(DEFAULT_FONT_ENUM)
+            elseif type(scheme) == "table" then
+                scheme.Font = Font.fromEnum(DEFAULT_FONT_ENUM)
+            end
+        end
+
+        if Library.Options and Library.Options.FontFace and type(Library.Options.FontFace.SetValue) == "function" then
+            if shouldReset or tostring(Library.Options.FontFace.Value or "") == "Code" then
+                pcall(Library.Options.FontFace.SetValue, Library.Options.FontFace, DEFAULT_FONT_NAME)
+            end
+        end
+    end)
 end
 
 local function buildFallbackGui(titleText, onUnload)
@@ -684,6 +732,106 @@ local function addGroupbox(tab, side, name, icon, collapsed, disableCollapsing)
     return box
 end
 
+local function hardenTabboxSubTabHeader(subTab, tabbox)
+    if type(subTab) ~= "table" then
+        return
+    end
+    local btnHolder = subTab.ButtonHolder
+    local underline = nil
+    if btnHolder and typeof(btnHolder) == "Instance" and btnHolder:IsA("GuiObject") then
+        pcall(function()
+            btnHolder.ClipsDescendants = true
+            local pad = btnHolder:FindFirstChild("GenesisTabHeaderPad")
+            if not pad then
+                pad = Instance.new("UIPadding")
+                pad.Name = "GenesisTabHeaderPad"
+                pad.Parent = btnHolder
+            end
+            pad.PaddingLeft = UDim.new(0, 4)
+            pad.PaddingRight = UDim.new(0, 4)
+
+            for _, desc in ipairs(btnHolder:GetDescendants()) do
+                if desc:IsA("Frame") then
+                    desc.ClipsDescendants = true
+                    if desc.AutomaticSize == Enum.AutomaticSize.X then
+                        desc.AutomaticSize = Enum.AutomaticSize.None
+                        desc.Size = UDim2.new(1, 0, 0, 18)
+                    end
+                elseif desc:IsA("TextLabel") then
+                    desc.AutomaticSize = Enum.AutomaticSize.None
+                    desc.Size = UDim2.new(1, 0, 0, 18)
+                    desc.TextTruncate = Enum.TextTruncate.AtEnd
+                    desc.TextWrapped = false
+                    desc.TextScaled = false
+                    desc.TextSize = 12
+                    desc.Font = DEFAULT_FONT_ENUM
+                    desc.TextXAlignment = Enum.TextXAlignment.Center
+                end
+            end
+
+            underline = btnHolder:FindFirstChild("GenesisTabUnderline")
+            if not underline then
+                underline = Instance.new("Frame")
+                underline.Name = "GenesisTabUnderline"
+                underline.AnchorPoint = Vector2.new(0.5, 1)
+                underline.Position = UDim2.new(0.5, 0, 1, 0)
+                underline.Size = UDim2.new(0.75, 0, 0, 2)
+                underline.BackgroundColor3 = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor)
+                underline.BorderSizePixel = 0
+                underline.ZIndex = (btnHolder.ZIndex or 1) + 2
+                local uc = Instance.new("UICorner")
+                uc.CornerRadius = UDim.new(0, 2)
+                uc.Parent = underline
+                underline.Parent = btnHolder
+            end
+            underline.Visible = (tabbox and tabbox.ActiveTab == subTab) or false
+        end)
+    end
+
+    if type(subTab.Show) == "function" and not subTab._genesisHeaderHooked then
+        subTab._genesisHeaderHooked = true
+        local origShow = subTab.Show
+        subTab.Show = function(selfSub, ...)
+            local res = table.pack(origShow(selfSub, ...))
+            pcall(function()
+                if underline and underline.Parent then
+                    underline.Visible = true
+                end
+            end)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(subTab.Hide) == "function" and not subTab._genesisHideHooked then
+        subTab._genesisHideHooked = true
+        local origHide = subTab.Hide
+        subTab.Hide = function(selfSub, ...)
+            local res = table.pack(origHide(selfSub, ...))
+            pcall(function()
+                if underline and underline.Parent then
+                    underline.Visible = false
+                end
+            end)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+end
+
+local function wrapTabboxHardening(tb)
+    if type(tb) ~= "table" or type(tb.AddTab) ~= "function" or tb._genesisAddTabWrapped then
+        return tb
+    end
+    tb._genesisAddTabWrapped = true
+    local origAddTab = tb.AddTab
+    tb.AddTab = function(selfTb, subName, iconName, maxHeight)
+        local subTab = origAddTab(selfTb, subName, iconName, maxHeight)
+        if subTab then
+            hardenTabboxSubTabHeader(subTab, selfTb)
+        end
+        return subTab
+    end
+    return tb
+end
+
 local function addTabbox(tab, side, name)
     if not tab then
         return nil
@@ -701,7 +849,7 @@ local function addTabbox(tab, side, name)
         end
     end
     if tb then
-        return tb
+        return wrapTabboxHardening(tb)
     end
     local fallbackBox = addGroupbox(tab, side == "Right" and 2 or 1, name, nil, false, false)
     if fallbackBox and type(fallbackBox.AddTab) ~= "function" then
@@ -1862,20 +2010,104 @@ function UIHub.createLoading(hubOrLibrary, opts)
     return wrapper
 end
 
+local function buildSectionHeader(box, title)
+    local cleanTitle = string.upper(tostring(title or ""))
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, string.format('<font color="#94A3B8" size="11"><b>%s</b></font>', cleanTitle))
+        if type(lbl) == "table" and lbl.TextLabel and typeof(lbl.TextLabel) == "Instance" then
+            pcall(function()
+                lbl.TextLabel.RichText = true
+            end)
+        end
+        return lbl
+    end
+
+    local row = Instance.new("Frame")
+    row.Name = "GenesisSectionHeader"
+    row.Size = UDim2.new(1, 0, 0, 20)
+    row.BackgroundTransparency = 1
+    row.BorderSizePixel = 0
+    row.Parent = container
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 4)
+    pad.PaddingBottom = UDim.new(0, 2)
+    pad.Parent = row
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Name = "Title"
+    lbl.Size = UDim2.new(1, 0, 1, -1)
+    lbl.BackgroundTransparency = 1
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextColor3 = Color3.fromHex("94A3B8")
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextYAlignment = Enum.TextYAlignment.Bottom
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.TextWrapped = false
+    lbl.Text = cleanTitle
+    lbl.Parent = row
+
+    local hairline = Instance.new("Frame")
+    hairline.Name = "Hairline"
+    hairline.AnchorPoint = Vector2.new(0, 1)
+    hairline.Position = UDim2.new(0, 0, 1, 0)
+    hairline.Size = UDim2.new(1, 0, 0, 1)
+    hairline.BackgroundColor3 = Color3.fromHex("252B3B")
+    hairline.BorderSizePixel = 0
+    hairline.Parent = row
+
+    resizeGroupContainer(box)
+    return {
+        frame = row,
+        label = lbl,
+        destroy = function()
+            pcall(function()
+                if row and row.Parent then
+                    row:Destroy()
+                end
+                resizeGroupContainer(box)
+            end)
+        end,
+    }
+end
+
+local function stylePairedButtonVisuals(btn)
+    if type(btn) ~= "table" then
+        return
+    end
+    pcall(function()
+        if btn.Base and typeof(btn.Base) == "Instance" and btn.Base:IsA("GuiObject") then
+            btn.Base.ClipsDescendants = true
+        end
+        if btn.Content and typeof(btn.Content) == "Instance" and btn.Content:IsA("GuiObject") then
+            btn.Content.ClipsDescendants = true
+        end
+        if btn.Label and typeof(btn.Label) == "Instance" and btn.Label:IsA("TextLabel") then
+            btn.Label.TextTruncate = Enum.TextTruncate.AtEnd
+            btn.Label.TextWrapped = false
+            btn.Label.TextScaled = false
+            btn.Label.TextSize = 12
+            btn.Label.Font = DEFAULT_FONT_ENUM
+        end
+    end)
+end
+
 function UIHub.addPairedButtons(container, primarySpec, secondarySpec)
     if not container or type(container.AddButton) ~= "function" then
         return nil, nil
     end
-    local t1 = type(primarySpec) == "table" and tostring(primarySpec.Text or "") or ""
-    local t2 = type(secondarySpec) == "table" and tostring(secondarySpec.Text or "") or ""
     local primaryBtn = safeCall(container.AddButton, container, primarySpec)
     local secondaryBtn = nil
-    if #t1 <= 11 and #t2 <= 11 and primaryBtn and type(primaryBtn.AddButton) == "function" then
+    if primaryBtn and type(primaryBtn.AddButton) == "function" then
         secondaryBtn = safeCall(primaryBtn.AddButton, primaryBtn, secondarySpec)
     end
     if not secondaryBtn then
         secondaryBtn = safeCall(container.AddButton, container, secondarySpec)
     end
+    stylePairedButtonVisuals(primaryBtn)
+    stylePairedButtonVisuals(secondaryBtn)
     return primaryBtn, secondaryBtn
 end
 
@@ -2193,17 +2425,20 @@ function UIHub.attachSettingsTab(window, opts)
                 AccentColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.AccentColor),
                 FontColor = Color3.fromHex(OBSIDIAN_SOVEREIGN_HEX.FontColor),
                 BackgroundImage = "",
+                FontFace = DEFAULT_FONT_NAME,
             })
             if themeGroup then
                 ThemeManager:ApplyToGroupbox(themeGroup)
             else
                 ThemeManager:ApplyToTab(settingsTab)
             end
+            enforceTypographyLock(Library, false)
             if type(ThemeManager.UpdateTheme) == "function" and not ThemeManager._genesisRimHooked then
                 ThemeManager._genesisRimHooked = true
                 local origUpdate = ThemeManager.UpdateTheme
                 ThemeManager.UpdateTheme = function(self, ...)
                     local res = table.pack(origUpdate(self, ...))
+                    enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
                     return table.unpack(res, 1, res.n)
                 end
@@ -2213,6 +2448,7 @@ function UIHub.attachSettingsTab(window, opts)
                 local origApply = ThemeManager.ApplyTheme
                 ThemeManager.ApplyTheme = function(self, ...)
                     local res = table.pack(origApply(self, ...))
+                    enforceTypographyLock(Library, false)
                     applyMainFrameRim(Library)
                     return table.unpack(res, 1, res.n)
                 end
@@ -2220,6 +2456,7 @@ function UIHub.attachSettingsTab(window, opts)
             pcall(function()
                 ThemeManager:LoadDefault()
             end)
+            enforceTypographyLock(Library, false)
             applyMainFrameRim(Library)
         end)
     end
@@ -2350,6 +2587,9 @@ local function makeFallbackHub(fallbackGui, Library)
         addPairedButtons = function()
             return nil, nil
         end,
+        addSectionHeader = function()
+            return nil
+        end,
         isVisible = function(self)
             return self.fallbackGui ~= nil and self.fallbackGui.Parent ~= nil
         end,
@@ -2386,7 +2626,7 @@ function UIHub.create(opts)
         Title = opts.title or "Genesis Hub",
         Footer = opts.footer or "Genesis Suite",
         Icon = logoAsset,
-        Font = Enum.Font.Gotham,
+        Font = DEFAULT_FONT_ENUM,
         CornerRadius = 10,
         EnableSidebarResize = true,
         TabSwipeFrom = "auto",
@@ -2594,6 +2834,14 @@ function UIHub.create(opts)
 
     function hub:addPairedButtons(container, primarySpec, secondarySpec)
         return UIHub.addPairedButtons(container, primarySpec, secondarySpec)
+    end
+
+    function hub:addSectionHeader(box, title)
+        local ctrl = buildSectionHeader(box, title)
+        if type(ctrl) == "table" and type(ctrl.destroy) == "function" then
+            table.insert(self._widgets, ctrl)
+        end
+        return ctrl
     end
 
     function hub:addSubTab(tab, name, icon)

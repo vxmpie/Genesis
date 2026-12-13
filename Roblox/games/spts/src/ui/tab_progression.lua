@@ -128,6 +128,7 @@ local function buildQuestsSubTab(ctx, box)
         Text = QuestService.getDetailedMainQuestText(),
         DoesWrap = true,
     }))
+    hub:addSectionHeader(box, "AUTO CLAIMS")
     Theme.addToggle(box, "q_auto_main", "Auto Claim Main Quest", "Automatically turn in Sath Main Quest when every requirement is met")
     Theme.addToggle(box, "q_auto_tutorial", "Auto Complete Tutorial", "Complete safe unfinished TutorialRemote steps every 15s")
     Theme.addToggle(box, "q_auto_daily", "Auto Claim Daily Quests", "Claim completed Daily Quests automatically")
@@ -135,6 +136,7 @@ local function buildQuestsSubTab(ctx, box)
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
 
+    hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
         Text = "Claim Main Now",
         Func = function()
@@ -353,6 +355,7 @@ end
 
 local function buildGearSkinsSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "EQUIPMENT")
     ctx.loadoutLabel = box:AddLabel({
         Text = Theme.getEquippedLoadoutText(),
         DoesWrap = true,
@@ -374,9 +377,7 @@ local function buildGearSkinsSubTab(ctx, box)
         end,
     })
 
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
+    hub:addSectionHeader(box, "SKIN SLOTS")
 
     local skinLookup = {}
     local function buildSkinOpts()
@@ -563,21 +564,22 @@ function TabProgression.build(ctx)
     local tab = hub:addTab("Progression", "award")
     ctx.progressionTab = tab
 
-    local leftTabbox = hub:addLeftTabbox(tab, "Quests & Rank")
+    local leftTabbox = hub:addLeftTabbox(tab, "Quests")
     local qBox = (leftTabbox and leftTabbox:AddTab("Quests")) or hub:addLeftGroupbox(tab, "Quests", "check-circle")
     local prioBox = (leftTabbox and leftTabbox:AddTab("Priority")) or hub:addLeftGroupbox(tab, "Priority", "list-ordered")
-    local evBox = (leftTabbox and leftTabbox:AddTab("Live Events")) or hub:addLeftGroupbox(tab, "Live Events", "flame")
-    local rankBox = (leftTabbox and leftTabbox:AddTab("Rank & Squad")) or hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
+    local evBox = (leftTabbox and leftTabbox:AddTab("Events")) or hub:addLeftGroupbox(tab, "Events", "flame")
 
     buildQuestsSubTab(ctx, qBox)
     pcall(buildPrioritySubTab, ctx, prioBox)
     pcall(buildLiveEventsSubTab, ctx, evBox)
+
+    local rankBox = hub:addLeftGroupbox(tab, "Rank & Squad", "crown")
     buildRankSquadSubTab(ctx, rankBox)
 
     local rightTabbox = hub:addRightTabbox(tab, "Economy & Gear")
-    local upBox = (rightTabbox and rightTabbox:AddTab("Multipliers")) or hub:addRightGroupbox(tab, "Multipliers", "trending-up")
-    local gearBox = (rightTabbox and rightTabbox:AddTab("Gear & Skins")) or hub:addRightGroupbox(tab, "Gear & Skins", "package")
-    local packBox = (rightTabbox and rightTabbox:AddTab("Packs & Shop")) or hub:addRightGroupbox(tab, "Packs & Shop", "shopping-bag")
+    local upBox = (rightTabbox and rightTabbox:AddTab("Stats")) or hub:addRightGroupbox(tab, "Stats", "trending-up")
+    local gearBox = (rightTabbox and rightTabbox:AddTab("Gear")) or hub:addRightGroupbox(tab, "Gear", "package")
+    local packBox = (rightTabbox and rightTabbox:AddTab("Shop")) or hub:addRightGroupbox(tab, "Shop", "shopping-bag")
 
     buildMultipliersSubTab(ctx, upBox)
     buildGearSkinsSubTab(ctx, gearBox)

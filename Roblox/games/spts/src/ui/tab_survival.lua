@@ -13,10 +13,12 @@ local TabSurvival = {}
 -- --- Helpers ---
 local function buildStealthBootSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "BOOT & RECOVERY")
     Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
     Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
     Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
+    hub:addSectionHeader(box, "STEALTH & AURA")
     Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
     Theme.addToggle(box, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
     box:AddButton({
@@ -27,6 +29,7 @@ local function buildStealthBootSubTab(ctx, box)
         end,
     })
     Theme.addToggle(box, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
+    hub:addSectionHeader(box, "ANTI-AFK & WORLD")
     Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
@@ -41,6 +44,7 @@ end
 
 local function buildEvadeCounterSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "ADMIN & HP EVADE")
     Theme.addToggle(box, "surv_admin_guard", "Admin / Mod Auto-Guard", "Detect staff or CST_Admin_FF in server and pause or hop automatically")
     box:AddDropdown("surv_admin_action", {
         Values = { "Pause & Alert", "Server Hop" },
@@ -65,6 +69,7 @@ local function buildEvadeCounterSubTab(ctx, box)
         end,
     })
 
+    hub:addSectionHeader(box, "ULTRA INSTINCT & COUNTER")
     local uiDodgeTog = Theme.addToggle(box, "surv_ui_dodge", "Ultra Instinct Player Dodge", "Detect incoming player Spheres/Bullets/Skills, compute endurance vs MaxHealth, Sky Blink if lethal, and return after attack ends")
     local uiDodgeDep = hub:addDependencyBox(box)
     Theme.addSlider(uiDodgeDep, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
@@ -81,10 +86,10 @@ end
 local function buildProximityHopSubTab(ctx, box)
     local hub = ctx.hub
     for _, proxProf in ipairs({
-        { title = "While Training", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
-        { title = "While Farming Monsters", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+        { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
+        { title = "WHILE FARMING MOBS", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
     }) do
-        box:AddLabel({ Text = proxProf.title })
+        hub:addSectionHeader(box, proxProf.title)
         local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
         local pDep = hub:addDependencyBox(box)
         Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
@@ -101,11 +106,9 @@ local function buildProximityHopSubTab(ctx, box)
         Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
         Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
-        if type(box.AddDivider) == "function" then
-            box:AddDivider()
-        end
     end
 
+    hub:addSectionHeader(box, "SERVER HOP")
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     box:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
@@ -159,6 +162,69 @@ local function buildProximityHopSubTab(ctx, box)
     })
 end
 
+local function resolveRadarHeroState(plr)
+    local info = RadarService.inspectPlayer(plr)
+    if not info then
+        return {
+            title = "No Target Selected",
+            tag = "IDLE",
+            state = "idle",
+            accent = "muted",
+            metrics = '<font color="#94A3B8">Select a player to inspect live telemetry.</font>',
+        }
+    end
+    local distStr = (info.dist >= 0) and (tostring(info.dist) .. "m") or "?"
+    local title = string.format("%s (%s) - %s", info.name, info.displayName, distStr)
+    local tag = "UNKNOWN"
+    local state = "idle"
+    local accent = "muted"
+    if info.verdict == "YOU CAN 1-SHOT (FS)" then
+        tag, state, accent = "1-SHOT (FS)", "active", "active"
+    elseif info.verdict == "YOU CAN MELT (PP)" then
+        tag, state, accent = "MELT (PP)", "active", "active"
+    elseif info.verdict == "EVEN FIGHT" then
+        tag, state, accent = "CAUTION", "gold", "gold"
+    elseif info.verdict == "HIGH REFLECT / DANGER" then
+        tag, state, accent = "DANGER", "danger", "danger"
+    elseif info.verdict == "SAFE ZONE" then
+        tag, state, accent = "SAFE ZONE", "info", "info"
+    end
+    local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
+    local gearStr = (#info.equipped > 0) and table.concat(info.equipped, ", ") or "None"
+    local metrics = string.format(
+        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %s / %s | Gear: %s",
+        Theme.escapeRichText(info.status),
+        Theme.escapeRichText(repStr),
+        info.inSafeZone and "Yes" or "No",
+        info.isInvisible and "Yes" or "No",
+        State.formatNumber(info.hp),
+        State.formatNumber(info.maxHp),
+        Theme.escapeRichText(gearStr)
+    )
+    return {
+        title = title,
+        tag = tag,
+        state = state,
+        accent = accent,
+        metrics = metrics,
+    }
+end
+
+local function updateRadarCard(ctx)
+    if not ctx.radarHeroCard then
+        return
+    end
+    local ok, h = pcall(resolveRadarHeroState, ctx.selectedRadarPlayer)
+    if ok and type(h) == "table" then
+        pcall(function()
+            ctx.radarHeroCard:setTitle(h.title)
+            ctx.radarHeroCard:setStatus(h.tag, h.state)
+            ctx.radarHeroCard:setAccent(h.accent)
+            ctx.radarHeroCard:setMetrics(h.metrics)
+        end)
+    end
+end
+
 local function buildPlayerRadarSubTab(ctx, box)
     local hub = ctx.hub
     local function buildPlayerOpts()
@@ -179,24 +245,23 @@ local function buildPlayerRadarSubTab(ctx, box)
         Values = plrOpts,
         Default = plrOpts[1],
         Text = "Select Player",
+        Tooltip = RadarService.INSPECT_TOOLTIP,
         Callback = function(val)
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(tostring(val))
-            if ctx.radarLabel then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
+            updateRadarCard(ctx)
         end,
     })
 
-    ctx.radarLabel = Theme.enableRichText(box:AddLabel({
-        Text = "Loading player info...",
-        DoesWrap = true,
-    }))
+    local heroInit = resolveRadarHeroState(ctx.selectedRadarPlayer)
+    ctx.radarHeroCard = hub:addHeroCard(box, {
+        title = heroInit.title,
+        statusTag = heroInit.tag,
+        statusState = heroInit.state,
+        accent = heroInit.accent,
+        metrics = heroInit.metrics,
+    })
     task.defer(function()
-        pcall(function()
-            if ctx.radarLabel then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
-        end)
+        pcall(updateRadarCard, ctx)
     end)
 
     box:AddToggle("radar_spectate", {
@@ -230,9 +295,7 @@ local function buildPlayerRadarSubTab(ctx, box)
                 pcall(plrDd.SetValue, plrDd, fresh[1])
             end
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(fresh[1])
-            if ctx.radarLabel then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, RadarService.formatInspectText(ctx.selectedRadarPlayer))
-            end
+            updateRadarCard(ctx)
         end,
     })
 end
@@ -374,18 +437,18 @@ function TabSurvival.build(ctx)
     ctx.survivalTab = tab
 
     local leftTabbox = hub:addLeftTabbox(tab, "Protection")
-    local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth & Boot")) or hub:addLeftGroupbox(tab, "Stealth & Boot", "shield")
-    local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade & Counter")) or hub:addLeftGroupbox(tab, "Evade & Counter", "zap")
-    local proxBox = (leftTabbox and leftTabbox:AddTab("Proximity & Hop")) or hub:addLeftGroupbox(tab, "Proximity & Hop", "radar")
+    local stealthBox = (leftTabbox and leftTabbox:AddTab("Stealth")) or hub:addLeftGroupbox(tab, "Stealth", "shield")
+    local evadeBox = (leftTabbox and leftTabbox:AddTab("Evade")) or hub:addLeftGroupbox(tab, "Evade", "zap")
+    local proxBox = (leftTabbox and leftTabbox:AddTab("Prox")) or hub:addLeftGroupbox(tab, "Prox", "radar")
 
     buildStealthBootSubTab(ctx, stealthBox)
     buildEvadeCounterSubTab(ctx, evadeBox)
     buildProximityHopSubTab(ctx, proxBox)
 
     local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")
-    local radarBox = (rightTabbox and rightTabbox:AddTab("Player Radar")) or hub:addRightGroupbox(tab, "Player Radar", "radar")
-    local klBox = (rightTabbox and rightTabbox:AddTab("KillLog & Squad")) or hub:addRightGroupbox(tab, "KillLog & Squad", "shield")
-    local tpBox = (rightTabbox and rightTabbox:AddTab("Quick Travel")) or hub:addRightGroupbox(tab, "Quick Travel", "map")
+    local radarBox = (rightTabbox and rightTabbox:AddTab("Radar")) or hub:addRightGroupbox(tab, "Radar", "radar")
+    local klBox = (rightTabbox and rightTabbox:AddTab("KillLog")) or hub:addRightGroupbox(tab, "KillLog", "shield")
+    local tpBox = (rightTabbox and rightTabbox:AddTab("Travel")) or hub:addRightGroupbox(tab, "Travel", "map")
 
     buildPlayerRadarSubTab(ctx, radarBox)
     buildKillLogSquadSubTab(ctx, klBox)
@@ -395,11 +458,8 @@ end
 function TabSurvival.refresh(ctx, now, lastRefreshAt)
     if (now - (lastRefreshAt["survTier2"] or 0)) >= 2.0 then
         lastRefreshAt["survTier2"] = now
-        if ctx.radarLabel and Theme.isLabelVisible(ctx.radarLabel) then
-            local ok, txt = pcall(RadarService.formatInspectText, ctx.selectedRadarPlayer)
-            if ok and type(txt) == "string" then
-                ctx.setLabelIfChanged("radar", ctx.radarLabel, txt)
-            end
+        if ctx.radarHeroCard then
+            updateRadarCard(ctx)
         end
         if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then
             local ok, txt = pcall(KillLogService.getSummaryText)
