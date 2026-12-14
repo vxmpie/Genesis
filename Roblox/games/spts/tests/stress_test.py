@@ -723,7 +723,7 @@ def test_spts_contracts() -> None:
         and "skyPlatform = not isUnderground" not in dodge_src
         and 'typeof(attackerObj) == "Instance"' in dodge_src
         and "bestDist = 260" in dodge_src
-        and "distMe <= 520" in dodge_src,
+        and "distMe <= 620" in dodge_src,
     )
     check(
         "Contract v4.14.1: Speed-First Auto Smart, Popup/Blitz/Cleanup & Fallback",
@@ -849,7 +849,7 @@ def test_spts_contracts() -> None:
     )
     check(
         "Contract Survival & Combat Hardening: SafeZone Hop Shield, UI Dodge v3, Unsafe-Neighbor Gate & Two-Stage Retreat",
-        "distMe <= 520" in dodge_src
+        "distMe <= 620" in dodge_src
         and '"AmbushBurst"' in dodge_src
         and "hasNearbyThreatPlayer" in dodge_src
         and "uiDodgeHopRequested" in dodge_src
@@ -1971,6 +1971,31 @@ def test_pvp_survival_regressions() -> None:
     check(
         "PvP Survival: triggerPlayerSkyBlink keeps savedReturnCFrame = nil when wantHop is true",
         "savedReturnCFrame = wantHop and nil or myHrp.CFrame" in sky_blink_src,
+    )
+    check(
+        "Update 1.32 Dodge: resolveProjectileAttacker covers 620 studs & SpecialVFX includes InfernalChain/HellfrostReap",
+        "distMe <= 620" in dodge_src
+        and '"InfernalChain"' in dodge_src
+        and '"HellfrostReap"' in dodge_src,
+    )
+
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    meta_src = reg_src.split("function Registry.getSpecialSkillMeta(skillId)")[1].split("function Registry.getSpecialSkillCooldown(skillId)")[0]
+    check(
+        "Update 1.32 Registry: getSpecialSkillMeta extracts monsterRatio, clickRange, isAoe, and entry[matchedMode]",
+        "monsterRatio" in meta_src
+        and "clickRange" in meta_src
+        and "isAoe" in meta_src
+        and "entry[matchedMode]" in meta_src,
+    )
+
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    check(
+        "Update 1.32 Combat: hasUsableSpecialSkillForZone and meta.monsterRatio / meta.isAoe gating active",
+        "local function hasUsableSpecialSkillForZone(" in combat_src
+        and "meta.monsterRatio" in combat_src
+        and "meta.isAoe" in combat_src
+        and "meta.clickRange" in combat_src,
     )
 
 

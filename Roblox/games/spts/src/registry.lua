@@ -1120,6 +1120,11 @@ function Registry.getSpecialSkillMeta(skillId)
         mode = "",
         cooldown = 3.0,
         cdKey = "SpecialSkillAt",
+        monsters = true,
+        monsterRatio = 100,
+        ratio = 1000,
+        clickRange = 200,
+        isAoe = false,
     }
     local sCfg = Registry.getSpecialSkillConfig()
     if type(sCfg) ~= "table" then
@@ -1145,7 +1150,6 @@ function Registry.getSpecialSkillMeta(skillId)
     end
 
     local matchedMode = ""
-    local modeLimit = nil
     if type(modes) == "table" then
         local data = State.getClientData()
         local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
@@ -1187,30 +1191,55 @@ function Registry.getSpecialSkillMeta(skillId)
         end
     end
 
+    local base = {}
+    local override = {}
     if matchedMode ~= "" then
         meta.mode = matchedMode
         if type(sCfg.Limits) == "table" and type(sCfg.Limits[matchedMode]) == "table" then
-            modeLimit = sCfg.Limits[matchedMode]
-        elseif type(entry) == "table" and type(entry.Limits) == "table" and type(entry.Limits[matchedMode]) == "table" then
-            modeLimit = entry.Limits[matchedMode]
+            base = sCfg.Limits[matchedMode]
+        end
+        if type(entry) == "table" then
+            if type(entry[matchedMode]) == "table" then
+                override = entry[matchedMode]
+            elseif type(entry.Limits) == "table" and type(entry.Limits[matchedMode]) == "table" then
+                override = entry.Limits[matchedMode]
+            end
         end
     end
 
-    if type(modeLimit) == "table" then
-        if modeLimit.Aim ~= nil then
-            meta.aim = modeLimit.Aim == true
-        end
-        if modeLimit.AimPoint ~= nil then
-            meta.aimPoint = modeLimit.AimPoint == true
-        end
-        if modeLimit.FaceTarget ~= nil then
-            meta.faceTarget = modeLimit.FaceTarget == true
-        end
-        if type(modeLimit.Cooldown) == "number" then
-            meta.cooldown = modeLimit.Cooldown
-            meta.cdKey = "SpecialSkillAt_" .. idStr
-            return meta
-        end
+    if override.Aim ~= nil then
+        meta.aim = override.Aim == true
+    elseif base.Aim ~= nil then
+        meta.aim = base.Aim == true
+    end
+    if override.AimPoint ~= nil then
+        meta.aimPoint = override.AimPoint == true
+    elseif base.AimPoint ~= nil then
+        meta.aimPoint = base.AimPoint == true
+    end
+    if override.FaceTarget ~= nil then
+        meta.faceTarget = override.FaceTarget == true
+    elseif base.FaceTarget ~= nil then
+        meta.faceTarget = base.FaceTarget == true
+    end
+    if override.Monsters ~= nil then
+        meta.monsters = override.Monsters ~= false
+    elseif base.Monsters ~= nil then
+        meta.monsters = base.Monsters ~= false
+    end
+
+    meta.monsterRatio = tonumber(override.MonsterRatio or override.MonsterKillRatio or base.MonsterRatio or base.MonsterKillRatio)
+        or ((matchedMode == "Burn" or matchedMode == "Reap") and 1 or 100)
+    meta.ratio = tonumber(override.Ratio or override.KillRatio or override.FullAtRatio or base.Ratio or base.KillRatio or base.FullAtRatio) or 1000
+    meta.clickRange = tonumber(override.ClickRange or override.Range or base.ClickRange or base.Range) or 200
+    meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or meta.aimPoint == true)
+
+    local cdVal = type(override.Cooldown) == "number" and override.Cooldown
+        or (type(base.Cooldown) == "number" and base.Cooldown or nil)
+    if cdVal then
+        meta.cooldown = cdVal
+        meta.cdKey = "SpecialSkillAt_" .. idStr
+        return meta
     end
 
     if type(entry) == "table" and tonumber(entry.Cooldown) then

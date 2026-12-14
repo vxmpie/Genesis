@@ -143,7 +143,7 @@ local function resolveProjectileAttacker(originPos, dirUnit)
                     local dMag = delta.Magnitude
                     dirOk = dMag <= 20 or (dMag > 0.001 and delta.Unit:Dot(dirUnit) >= 0.45)
                 end
-                if distMe <= 520 and dirOk and distOrigin < bestScore then
+                if distMe <= 620 and dirOk and distOrigin < bestScore then
                     bestScore = distOrigin
                     bestPlr = plr
                 end
@@ -624,7 +624,8 @@ local function handleRemoteClientEvent(...)
     elseif evt == "SpecialVFX" then
         local vfxTag = tostring(args[2] or "")
         local subTag = tostring(args[3] or "")
-        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or subTag == "GatePull" or subTag == "ReapAppear")
+        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
+            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
         if not isPullOrReap then
             return
         end
@@ -646,7 +647,8 @@ local function handleRemoteClientEvent(...)
             end
         end
         if targetsMe then
-            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear") and subTag or vfxTag
+            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+                and subTag or vfxTag
             if not attackerPlr then
                 attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
             end
