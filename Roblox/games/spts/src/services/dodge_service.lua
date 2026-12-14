@@ -66,7 +66,7 @@ local function getInstancePos(inst)
     return nil
 end
 
-local function canEndurePlayerAttack(attackerPlr, projSizeMag)
+local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if attackerPlr == LocalPlayer then
         return true
     end
@@ -81,10 +81,20 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag)
             return false
         end
     end
-    if (tonumber(projSizeMag) or 0) >= 18 then
+    if attackerPlr == nil then
         return false
     end
-    if attackerPlr == nil then
+    local sz = tonumber(projSizeMag) or 0
+    if sz >= 10 then
+        return false
+    end
+    if reason == "SoulAttackBeam"
+        or reason == "GatePull"
+        or reason == "ReapAppear"
+        or reason == "AmbushBurst"
+        or reason == "BurstDamage"
+        or reason ~= "Projectile"
+    then
         return false
     end
     local myMaxHp = State.getEffectiveMaxHp()
@@ -124,7 +134,7 @@ local function resolveProjectileAttacker(originPos, dirUnit)
                     local dMag = delta.Magnitude
                     dirOk = dMag <= 20 or (dMag > 0.001 and delta.Unit:Dot(dirUnit) >= 0.45)
                 end
-                if distMe <= 180 and dirOk and distOrigin < bestScore then
+                if distMe <= 520 and dirOk and distOrigin < bestScore then
                     bestScore = distOrigin
                     bestPlr = plr
                 end
@@ -189,7 +199,28 @@ local function getPlayerRep(plr)
     return 0
 end
 
-local function triggerMobMicroBlink(threatPos, reason, _isPenetrating)
+local function hasNearbyThreatPlayer(centerPos, radius)
+    if not centerPos then
+        return false, nil
+    end
+    local r = tonumber(radius) or 160
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
+            local pChar = plr.Character
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
+            if pHum and pHum.Health > 0 and not inSafe and pHrp then
+                if (pHrp.Position - centerPos).Magnitude <= r then
+                    return true, plr
+                end
+            end
+        end
+    end
+    return false, nil
+end
+
+local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if State.paused or State.isQuestTalking then
         return
     end
@@ -211,18 +242,23 @@ local function triggerMobMicroBlink(threatPos, reason, _isPenetrating)
         return
     end
     lastMobBlinkAt = now
-    mobBlinkUntil = now + 0.35
+    mobBlinkUntil = now + (isPenetrating and 0.55 or 0.40)
     lastReason = tostring(reason or "MobAttack")
     State.recordMobDodge()
 
-    local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
-    if toThreat.Magnitude < 0.05 then
-        toThreat = Vector3.new(1, 0, 0)
+    local evadePos
+    if threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
+        evadePos = myHrp.Position + Vector3.new(0, 22, 0)
     else
-        toThreat = toThreat.Unit
+        local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
+        if toThreat.Magnitude < 0.05 then
+            toThreat = Vector3.new(1, 0, 0)
+        else
+            toThreat = toThreat.Unit
+        end
+        local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
+        evadePos = myHrp.Position + perp * 14 + Vector3.new(0, 16, 0)
     end
-    local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
-    local evadePos = myHrp.Position + perp * 16 + Vector3.new(0, 12, 0)
     local lookTarget = threatPos and Vector3.new(threatPos.X, evadePos.Y, threatPos.Z) or (evadePos + myHrp.CFrame.LookVector)
     local evadeCf = (evadePos - lookTarget).Magnitude > 0.05
         and CFrame.lookAt(evadePos, lookTarget)
@@ -248,6 +284,14 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     local returnDelay = math.clamp(tonumber(Config.get("surv_ui_return_delay")) or 1.8, 0.5, 5.0)
     lastReason = string.format("%s:%s", tostring(attackerName or "Unknown"), tostring(reason or "Attack"))
 
+    local isFarm = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
+    local wantHop = (proxAction == "Server Hop")
+    if wantHop then
+        State.uiDodgeHopRequested = true
+        State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
+    end
+
     if not State.isUltraInstinctDodging then
         savedReturnCFrame = myHrp.CFrame
         State.isUltraInstinctDodging = true
@@ -256,7 +300,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         trackedThreatPart = threatPart
         State.recordUiDodge()
         Watcher.recordAction("UI_DODGE", lastReason)
-        if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+        if not wantHop and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
             Movement.tpToSkyPerch()
         else
             Movement.tpToSafeZone()
@@ -276,7 +320,14 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     if State.isDead or Movement.isInSafeZone() then
         return false
     end
-    if attackerPlr == nil or attackerPlr == LocalPlayer then
+    if attackerPlr == LocalPlayer then
+        return false
+    end
+    if attackerPlr == nil then
+        if Config.get("surv_ui_dodge") == true then
+            triggerPlayerSkyBlink(threatPart, "Unknown", reason)
+            return true
+        end
         return false
     end
     if State.isFriendCached(attackerPlr, false) or KillLogService.isAllySquadMember(attackerPlr) then
@@ -291,7 +342,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
             return true
         end
     end
-    if Config.get("surv_ui_dodge") == true and not canEndurePlayerAttack(attackerPlr, projSizeMag) then
+    if Config.get("surv_ui_dodge") == true and not canEndurePlayerAttack(attackerPlr, projSizeMag, reason) then
         triggerPlayerSkyBlink(threatPart, attackerPlr.Name, reason)
         return true
     end
@@ -437,7 +488,8 @@ local function hookMob(mob)
         local mobHum = mob:FindFirstChildOfClass("Humanoid")
         local mobHrp = mob:FindFirstChild("HumanoidRootPart")
         local myHrp = State.getHRP()
-        if mobHum and mobHum.Health > 0 and mobHrp and myHrp and (mobHrp.Position - myHrp.Position).Magnitude <= 26 then
+        local maxRange = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+        if mobHum and mobHum.Health > 0 and mobHrp and myHrp and (mobHrp.Position - myHrp.Position).Magnitude <= maxRange then
             triggerMobMicroBlink(mobHrp.Position, "MobAction:" .. action, false)
         end
     end)
@@ -529,11 +581,11 @@ local function handleRemoteClientEvent(...)
             local lenSq = seg:Dot(seg)
             local t = lenSq > 0 and math.clamp((myHrp.Position - startPos):Dot(seg) / lenSq, 0, 1) or 0
             local closest = startPos + seg * t
-            if (myHrp.Position - closest).Magnitude <= 12 then
+            if (myHrp.Position - closest).Magnitude <= 16 then
                 triggerMobMicroBlink(startPos, "MobBeam", true)
             end
         end
-    elseif evt == "UseSkill" and args[4] == myChar then
+    elseif evt == "UseSkill" and (args[4] == myChar or args[4] == myHrp) then
         local attackerObj = args[3]
         local monsters = Workspace:FindFirstChild("Monsters")
         if typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters) then
@@ -613,7 +665,7 @@ local function bindCharacterHealth(char)
         if not prevHp or newHp >= prevHp or hum.MaxHealth <= 0 then
             return
         end
-        if State.paused or State.isQuestTalking or State.isCombatEngaged == true then
+        if State.paused or State.isQuestTalking then
             return
         end
         if (Config.get("surv_ui_dodge") ~= true and Config.get("surv_auto_counter") ~= true)
@@ -630,7 +682,7 @@ local function bindCharacterHealth(char)
             return
         end
         local nearestThreat = nil
-        local bestDist = 120
+        local bestDist = 260
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
                 local pChar = plr.Character
@@ -647,7 +699,7 @@ local function bindCharacterHealth(char)
             end
         end
         if nearestThreat then
-            tryCounterOrDodgePlayer(nearestThreat, nil, "BurstDamage", 0)
+            tryCounterOrDodgePlayer(nearestThreat, nil, "AmbushBurst", 0)
         end
     end)
 end
@@ -706,6 +758,12 @@ function DodgeService.step()
         trackedThreatPart = nil
         return false
     end
+    if State.uiDodgeHopRequested == true then
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone()
+        end
+        return true
+    end
     local now = os.clock()
     if trackedThreatPart and trackedThreatPart.Parent and savedReturnCFrame then
         local partPos = getInstancePos(trackedThreatPart)
@@ -715,6 +773,24 @@ function DodgeService.step()
     end
     if now >= dodgeReturnAt or now >= dodgeHardCapAt then
         local retCf = savedReturnCFrame
+        local threatStillCamping = retCf and select(1, hasNearbyThreatPlayer(retCf.Position, 160)) or false
+        if threatStillCamping then
+            if now < dodgeHardCapAt then
+                dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone()
+                end
+                return true
+            end
+            State.isUltraInstinctDodging = false
+            savedReturnCFrame = nil
+            trackedThreatPart = nil
+            if not Movement.isInSafeZone() then
+                Movement.tpToSafeZone()
+            end
+            Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")
+            return false
+        end
         State.isUltraInstinctDodging = false
         savedReturnCFrame = nil
         trackedThreatPart = nil

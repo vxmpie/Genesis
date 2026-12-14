@@ -67,6 +67,10 @@ local v3State = {
     closeInActive = false,
     recentEngagedMobs = {},
     countedDeaths = {},
+    lastHpPct = nil,
+    lastHpAt = 0,
+    burstShieldUntil = 0,
+    hazardStallSinceAt = 0,
 }
 local tracker = {
     initialized = false,
@@ -208,6 +212,10 @@ function CombatService.cleanupIfIdle()
     tracker.stallModel = nil
     v3State.closeInActive = false
     v3State.emptyConfirmSinceAt = 0
+    v3State.lastHpPct = nil
+    v3State.lastHpAt = 0
+    v3State.burstShieldUntil = 0
+    v3State.hazardStallSinceAt = 0
     zoneArrivedAt = 0
     zoneClearedAt = {}
     blitzZoneClearedAt = {}
@@ -383,9 +391,12 @@ local function isPointSafeFromHazards(pointPos, splashRadius, hazards)
             return false
         end
     end
-    for _, centerPos in ipairs(hazards.centers) do
-        if (centerPos - pointPos).Magnitude <= (splashRadius + 24) then
-            return false
+    if #hazards.mobs == 0 then
+        local centerRadius = math.max(splashRadius, 24)
+        for _, centerPos in ipairs(hazards.centers) do
+            if (centerPos - pointPos).Magnitude <= centerRadius then
+                return false
+            end
         end
     end
     return true
@@ -416,7 +427,8 @@ local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards)
         local dist = dir.Magnitude
         if dist > 0.01 then
             local unitDir = dir / dist
-            local maxT = dist + 180
+            local horizDist = Vector3.new(dir.X, 0, dir.Z).Magnitude
+            local maxT = (horizDist <= 8 and originPos.Y >= aimPos.Y + 14) and (dist + 6) or (dist + 180)
             if unitDir.Y < -0.01 then
                 local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
                 if groundT > dist and groundT < maxT then
@@ -429,9 +441,12 @@ local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards)
                     return false
                 end
             end
-            for _, centerPos in ipairs(hazards.centers) do
-                if distPointToSegment(centerPos, originPos, segB) <= (splashRadius + 20) then
-                    return false
+            if #hazards.mobs == 0 then
+                local centerRadius = math.max(splashRadius, 24)
+                for _, centerPos in ipairs(hazards.centers) do
+                    if distPointToSegment(centerPos, originPos, segB) <= centerRadius then
+                        return false
+                    end
                 end
             end
         end
@@ -1239,7 +1254,7 @@ local function positionNearTarget(pos, mob, stance, hazards)
     if DodgeService.isMobBlinking() then
         return true, nil
     end
-    if v3State.closeInActive and mob then
+    if v3State.closeInActive and mob and not (hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true) then
         mode = "FS Orbit (Close)"
     end
     local mobPos = (mob and mob.hrp and mob.hrp.Parent and mob.hrp.Position) or pos
@@ -1276,14 +1291,7 @@ local function positionNearTarget(pos, mob, stance, hazards)
     end
     local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
     Movement.setNoclip(false)
-    local horizOffset = Vector3.zero
-    if hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
-        local dir = getNearestHazardDir(pos, hazards) or hazards.nearestVec
-        if dir then
-            horizOffset = dir * 6
-        end
-    end
-    local standPos = pos + Vector3.new(horizOffset.X, height, horizOffset.Z)
+    local standPos = pos + Vector3.new(0, height, 0)
     local lookAt = Vector3.new(pos.X, standPos.Y, pos.Z)
     local cf = (lookAt - standPos).Magnitude > 0.05 and CFrame.lookAt(standPos, lookAt) or CFrame.new(standPos)
     return Movement.tpTo(cf, { skyPlatform = true }), cf
@@ -1374,23 +1382,23 @@ end
 local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount, hazards)
     local limit = maxCount or 1
     if limit <= 0 then
-        return 0
+        return 0, false
     end
     local myHrp = State.getHRP()
     local myPos = (myHrp and myHrp.Parent) and myHrp.Position or nil
     local mobDist = (myPos and mob and mob.hrp and mob.hrp.Parent) and (myPos - mob.hrp.Position).Magnitude or 0
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
-    local canSphere = allowSphereRange
+    local sphereReady = allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
-        and isShotSafeFromHazards(myPos, spherePos, 36, hazards)
-    local canBullet = bulletPos ~= nil
+    local bulletReady = bulletPos ~= nil
         and isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
-        and isShotSafeFromHazards(myPos, bulletPos, 16, hazards)
+    local canSphere = sphereReady and isShotSafeFromHazards(myPos, spherePos, 28, hazards)
+    local canBullet = bulletReady and isShotSafeFromHazards(myPos, bulletPos, 10, hazards)
     if not canSphere and not canBullet then
-        return 0
+        return 0, (sphereReady or bulletReady)
     end
     local fired = 0
     if canSphere and fired < limit then
@@ -1403,7 +1411,7 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
             fired = fired + 1
         end
     end
-    return fired
+    return fired, false
 end
 
 local function pickBestClusterPos(mobs, radius)
@@ -1581,6 +1589,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local favorFS = (not isManual) and ((fs >= pp * 1.25) or (fs > 0 and pp <= 0))
 
     local skillsFired = 0
+    local hazardVetoed = false
     local myHrp = State.getHRP()
     local mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 0
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
@@ -1590,17 +1599,23 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
-        and isShotSafeFromHazards(myHrp and myHrp.Position, spherePos, 36, hazards)
     then
-        if fireFSProjectile("SpherePunch", spherePos) then
-            skillsFired = skillsFired + 1
-            if skillsFired >= MAX_SKILLS_PER_TICK then
-                return
+        if isShotSafeFromHazards(myHrp and myHrp.Position, spherePos, 28, hazards) then
+            if fireFSProjectile("SpherePunch", spherePos) then
+                skillsFired = skillsFired + 1
+                if skillsFired >= MAX_SKILLS_PER_TICK then
+                    return skillsFired, false
+                end
             end
+        else
+            hazardVetoed = true
         end
     end
 
-    local aoESafe = isPointSafeFromHazards(aoEPart.Position, 26, hazards)
+    local aoESafe = isPointSafeFromHazards(aoEPart.Position, 18, hazards)
+    if not aoESafe then
+        hazardVetoed = true
+    end
 
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
@@ -1716,8 +1731,11 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         local stMob = nextTargetMob()
         local bulletPos = (stMob and getBulletAimPos(stMob)) or (stMob and stMob.hrp and stMob.hrp.Position) or targetPart.Position
         if favorFS then
-            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
+            local firedProj, projVeto = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
             skillsFired = skillsFired + firedProj
+            if projVeto then
+                hazardVetoed = true
+            end
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local soulMob = nextTargetMob()
                 if soulMob and tryFireSoulAttack(soulMob, unlocked, isManual, pp, zone) then
@@ -1731,7 +1749,11 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local projMob = nextTargetMob()
                 local projBullet = (projMob and getBulletAimPos(projMob)) or bulletPos
-                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
+                local firedProj, projVeto = tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
+                skillsFired = skillsFired + firedProj
+                if projVeto then
+                    hazardVetoed = true
+                end
             end
         end
     end
@@ -1750,8 +1772,10 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if fireCombatSkillRemote({ "Skill_Punch", nextHand }) then
             punchHand = nextHand
             markSkillUsed("Punch")
+            skillsFired = skillsFired + 1
         end
     end
+    return skillsFired, (skillsFired == 0 and hazardVetoed)
 end
 
 -- --- Telemetry ---
@@ -1907,12 +1931,24 @@ function CombatService.step()
 
     if Config.get("cb_hp_retreat_enabled") == true then
         local hpPct = State.getHpPercent()
+        local nowHp = os.clock()
         local retreatPct = tonumber(Config.get("cb_hp_retreat_pct")) or 25
         local returnPct = math.max(retreatPct + 10, tonumber(Config.get("cb_hp_return_pct")) or 95)
+        if v3State.lastHpPct ~= nil and (nowHp - (v3State.lastHpAt or 0)) <= 2.0 and (v3State.lastHpPct - hpPct) >= 25 and hpPct <= math.max(retreatPct, 65) then
+            v3State.burstShieldUntil = nowHp + 3.0
+            if not combatRetreating then
+                combatRetreating = true
+                Watcher.recordAction("HP_RETREAT", string.format("Burst drop %.0f%% -> %.0f%% (SafeZone shield)", v3State.lastHpPct, hpPct))
+            end
+        end
+        if v3State.lastHpPct == nil or hpPct > v3State.lastHpPct or (nowHp - (v3State.lastHpAt or 0)) > 2.0 then
+            v3State.lastHpPct = hpPct
+            v3State.lastHpAt = nowHp
+        end
         if not combatRetreating and hpPct <= retreatPct then
             combatRetreating = true
             Watcher.recordAction("HP_RETREAT", string.format("Combat HP %.0f%% <= %d%%", hpPct, retreatPct))
-        elseif combatRetreating and hpPct >= returnPct then
+        elseif combatRetreating and hpPct >= returnPct and nowHp >= (v3State.burstShieldUntil or 0) then
             combatRetreating = false
             TrainService.unequipTrainingLocks()
             Watcher.recordAction("HP_RETURN", string.format("Combat HP %.0f%% >= %d%%", hpPct, returnPct))
@@ -1927,8 +1963,11 @@ function CombatService.step()
             tracker.stallModel = nil
             zoneArrivedAt = 0
             local retreatMode = tostring(Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)")
-            local emergencyPct = math.min(15, math.max(5, retreatPct - 10))
-            if retreatMode == "Safe Train (No-Dmg)" and hpPct > emergencyPct then
+            local emergencyPct = (retreatPct >= 25)
+                and math.clamp(math.min(retreatPct - 5, math.max(30, retreatPct - 15)), 20, 45)
+                or math.max(15, retreatPct - 5)
+            local safeTrainFloor = Movement.isInSafeZone() and math.min(returnPct - 5, emergencyPct + 10) or emergencyPct
+            if retreatMode == "Safe Train (No-Dmg)" and hpPct > safeTrainFloor and nowHp >= (v3State.burstShieldUntil or 0) then
                 local trained, label = TrainService.stepSafeHpRegenTrain()
                 if trained then
                     State.setCombatTarget(string.format("HP Retreat: %s (%.0f%%/%d%%)", tostring(label or "Safe Train"), hpPct, returnPct))
@@ -1936,14 +1975,14 @@ function CombatService.step()
                 end
             end
             if retreatMode == "Sky Perch (In-Bounds)"
-                or (retreatMode ~= "SafeZone" and hpPct > emergencyPct and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)")
+                or (retreatMode ~= "SafeZone" and hpPct > safeTrainFloor and nowHp >= (v3State.burstShieldUntil or 0) and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)")
             then
                 Movement.tpToSkyPerch()
                 State.setCombatTarget("Sky Perch Regen")
                 State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             else
                 Movement.tpToSafeZone()
-                State.setCombatTarget(hpPct <= emergencyPct and "Emergency SafeZone" or "SafeZone Regen")
+                State.setCombatTarget((hpPct <= emergencyPct or nowHp < (v3State.burstShieldUntil or 0)) and "Emergency SafeZone" or "SafeZone Regen")
                 State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             end
             return true
@@ -1951,6 +1990,7 @@ function CombatService.step()
     else
         combatRetreating = false
         State.isCombatRetreating = false
+        v3State.burstShieldUntil = 0
     end
 
     local zone, reason = CombatService.selectTargetZone()
@@ -2122,6 +2162,11 @@ function CombatService.step()
     end
     currentZoneId = zone.id
 
+    local hazards = getUnsafeNeighborHazards(zone)
+    local hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
+    local zoneBtGate = (zone.bt > 0) and zone.bt or zone.tp
+    local allowCloseIn = (not hasUnsafeNeighbor) and (zoneBtGate <= 0 or State.getStat("BT") >= zoneBtGate * 5)
+
     if activeMob then
         local nowStall = os.clock()
         if (not activeMob.model) or (not activeMob.model.Parent)
@@ -2141,6 +2186,7 @@ function CombatService.step()
             activeMob = nil
             tracker.stallModel = nil
             v3State.closeInActive = false
+            v3State.hazardStallSinceAt = 0
         else
             local curHp = activeMob.humanoid.Health
             if tracker.stallModel ~= activeMob.model then
@@ -2148,10 +2194,12 @@ function CombatService.step()
                 tracker.stallLastHp = curHp
                 tracker.stallLastDmgAt = nowStall
                 v3State.closeInActive = false
+                v3State.hazardStallSinceAt = 0
             elseif curHp < ((tracker.stallLastHp or curHp) - 0.5) then
                 tracker.stallLastHp = curHp
                 tracker.stallLastDmgAt = nowStall
                 v3State.closeInActive = false
+                v3State.hazardStallSinceAt = 0
             elseif (nowStall - tracker.stallLastDmgAt) >= STALL_WATCHDOG_SEC then
                 tracker.blacklistUntil[activeMob.model] = nowStall + STALL_BLACKLIST_SEC
                 Watcher.recordAction("COMBAT", "Stall watchdog blacklisted " .. tostring(activeMob.displayName) .. " (10s)")
@@ -2159,14 +2207,12 @@ function CombatService.step()
                 activeMob = nil
                 tracker.stallModel = nil
                 v3State.closeInActive = false
+                v3State.hazardStallSinceAt = 0
             elseif (nowStall - tracker.stallLastDmgAt) >= STALL_CLOSEIN_SEC then
-                v3State.closeInActive = true
+                v3State.closeInActive = allowCloseIn
             end
         end
     end
-
-    local hazards = getUnsafeNeighborHazards(zone)
-    local hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
 
     if not activeMob then
         mobs = mobs or getActiveZoneLiveMonsters(zone)
@@ -2308,7 +2354,23 @@ function CombatService.step()
         State.setFarmAnchor(anchorCf, "Combat", nil, zone.label)
     end
 
-    attackMob(activeMob, zone, clusterPos, stance, liveMobs, hazards)
+    local skillsFired, hazardVetoed = attackMob(activeMob, zone, clusterPos, stance, liveMobs, hazards)
+    if skillsFired == 0 and hazardVetoed == true then
+        local nowHaz = os.clock()
+        if v3State.hazardStallSinceAt == 0 then
+            v3State.hazardStallSinceAt = nowHaz
+        elseif (nowHaz - v3State.hazardStallSinceAt) >= 0.45 then
+            tracker.blacklistUntil[activeMob.model] = nowHaz + 8.0
+            Watcher.recordAction("COMBAT", "Skipped unsafe-edge mob " .. tostring(activeMob.displayName))
+            endSoulAttack()
+            activeMob = nil
+            tracker.stallModel = nil
+            v3State.closeInActive = false
+            v3State.hazardStallSinceAt = 0
+        end
+    else
+        v3State.hazardStallSinceAt = 0
+    end
     return true
 end
 
@@ -2364,6 +2426,10 @@ function CombatService.destroy()
     v3State.closeInActive = false
     v3State.recentEngagedMobs = {}
     v3State.countedDeaths = {}
+    v3State.lastHpPct = nil
+    v3State.lastHpAt = 0
+    v3State.burstShieldUntil = 0
+    v3State.hazardStallSinceAt = 0
     toggleSyncFn = nil
     notifier = nil
 end

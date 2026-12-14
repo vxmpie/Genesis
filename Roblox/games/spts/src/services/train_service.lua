@@ -1941,6 +1941,9 @@ function TrainService.triggerServerHop(reason, opts)
     local label = tostring(reason or "Server Hop")
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
+    if not State.isDead and not Movement.isInSafeZone() then
+        Movement.tpToSafeZone()
+    end
 
     task.spawn(function()
         pcall(function()
@@ -2146,6 +2149,8 @@ local function checkProximityThreat()
                     State.recordProxDodge()
                     Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                     if prof.action == "Server Hop" then
+                        Movement.tpToSafeZone()
+                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
                             isCrowdHop = true,
                             fallbackMode = "Smart (Lower Only)",
@@ -2602,6 +2607,25 @@ local function stepFlingRecovery()
     return false
 end
 
+local function hasThreatNearPoint(centerPos, radius)
+    if not centerPos then
+        return false
+    end
+    local r = tonumber(radius) or 160
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
+            local pChar = plr.Character
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
+            if pHum and pHum.Health > 0 and not inSafe and pHrp and (pHrp.Position - centerPos).Magnitude <= r then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -2663,11 +2687,18 @@ function TrainService.stepSurvival()
         cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
-            Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
-            if State.lastFarmAnchor.toolName then
-                TrainService.equipToolNow(State.lastFarmAnchor.toolName)
+            if not currentDeathTrainActive and hasThreatNearPoint(State.lastFarmAnchor.cframe.Position, 160) then
+                if not Movement.isInSafeZone() then
+                    Movement.tpToSafeZone()
+                end
+                Watcher.recordAction("RESPAWN", "Skipped return spot (player nearby)")
+            else
+                Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
+                if State.lastFarmAnchor.toolName then
+                    TrainService.equipToolNow(State.lastFarmAnchor.toolName)
+                end
+                Watcher.recordAction("RESPAWN", "Returned to " .. tostring(State.lastFarmAnchor.zoneLabel))
             end
-            Watcher.recordAction("RESPAWN", "Returned to " .. tostring(State.lastFarmAnchor.zoneLabel))
         end
     else
         local curChar = State.getCharacter()
@@ -2680,6 +2711,26 @@ function TrainService.stepSurvival()
             lastAuraCheckAt = 0
             cachedAuraVisible = false
         end
+    end
+
+    if isHopping == true then
+        if not Movement.isInSafeZone() then
+            Movement.tpToSafeZone()
+        end
+        State.setDoing("Server Hopping (SafeZone Shield)", "Evade")
+        return true
+    end
+
+    if State.uiDodgeHopRequested == true then
+        local hopReason = tostring(State.uiDodgeHopReason or "UI Dodge Hop")
+        State.uiDodgeHopRequested = false
+        State.uiDodgeHopReason = nil
+        Movement.tpToSafeZone()
+        TrainService.triggerServerHop(hopReason, {
+            isCrowdHop = true,
+            fallbackMode = "Smart (Lower Only)",
+        })
+        return true
     end
 
     if proxDodgeUntil > 0 then
@@ -2726,6 +2777,8 @@ function TrainService.stepSurvival()
     end
 
     local hpPct = State.getHpPercent()
+    local lowHpThresh = tonumber(Config.get("surv_low_hp_pct")) or 35
+    local criticalBackstop = hpPct <= math.min(25, lowHpThresh)
     local btStepDownOwnsHp = Config.get("tr_enabled") == true
         and Config.get("tr_bt_hp_retreat") == true
         and State.activeTrainStat == "BT"
@@ -2735,6 +2788,7 @@ function TrainService.stepSurvival()
             or Config.get("cb_enabled") == true
             or Config.get("cb_hunt_index_enabled") == true
             or State.isDumbbellMobSync == true)
+        and (not criticalBackstop)
     if Config.get("surv_low_hp_evade") == true
         and not State.isQuestTalking
         and not currentDeathTrainActive
@@ -2742,11 +2796,12 @@ function TrainService.stepSurvival()
         and not combatOwnsHp
         and evadeState.reason ~= "KillLogThreat"
     then
-        local thresh = tonumber(Config.get("surv_low_hp_pct")) or 35
-        if not State.isEvading and hpPct <= thresh then
+        local safeTrainRelease = Config.get("cb_hp_retreat_enabled") == true
+            and Config.get("cb_hp_retreat_mode") == "Safe Train (No-Dmg)"
+        if not State.isEvading and (hpPct <= lowHpThresh or criticalBackstop) then
             evadeState.reason = "LowHP"
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" and not criticalBackstop then
                 Movement.tpToSkyPerch()
             else
                 Movement.tpToSafeZone()
@@ -2755,7 +2810,11 @@ function TrainService.stepSurvival()
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
             return true
         elseif State.isEvading and evadeState.reason == "LowHP" then
-            if hpPct >= 90 then
+            if safeTrainRelease and hpPct >= math.min(55, math.max(45, lowHpThresh + 15)) then
+                evadeState.reason = nil
+                State.isEvading = false
+                Watcher.recordAction("EVADE", "LowHP handoff to Safe Train")
+            elseif hpPct >= 90 then
                 evadeState.reason = nil
                 State.isEvading = false
                 if State.lastFarmAnchor and State.lastFarmAnchor.cframe then

@@ -675,7 +675,7 @@ def test_spts_contracts() -> None:
         and "function DodgeService.setCounterHandler(" in dodge_src
         and "tryCounterOrDodgePlayer" in dodge_src
         and "SoulAttackBeam" in dodge_src
-        and "Vector3.new(0, 12, 0)" in dodge_src,
+        and ("Vector3.new(0, 22, 0)" in dodge_src and "Vector3.new(0, 16, 0)" in dodge_src),
     )
     check(
         "Contract v4.14: Combat PvE Engine v2.5 + Tier S (Respawn Tracker, Adaptive Ping, Direct Cast, Watchdog, 0.08s)",
@@ -715,15 +715,15 @@ def test_spts_contracts() -> None:
     )
     check(
         "Contract v4.14.1: Strict Player-Verified Dodge & Safety Guards",
-        "attackerPlr == nil or attackerPlr == LocalPlayer" in dodge_src
+        "attackerPlr == LocalPlayer" in dodge_src
         and "savedReturnCFrame" in dodge_src
         and "State.isSoulAttacking == true" in dodge_src
         and "State.paused or State.isQuestTalking" in dodge_src
         and "skyPlatform = true" in dodge_src
         and "skyPlatform = not isUnderground" not in dodge_src
         and 'typeof(attackerObj) == "Instance"' in dodge_src
-        and "bestDist = 120" in dodge_src
-        and "distMe <= 180" in dodge_src,
+        and "bestDist = 260" in dodge_src
+        and "distMe <= 520" in dodge_src,
     )
     check(
         "Contract v4.14.1: Speed-First Auto Smart, Popup/Blitz/Cleanup & Fallback",
@@ -846,6 +846,24 @@ def test_spts_contracts() -> None:
         and 'GetAttribute("HP")' in reg_src
         and "PoolProblem" in reg_src
         and "_v125_world_edge_migrated" in cfg_src,
+    )
+    check(
+        "Contract Survival & Combat Hardening: SafeZone Hop Shield, UI Dodge v3, Unsafe-Neighbor Gate & Two-Stage Retreat",
+        "distMe <= 520" in dodge_src
+        and '"AmbushBurst"' in dodge_src
+        and "hasNearbyThreatPlayer" in dodge_src
+        and "uiDodgeHopRequested" in dodge_src
+        and 'Config.get("cb_hover_height")' in dodge_src
+        and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason)' in dodge_src
+        and "if isHopping == true then" in train_src
+        and "if State.uiDodgeHopRequested == true then" in train_src
+        and "criticalBackstop" in train_src
+        and "Skipped return spot (player nearby)" in train_src
+        and "burstShieldUntil" in combat_src
+        and "hazardStallSinceAt" in combat_src
+        and "horizOffset = dir * 6" not in combat_src
+        and "allowCloseIn" in combat_src
+        and re.search(r"zone\.id\s*==\s*[0-9]", combat_src) is None,
     )
     check(
         "Contract v1.25 (Wave 2): LowHealthGui Suppression, Letters Parsing, CurrentShardImgBtn, UnequipAllSkins & Presence Sync, Weight-0 Guard",

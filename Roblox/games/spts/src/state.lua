@@ -49,6 +49,8 @@ local State = {
     isSoulAttacking = false,
     isQuestTalking = false,
     isRollingPack = false,
+    uiDodgeHopRequested = false,
+    uiDodgeHopReason = nil,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     lastSelfProjectileAt = 0,
@@ -1420,6 +1422,8 @@ function State.init()
     State.isBtDamaging = false
     State.isSoulAttacking = false
     State.isQuestTalking = false
+    State.uiDodgeHopRequested = false
+    State.uiDodgeHopReason = nil
     State.lastSelfProjectileAt = 0
     State.mobKills = 0
     State.repKills = 0
@@ -1505,6 +1509,8 @@ function State.destroy()
     State.combatStance = "Idle"
     State.isSoulAttacking = false
     State.isQuestTalking = false
+    State.uiDodgeHopRequested = false
+    State.uiDodgeHopReason = nil
     if activeDiedConn then
         pcall(function()
             activeDiedConn:Disconnect()
