@@ -2799,10 +2799,33 @@ function UniversalTab.attach(hub, opts)
                 reloadingLatest = true
                 hub:notify("Hot-Reload", "Fetching latest loader...", 3, "refresh-cw")
                 task.spawn(function()
+                    local repo = tostring(buildInfo.repo or "vxmpie/Genesis")
+                    local branch = tostring(buildInfo.branch or "main")
+                    local apiUrl = string.format("https://api.github.com/repos/%s/commits/%s?t=%d", repo, branch, os.time())
+                    local okApi, apiBody = fetchUrlText(apiUrl, {
+                        ["User-Agent"] = "GenesisHub",
+                        ["Accept"] = "application/vnd.github+json",
+                    })
+                    local fullSha = nil
+                    if okApi then
+                        local okDec, data = pcall(function()
+                            return HttpService:JSONDecode(apiBody)
+                        end)
+                        local sha = (okDec and type(data) == "table" and type(data.sha) == "string") and data.sha or nil
+                        if sha and string.match(sha, "^[0-9a-fA-F]+$") and #sha >= 7 then
+                            fullSha = sha
+                        end
+                    end
+
                     local baseUrl = tostring(buildInfo.loaderUrl or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua")
                     local sep = string.find(baseUrl, "?", 1, true) and "&" or "?"
-                    local reloadUrl = baseUrl .. sep .. "t=" .. tostring(os.time())
+                    local reloadUrl = fullSha
+                        and string.format("https://raw.githubusercontent.com/%s/%s/Roblox/loader.lua?t=%d", repo, fullSha, os.time())
+                        or (baseUrl .. sep .. "t=" .. tostring(os.time()))
                     local ok, bodyOrErr = fetchUrlText(reloadUrl, { ["User-Agent"] = "GenesisHub" })
+                    if (not ok) and fullSha then
+                        ok, bodyOrErr = fetchUrlText(baseUrl .. sep .. "t=" .. tostring(os.time()), { ["User-Agent"] = "GenesisHub" })
+                    end
                     if not ok then
                         reloadingLatest = false
                         hub:notify("Hot-Reload", "Fetch failed: " .. tostring(bodyOrErr), 4, "alert-triangle")
@@ -2813,6 +2836,9 @@ function UniversalTab.attach(hub, opts)
                         reloadingLatest = false
                         hub:notify("Hot-Reload", "Compile failed: " .. tostring(compileErr), 5, "alert-triangle")
                         return
+                    end
+                    if fullSha then
+                        _G.GenesisReloadCommit = fullSha
                     end
                     hub:notify("Hot-Reload", "Compiled latest script, reloading now...", 3, "check")
                     local runOk, runErr = pcall(loaderFn)

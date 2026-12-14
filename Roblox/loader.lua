@@ -64,7 +64,52 @@ local function ensureCacheDir()
     pcall(makefolder, "GenesisHub/cache")
 end
 
-local function fetchAndCompile(primaryUrl, fallbackUrl, cachePath)
+local function resolveLatestCommitSha()
+    if type(_G.GenesisReloadCommit) == "string" and string.match(_G.GenesisReloadCommit, "^[0-9a-fA-F]+$") and #_G.GenesisReloadCommit >= 7 then
+        local pinned = _G.GenesisReloadCommit
+        _G.GenesisReloadCommit = nil
+        return pinned
+    end
+    local apiUrl = "https://api.github.com/repos/vxmpie/Genesis/commits/main?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999))
+    local reqFn = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (syn and type(syn.request) == "function" and syn.request)
+        or (http and type(http.request) == "function" and http.request)
+    local rawBody = nil
+    if type(reqFn) == "function" then
+        local okReq, res = pcall(reqFn, {
+            Url = apiUrl,
+            Method = "GET",
+            Headers = {
+                ["User-Agent"] = "GenesisHub",
+                ["Accept"] = "application/vnd.github+json",
+            },
+        })
+        if okReq and type(res) == "table" and tonumber(res.StatusCode) == 200 and type(res.Body) == "string" then
+            rawBody = res.Body
+        end
+    end
+    if not rawBody then
+        local okGet, body = pcall(function()
+            return game:HttpGet(apiUrl)
+        end)
+        if okGet and type(body) == "string" then
+            rawBody = body
+        end
+    end
+    if type(rawBody) == "string" and #rawBody > 0 then
+        local okDec, decoded = pcall(function()
+            return HttpService:JSONDecode(rawBody)
+        end)
+        local sha = (okDec and type(decoded) == "table" and type(decoded.sha) == "string") and decoded.sha or nil
+        if sha and string.match(sha, "^[0-9a-fA-F]+$") and #sha >= 7 then
+            return sha
+        end
+    end
+    return nil
+end
+
+local function fetchAndCompile(primaryUrl, fallbackUrl, cachePath, extraUrls)
     local lastErr = "Unknown error"
 
     local function tryUrl(baseUrl, attempts)
@@ -97,23 +142,30 @@ local function fetchAndCompile(primaryUrl, fallbackUrl, cachePath)
         return nil, lastErr, false
     end
 
-    local fn, err, superseded = tryUrl(primaryUrl, 3)
-    if superseded then
-        return nil, "Superseded", false
+    local urls = {}
+    if type(extraUrls) == "table" then
+        for _, u in ipairs(extraUrls) do
+            if type(u) == "string" and #u > 0 then
+                table.insert(urls, { url = u, attempts = 2 })
+            end
+        end
     end
-    if type(fn) == "function" then
-        return fn, nil, false
+    if type(primaryUrl) == "string" and #primaryUrl > 0 then
+        table.insert(urls, { url = primaryUrl, attempts = 3 })
+    end
+    if type(fallbackUrl) == "string" and #fallbackUrl > 0 then
+        table.insert(urls, { url = fallbackUrl, attempts = 2 })
     end
 
-    if type(fallbackUrl) == "string" and #fallbackUrl > 0 then
-        local cdnFn, cdnErr, cdnSuperseded = tryUrl(fallbackUrl, 2)
-        if cdnSuperseded then
+    for _, entry in ipairs(urls) do
+        local fn, err, superseded = tryUrl(entry.url, entry.attempts)
+        if superseded then
             return nil, "Superseded", false
         end
-        if type(cdnFn) == "function" then
-            return cdnFn, nil, false
+        if type(fn) == "function" then
+            return fn, nil, false
         end
-        lastErr = cdnErr or lastErr
+        lastErr = err or lastErr
     end
 
     if cachePath and type(isfile) == "function" and type(readfile) == "function" then
@@ -135,8 +187,15 @@ end
 
 print("[GENESIS] Initializing Genesis Core...")
 
+local latestSha = resolveLatestCommitSha()
+if _G.GenesisLoaderToken ~= myToken then
+    return
+end
+
 -- ================= RECONNECT MODULE =================
-local UTILS_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/utils/reconnect.lua"
+local UTILS_URL = latestSha
+    and ("https://raw.githubusercontent.com/vxmpie/Genesis/" .. latestSha .. "/Roblox/utils/reconnect.lua")
+    or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/utils/reconnect.lua"
 task.spawn(function()
     pcall(function()
         local recCode = game:HttpGet(UTILS_URL .. "?t=" .. tostring(os.time()) .. "_" .. tostring(math.random(1000, 9999)))
@@ -172,7 +231,15 @@ local file = games[game.PlaceId] or games[game.GameId] or games[game.CreatorId] 
 local slug = string.gsub(string.gsub(file, "%.lua$", ""), "/", "_")
 local cachePath = "GenesisHub/cache/" .. slug .. ".lua"
 
-local fn, loadErr, usedCache = fetchAndCompile(BASE .. file, CDN_BASE .. file, cachePath)
+local pinnedUrls = nil
+if latestSha then
+    pinnedUrls = {
+        "https://raw.githubusercontent.com/vxmpie/Genesis/" .. latestSha .. "/Roblox/games/" .. file,
+        "https://cdn.jsdelivr.net/gh/vxmpie/Genesis@" .. latestSha .. "/Roblox/games/" .. file,
+    }
+end
+
+local fn, loadErr, usedCache = fetchAndCompile(BASE .. file, CDN_BASE .. file, cachePath, pinnedUrls)
 if _G.GenesisLoaderToken ~= myToken then
     return
 end
