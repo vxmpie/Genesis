@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e856b08",
-    builtAt = "2026-12-14 10:12",
+    commit = "14bcef2",
+    builtAt = "2026-12-14 10:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "14bcef2", date = "2026-12-14", message = "fix(spts): apply Audit 3 fixes for neighbor radius, SwordRain threshold, async gear roll, and hidePlayers" },
+        { hash = "e3f29f6", date = "2026-12-14", message = "build(spts): rebuild main.lua with survival and dodge gap fixes" },
         { hash = "e856b08", date = "2026-12-14", message = "fix(spts): keep hop SafeZone shield, force UI dodge escape, and cover mob probing/point-blank dodge" },
         { hash = "22447bd", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with latest survival hardening" },
         { hash = "84a69b7", date = "2026-12-14", message = "fix(spts): harden survival, UI dodge, safezone hop, and unsafe-neighbor combat" },
         { hash = "ca253f5", date = "2026-12-14", message = "build(spts): rebuild main.lua with SHA-pinned Hot-Reload" },
         { hash = "b1f5b5e", date = "2026-12-14", message = "fix(loader): pin Hot-Reload and bundle fetches to latest commit SHA" },
         { hash = "b5ac6c4", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle" },
-        { hash = "f54210e", date = "2026-12-14", message = "fix(spts): safe HP regen scope, combatOwnsHp, and dynamic unsafe-neighbor guard" },
-        { hash = "1f9c4cd", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle" },
     },
 }
 end
@@ -12609,7 +12609,7 @@ local EMPTY_CONFIRM_SEC = 0.40
 local STALL_CLOSEIN_SEC = 2.2
 local COMBAT_REMOTE_CAP_PER_SEC = 18
 local SPECIAL_GLOBAL_SPACING_SEC = 0.35
-local UNSAFE_NEIGHBOR_RADIUS = 220
+local UNSAFE_NEIGHBOR_RADIUS = 300
 
 -- --- Module ---
 local CombatService = {}
@@ -13762,7 +13762,7 @@ local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
         return true
     end
-    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
+    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp > zone.pp)) then
         return true
     end
     if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 1)) then
@@ -14201,7 +14201,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
-        and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))
+        and (isManual or (zone.pp > 0 and pp > zone.pp))
     then
         if fireCombatSkillRemote({ "Skill_SwordRain", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
@@ -15918,6 +15918,7 @@ local lastSeenTrainStat = nil
 local trainStatChangedAt = 0
 local lastPresenceSyncStat = nil
 local needShardNpcProximity = false
+local isAutoRolling = false
 local rareDropCallback = nil
 
 -- --- Helpers ---
@@ -16294,7 +16295,7 @@ function GearService.rollPack(packId, count, opts)
     local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
     local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
     local isForceRoll = type(opts) == "table" and opts.force == true
-    local deferNpcTp = (not isForceRoll) and State.isCombatEngaged == true
+    local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
 
     local function fireNearNpc()
         if not npcPos or not hrp then
@@ -16395,7 +16396,7 @@ function GearService.stepAuto()
         end
     end
 
-    if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
+    if Config.get("pack_auto_roll") == true and not isAutoRolling and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantStop = Config.get("pack_stop_when_owned") == true
         local wantAdvance = Config.get("pack_auto_advance") == true
@@ -16435,7 +16436,11 @@ function GearService.stepAuto()
         local packPrice = getPackPrice(packId)
         local totalCost = packPrice * rollCount
         if packPrice > 0 and shards >= totalCost and (shards - totalCost) >= reserve then
-            GearService.rollPack(packId, rollCount)
+            isAutoRolling = true
+            task.spawn(function()
+                pcall(GearService.rollPack, packId, rollCount)
+                isAutoRolling = false
+            end)
         end
     end
 end
@@ -16443,6 +16448,7 @@ end
 function GearService.destroy()
     rareDropCallback = nil
     needShardNpcProximity = false
+    isAutoRolling = false
     rollBackoffUntil = 0
     lastSeenTrainStat = nil
     trainStatChangedAt = 0
@@ -17766,16 +17772,16 @@ function PerfService.applyExtremeAfk(enabled)
             pcall(toggleSyncFn, "perf_vfx_nuke", true)
             pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
         end
-        if universalCtrl and type(universalCtrl.setHideOtherPlayers) == "function" then
-            pcall(universalCtrl.setHideOtherPlayers, universalCtrl, true)
+        if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
+            pcall(universalCtrl.setHidePlayers, universalCtrl, true)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode enabled")
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
     else
         restoreLighting()
         suppressLowHealthGui(shouldSuppressLowHealth())
-        if universalCtrl and type(universalCtrl.setHideOtherPlayers) == "function" then
-            pcall(universalCtrl.setHideOtherPlayers, universalCtrl, false)
+        if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
+            pcall(universalCtrl.setHidePlayers, universalCtrl, false)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode disabled")
     end
@@ -27106,7 +27112,7 @@ local function buildProximityHopSubTab(ctx, box)
         hub:addSectionHeader(box, proxProf.title)
         local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
         local pDep = hub:addDependencyBox(box)
-        Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
+        Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 500, 0, " studs")
         pDep:AddDropdown(proxProf.prefix .. "action", {
             Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
             Default = Config.get(proxProf.prefix .. "action"),
