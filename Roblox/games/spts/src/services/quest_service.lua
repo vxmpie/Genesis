@@ -47,6 +47,14 @@ local function escapeRichTextLocal(str)
     return s
 end
 
+local function isSurvivalBusy()
+    return State.isDead == true
+        or State.isEvading == true
+        or State.isCombatRetreating == true
+        or State.isUltraInstinctDodging == true
+        or State.uiDodgeHopRequested == true
+end
+
 -- --- Main Quest Inspection ---
 local function getNextMainQuest()
     local qInfo = Registry.getQuestInfo()
@@ -422,7 +430,7 @@ local function walkToSathNatural(sathPos)
     if okPath and path.Status == Enum.PathStatus.Success then
         local waypoints = path:GetWaypoints()
         for idx, wp in ipairs(waypoints) do
-            if not State.running or os.clock() >= walkDeadline then
+            if not State.running or isSurvivalBusy() or os.clock() >= walkDeadline then
                 break
             end
             if getSathTalkButton() then
@@ -434,7 +442,7 @@ local function walkToSathNatural(sathPos)
                 end
                 hum:MoveTo(wp.Position)
                 local wpDeadline = math.min(walkDeadline, os.clock() + 3.0)
-                while os.clock() < wpDeadline and State.running do
+                while os.clock() < wpDeadline and State.running and (not isSurvivalBusy()) do
                     if getSathTalkButton() then
                         break
                     end
@@ -448,7 +456,7 @@ local function walkToSathNatural(sathPos)
         end
     end
 
-    while os.clock() < walkDeadline and State.running do
+    while os.clock() < walkDeadline and State.running and (not isSurvivalBusy()) do
         if getSathTalkButton() then
             break
         end
@@ -474,6 +482,9 @@ local function walkToSathNatural(sathPos)
     if stopHrp and stopHum then
         stopHum:MoveTo(stopHrp.Position)
     end
+    if isSurvivalBusy() then
+        return false
+    end
     return getSathTalkButton() ~= nil
 end
 
@@ -486,7 +497,7 @@ function QuestService.claimMainNow(force)
     if (not force) and (not isMainQuestReady(q)) then
         return false
     end
-    if (not force) and State.isCombatEngaged == true then
+    if (not force) and (State.isCombatEngaged == true or isSurvivalBusy()) then
         return false
     end
 
@@ -975,7 +986,7 @@ end
 
 function QuestService.claimSpecialQuestNow()
     local now = os.clock()
-    if (now - lastSpecialClaimAt) < 10.0 or State.isCombatEngaged == true then
+    if (now - lastSpecialClaimAt) < 10.0 or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     lastSpecialClaimAt = now
@@ -1178,7 +1189,7 @@ end
 -- --- Auto Step ---
 function QuestService.stepAuto()
     local now = os.clock()
-    if Config.get("q_auto_main") == true and (not isClaimingMain) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
+    if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
             lastMainAttemptAt = now
@@ -1217,7 +1228,7 @@ function QuestService.stepAuto()
             isClaimingIndex = false
         end)
     end
-    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (now - lastSpecialClaimAt) >= 15.0 then
+    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
         isClaimingSpecial = true
         task.spawn(function()
             pcall(QuestService.claimSpecialQuestNow)

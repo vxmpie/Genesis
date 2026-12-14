@@ -1998,6 +1998,26 @@ def test_pvp_survival_regressions() -> None:
         and "meta.clickRange" in combat_src,
     )
 
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    walk_sath_src = quest_src.split("local function walkToSathNatural(")[1].split("function QuestService.claimMainNow(")[0]
+    claim_main_src = quest_src.split("function QuestService.claimMainNow(")[1].split("State.isQuestTalking = true")[0]
+    claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow()")[1].split("function QuestService.claimDailyNow()")[0]
+    step_auto_src = quest_src.split("function QuestService.stepAuto()")[1].split("function QuestService.destroy()")[0]
+    check(
+        "PvP Survival: quest_service.lua guards walkToSathNatural, claimMainNow, claimSpecialQuestNow, and stepAuto via isSurvivalBusy()",
+        "local function isSurvivalBusy()" in quest_src
+        and "State.isDead == true" in quest_src
+        and "State.isEvading == true" in quest_src
+        and "State.isCombatRetreating == true" in quest_src
+        and "State.isUltraInstinctDodging == true" in quest_src
+        and "State.uiDodgeHopRequested == true" in quest_src
+        and walk_sath_src.count("isSurvivalBusy()") >= 4
+        and "isSurvivalBusy()" in claim_main_src
+        and "isSurvivalBusy()" in claim_special_src
+        and claim_special_src.index("isSurvivalBusy()") < claim_special_src.index("lastSpecialClaimAt = now")
+        and step_auto_src.count("isSurvivalBusy()") >= 2,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
