@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "9861383",
-    builtAt = "2026-12-13 18:04",
+    commit = "050df47",
+    builtAt = "2026-12-14 08:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "050df47", date = "2026-12-14", message = "feat(spts): v1533 RH safety, non-player killlog, and HP retreat safe-train" },
+        { hash = "9287119", date = "2026-12-13", message = "fix(spts): guard killlog AT/TR stats by K>0 and invalidate squadOnlineState on gang change" },
         { hash = "9861383", date = "2026-12-13", message = "feat(spts): align squad privacy, defeat log AT/TR, and squad members with v1529" },
         { hash = "197e90f", date = "2026-12-13", message = "fix(ui_hub): prevent GENESIS window header title from truncating" },
         { hash = "856d3d7", date = "2026-12-13", message = "fix(spts): auto-refresh radar players and fix spark chart metric scaling" },
         { hash = "89c61f2", date = "2026-12-13", message = "fix(spts): sync SlamHammer one-hit formula to v1524 in canOneHitFS" },
         { hash = "757f8f2", date = "2026-12-13", message = "feat(spts): wire verified v1524 HideNameOnBoards and HideAura settings guards" },
         { hash = "0849854", date = "2026-12-13", message = "fix(spts): v1524 stabilization, identity guards, BootUiErrors self-test, quest_auto perf, BT WARP throttle" },
-        { hash = "e43db8d", date = "2026-12-13", message = "feat(spts): add Phase 3 OLED AFK overlay, command palette, decision trace, and UI micro-polishes" },
-        { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
     },
 }
 end
@@ -10048,6 +10048,7 @@ local DEFAULTS = {
     cb_use_punch_fallback = true,
     cb_prioritize_mob_over_train = true,
     cb_hp_retreat_enabled = true,
+    cb_hp_retreat_mode = "Safe Train (No-Dmg)",
     cb_hp_retreat_pct = 25,
     cb_hp_return_pct = 95,
     cb_mob_auto_dodge = true,
@@ -11490,6 +11491,8 @@ function Registry.getMonsterZones()
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
                 local fs = tonumber(center:GetAttribute("FS")) or (type(info) == "table" and tonumber(info.FS)) or 0
                 local hp = tonumber(center:GetAttribute("HP")) or (type(info) == "table" and tonumber(info.HP)) or 0
+                local rawRh = tonumber(center:GetAttribute("RH"))
+                local rh = (rawRh and rawRh >= 1) and rawRh or 5
                 local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
                 local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
                 local displayName = (tostring(monsterName) ~= tostring(areaName))
@@ -11514,6 +11517,7 @@ function Registry.getMonsterZones()
                     tp = tp,
                     fs = fs,
                     hp = hp,
+                    rh = rh,
                     folder = zoneFolder,
                 })
             end
@@ -13096,14 +13100,21 @@ function CombatService.isZoneSafe(zone)
         end
         local myMaxHp = State.getEffectiveMaxHp()
         local hitsToDie = (mobDmg <= 0) and math.huge or (myMaxHp / mobDmg)
+        local rh = tonumber(zone.rh)
+        if not rh or rh < 1 then
+            rh = 5
+        end
+        local strongestHitsToDie = (hitsToDie == math.huge) and math.huge or (hitsToDie / (rh * 1.2))
         if protectAlive then
-            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20)
-            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and hasUsableFS
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20) and (strongestHitsToDie >= 4)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and (strongestHitsToDie >= 4) and hasUsableFS
         else
             local minHitsPP = canOneHitPP and 6 or 12
             local minHitsFS = canOneHitFS and 6 or 15
-            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP)
-            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and hasUsableFS
+            local minStrongPP = canOneHitPP and 2 or 3
+            local minStrongFS = canOneHitFS and 2 or 3
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP) and (strongestHitsToDie >= minStrongPP)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and (strongestHitsToDie >= minStrongFS) and hasUsableFS
         end
     else
         safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10)
@@ -14246,6 +14257,7 @@ function CombatService.step()
             Watcher.recordAction("HP_RETREAT", string.format("Combat HP %.0f%% <= %d%%", hpPct, retreatPct))
         elseif combatRetreating and hpPct >= returnPct then
             combatRetreating = false
+            TrainService.unequipTrainingLocks()
             Watcher.recordAction("HP_RETURN", string.format("Combat HP %.0f%% >= %d%%", hpPct, returnPct))
         end
         State.isCombatRetreating = combatRetreating
@@ -14257,18 +14269,24 @@ function CombatService.step()
             activeMob = nil
             tracker.stallModel = nil
             zoneArrivedAt = 0
-            if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
-                State.setCombatTarget(string.format("FS Retreat (%.0f%%)", hpPct))
-                TrainService.stepDumbbellFallback(true)
-                return true
+            local retreatMode = tostring(Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)")
+            local emergencyPct = math.min(15, math.max(5, retreatPct - 10))
+            if retreatMode == "Safe Train (No-Dmg)" and hpPct > emergencyPct then
+                local trained, label = TrainService.stepSafeHpRegenTrain()
+                if trained then
+                    State.setCombatTarget(string.format("HP Retreat: %s (%.0f%%/%d%%)", tostring(label or "Safe Train"), hpPct, returnPct))
+                    return true
+                end
             end
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            if retreatMode == "Sky Perch (In-Bounds)"
+                or (retreatMode ~= "SafeZone" and hpPct > emergencyPct and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)")
+            then
                 Movement.tpToSkyPerch()
                 State.setCombatTarget("Sky Perch Regen")
                 State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             else
                 Movement.tpToSafeZone()
-                State.setCombatTarget("SafeZone Regen")
+                State.setCombatTarget(hpPct <= emergencyPct and "Emergency SafeZone" or "SafeZone Regen")
                 State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             end
             return true
@@ -16067,6 +16085,21 @@ local State = require("state")
 local LocalPlayer = Players.LocalPlayer
 local ACTION_COOLDOWN_SEC = 1.0
 local AUTO_REFRESH_SEC = 10.0
+local REL_CHECK_COOLDOWN_SEC = 60.0
+
+local NON_PLAYER_CAUSE_LABELS = {
+    PPArea = "PP Area",
+    BTArea = "BT Area",
+    PPTool = "PP Tool",
+    FSTarget = "FS Target",
+    BTChain = "Body Chain",
+    Weight = "Leg Weight",
+    Monster = "Monster",
+    Reflect = "Reflect",
+    Reset = "Reset",
+    Fell = "Fell",
+    Unknown = "Unknown",
+}
 
 -- --- Module ---
 local KillLogService = {}
@@ -16097,8 +16130,29 @@ local dataStatusText = ""
 local relStatusText = ""
 local actionCooldowns = {}
 local lastAutoRefreshAt = 0
+local lastRelCheckAt = 0
 
 -- --- Helpers ---
+local function sanitizeRichText(text)
+    return tostring(text or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+
+local function formatDefeatCause(row)
+    local cause = tostring(row.X or "Unknown")
+    local label = NON_PLAYER_CAUSE_LABELS[cause] or cause
+    local detail = row.XD
+    if detail == nil or tostring(detail) == "" then
+        return label
+    end
+    if cause == "Monster" or cause == "Reflect" then
+        return label .. ": " .. tostring(detail)
+    end
+    local num = tonumber(detail)
+    if num then
+        return label .. " (" .. State.formatNumber(num) .. ")"
+    end
+    return label .. ": " .. tostring(detail)
+end
 local function getKillLogRemote()
     local rem = ReplicatedStorage:FindFirstChild("KillLogRemote")
     if rem and rem:IsA("RemoteEvent") then
@@ -16365,6 +16419,25 @@ function KillLogService.refresh()
     return fireKillLogAction("Get", nil)
 end
 
+function KillLogService.checkRelations()
+    local remote = getKillLogRemote()
+    if not remote then
+        return false, "KillLogRemote not found"
+    end
+    local now = os.clock()
+    if (now - lastRelCheckAt) < REL_CHECK_COOLDOWN_SEC then
+        return false, "throttled"
+    end
+    lastRelCheckAt = now
+    local ok, err = pcall(function()
+        remote:FireServer("RelCheck")
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+    end
+    return ok, err
+end
+
 function KillLogService.saveToBlackList(uid)
     local numUid = tonumber(uid)
     if not numUid then
@@ -16557,12 +16630,20 @@ function KillLogService.getDefeatLogStats()
     local afkDefeatCount = 0
     local highLossCount = 0
     local criticalLossCount = 0
+    local playerDefeatCount = 0
+    local envDefeatCount = 0
     local maxAliveLostMin = 0
     local worstKillerName = ""
+    local worstCause = ""
     if type(defeatLogData) == "table" then
         for _, row in pairs(defeatLogData) do
             if type(row) == "table" then
                 if (tonumber(row.K) or 0) > 0 then
+                    if type(row.X) == "string" and #row.X > 0 then
+                        envDefeatCount = envDefeatCount + 1
+                    else
+                        playerDefeatCount = playerDefeatCount + 1
+                    end
                     local at = tonumber(row.AT) or 0
                     if at >= 1440 then
                         criticalLossCount = criticalLossCount + 1
@@ -16574,7 +16655,12 @@ function KillLogService.getDefeatLogStats()
                     end
                     if at > maxAliveLostMin then
                         maxAliveLostMin = at
-                        worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                        if type(row.X) == "string" and #row.X > 0 then
+                            worstKillerName = formatDefeatCause(row)
+                        else
+                            worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                        end
+                        worstCause = worstKillerName
                     end
                 end
             end
@@ -16584,8 +16670,11 @@ function KillLogService.getDefeatLogStats()
         afkDefeatCount = afkDefeatCount,
         highLossCount = highLossCount,
         criticalLossCount = criticalLossCount,
+        playerDefeatCount = playerDefeatCount,
+        envDefeatCount = envDefeatCount,
         maxAliveLostMin = maxAliveLostMin,
         worstKillerName = worstKillerName,
+        worstCause = worstCause,
     }
 end
 
@@ -16644,6 +16733,7 @@ function KillLogService.getSummaryText()
     local summary = KillLogService.getThreatSummary()
     local logCount = #KillLogService.getDefeatLogEntries()
     local blTotal = #KillLogService.getBlackListEntries()
+    local dStats = KillLogService.getDefeatLogStats()
     local lines = {
         string.format(
             "Server Marks: Revenge=%d | BlackList=%d | Ally=%d | Enemy=%d",
@@ -16652,9 +16742,14 @@ function KillLogService.getSummaryText()
             summary.allyCount,
             summary.enemyCount
         ),
-        string.format("Defeat Log: %d | Saved BlackList: %d", logCount, blTotal),
+        string.format(
+            "Defeat Log: %d (PvP=%d, Env=%d) | Saved BlackList: %d",
+            logCount,
+            dStats.playerDefeatCount,
+            dStats.envDefeatCount,
+            blTotal
+        ),
     }
-    local dStats = KillLogService.getDefeatLogStats()
     if dStats.maxAliveLostMin > 0 or dStats.afkDefeatCount > 0 then
         local color = "#94A3B8"
         if dStats.maxAliveLostMin >= 1440 then
@@ -16662,13 +16757,18 @@ function KillLogService.getSummaryText()
         elseif dStats.maxAliveLostMin >= 300 then
             color = "#FB923C"
         end
+        local worstPart = ""
+        if dStats.maxAliveLostMin > 0 and #dStats.worstCause > 0 then
+            worstPart = " | Worst: " .. sanitizeRichText(dStats.worstCause)
+        end
         table.insert(lines, string.format(
-            '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d</font>',
+            '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d%s</font>',
             color,
             math.floor(dStats.maxAliveLostMin),
             dStats.afkDefeatCount,
             dStats.highLossCount,
-            dStats.criticalLossCount
+            dStats.criticalLossCount,
+            worstPart
         ))
     end
     if squadOnlineState.updatedAt > 0 then
@@ -16699,6 +16799,7 @@ function KillLogService.init()
     relStatusText = ""
     actionCooldowns = {}
     lastAutoRefreshAt = 0
+    lastRelCheckAt = 0
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
@@ -16744,6 +16845,7 @@ function KillLogService.destroy()
     blackListData = {}
     blackListByUid = {}
     actionCooldowns = {}
+    lastRelCheckAt = 0
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
@@ -20829,6 +20931,9 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
             State.setDoing("Dumbbell FS: Sky Perch Regen", "Train FS")
         else
             Movement.tpToSafeZone()
+            if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
+                TrainService.ensureCombatDumbbellNonBlocking()
+            end
             State.setCurrentZone("SafeZone (FS Regen)")
             State.setDoing("Dumbbell FS: SafeZone Regen", "Train FS")
         end
@@ -20887,6 +20992,80 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
         State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", "Outside SafeZone (Dumbbell FS)")
     end
     return true
+end
+
+function TrainService.stepSafeHpRegenTrain()
+    State.isBtDamaging = false
+    currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
+
+    if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
+        TrainService.stepDumbbellFallback(false)
+        return true, "Dumbbell Safe Train"
+    end
+
+    local stat, reason = TrainService.resolveTargetStat()
+    if (not stat) or reason == "quest_mob" then
+        stat = tostring(Config.get("tr_fallback_stat") or "PP")
+    end
+
+    if stat == "PP" then
+        trainPP()
+        return true, "Safe Train PP"
+    elseif stat == "FS" then
+        trainFS()
+        return true, "Safe Train FS"
+    elseif stat == "BT" then
+        local areas = Registry.getTrainingAreas("BT")
+        local bt = State.getStat("BT")
+        local safeBt = pickHighestSafeUnchainedBTArea(areas, bt)
+        local safeDmg = safeBt and (tonumber(safeBt.damage) or 0) or 0
+        if safeBt and safeBt.part and (safeDmg <= 0 or bt >= (safeDmg * 10)) then
+            exitRealFly(true)
+            ensureInsideArea(safeBt, "BT")
+            local dual = nil
+            if Config.get("tr_dual_bt_fs") == true and TrainService.hasUnlockedDumbbell() then
+                TrainService.ensureCombatDumbbellNonBlocking()
+                dual = "FS"
+            else
+                TrainService.unequipDumbbellIfNeeded(false)
+            end
+            State.setActiveTrainStats("BT", dual)
+            State.setCurrentZone(safeBt.label)
+            State.setDoing("Safe Regen BT (" .. safeBt.label .. ")", "Train BT")
+            return true, "Safe Train BT"
+        end
+        local hasSafePp = false
+        for _, area in ipairs(Registry.getTrainingAreas("PP")) do
+            if area.verified == true and Registry.canUseTrainingArea(area, "PP") then
+                local pDmg = tonumber(area.damage) or 0
+                if pDmg <= 0 or bt >= (pDmg * 2) then
+                    hasSafePp = true
+                    break
+                end
+            end
+        end
+        if hasSafePp then
+            trainPP()
+            return true, "Safe Train PP"
+        end
+        trainFS()
+        return true, "Safe Train FS"
+    elseif stat == "MS" or stat == "JF" then
+        if Movement.isInSafeZone() then
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
+            else
+                Movement.tpToOutsideSafeZone()
+            end
+        end
+        ensureDesiredLegWeight()
+        State.setActiveTrainStats(stat, nil)
+        State.setDoing("Safe Regen MS/JF", "Train " .. stat)
+        return true, "Safe Train MS/JF"
+    end
+
+    return false, "fallback_safezone"
 end
 
 local function trainFS()
@@ -22391,6 +22570,7 @@ function TrainService.stepSurvival()
     if Config.get("surv_keep_outside_safezone") == true
         and (not State.isQuestTalking)
         and (not State.isEvading)
+        and (not State.isCombatRetreating)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then
@@ -24772,6 +24952,15 @@ local function buildSafetySubTab(ctx, box)
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
+    hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {
+        Values = { "Safe Train (No-Dmg)", "SafeZone", "Sky Perch (In-Bounds)" },
+        Default = Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)",
+        Text = "While Regenerating HP",
+        Tooltip = "Safe Train (No-Dmg) trains at zero-damage spots while regenerating HP (with <=15% emergency SafeZone override) and returns automatically at Return HP Threshold",
+        Callback = function(val)
+            Config.set("cb_hp_retreat_mode", tostring(val))
+        end,
+    })
     Theme.addSlider(hpRetreatDep, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
     Theme.addSlider(hpRetreatDep, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
     Theme.bindDependency(hub, hpRetreatDep, { { hpRetreatTog or "cb_hp_retreat_enabled", true } })
@@ -26746,6 +26935,7 @@ local function buildKillLogSquadSubTab(ctx, box)
         Tooltip = "Refresh KillLog entries from server",
         Func = function()
             KillLogService.refresh()
+            KillLogService.checkRelations()
             if ctx.killLogLabel then
                 ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
             end
@@ -28858,8 +29048,11 @@ function Watcher.dumpNow()
             enemyCount = klSummary.enemyCount or 0,
             defeatLogCount = #KillLogService.getDefeatLogEntries(),
             savedBlackListCount = #KillLogService.getBlackListEntries(),
+            playerDefeatCount = klDefeatStats.playerDefeatCount or 0,
+            envDefeatCount = klDefeatStats.envDefeatCount or 0,
             afkDefeatCount = klDefeatStats.afkDefeatCount or 0,
             maxAliveLostMin = klDefeatStats.maxAliveLostMin or 0,
+            worstCause = klDefeatStats.worstCause or "",
             squadOnlineCount = klSquadOnline.onlineCount or 0,
             dataStatus = klSummary.dataStatus or "",
             relStatus = klSummary.relStatus or "",
