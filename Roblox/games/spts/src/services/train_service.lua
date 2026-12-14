@@ -1949,6 +1949,7 @@ function TrainService.triggerServerHop(reason, opts)
     end
 
     task.spawn(function()
+        local initiatedTeleport = false
         pcall(function()
             local preferLowPop = Config.get("surv_low_pop_hop") == true
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
@@ -2038,6 +2039,7 @@ function TrainService.triggerServerHop(reason, opts)
                 activeHopCandidates = selectedList
                 activeHopIndex = 1
                 ensureHopInitFailedListener()
+                initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
@@ -2055,6 +2057,7 @@ function TrainService.triggerServerHop(reason, opts)
                     currentPlaying = currentPlayerCount,
                 })
                 _G.GenesisIntentionalTeleportAt = os.clock()
+                initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
@@ -2066,7 +2069,9 @@ function TrainService.triggerServerHop(reason, opts)
             Watcher.recordAction("HOP", "Stay: no valid servers from API")
         end)
         isHopping = false
-    hopShieldUntil = 0
+        if not initiatedTeleport then
+            hopShieldUntil = 0
+        end
     end)
     return true
 end
@@ -2088,7 +2093,7 @@ local function checkProximityThreat()
     if not myHrp then
         return false
     end
-    local isFarming = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local isFarming = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local prof = isFarming and {
         tag = "Farm",
         enabled = Config.get("surv_prox_farm_enabled") == true,
@@ -2742,7 +2747,7 @@ function TrainService.stepSurvival()
 
     if proxDodgeUntil > 0 then
         local nowProx = os.clock()
-        local isFarmHold = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+        local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
         if nowProx < proxDodgeUntil then
             local activeProxAction = tostring(Config.get(isFarmHold and "surv_prox_farm_action" or "surv_prox_train_action") or "")
             if activeProxAction ~= "Sky Perch (In-Bounds)" and not Movement.isInSafeZone() then

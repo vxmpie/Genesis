@@ -302,7 +302,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     end
 
     if not State.isUltraInstinctDodging then
-        savedReturnCFrame = myHrp.CFrame
+        savedReturnCFrame = wantHop and nil or myHrp.CFrame
         State.isUltraInstinctDodging = true
         dodgeReturnAt = now + returnDelay
         dodgeHardCapAt = now + math.max(returnDelay + 1.5, 3.5)
@@ -596,15 +596,29 @@ local function handleRemoteClientEvent(...)
                 triggerMobMicroBlink(startPos, "MobBeam", true)
             end
         end
-    elseif evt == "UseSkill" and (args[4] == myChar or args[4] == myHrp) then
-        local attackerObj = args[3]
-        local monsters = Workspace:FindFirstChild("Monsters")
-        if typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters) then
-            triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
-        elseif typeof(attackerObj) == "Instance" then
-            local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
-            if attackerPlr and attackerPlr ~= LocalPlayer then
-                tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+    elseif evt == "UseSkill" then
+        local targetMatch = args[4] == myChar or args[4] == myHrp or (typeof(args[4]) == "Instance" and args[4]:IsDescendantOf(myChar))
+        if not targetMatch and args[4] == nil then
+            local pos = nil
+            if typeof(args[5]) == "CFrame" then
+                pos = args[5].Position
+            elseif typeof(args[5]) == "Vector3" then
+                pos = args[5]
+            end
+            if pos and (pos - myHrp.Position).Magnitude <= 35 then
+                targetMatch = true
+            end
+        end
+        if targetMatch then
+            local attackerObj = args[3]
+            local monsters = Workspace:FindFirstChild("Monsters")
+            if typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters) then
+                triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
+            elseif typeof(attackerObj) == "Instance" then
+                local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
+                if attackerPlr and attackerPlr ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+                end
             end
         end
     elseif evt == "SpecialVFX" then
@@ -680,12 +694,13 @@ local function bindCharacterHealth(char)
             return
         end
         if (Config.get("surv_ui_dodge") ~= true and Config.get("surv_auto_counter") ~= true)
-            or State.isBtDamaging or State.isDead or State.isUltraInstinctDodging or Movement.isInSafeZone()
+            or State.isDead or State.isUltraInstinctDodging or Movement.isInSafeZone()
         then
             return
         end
         local dropPct = ((prevHp - newHp) / hum.MaxHealth) * 100
-        if dropPct < 15 then
+        local minDrop = State.isBtDamaging and 25 or 15
+        if dropPct < minDrop then
             return
         end
         local myHrp = State.getHRP()

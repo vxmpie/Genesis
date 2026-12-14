@@ -1933,6 +1933,47 @@ def test_audit3_hotfix_contracts() -> None:
     )
 
 
+def test_pvp_survival_regressions() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+
+    hop_src = train_src.split("function TrainService.triggerServerHop(")[1].split("function TrainService.panicSafeZone()")[0]
+    prox_src = train_src.split("local function checkProximityThreat()")[1].split("local function checkCrowdThreat()")[0]
+    check(
+        "PvP Survival: triggerServerHop guards hopShieldUntil reset with initiatedTeleport",
+        "local initiatedTeleport = false" in hop_src
+        and hop_src.count("initiatedTeleport = true") == 2
+        and "if not initiatedTeleport then" in hop_src
+        and "hopShieldUntil = 0" in hop_src.split("if not initiatedTeleport then")[1],
+    )
+    check(
+        "PvP Survival: checkProximityThreat includes State.isCombatRetreating == true in isFarming",
+        "local isFarming = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == \"Combat\")" in prox_src
+        and "local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == \"Combat\")" in train_src,
+    )
+
+    health_src = dodge_src.split("hum.HealthChanged:Connect(function(newHp)")[1].split("local myHrp = State.getHRP()")[0]
+    use_skill_src = dodge_src.split('elseif evt == "UseSkill" then')[1].split('elseif evt == "SpecialVFX" then')[0]
+    sky_blink_src = dodge_src.split("local function triggerPlayerSkyBlink(")[1].split("local function tryCounterOrDodgePlayer(")[0]
+    check(
+        "PvP Survival: BT training does not blind hum.HealthChanged ambush reflex",
+        "or State.isBtDamaging" not in health_src
+        and "local minDrop = State.isBtDamaging and 25 or 15" in health_src
+        and "if dropPct < minDrop then" in health_src,
+    )
+    check(
+        "PvP Survival: UseSkill matches IsDescendantOf(myChar) and args[5] ground-AoE proximity",
+        "args[4]:IsDescendantOf(myChar)" in use_skill_src
+        and 'typeof(args[5]) == "CFrame"' in use_skill_src
+        and 'typeof(args[5]) == "Vector3"' in use_skill_src
+        and "(pos - myHrp.Position).Magnitude <= 35" in use_skill_src,
+    )
+    check(
+        "PvP Survival: triggerPlayerSkyBlink keeps savedReturnCFrame = nil when wantHop is true",
+        "savedReturnCFrame = wantHop and nil or myHrp.CFrame" in sky_blink_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1955,6 +1996,7 @@ def main() -> int:
     test_phase2_6_hotfix()
     test_phase3_sovereign_command_layer()
     test_audit3_hotfix_contracts()
+    test_pvp_survival_regressions()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
