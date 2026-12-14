@@ -693,6 +693,8 @@ function Registry.getMonsterZones()
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
                 local fs = tonumber(center:GetAttribute("FS")) or (type(info) == "table" and tonumber(info.FS)) or 0
                 local hp = tonumber(center:GetAttribute("HP")) or (type(info) == "table" and tonumber(info.HP)) or 0
+                local rawRh = tonumber(center:GetAttribute("RH"))
+                local rh = (rawRh and rawRh >= 1) and rawRh or 5
                 local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
                 local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
                 local displayName = (tostring(monsterName) ~= tostring(areaName))
@@ -717,6 +719,7 @@ function Registry.getMonsterZones()
                     tp = tp,
                     fs = fs,
                     hp = hp,
+                    rh = rh,
                     folder = zoneFolder,
                 })
             end

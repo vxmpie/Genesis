@@ -235,6 +235,15 @@ local function buildSafetySubTab(ctx, box)
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
+    hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {
+        Values = { "Safe Train (No-Dmg)", "SafeZone", "Sky Perch (In-Bounds)" },
+        Default = Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)",
+        Text = "While Regenerating HP",
+        Tooltip = "Safe Train (No-Dmg) trains at zero-damage spots while regenerating HP (with <=15% emergency SafeZone override) and returns automatically at Return HP Threshold",
+        Callback = function(val)
+            Config.set("cb_hp_retreat_mode", tostring(val))
+        end,
+    })
     Theme.addSlider(hpRetreatDep, "cb_hp_retreat_pct", "Retreat HP Threshold", 5, 70, 0, "%")
     Theme.addSlider(hpRetreatDep, "cb_hp_return_pct", "Return HP Threshold", 50, 100, 0, "%")
     Theme.bindDependency(hub, hpRetreatDep, { { hpRetreatTog or "cb_hp_retreat_enabled", true } })

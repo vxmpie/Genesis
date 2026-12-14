@@ -389,6 +389,7 @@ local function buildKillLogSquadSubTab(ctx, box)
         Tooltip = "Refresh KillLog entries from server",
         Func = function()
             KillLogService.refresh()
+            KillLogService.checkRelations()
             if ctx.killLogLabel then
                 ctx.setLabelIfChanged("killlog", ctx.killLogLabel, KillLogService.getSummaryText())
             end

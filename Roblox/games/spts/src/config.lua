@@ -124,6 +124,7 @@ local DEFAULTS = {
     cb_use_punch_fallback = true,
     cb_prioritize_mob_over_train = true,
     cb_hp_retreat_enabled = true,
+    cb_hp_retreat_mode = "Safe Train (No-Dmg)",
     cb_hp_retreat_pct = 25,
     cb_hp_return_pct = 95,
     cb_mob_auto_dodge = true,

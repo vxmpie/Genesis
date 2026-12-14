@@ -10,6 +10,21 @@ local State = require("state")
 local LocalPlayer = Players.LocalPlayer
 local ACTION_COOLDOWN_SEC = 1.0
 local AUTO_REFRESH_SEC = 10.0
+local REL_CHECK_COOLDOWN_SEC = 60.0
+
+local NON_PLAYER_CAUSE_LABELS = {
+    PPArea = "PP Area",
+    BTArea = "BT Area",
+    PPTool = "PP Tool",
+    FSTarget = "FS Target",
+    BTChain = "Body Chain",
+    Weight = "Leg Weight",
+    Monster = "Monster",
+    Reflect = "Reflect",
+    Reset = "Reset",
+    Fell = "Fell",
+    Unknown = "Unknown",
+}
 
 -- --- Module ---
 local KillLogService = {}
@@ -40,8 +55,29 @@ local dataStatusText = ""
 local relStatusText = ""
 local actionCooldowns = {}
 local lastAutoRefreshAt = 0
+local lastRelCheckAt = 0
 
 -- --- Helpers ---
+local function sanitizeRichText(text)
+    return tostring(text or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+
+local function formatDefeatCause(row)
+    local cause = tostring(row.X or "Unknown")
+    local label = NON_PLAYER_CAUSE_LABELS[cause] or cause
+    local detail = row.XD
+    if detail == nil or tostring(detail) == "" then
+        return label
+    end
+    if cause == "Monster" or cause == "Reflect" then
+        return label .. ": " .. tostring(detail)
+    end
+    local num = tonumber(detail)
+    if num then
+        return label .. " (" .. State.formatNumber(num) .. ")"
+    end
+    return label .. ": " .. tostring(detail)
+end
 local function getKillLogRemote()
     local rem = ReplicatedStorage:FindFirstChild("KillLogRemote")
     if rem and rem:IsA("RemoteEvent") then
@@ -308,6 +344,25 @@ function KillLogService.refresh()
     return fireKillLogAction("Get", nil)
 end
 
+function KillLogService.checkRelations()
+    local remote = getKillLogRemote()
+    if not remote then
+        return false, "KillLogRemote not found"
+    end
+    local now = os.clock()
+    if (now - lastRelCheckAt) < REL_CHECK_COOLDOWN_SEC then
+        return false, "throttled"
+    end
+    lastRelCheckAt = now
+    local ok, err = pcall(function()
+        remote:FireServer("RelCheck")
+    end)
+    if ok then
+        State.remoteCount = State.remoteCount + 1
+    end
+    return ok, err
+end
+
 function KillLogService.saveToBlackList(uid)
     local numUid = tonumber(uid)
     if not numUid then
@@ -500,12 +555,20 @@ function KillLogService.getDefeatLogStats()
     local afkDefeatCount = 0
     local highLossCount = 0
     local criticalLossCount = 0
+    local playerDefeatCount = 0
+    local envDefeatCount = 0
     local maxAliveLostMin = 0
     local worstKillerName = ""
+    local worstCause = ""
     if type(defeatLogData) == "table" then
         for _, row in pairs(defeatLogData) do
             if type(row) == "table" then
                 if (tonumber(row.K) or 0) > 0 then
+                    if type(row.X) == "string" and #row.X > 0 then
+                        envDefeatCount = envDefeatCount + 1
+                    else
+                        playerDefeatCount = playerDefeatCount + 1
+                    end
                     local at = tonumber(row.AT) or 0
                     if at >= 1440 then
                         criticalLossCount = criticalLossCount + 1
@@ -517,7 +580,12 @@ function KillLogService.getDefeatLogStats()
                     end
                     if at > maxAliveLostMin then
                         maxAliveLostMin = at
-                        worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                        if type(row.X) == "string" and #row.X > 0 then
+                            worstKillerName = formatDefeatCause(row)
+                        else
+                            worstKillerName = tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                        end
+                        worstCause = worstKillerName
                     end
                 end
             end
@@ -527,8 +595,11 @@ function KillLogService.getDefeatLogStats()
         afkDefeatCount = afkDefeatCount,
         highLossCount = highLossCount,
         criticalLossCount = criticalLossCount,
+        playerDefeatCount = playerDefeatCount,
+        envDefeatCount = envDefeatCount,
         maxAliveLostMin = maxAliveLostMin,
         worstKillerName = worstKillerName,
+        worstCause = worstCause,
     }
 end
 
@@ -587,6 +658,7 @@ function KillLogService.getSummaryText()
     local summary = KillLogService.getThreatSummary()
     local logCount = #KillLogService.getDefeatLogEntries()
     local blTotal = #KillLogService.getBlackListEntries()
+    local dStats = KillLogService.getDefeatLogStats()
     local lines = {
         string.format(
             "Server Marks: Revenge=%d | BlackList=%d | Ally=%d | Enemy=%d",
@@ -595,9 +667,14 @@ function KillLogService.getSummaryText()
             summary.allyCount,
             summary.enemyCount
         ),
-        string.format("Defeat Log: %d | Saved BlackList: %d", logCount, blTotal),
+        string.format(
+            "Defeat Log: %d (PvP=%d, Env=%d) | Saved BlackList: %d",
+            logCount,
+            dStats.playerDefeatCount,
+            dStats.envDefeatCount,
+            blTotal
+        ),
     }
-    local dStats = KillLogService.getDefeatLogStats()
     if dStats.maxAliveLostMin > 0 or dStats.afkDefeatCount > 0 then
         local color = "#94A3B8"
         if dStats.maxAliveLostMin >= 1440 then
@@ -605,13 +682,18 @@ function KillLogService.getSummaryText()
         elseif dStats.maxAliveLostMin >= 300 then
             color = "#FB923C"
         end
+        local worstPart = ""
+        if dStats.maxAliveLostMin > 0 and #dStats.worstCause > 0 then
+            worstPart = " | Worst: " .. sanitizeRichText(dStats.worstCause)
+        end
         table.insert(lines, string.format(
-            '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d</font>',
+            '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d%s</font>',
             color,
             math.floor(dStats.maxAliveLostMin),
             dStats.afkDefeatCount,
             dStats.highLossCount,
-            dStats.criticalLossCount
+            dStats.criticalLossCount,
+            worstPart
         ))
     end
     if squadOnlineState.updatedAt > 0 then
@@ -642,6 +724,7 @@ function KillLogService.init()
     relStatusText = ""
     actionCooldowns = {}
     lastAutoRefreshAt = 0
+    lastRelCheckAt = 0
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
@@ -687,6 +770,7 @@ function KillLogService.destroy()
     blackListData = {}
     blackListByUid = {}
     actionCooldowns = {}
+    lastRelCheckAt = 0
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,

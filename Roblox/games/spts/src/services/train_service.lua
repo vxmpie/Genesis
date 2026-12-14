@@ -1190,6 +1190,9 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
             State.setDoing("Dumbbell FS: Sky Perch Regen", "Train FS")
         else
             Movement.tpToSafeZone()
+            if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
+                TrainService.ensureCombatDumbbellNonBlocking()
+            end
             State.setCurrentZone("SafeZone (FS Regen)")
             State.setDoing("Dumbbell FS: SafeZone Regen", "Train FS")
         end
@@ -1248,6 +1251,80 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
         State.setFarmAnchor(hrp.CFrame, "FS", "Fist Training2", "Outside SafeZone (Dumbbell FS)")
     end
     return true
+end
+
+function TrainService.stepSafeHpRegenTrain()
+    State.isBtDamaging = false
+    currentDeathTrainActive = false
+    TrainService.unequipChainIfNeeded()
+
+    if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
+        TrainService.stepDumbbellFallback(false)
+        return true, "Dumbbell Safe Train"
+    end
+
+    local stat, reason = TrainService.resolveTargetStat()
+    if (not stat) or reason == "quest_mob" then
+        stat = tostring(Config.get("tr_fallback_stat") or "PP")
+    end
+
+    if stat == "PP" then
+        trainPP()
+        return true, "Safe Train PP"
+    elseif stat == "FS" then
+        trainFS()
+        return true, "Safe Train FS"
+    elseif stat == "BT" then
+        local areas = Registry.getTrainingAreas("BT")
+        local bt = State.getStat("BT")
+        local safeBt = pickHighestSafeUnchainedBTArea(areas, bt)
+        local safeDmg = safeBt and (tonumber(safeBt.damage) or 0) or 0
+        if safeBt and safeBt.part and (safeDmg <= 0 or bt >= (safeDmg * 10)) then
+            exitRealFly(true)
+            ensureInsideArea(safeBt, "BT")
+            local dual = nil
+            if Config.get("tr_dual_bt_fs") == true and TrainService.hasUnlockedDumbbell() then
+                TrainService.ensureCombatDumbbellNonBlocking()
+                dual = "FS"
+            else
+                TrainService.unequipDumbbellIfNeeded(false)
+            end
+            State.setActiveTrainStats("BT", dual)
+            State.setCurrentZone(safeBt.label)
+            State.setDoing("Safe Regen BT (" .. safeBt.label .. ")", "Train BT")
+            return true, "Safe Train BT"
+        end
+        local hasSafePp = false
+        for _, area in ipairs(Registry.getTrainingAreas("PP")) do
+            if area.verified == true and Registry.canUseTrainingArea(area, "PP") then
+                local pDmg = tonumber(area.damage) or 0
+                if pDmg <= 0 or bt >= (pDmg * 2) then
+                    hasSafePp = true
+                    break
+                end
+            end
+        end
+        if hasSafePp then
+            trainPP()
+            return true, "Safe Train PP"
+        end
+        trainFS()
+        return true, "Safe Train FS"
+    elseif stat == "MS" or stat == "JF" then
+        if Movement.isInSafeZone() then
+            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+                Movement.tpToSkyPerch()
+            else
+                Movement.tpToOutsideSafeZone()
+            end
+        end
+        ensureDesiredLegWeight()
+        State.setActiveTrainStats(stat, nil)
+        State.setDoing("Safe Regen MS/JF", "Train " .. stat)
+        return true, "Safe Train MS/JF"
+    end
+
+    return false, "fallback_safezone"
 end
 
 local function trainFS()
@@ -2752,6 +2829,7 @@ function TrainService.stepSurvival()
     if Config.get("surv_keep_outside_safezone") == true
         and (not State.isQuestTalking)
         and (not State.isEvading)
+        and (not State.isCombatRetreating)
         and (os.clock() - lastExitSafeZoneAt) >= SAFEZONE_EXIT_DEBOUNCE
         and Movement.isInSafeZone()
     then

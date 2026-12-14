@@ -546,14 +546,21 @@ function CombatService.isZoneSafe(zone)
         end
         local myMaxHp = State.getEffectiveMaxHp()
         local hitsToDie = (mobDmg <= 0) and math.huge or (myMaxHp / mobDmg)
+        local rh = tonumber(zone.rh)
+        if not rh or rh < 1 then
+            rh = 5
+        end
+        local strongestHitsToDie = (hitsToDie == math.huge) and math.huge or (hitsToDie / (rh * 1.2))
         if protectAlive then
-            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20)
-            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and hasUsableFS
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20) and (strongestHitsToDie >= 4)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and (strongestHitsToDie >= 4) and hasUsableFS
         else
             local minHitsPP = canOneHitPP and 6 or 12
             local minHitsFS = canOneHitFS and 6 or 15
-            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP)
-            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and hasUsableFS
+            local minStrongPP = canOneHitPP and 2 or 3
+            local minStrongFS = canOneHitFS and 2 or 3
+            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP) and (strongestHitsToDie >= minStrongPP)
+            safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and (strongestHitsToDie >= minStrongFS) and hasUsableFS
         end
     else
         safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10)
@@ -1696,6 +1703,7 @@ function CombatService.step()
             Watcher.recordAction("HP_RETREAT", string.format("Combat HP %.0f%% <= %d%%", hpPct, retreatPct))
         elseif combatRetreating and hpPct >= returnPct then
             combatRetreating = false
+            TrainService.unequipTrainingLocks()
             Watcher.recordAction("HP_RETURN", string.format("Combat HP %.0f%% >= %d%%", hpPct, returnPct))
         end
         State.isCombatRetreating = combatRetreating
@@ -1707,18 +1715,24 @@ function CombatService.step()
             activeMob = nil
             tracker.stallModel = nil
             zoneArrivedAt = 0
-            if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
-                State.setCombatTarget(string.format("FS Retreat (%.0f%%)", hpPct))
-                TrainService.stepDumbbellFallback(true)
-                return true
+            local retreatMode = tostring(Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)")
+            local emergencyPct = math.min(15, math.max(5, retreatPct - 10))
+            if retreatMode == "Safe Train (No-Dmg)" and hpPct > emergencyPct then
+                local trained, label = TrainService.stepSafeHpRegenTrain()
+                if trained then
+                    State.setCombatTarget(string.format("HP Retreat: %s (%.0f%%/%d%%)", tostring(label or "Safe Train"), hpPct, returnPct))
+                    return true
+                end
             end
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+            if retreatMode == "Sky Perch (In-Bounds)"
+                or (retreatMode ~= "SafeZone" and hpPct > emergencyPct and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)")
+            then
                 Movement.tpToSkyPerch()
                 State.setCombatTarget("Sky Perch Regen")
                 State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             else
                 Movement.tpToSafeZone()
-                State.setCombatTarget("SafeZone Regen")
+                State.setCombatTarget(hpPct <= emergencyPct and "Emergency SafeZone" or "SafeZone Regen")
                 State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             end
             return true

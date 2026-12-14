@@ -1805,6 +1805,32 @@ def test_phase3_sovereign_command_layer() -> None:
         and "squadOnlineCount =" in watcher_v1529,
     )
 
+    reg_v1533 = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    cb_v1533 = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    tr_v1533 = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    ui_cb_v1533 = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    check(
+        "v1533 Monster RH Strongest-Hit Safety & Non-Player Defeat Log contracts",
+        'GetAttribute("RH")' in reg_v1533
+        and "strongestHitsToDie" in cb_v1533
+        and "1.2" in cb_v1533
+        and "row.X" in kl_v1529
+        and "envDefeatCount" in kl_v1529
+        and "playerDefeatCount" in kl_v1529
+        and "RelCheck" in kl_v1529
+        and "envDefeatCount" in watcher_v1529
+        and "worstCause" in watcher_v1529
+        and "KillLogService.checkRelations()" in surv_radar_src,
+    )
+    check(
+        "Combat HP Retreat Safe Train & SafeZone Ping-Pong Fix contracts",
+        'cb_hp_retreat_mode = "Safe Train (No-Dmg)"' in cfg_v1529
+        and "cb_hp_retreat_mode" in ui_cb_v1533
+        and "cb_hp_retreat_mode" in cb_v1533
+        and "function TrainService.stepSafeHpRegenTrain()" in tr_v1533
+        and "not State.isCombatRetreating" in tr_v1533,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
