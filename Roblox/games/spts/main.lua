@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "fe1ab1c",
-    builtAt = "2026-12-14 21:20",
+    commit = "898f9a1",
+    builtAt = "2026-12-14 21:38",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "898f9a1", date = "2026-12-14", message = "feat(spts): align special skills and PvP dodge with Update 1.32" },
+        { hash = "b4916ce", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with PvP survival regression fixes" },
         { hash = "fe1ab1c", date = "2026-12-14", message = "fix(spts): resolve four PvP survival regressions in hop shield, ambush reflex, UseSkill, and retreat radar" },
         { hash = "a55fbe5", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle after Audit 3 fixes" },
         { hash = "14bcef2", date = "2026-12-14", message = "fix(spts): apply Audit 3 fixes for neighbor radius, SwordRain threshold, async gear roll, and hidePlayers" },
         { hash = "e3f29f6", date = "2026-12-14", message = "build(spts): rebuild main.lua with survival and dodge gap fixes" },
         { hash = "e856b08", date = "2026-12-14", message = "fix(spts): keep hop SafeZone shield, force UI dodge escape, and cover mob probing/point-blank dodge" },
         { hash = "22447bd", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with latest survival hardening" },
-        { hash = "84a69b7", date = "2026-12-14", message = "fix(spts): harden survival, UI dodge, safezone hop, and unsafe-neighbor combat" },
-        { hash = "ca253f5", date = "2026-12-14", message = "build(spts): rebuild main.lua with SHA-pinned Hot-Reload" },
     },
 }
 end
@@ -11945,6 +11945,11 @@ function Registry.getSpecialSkillMeta(skillId)
         mode = "",
         cooldown = 3.0,
         cdKey = "SpecialSkillAt",
+        monsters = true,
+        monsterRatio = 100,
+        ratio = 1000,
+        clickRange = 200,
+        isAoe = false,
     }
     local sCfg = Registry.getSpecialSkillConfig()
     if type(sCfg) ~= "table" then
@@ -11970,7 +11975,6 @@ function Registry.getSpecialSkillMeta(skillId)
     end
 
     local matchedMode = ""
-    local modeLimit = nil
     if type(modes) == "table" then
         local data = State.getClientData()
         local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
@@ -12012,30 +12016,55 @@ function Registry.getSpecialSkillMeta(skillId)
         end
     end
 
+    local base = {}
+    local override = {}
     if matchedMode ~= "" then
         meta.mode = matchedMode
         if type(sCfg.Limits) == "table" and type(sCfg.Limits[matchedMode]) == "table" then
-            modeLimit = sCfg.Limits[matchedMode]
-        elseif type(entry) == "table" and type(entry.Limits) == "table" and type(entry.Limits[matchedMode]) == "table" then
-            modeLimit = entry.Limits[matchedMode]
+            base = sCfg.Limits[matchedMode]
+        end
+        if type(entry) == "table" then
+            if type(entry[matchedMode]) == "table" then
+                override = entry[matchedMode]
+            elseif type(entry.Limits) == "table" and type(entry.Limits[matchedMode]) == "table" then
+                override = entry.Limits[matchedMode]
+            end
         end
     end
 
-    if type(modeLimit) == "table" then
-        if modeLimit.Aim ~= nil then
-            meta.aim = modeLimit.Aim == true
-        end
-        if modeLimit.AimPoint ~= nil then
-            meta.aimPoint = modeLimit.AimPoint == true
-        end
-        if modeLimit.FaceTarget ~= nil then
-            meta.faceTarget = modeLimit.FaceTarget == true
-        end
-        if type(modeLimit.Cooldown) == "number" then
-            meta.cooldown = modeLimit.Cooldown
-            meta.cdKey = "SpecialSkillAt_" .. idStr
-            return meta
-        end
+    if override.Aim ~= nil then
+        meta.aim = override.Aim == true
+    elseif base.Aim ~= nil then
+        meta.aim = base.Aim == true
+    end
+    if override.AimPoint ~= nil then
+        meta.aimPoint = override.AimPoint == true
+    elseif base.AimPoint ~= nil then
+        meta.aimPoint = base.AimPoint == true
+    end
+    if override.FaceTarget ~= nil then
+        meta.faceTarget = override.FaceTarget == true
+    elseif base.FaceTarget ~= nil then
+        meta.faceTarget = base.FaceTarget == true
+    end
+    if override.Monsters ~= nil then
+        meta.monsters = override.Monsters ~= false
+    elseif base.Monsters ~= nil then
+        meta.monsters = base.Monsters ~= false
+    end
+
+    meta.monsterRatio = tonumber(override.MonsterRatio or override.MonsterKillRatio or base.MonsterRatio or base.MonsterKillRatio)
+        or ((matchedMode == "Burn" or matchedMode == "Reap") and 1 or 100)
+    meta.ratio = tonumber(override.Ratio or override.KillRatio or override.FullAtRatio or base.Ratio or base.KillRatio or base.FullAtRatio) or 1000
+    meta.clickRange = tonumber(override.ClickRange or override.Range or base.ClickRange or base.Range) or 200
+    meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or meta.aimPoint == true)
+
+    local cdVal = type(override.Cooldown) == "number" and override.Cooldown
+        or (type(base.Cooldown) == "number" and base.Cooldown or nil)
+    if cdVal then
+        meta.cooldown = cdVal
+        meta.cdKey = "SpecialSkillAt_" .. idStr
+        return meta
     end
 
     if type(entry) == "table" and tonumber(entry.Cooldown) then
@@ -13266,6 +13295,45 @@ function CombatService.getQuestMobZoneId()
     return nil
 end
 
+-- --- Skill Execution ---
+local function isSkillAllowed(skillName, unlocked)
+    if skillName == "SpecialSkills" then
+        if type(unlocked.SpecialSkills) ~= "table" or #unlocked.SpecialSkills == 0 then
+            return false
+        end
+    elseif not unlocked[skillName] then
+        return false
+    end
+    if Config.get("cb_skill_mode") == "Manual" then
+        local map = Config.get("cb_manual_skills")
+        return type(map) == "table" and map[skillName] == true
+    end
+    return true
+end
+
+local function hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
+    if type(zone) ~= "table" or type(unlocked) ~= "table" or not isSkillAllowed("SpecialSkills", unlocked) then
+        return false, false
+    end
+    local zonePp = tonumber(zone.pp) or 0
+    local usable = false
+    local canOneShot = false
+    for _, skillId in ipairs(unlocked.SpecialSkills) do
+        local meta = Registry.getSpecialSkillMeta(skillId)
+        if meta.monsters == true then
+            local ratio = tonumber(meta.monsterRatio) or 100
+            if isManual or zonePp <= 0 or pp > (zonePp * ratio) then
+                usable = true
+                if meta.mode == "Reap" or meta.mode == "Burn" then
+                    canOneShot = true
+                    break
+                end
+            end
+        end
+    end
+    return usable, canOneShot
+end
+
 function CombatService.isZoneSafe(zone)
     if type(zone) ~= "table" then
         return false
@@ -13283,11 +13351,14 @@ function CombatService.isZoneSafe(zone)
     local zoneFs = tonumber(zone.fs) or 0
     local zonePp = tonumber(zone.pp) or 0
     local zoneHp = tonumber(zone.hp) or 0
+    local hasSpecialZoneSkill, canSpecialMelt = hasUsableSpecialSkillForZone(zone, unlocked, false, pp)
     local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
         or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
+        or canSpecialMelt
     local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
         or (unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)) and hasUsableFS
     local protectAlive = Config.get("cb_protect_alive_time") ~= false
+    local canPP = (unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10)) or hasSpecialZoneSkill
     local safePP
     local safeFS
     if zoneFs > 0 then
@@ -13307,18 +13378,18 @@ function CombatService.isZoneSafe(zone)
         end
         local strongestHitsToDie = (hitsToDie == math.huge) and math.huge or (hitsToDie / (rh * 1.2))
         if protectAlive then
-            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie > 20) and (strongestHitsToDie >= 4)
+            safePP = canPP and (hitsToDie > 20) and (strongestHitsToDie >= 4)
             safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie > 20) and (strongestHitsToDie >= 4) and hasUsableFS
         else
             local minHitsPP = canOneHitPP and 6 or 12
             local minHitsFS = canOneHitFS and 6 or 15
             local minStrongPP = canOneHitPP and 2 or 3
             local minStrongFS = canOneHitFS and 2 or 3
-            safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10) and (hitsToDie >= minHitsPP) and (strongestHitsToDie >= minStrongPP)
+            safePP = canPP and (hitsToDie >= minHitsPP) and (strongestHitsToDie >= minStrongPP)
             safeFS = (zoneBt > 0) and (fs >= zoneBt) and (hitsToDie >= minHitsFS) and (strongestHitsToDie >= minStrongFS) and hasUsableFS
         end
     else
-        safePP = unlocked.SoulAttack and (zonePp > 0) and (pp >= zonePp * 10)
+        safePP = canPP
         safeFS = (zoneBt > 0) and (fs >= zoneBt) and (bt >= zoneBt * 0.4) and hasUsableFS
     end
     if safeFS and (not canOneHitFS) and zoneHp > 0 and (zoneHp / math.max(fs * dmgMult, 1)) > 10 then
@@ -13738,22 +13809,6 @@ function CombatService.selectTargetZone(readOnly)
     return best, "auto_safe"
 end
 
--- --- Skill Execution ---
-local function isSkillAllowed(skillName, unlocked)
-    if skillName == "SpecialSkills" then
-        if type(unlocked.SpecialSkills) ~= "table" or #unlocked.SpecialSkills == 0 then
-            return false
-        end
-    elseif not unlocked[skillName] then
-        return false
-    end
-    if Config.get("cb_skill_mode") == "Manual" then
-        local map = Config.get("cb_manual_skills")
-        return type(map) == "table" and map[skillName] == true
-    end
-    return true
-end
-
 local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if type(zone) ~= "table" or type(unlocked) ~= "table" then
         return false
@@ -13771,7 +13826,7 @@ local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if isSkillAllowed("DragonBreath", unlocked)
         or isSkillAllowed("QuickSlash", unlocked)
         or isSkillAllowed("PoisonBubble", unlocked)
-        or isSkillAllowed("SpecialSkills", unlocked)
+        or hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
     then
         return true
     end
@@ -14290,19 +14345,29 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
                 break
             end
             local meta = Registry.getSpecialSkillMeta(skillId)
-            local cdKey = "Special_" .. tostring(skillId)
-            local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
-            local last = lastSkillAt[cdKey] or 0
-            local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
-            local srvUntil = v3State.specialCdUntil[srvKey] or 0
-            if (nowSp - last) >= cdSec and nowSp >= srvUntil then
-                local aimArg = (meta.aimPoint == true) and aoEPart.Position or aoEPart
-                if fireCombatSkillRemote({ "Skill_Special", skillId, aimArg }) then
-                    State.lastSelfProjectileAt = nowSp
-                    lastSkillAt[cdKey] = nowSp
-                    v3State.lastSpecialCastAt = nowSp
-                    v3State.lastSpecialKey = srvKey
-                    skillsFired = skillsFired + 1
+            local monsterRatio = tonumber(meta.monsterRatio) or 100
+            local canTargetMonster = (meta.monsters ~= false) and (isManual or (zonePp <= 0) or (pp > zonePp * monsterRatio))
+            local isAoe = (meta.isAoe == true)
+            local skillPart = isAoe and aoEPart or targetPart
+            local hazardOk = (not isAoe) or aoESafe
+            local clickRange = tonumber(meta.clickRange) or 200
+            local inRange = (myHrp ~= nil and skillPart ~= nil and skillPart.Parent ~= nil)
+                and ((myHrp.Position - skillPart.Position).Magnitude <= clickRange)
+            if canTargetMonster and hazardOk and inRange then
+                local cdKey = "Special_" .. tostring(skillId)
+                local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+                local last = lastSkillAt[cdKey] or 0
+                local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
+                local srvUntil = v3State.specialCdUntil[srvKey] or 0
+                if (nowSp - last) >= cdSec and nowSp >= srvUntil then
+                    local aimArg = (meta.aimPoint == true) and skillPart.Position or skillPart
+                    if fireCombatSkillRemote({ "Skill_Special", skillId, aimArg }) then
+                        State.lastSelfProjectileAt = nowSp
+                        lastSkillAt[cdKey] = nowSp
+                        v3State.lastSpecialCastAt = nowSp
+                        v3State.lastSpecialKey = srvKey
+                        skillsFired = skillsFired + 1
+                    end
                 end
             end
         end
@@ -15165,7 +15230,7 @@ local function resolveProjectileAttacker(originPos, dirUnit)
                     local dMag = delta.Magnitude
                     dirOk = dMag <= 20 or (dMag > 0.001 and delta.Unit:Dot(dirUnit) >= 0.45)
                 end
-                if distMe <= 520 and dirOk and distOrigin < bestScore then
+                if distMe <= 620 and dirOk and distOrigin < bestScore then
                     bestScore = distOrigin
                     bestPlr = plr
                 end
@@ -15646,7 +15711,8 @@ local function handleRemoteClientEvent(...)
     elseif evt == "SpecialVFX" then
         local vfxTag = tostring(args[2] or "")
         local subTag = tostring(args[3] or "")
-        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or subTag == "GatePull" or subTag == "ReapAppear")
+        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
+            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
         if not isPullOrReap then
             return
         end
@@ -15668,7 +15734,8 @@ local function handleRemoteClientEvent(...)
             end
         end
         if targetsMe then
-            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear") and subTag or vfxTag
+            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+                and subTag or vfxTag
             if not attackerPlr then
                 attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
             end
