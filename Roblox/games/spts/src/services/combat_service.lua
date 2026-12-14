@@ -28,7 +28,7 @@ local EMPTY_CONFIRM_SEC = 0.40
 local STALL_CLOSEIN_SEC = 2.2
 local COMBAT_REMOTE_CAP_PER_SEC = 18
 local SPECIAL_GLOBAL_SPACING_SEC = 0.35
-local UNSAFE_NEIGHBOR_RADIUS = 220
+local UNSAFE_NEIGHBOR_RADIUS = 300
 
 -- --- Module ---
 local CombatService = {}
@@ -1181,7 +1181,7 @@ local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
     if isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
         return true
     end
-    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10)) then
+    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zone.pp > 0 and pp > zone.pp)) then
         return true
     end
     if isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 1)) then
@@ -1620,7 +1620,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
-        and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))
+        and (isManual or (zone.pp > 0 and pp > zone.pp))
     then
         if fireCombatSkillRemote({ "Skill_SwordRain", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()

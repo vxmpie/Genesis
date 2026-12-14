@@ -23,6 +23,7 @@ local lastSeenTrainStat = nil
 local trainStatChangedAt = 0
 local lastPresenceSyncStat = nil
 local needShardNpcProximity = false
+local isAutoRolling = false
 local rareDropCallback = nil
 
 -- --- Helpers ---
@@ -399,7 +400,7 @@ function GearService.rollPack(packId, count, opts)
     local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
     local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
     local isForceRoll = type(opts) == "table" and opts.force == true
-    local deferNpcTp = (not isForceRoll) and State.isCombatEngaged == true
+    local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
 
     local function fireNearNpc()
         if not npcPos or not hrp then
@@ -500,7 +501,7 @@ function GearService.stepAuto()
         end
     end
 
-    if Config.get("pack_auto_roll") == true and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
+    if Config.get("pack_auto_roll") == true and not isAutoRolling and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantStop = Config.get("pack_stop_when_owned") == true
         local wantAdvance = Config.get("pack_auto_advance") == true
@@ -540,7 +541,11 @@ function GearService.stepAuto()
         local packPrice = getPackPrice(packId)
         local totalCost = packPrice * rollCount
         if packPrice > 0 and shards >= totalCost and (shards - totalCost) >= reserve then
-            GearService.rollPack(packId, rollCount)
+            isAutoRolling = true
+            task.spawn(function()
+                pcall(GearService.rollPack, packId, rollCount)
+                isAutoRolling = false
+            end)
         end
     end
 end
@@ -548,6 +553,7 @@ end
 function GearService.destroy()
     rareDropCallback = nil
     needShardNpcProximity = false
+    isAutoRolling = false
     rollBackoffUntil = 0
     lastSeenTrainStat = nil
     trainStatChangedAt = 0

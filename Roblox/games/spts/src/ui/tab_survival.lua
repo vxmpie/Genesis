@@ -97,7 +97,7 @@ local function buildProximityHopSubTab(ctx, box)
         hub:addSectionHeader(box, proxProf.title)
         local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
         local pDep = hub:addDependencyBox(box)
-        Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 300, 0, " studs")
+        Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 500, 0, " studs")
         pDep:AddDropdown(proxProf.prefix .. "action", {
             Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
             Default = Config.get(proxProf.prefix .. "action"),

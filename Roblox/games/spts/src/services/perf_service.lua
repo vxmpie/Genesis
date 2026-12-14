@@ -525,16 +525,16 @@ function PerfService.applyExtremeAfk(enabled)
             pcall(toggleSyncFn, "perf_vfx_nuke", true)
             pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
         end
-        if universalCtrl and type(universalCtrl.setHideOtherPlayers) == "function" then
-            pcall(universalCtrl.setHideOtherPlayers, universalCtrl, true)
+        if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
+            pcall(universalCtrl.setHidePlayers, universalCtrl, true)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode enabled")
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
     else
         restoreLighting()
         suppressLowHealthGui(shouldSuppressLowHealth())
-        if universalCtrl and type(universalCtrl.setHideOtherPlayers) == "function" then
-            pcall(universalCtrl.setHideOtherPlayers, universalCtrl, false)
+        if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
+            pcall(universalCtrl.setHidePlayers, universalCtrl, false)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode disabled")
     end

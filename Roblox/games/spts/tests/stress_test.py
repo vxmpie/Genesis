@@ -1897,6 +1897,42 @@ def test_phase3_sovereign_command_layer() -> None:
     )
 
 
+def test_audit3_hotfix_contracts() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+
+    check(
+        "Audit 3: UNSAFE_NEIGHBOR_RADIUS=300 and SwordRain pp > zone.pp (SoulAttack keeps zone.pp * 10)",
+        "local UNSAFE_NEIGHBOR_RADIUS = 300" in combat_src
+        and combat_src.count("pp > zone.pp") >= 2
+        and 'isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))' in combat_src,
+    )
+
+    step_auto_src = gear_src.split("function GearService.stepAuto()")[1].split("function GearService.destroy()")[0]
+    roll_pack_src = gear_src.split("function GearService.rollPack(")[1].split("function GearService.buyShopItem(")[0]
+    destroy_src = gear_src.split("function GearService.destroy()")[1]
+    check(
+        "Audit 3: GearService async auto-roll lock and evade/retreat NPC TP guard",
+        "local isAutoRolling = false" in gear_src
+        and "not isAutoRolling" in step_auto_src
+        and "isAutoRolling = true" in step_auto_src
+        and "task.spawn(" in step_auto_src
+        and "isAutoRolling = false" in destroy_src
+        and "State.isEvading == true" in roll_pack_src
+        and "State.isCombatRetreating == true" in roll_pack_src
+        and "State.isUltraInstinctDodging == true" in roll_pack_src,
+    )
+
+    check(
+        "Audit 3: PerfService uses universalCtrl.setHidePlayers and tab_survival radius max is 500",
+        "universalCtrl.setHidePlayers" in perf_src
+        and "setHideOtherPlayers" not in perf_src
+        and '"radius", "Proximity Radius", 40, 500, 0, " studs"' in surv_ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -1918,6 +1954,7 @@ def main() -> int:
     test_phase2_5_visual_polish()
     test_phase2_6_hotfix()
     test_phase3_sovereign_command_layer()
+    test_audit3_hotfix_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
