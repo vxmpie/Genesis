@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "14bcef2",
-    builtAt = "2026-12-14 10:22",
+    commit = "fe1ab1c",
+    builtAt = "2026-12-14 21:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "fe1ab1c", date = "2026-12-14", message = "fix(spts): resolve four PvP survival regressions in hop shield, ambush reflex, UseSkill, and retreat radar" },
+        { hash = "a55fbe5", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle after Audit 3 fixes" },
         { hash = "14bcef2", date = "2026-12-14", message = "fix(spts): apply Audit 3 fixes for neighbor radius, SwordRain threshold, async gear roll, and hidePlayers" },
         { hash = "e3f29f6", date = "2026-12-14", message = "build(spts): rebuild main.lua with survival and dodge gap fixes" },
         { hash = "e856b08", date = "2026-12-14", message = "fix(spts): keep hop SafeZone shield, force UI dodge escape, and cover mob probing/point-blank dodge" },
         { hash = "22447bd", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with latest survival hardening" },
         { hash = "84a69b7", date = "2026-12-14", message = "fix(spts): harden survival, UI dodge, safezone hop, and unsafe-neighbor combat" },
         { hash = "ca253f5", date = "2026-12-14", message = "build(spts): rebuild main.lua with SHA-pinned Hot-Reload" },
-        { hash = "b1f5b5e", date = "2026-12-14", message = "fix(loader): pin Hot-Reload and bundle fetches to latest commit SHA" },
-        { hash = "b5ac6c4", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle" },
     },
 }
 end
@@ -15324,7 +15324,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     end
 
     if not State.isUltraInstinctDodging then
-        savedReturnCFrame = myHrp.CFrame
+        savedReturnCFrame = wantHop and nil or myHrp.CFrame
         State.isUltraInstinctDodging = true
         dodgeReturnAt = now + returnDelay
         dodgeHardCapAt = now + math.max(returnDelay + 1.5, 3.5)
@@ -15618,15 +15618,29 @@ local function handleRemoteClientEvent(...)
                 triggerMobMicroBlink(startPos, "MobBeam", true)
             end
         end
-    elseif evt == "UseSkill" and (args[4] == myChar or args[4] == myHrp) then
-        local attackerObj = args[3]
-        local monsters = Workspace:FindFirstChild("Monsters")
-        if typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters) then
-            triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
-        elseif typeof(attackerObj) == "Instance" then
-            local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
-            if attackerPlr and attackerPlr ~= LocalPlayer then
-                tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+    elseif evt == "UseSkill" then
+        local targetMatch = args[4] == myChar or args[4] == myHrp or (typeof(args[4]) == "Instance" and args[4]:IsDescendantOf(myChar))
+        if not targetMatch and args[4] == nil then
+            local pos = nil
+            if typeof(args[5]) == "CFrame" then
+                pos = args[5].Position
+            elseif typeof(args[5]) == "Vector3" then
+                pos = args[5]
+            end
+            if pos and (pos - myHrp.Position).Magnitude <= 35 then
+                targetMatch = true
+            end
+        end
+        if targetMatch then
+            local attackerObj = args[3]
+            local monsters = Workspace:FindFirstChild("Monsters")
+            if typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters) then
+                triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
+            elseif typeof(attackerObj) == "Instance" then
+                local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
+                if attackerPlr and attackerPlr ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+                end
             end
         end
     elseif evt == "SpecialVFX" then
@@ -15702,12 +15716,13 @@ local function bindCharacterHealth(char)
             return
         end
         if (Config.get("surv_ui_dodge") ~= true and Config.get("surv_auto_counter") ~= true)
-            or State.isBtDamaging or State.isDead or State.isUltraInstinctDodging or Movement.isInSafeZone()
+            or State.isDead or State.isUltraInstinctDodging or Movement.isInSafeZone()
         then
             return
         end
         local dropPct = ((prevHp - newHp) / hum.MaxHealth) * 100
-        if dropPct < 15 then
+        local minDrop = State.isBtDamaging and 25 or 15
+        if dropPct < minDrop then
             return
         end
         local myHrp = State.getHRP()
@@ -22077,6 +22092,7 @@ function TrainService.triggerServerHop(reason, opts)
     end
 
     task.spawn(function()
+        local initiatedTeleport = false
         pcall(function()
             local preferLowPop = Config.get("surv_low_pop_hop") == true
             local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
@@ -22166,6 +22182,7 @@ function TrainService.triggerServerHop(reason, opts)
                 activeHopCandidates = selectedList
                 activeHopIndex = 1
                 ensureHopInitFailedListener()
+                initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
@@ -22183,6 +22200,7 @@ function TrainService.triggerServerHop(reason, opts)
                     currentPlaying = currentPlayerCount,
                 })
                 _G.GenesisIntentionalTeleportAt = os.clock()
+                initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
@@ -22194,7 +22212,9 @@ function TrainService.triggerServerHop(reason, opts)
             Watcher.recordAction("HOP", "Stay: no valid servers from API")
         end)
         isHopping = false
-    hopShieldUntil = 0
+        if not initiatedTeleport then
+            hopShieldUntil = 0
+        end
     end)
     return true
 end
@@ -22216,7 +22236,7 @@ local function checkProximityThreat()
     if not myHrp then
         return false
     end
-    local isFarming = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local isFarming = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local prof = isFarming and {
         tag = "Farm",
         enabled = Config.get("surv_prox_farm_enabled") == true,
@@ -22870,7 +22890,7 @@ function TrainService.stepSurvival()
 
     if proxDodgeUntil > 0 then
         local nowProx = os.clock()
-        local isFarmHold = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+        local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
         if nowProx < proxDodgeUntil then
             local activeProxAction = tostring(Config.get(isFarmHold and "surv_prox_farm_action" or "surv_prox_train_action") or "")
             if activeProxAction ~= "Sky Perch (In-Bounds)" and not Movement.isInSafeZone() then
