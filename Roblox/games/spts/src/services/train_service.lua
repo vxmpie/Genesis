@@ -53,6 +53,7 @@ local lastIntroSkipAt = 0
 local lastRestartClaimAt = 0
 local lastHopAt = 0
 local isHopping = false
+local hopShieldUntil = 0
 local hopScanCooldownUntil = 0
 local crowdOverSince = 0
 local lastRespawnAt = 0
@@ -1908,6 +1909,7 @@ local function ensureHopInitFailedListener()
                 local nextSrv = activeHopCandidates[activeHopIndex]
                 if nextSrv and nextSrv.id then
                     State.markServerVisited(nextSrv.id)
+                    hopShieldUntil = os.clock() + 14.0
                     _G.GenesisIntentionalTeleportAt = os.clock()
                     pcall(function()
                         TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSrv.id, LocalPlayer)
@@ -1917,6 +1919,7 @@ local function ensureHopInitFailedListener()
             end
             activeHopCandidates = nil
             activeHopIndex = 0
+            hopShieldUntil = 0
             if errMsg and #errMsg > 0 then
                 Watcher.recordAction("HOP", "All hop candidates failed: " .. tostring(errMsg))
             end
@@ -2035,6 +2038,7 @@ function TrainService.triggerServerHop(reason, opts)
                 activeHopCandidates = selectedList
                 activeHopIndex = 1
                 ensureHopInitFailedListener()
+                hopShieldUntil = os.clock() + 14.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
@@ -2051,6 +2055,7 @@ function TrainService.triggerServerHop(reason, opts)
                     currentPlaying = currentPlayerCount,
                 })
                 _G.GenesisIntentionalTeleportAt = os.clock()
+                hopShieldUntil = os.clock() + 14.0
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -2061,6 +2066,7 @@ function TrainService.triggerServerHop(reason, opts)
             Watcher.recordAction("HOP", "Stay: no valid servers from API")
         end)
         isHopping = false
+    hopShieldUntil = 0
     end)
     return true
 end
@@ -2713,7 +2719,7 @@ function TrainService.stepSurvival()
         end
     end
 
-    if isHopping == true then
+    if isHopping == true or os.clock() < hopShieldUntil then
         if not Movement.isInSafeZone() then
             Movement.tpToSafeZone()
         end
@@ -2726,20 +2732,25 @@ function TrainService.stepSurvival()
         State.uiDodgeHopRequested = false
         State.uiDodgeHopReason = nil
         Movement.tpToSafeZone()
+        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
         TrainService.triggerServerHop(hopReason, {
-            isCrowdHop = true,
-            fallbackMode = "Smart (Lower Only)",
+            isCrowdHop = false,
+            fallbackMode = "Any Low-Pop",
         })
         return true
     end
 
     if proxDodgeUntil > 0 then
         local nowProx = os.clock()
+        local isFarmHold = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
         if nowProx < proxDodgeUntil then
+            local activeProxAction = tostring(Config.get(isFarmHold and "surv_prox_farm_action" or "surv_prox_train_action") or "")
+            if activeProxAction ~= "Sky Perch (In-Bounds)" and not Movement.isInSafeZone() then
+                Movement.tpToSafeZone()
+            end
             State.setDoing("Proximity Dodge Hold", "Evade")
             return true
         end
-        local isFarmHold = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
         local allowFriendsHold = Config.get(isFarmHold and "surv_prox_farm_allow_friends" or "surv_prox_train_allow_friends") == true
         local allowSquadHold = Config.get(isFarmHold and "surv_prox_farm_allow_squad" or "surv_prox_train_allow_squad") == true
         if proxLastThreatPlr
@@ -2991,6 +3002,7 @@ function TrainService.destroy()
     activeHopIndex = 0
     crowdOverSince = 0
     isHopping = false
+    hopShieldUntil = 0
     lastWeightFireAt = 0
     lastConcurrentMsJfAt = 0
     rejoinBlockerInstalled = false

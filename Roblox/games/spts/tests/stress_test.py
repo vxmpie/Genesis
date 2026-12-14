@@ -855,7 +855,7 @@ def test_spts_contracts() -> None:
         and "uiDodgeHopRequested" in dodge_src
         and 'Config.get("cb_hover_height")' in dodge_src
         and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason)' in dodge_src
-        and "if isHopping == true then" in train_src
+        and "if isHopping == true or os.clock() < hopShieldUntil then" in train_src
         and "if State.uiDodgeHopRequested == true then" in train_src
         and "criticalBackstop" in train_src
         and "Skipped return spot (player nearby)" in train_src
@@ -1871,6 +1871,29 @@ def test_phase3_sovereign_command_layer() -> None:
         and "isShotSafeFromHazards" in cb_v1533
         and "zone.id == 7" not in cb_v1533
         and "zone.id == 8" not in cb_v1533,
+    )
+
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    hop_fn = tr_v1533.split("function TrainService.triggerServerHop(")[1].split("function TrainService.panicSafeZone()")[0]
+    surv_fn = tr_v1533.split("function TrainService.stepSurvival()")[1].split("enforceBloxyStealthGuard()")[0]
+    ui_hop_block = surv_fn.split("if State.uiDodgeHopRequested == true then")[1].split("if proxDodgeUntil > 0 then")[0]
+    blink_fn = dodge_src.split("local function triggerMobMicroBlink(")[1].split("local function isProjectileThreat")[0]
+    hook_mob_fn = dodge_src.split("local function hookMob(")[1].split("local function hookMonstersFolder")[0]
+    effects_fn = dodge_src.split("local function hookEffectsFolder(")[1].split("local function handleRemoteClientEvent")[0]
+    check(
+        "Async Hop Shield & UI Dodge Escape contracts",
+        "hopShieldUntil = os.clock() + 14.0" in hop_fn
+        and "os.clock() < hopShieldUntil" in surv_fn
+        and "isCrowdHop = false" in ui_hop_block
+        and 'fallbackMode = "Any Low-Pop"' in ui_hop_block
+        and "proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC" in ui_hop_block,
+    )
+    check(
+        "Mob Auto-Dodge Probing Window & Point-Blank Projectile Dot contracts",
+        "local function isCombatAutomationActive()" in dodge_src
+        and "not isCombatAutomationActive()" in blink_fn
+        and "not isCombatAutomationActive()" in hook_mob_fn
+        and "vel.Unit:Dot(toMe.Unit) <= 0.25" in effects_fn,
     )
 
 

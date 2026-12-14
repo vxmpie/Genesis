@@ -40,6 +40,15 @@ local lastReason = "None"
 local lastHealth = nil
 
 -- --- Helpers ---
+local function isCombatAutomationActive()
+    return State.isCombatEngaged == true
+        or ((not State.isCombatRetreating) and (
+            Config.get("cb_enabled") == true
+            or Config.get("cb_hunt_index_enabled") == true
+            or State.isDumbbellMobSync == true
+        ))
+end
+
 local function disconnectList(list)
     for _, conn in ipairs(list) do
         pcall(function()
@@ -227,7 +236,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if Config.get("cb_mob_auto_dodge") ~= true then
         return
     end
-    if State.isCombatEngaged ~= true or State.isDead or State.isUltraInstinctDodging then
+    if not isCombatAutomationActive() or State.isDead or State.isUltraInstinctDodging then
         return
     end
     if Movement.isInSafeZone() then
@@ -478,7 +487,7 @@ local function hookMob(mob)
         return
     end
     local attrConn = mob:GetAttributeChangedSignal("CurrentAction"):Connect(function()
-        if Config.get("cb_mob_auto_dodge") ~= true or State.isCombatEngaged ~= true then
+        if Config.get("cb_mob_auto_dodge") ~= true or not isCombatAutomationActive() then
             return
         end
         local action = mob:GetAttribute("CurrentAction")
@@ -533,12 +542,14 @@ local function hookEffectsFolder(effects)
         end
         local distToMe = (part.Position - myHrp.Position).Magnitude
         local now = os.clock()
-        if distToMe <= 18 and (now - (State.lastSelfProjectileAt or 0)) <= 0.85 then
-            return
-        end
         local vel = readPartVelocity(obj, part, nil, 0)
+        local toMe = myHrp.Position - part.Position
+        if distToMe <= 18 and (now - (State.lastSelfProjectileAt or 0)) <= 0.85 then
+            if vel.Magnitude < 8 or toMe.Magnitude <= 0.01 or vel.Unit:Dot(toMe.Unit) <= 0.25 then
+                return
+            end
+        end
         if distToMe <= 12 and vel.Magnitude >= 8 then
-            local toMe = myHrp.Position - part.Position
             if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
                 return
             end
