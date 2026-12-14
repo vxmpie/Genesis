@@ -1830,6 +1830,30 @@ def test_phase3_sovereign_command_layer() -> None:
         and "function TrainService.stepSafeHpRegenTrain()" in tr_v1533
         and "not State.isCombatRetreating" in tr_v1533,
     )
+    safe_regen_idx = tr_v1533.find("function TrainService.stepSafeHpRegenTrain()")
+    train_fs_idx = tr_v1533.find("local function trainFS()")
+    train_pp_idx = tr_v1533.find("local function trainPP()")
+    check(
+        "Safe HP Regen lexical scope & combatOwnsHp contracts",
+        train_fs_idx != -1
+        and train_pp_idx != -1
+        and safe_regen_idx != -1
+        and train_fs_idx < safe_regen_idx
+        and train_pp_idx < safe_regen_idx
+        and 'Config.get("cb_enabled") == true' in tr_v1533
+        and 'Config.get("cb_hunt_index_enabled") == true' in tr_v1533
+        and "State.isDumbbellMobSync == true" in tr_v1533,
+    )
+    check(
+        "Dynamic Unsafe-Neighbor Hazard Guard contracts",
+        "cb_avoid_unsafe_neighbor = true" in cfg_v1529
+        and '"cb_avoid_unsafe_neighbor"' in ui_cb_v1533
+        and "isUnsafeOtherZoneId" in cb_v1533
+        and "getUnsafeNeighborHazards" in cb_v1533
+        and "isShotSafeFromHazards" in cb_v1533
+        and "zone.id == 7" not in cb_v1533
+        and "zone.id == 8" not in cb_v1533,
+    )
 
 
 def main() -> int:

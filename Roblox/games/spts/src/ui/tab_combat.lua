@@ -233,6 +233,7 @@ local function buildSafetySubTab(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
+    Theme.addToggle(box, "cb_avoid_unsafe_neighbor", "Avoid Unsafe Neighbor Aggro", "Dynamically prevents targeting or splashing stronger unsafe neighboring zones; adapts automatically as your stats grow")
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
     hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {

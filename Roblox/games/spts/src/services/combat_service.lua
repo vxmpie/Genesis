@@ -28,6 +28,7 @@ local EMPTY_CONFIRM_SEC = 0.40
 local STALL_CLOSEIN_SEC = 2.2
 local COMBAT_REMOTE_CAP_PER_SEC = 18
 local SPECIAL_GLOBAL_SPACING_SEC = 0.35
+local UNSAFE_NEIGHBOR_RADIUS = 220
 
 -- --- Module ---
 local CombatService = {}
@@ -286,15 +287,170 @@ local function getFilteredLiveMonsters(zoneId)
     return out
 end
 
+local function isUnsafeOtherZoneId(zoneId, targetZoneId, zones)
+    if zoneId == nil or zoneId == 0 or zoneId == targetZoneId then
+        return false
+    end
+    for _, z in ipairs(zones) do
+        if z.id == zoneId then
+            return not CombatService.isZoneSafe(z)
+        end
+    end
+    return false
+end
+
+local function getNearestHazardDir(fromPos, hazards)
+    if not fromPos or not hazards or not hazards.hasHazard then
+        return nil
+    end
+    local bestDist = math.huge
+    local bestDir = nil
+    for _, p in ipairs(hazards.mobs) do
+        local flat = Vector3.new(p.X - fromPos.X, 0, p.Z - fromPos.Z)
+        local d = flat.Magnitude
+        if d > 0.05 and d < bestDist then
+            bestDist = d
+            bestDir = flat / d
+        end
+    end
+    for _, p in ipairs(hazards.centers) do
+        local flat = Vector3.new(p.X - fromPos.X, 0, p.Z - fromPos.Z)
+        local d = flat.Magnitude
+        if d > 0.05 and d < bestDist then
+            bestDist = d
+            bestDir = flat / d
+        end
+    end
+    return bestDir
+end
+
+local function getUnsafeNeighborHazards(zone)
+    local out = {
+        hasHazard = false,
+        centers = {},
+        mobs = {},
+        nearestVec = nil,
+    }
+    if not zone or not zone.position then
+        return out
+    end
+    local zones = Registry.getMonsterZones()
+    local unsafeZoneIds = {}
+    for _, otherZone in ipairs(zones) do
+        if otherZone.id ~= zone.id and otherZone.position and not CombatService.isZoneSafe(otherZone) then
+            if (otherZone.position - zone.position).Magnitude <= UNSAFE_NEIGHBOR_RADIUS then
+                out.hasHazard = true
+                unsafeZoneIds[otherZone.id] = true
+                table.insert(out.centers, otherZone.position)
+            end
+        end
+    end
+    if out.hasHazard then
+        local monstersFolder = Workspace:FindFirstChild("Monsters")
+        if monstersFolder then
+            for _, mobModel in ipairs(monstersFolder:GetChildren()) do
+                local hum = mobModel:FindFirstChildOfClass("Humanoid")
+                local hrp = mobModel:FindFirstChild("HumanoidRootPart") or mobModel.PrimaryPart
+                if hum and hrp and hum.Health > 0 then
+                    local bestZ = nil
+                    local bestZDist = math.huge
+                    for _, z in ipairs(zones) do
+                        if z.position then
+                            local d = (hrp.Position - z.position).Magnitude
+                            if d < bestZDist then
+                                bestZDist = d
+                                bestZ = z
+                            end
+                        end
+                    end
+                    if bestZ and unsafeZoneIds[bestZ.id] and (hrp.Position - zone.position).Magnitude <= (UNSAFE_NEIGHBOR_RADIUS + 60) then
+                        table.insert(out.mobs, hrp.Position)
+                    end
+                end
+            end
+        end
+        out.nearestVec = getNearestHazardDir(zone.position, out)
+    end
+    return out
+end
+
+local function isPointSafeFromHazards(pointPos, splashRadius, hazards)
+    if not hazards or not hazards.hasHazard or Config.get("cb_avoid_unsafe_neighbor") ~= true or not pointPos then
+        return true
+    end
+    for _, mobPos in ipairs(hazards.mobs) do
+        if (mobPos - pointPos).Magnitude <= splashRadius then
+            return false
+        end
+    end
+    for _, centerPos in ipairs(hazards.centers) do
+        if (centerPos - pointPos).Magnitude <= (splashRadius + 24) then
+            return false
+        end
+    end
+    return true
+end
+
+local function distPointToSegment(p, segA, segB)
+    local segVec = segB - segA
+    local segLenSq = segVec:Dot(segVec)
+    if segLenSq <= 0.0001 then
+        return (p - segA).Magnitude
+    end
+    local t = math.clamp((p - segA):Dot(segVec) / segLenSq, 0, 1)
+    return (p - (segA + segVec * t)).Magnitude
+end
+
+local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards)
+    if not hazards or not hazards.hasHazard or Config.get("cb_avoid_unsafe_neighbor") ~= true then
+        return true
+    end
+    if not aimPos then
+        return true
+    end
+    if not isPointSafeFromHazards(aimPos, splashRadius, hazards) then
+        return false
+    end
+    if originPos then
+        local dir = aimPos - originPos
+        local dist = dir.Magnitude
+        if dist > 0.01 then
+            local unitDir = dir / dist
+            local maxT = dist + 180
+            if unitDir.Y < -0.01 then
+                local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
+                if groundT > dist and groundT < maxT then
+                    maxT = groundT
+                end
+            end
+            local segB = originPos + unitDir * maxT
+            for _, mobPos in ipairs(hazards.mobs) do
+                if distPointToSegment(mobPos, originPos, segB) <= splashRadius then
+                    return false
+                end
+            end
+            for _, centerPos in ipairs(hazards.centers) do
+                if distPointToSegment(centerPos, originPos, segB) <= (splashRadius + 20) then
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+
 local function getActiveZoneLiveMonsters(zone)
     local now = os.clock()
     pruneBlacklist(now)
     local hrp = State.getHRP()
     local myPos = (hrp and hrp.Parent) and hrp.Position or nil
+    local zones = Registry.getMonsterZones()
     local raw = Registry.getLiveMonstersInZoneOrRadius(zone, ZONE_CLEAR_RADIUS, myPos, PLAYER_NEAR_MOB_RADIUS)
     local out = {}
     for _, m in ipairs(raw) do
-        if not (tracker.blacklistUntil[m.model] and now < tracker.blacklistUntil[m.model]) then
+        if not (tracker.blacklistUntil[m.model] and now < tracker.blacklistUntil[m.model])
+            and not isUnsafeOtherZoneId(m.zoneId, zone.id, zones)
+        then
             table.insert(out, m)
         end
     end
@@ -304,10 +460,13 @@ end
 local function getZoneLiveMonstersByRadius(zone)
     local now = os.clock()
     pruneBlacklist(now)
+    local zones = Registry.getMonsterZones()
     local raw = Registry.getLiveMonstersInZoneOrRadius(zone, ZONE_CLEAR_RADIUS, nil, 0)
     local out = {}
     for _, m in ipairs(raw) do
-        if not (tracker.blacklistUntil[m.model] and now < tracker.blacklistUntil[m.model]) then
+        if not (tracker.blacklistUntil[m.model] and now < tracker.blacklistUntil[m.model])
+            and not isUnsafeOtherZoneId(m.zoneId, zone.id, zones)
+        then
             table.insert(out, m)
         end
     end
@@ -1038,6 +1197,9 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
         configured = "Hover Above"
     end
     if configured == "Auto Smart (Hover / FS Orbit)" then
+        if Config.get("cb_avoid_unsafe_neighbor") == true and getUnsafeNeighborHazards(zone).hasHazard then
+            return "Hover Above"
+        end
         local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
         local bt = State.getStat("BT")
         local canTankFast = (zoneBt <= 0) or (bt >= zoneBt * 5)
@@ -1067,7 +1229,7 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     return configured
 end
 
-local function positionNearTarget(pos, mob, stance)
+local function positionNearTarget(pos, mob, stance, hazards)
     local mode = stance or tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
     if mode == "Auto Smart (PP Hide / FS Orbit)" then
         mode = "Auto Smart (Hover / FS Orbit)"
@@ -1114,7 +1276,14 @@ local function positionNearTarget(pos, mob, stance)
     end
     local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
     Movement.setNoclip(false)
-    local standPos = pos + Vector3.new(0, height, 0)
+    local horizOffset = Vector3.zero
+    if hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
+        local dir = getNearestHazardDir(pos, hazards) or hazards.nearestVec
+        if dir then
+            horizOffset = dir * 6
+        end
+    end
+    local standPos = pos + Vector3.new(horizOffset.X, height, horizOffset.Z)
     local lookAt = Vector3.new(pos.X, standPos.Y, pos.Z)
     local cf = (lookAt - standPos).Magnitude > 0.05 and CFrame.lookAt(standPos, lookAt) or CFrame.new(standPos)
     return Movement.tpTo(cf, { skyPlatform = true }), cf
@@ -1202,21 +1371,24 @@ local function fireFSProjectile(skillName, aimPos)
     return ok
 end
 
-local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount)
+local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount, hazards)
     local limit = maxCount or 1
     if limit <= 0 then
         return 0
     end
     local myHrp = State.getHRP()
-    local mobDist = (myHrp and mob and mob.hrp and mob.hrp.Parent) and (myHrp.Position - mob.hrp.Position).Magnitude or 0
+    local myPos = (myHrp and myHrp.Parent) and myHrp.Position or nil
+    local mobDist = (myPos and mob and mob.hrp and mob.hrp.Parent) and (myPos - mob.hrp.Position).Magnitude or 0
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
     local canSphere = allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
+        and isShotSafeFromHazards(myPos, spherePos, 36, hazards)
     local canBullet = bulletPos ~= nil
         and isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
+        and isShotSafeFromHazards(myPos, bulletPos, 16, hazards)
     if not canSphere and not canBullet then
         return 0
     end
@@ -1360,7 +1532,7 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
     return living[idx] or primaryMob
 end
 
-local function attackMob(mob, zone, clusterPos, stance, liveMobs)
+local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local engagedNow = os.clock()
     if mob and mob.model then
         v3State.recentEngagedMobs[mob.model] = engagedNow
@@ -1418,6 +1590,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
+        and isShotSafeFromHazards(myHrp and myHrp.Position, spherePos, 36, hazards)
     then
         if fireFSProjectile("SpherePunch", spherePos) then
             skillsFired = skillsFired + 1
@@ -1427,7 +1600,10 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    local aoESafe = isPointSafeFromHazards(aoEPart.Position, 26, hazards)
+
+    if aoESafe
+        and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SwordRain", unlocked) and isSkillReady("SwordRain")
         and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))
     then
@@ -1438,7 +1614,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if aoESafe
+        and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 1))
     then
@@ -1449,7 +1626,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if aoESafe
+        and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("DragonBreath", unlocked) and isSkillReady("DragonBreath")
     then
         if fireCombatSkillRemote({ "Skill_DragonBreath", aoEPart }) then
@@ -1472,7 +1650,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if aoESafe
+        and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("PoisonBubble", unlocked) and isSkillReady("PoisonBubble")
     then
         if fireCombatSkillRemote({ "Skill_PoisonBubble", aoEPart }) then
@@ -1482,7 +1661,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if aoESafe
+        and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SoulReap", unlocked) and isSkillReady("SoulReap")
     then
         if fireCombatSkillRemote({ "Skill_SoulReap", aoEPart }) then
@@ -1492,7 +1672,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if aoESafe
+        and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("Hellfire", unlocked) and isSkillReady("Hellfire")
     then
         if fireCombatSkillRemote({ "Skill_Hellfire", aoEPart }) then
@@ -1535,7 +1716,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
         local stMob = nextTargetMob()
         local bulletPos = (stMob and getBulletAimPos(stMob)) or (stMob and stMob.hrp and stMob.hrp.Position) or targetPart.Position
         if favorFS then
-            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired)
+            local firedProj = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
             skillsFired = skillsFired + firedProj
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local soulMob = nextTargetMob()
@@ -1550,7 +1731,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs)
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local projMob = nextTargetMob()
                 local projBullet = (projMob and getBulletAimPos(projMob)) or bulletPos
-                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired)
+                skillsFired = skillsFired + tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
             end
         end
     end
@@ -1681,6 +1862,36 @@ function CombatService.getStrategySummary()
 end
 
 -- --- Main Step ---
+local function pickBestSafeMob(mobs, hrp, nowPick, hazards, hasUnsafeNeighbor)
+    local bestSafe = nil
+    local bestSafeDist = math.huge
+    local bestFallback = nil
+    local bestFallbackDist = math.huge
+    for _, m in ipairs(mobs) do
+        if not (tracker.blacklistUntil[m.model] and nowPick < tracker.blacklistUntil[m.model]) then
+            local d = hrp and (m.hrp.Position - hrp.Position).Magnitude or m.distToZone
+            if d < bestFallbackDist then
+                bestFallbackDist = d
+                bestFallback = m
+            end
+            if hasUnsafeNeighbor and hazards and m.hrp then
+                local farFromHazard = true
+                for _, hMobPos in ipairs(hazards.mobs) do
+                    if (m.hrp.Position - hMobPos).Magnitude <= 32 then
+                        farFromHazard = false
+                        break
+                    end
+                end
+                if farFromHazard and d < bestSafeDist then
+                    bestSafeDist = d
+                    bestSafe = m
+                end
+            end
+        end
+    end
+    return bestSafe or bestFallback
+end
+
 function CombatService.step()
     if not CombatService.hasActiveWork() then
         CombatService.cleanupIfIdle()
@@ -1954,22 +2165,12 @@ function CombatService.step()
         end
     end
 
+    local hazards = getUnsafeNeighborHazards(zone)
+    local hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
+
     if not activeMob then
         mobs = mobs or getActiveZoneLiveMonsters(zone)
-        local nowPick = os.clock()
-        local hrp = State.getHRP()
-        local bestMob = nil
-        local bestDist = math.huge
-        for _, m in ipairs(mobs) do
-            if not (tracker.blacklistUntil[m.model] and nowPick < tracker.blacklistUntil[m.model]) then
-                local d = hrp and (m.hrp.Position - hrp.Position).Magnitude or m.distToZone
-                if d < bestDist then
-                    bestDist = d
-                    bestMob = m
-                end
-            end
-        end
-        activeMob = bestMob
+        activeMob = pickBestSafeMob(mobs, State.getHRP(), os.clock(), hazards, hasUnsafeNeighbor)
     end
 
     local unlocked = Registry.getUnlockedSkills() or {}
@@ -2094,7 +2295,7 @@ function CombatService.step()
         clusterPos = pickBestClusterPos(liveMobs, 30)
     end
     local aimPos = activeMob.hrp.Position
-    local _, anchorCf = positionNearTarget(aimPos, activeMob, stance)
+    local _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
     local liveHp = (activeMob.humanoid and activeMob.humanoid.Health) or activeMob.health or 0
     local liveMaxHp = (activeMob.humanoid and activeMob.humanoid.MaxHealth) or activeMob.maxHealth or 0
     State.setCurrentZone(zone.label)
@@ -2107,7 +2308,7 @@ function CombatService.step()
         State.setFarmAnchor(anchorCf, "Combat", nil, zone.label)
     end
 
-    attackMob(activeMob, zone, clusterPos, stance, liveMobs)
+    attackMob(activeMob, zone, clusterPos, stance, liveMobs, hazards)
     return true
 end
 

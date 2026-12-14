@@ -129,6 +129,7 @@ local DEFAULTS = {
     cb_hp_return_pct = 95,
     cb_mob_auto_dodge = true,
     cb_protect_alive_time = true,
+    cb_avoid_unsafe_neighbor = true,
     cb_bring_mobs = false,
     cb_hold_dumbbell = false,
 
