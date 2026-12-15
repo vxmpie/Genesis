@@ -2029,18 +2029,32 @@ def test_update_1_33_v1549_contracts() -> None:
     combat_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
 
     check(
-        "Update 1.33 (v1549): No Skill_SoulReap in combat_service.lua & Hellfire gated by pp > zonePp",
+        "Update 1.33 (v1549): No Skill_SoulReap/SoulReap in combat_service.lua & Hellfire gated by pp > zonePp",
         "Skill_SoulReap" not in combat_src
         and '"SoulReap"' not in combat_src
+        and "SoulReap = 1.05" not in combat_src
         and 'isSkillAllowed("Hellfire", unlocked)' in combat_src
         and "(isManual or (zonePp > 0 and pp > zonePp))" in combat_src,
     )
     check(
-        "Update 1.33 (v1549): Cooldowns synced (SpherePunch=0.78, SoulAttack=0.52) in combat & rep services",
-        "SpherePunch = 0.78" in combat_src
+        "Update 1.33 (v1549): Cooldowns synced (SwordRain=1.05, SpherePunch=0.78, SoulAttack=0.52) in combat & rep services",
+        "SwordRain = 1.05" in combat_src
+        and "SpherePunch = 0.78" in combat_src
         and "SoulAttack = 0.52" in combat_src
+        and "SwordRain = 1.05" in rep_src
         and "SpherePunch = 0.78" in rep_src
         and "SoulAttack = 0.52" in rep_src,
+    )
+    step_src = combat_src.split("function CombatService.step()", 1)[1]
+    ki_fn_src = combat_src.split("local function updateKillingIntent(", 1)[1].split("local function attackMob(", 1)[0]
+    check(
+        "Update 1.33 (v1549): Killing Intent exit leaks fixed in CombatService.step() & hazard safety in updateKillingIntent",
+        'if reason == "index_train_wait" and zone then\n        endSoulAttack()\n        endKillingIntent()' in step_src
+        and "if not zone then\n        endSoulAttack()\n        endKillingIntent()" in step_src
+        and 'if reason == "shard_blitz_idle"' in step_src
+        and "endSoulAttack()\n        endKillingIntent()" in step_src.split('if reason == "shard_blitz_idle"', 1)[1].split("local mobs = nil", 1)[0]
+        and "if currentZoneId ~= nil and currentZoneId ~= zone.id then\n        endSoulAttack()\n        endKillingIntent()" in step_src
+        and "isPointSafeFromHazards(myHrp.Position, 30, hazards)" in ki_fn_src,
     )
     check(
         "Update 1.33 (v1549): Opt-in PvE Killing Intent + State.isKillingIntentActive Auto-Invis guard + kiQuest=30 + PvP dist<=30",

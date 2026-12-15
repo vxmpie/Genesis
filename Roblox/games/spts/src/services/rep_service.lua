@@ -59,7 +59,7 @@ local counter = {
 local function getSkillCooldown(skillName)
     local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
-        SwordRain = 2.05,
+        SwordRain = 1.05,
         SlamHammer = 1.05,
         DragonBreath = 1.6,
         QuickSlash = 1.2,

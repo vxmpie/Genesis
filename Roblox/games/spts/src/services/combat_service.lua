@@ -108,12 +108,11 @@ end
 local function getSkillCooldown(skillName)
     local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
-        SwordRain = 2.05,
+        SwordRain = 1.05,
         SlamHammer = 1.05,
         DragonBreath = 1.6,
         QuickSlash = 1.2,
         PoisonBubble = 1.8,
-        SoulReap = 1.05,
         Hellfire = 1.05,
         KillingIntent = 0.25,
         Special = 2.0,
@@ -1578,7 +1577,7 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
     return living[idx] or primaryMob
 end
 
-local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
+local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, canFireRemote)
     local myChar = State.getCharacter()
     local shouldRun = false
     if Config.get("cb_use_killing_intent") == true
@@ -1590,6 +1589,7 @@ local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
         and myChar ~= nil
         and not Movement.isInSafeZone()
         and myChar:FindFirstChildOfClass("ForceField") == nil
+        and isPointSafeFromHazards(myHrp.Position, 30, hazards)
         and type(liveMobs) == "table"
     then
         for _, lm in ipairs(liveMobs) do
@@ -1602,7 +1602,7 @@ local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
         end
     end
     if shouldRun then
-        if myChar:FindFirstChild("KillingIntentPart") == nil and isSkillReady("KillingIntent") then
+        if canFireRemote and myChar:FindFirstChild("KillingIntentPart") == nil and isSkillReady("KillingIntent") then
             if fireCombatSkillRemote({ "Skill_KillingIntent_Start" }) then
                 markSkillUsed("KillingIntent")
                 killingIntentActive = true
@@ -1768,9 +1768,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK then
-        skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
-    end
+    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
 
     if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
@@ -2081,6 +2079,7 @@ function CombatService.step()
     local zone, reason = CombatService.selectTargetZone()
     if reason == "index_train_wait" and zone then
         endSoulAttack()
+        endKillingIntent()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -2105,6 +2104,7 @@ function CombatService.step()
 
     if not zone then
         endSoulAttack()
+        endKillingIntent()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -2145,6 +2145,7 @@ function CombatService.step()
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
         endSoulAttack()
+        endKillingIntent()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -2237,6 +2238,7 @@ function CombatService.step()
 
     if currentZoneId ~= nil and currentZoneId ~= zone.id then
         endSoulAttack()
+        endKillingIntent()
         activeMob = nil
         v3State.closeInActive = false
     end

@@ -1427,7 +1427,6 @@ function State.init()
     State.combatStance = "Idle"
     State.isBtDamaging = false
     State.isSoulAttacking = false
-    State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
