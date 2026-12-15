@@ -47,6 +47,7 @@ local State = {
     combatStance = "Idle",
     isBtDamaging = false,
     isSoulAttacking = false,
+    isKillingIntentActive = false,
     isQuestTalking = false,
     isRollingPack = false,
     uiDodgeHopRequested = false,
@@ -1292,6 +1293,7 @@ local function bindCharacter(char)
         activeDiedConn = nil
     end
     State.isDead = false
+    State.isKillingIntentActive = false
     task.spawn(function()
         local hum = char:WaitForChild("Humanoid", 8)
         if not hum or not State.running or (LocalPlayer and LocalPlayer.Character ~= char) then
@@ -1305,11 +1307,14 @@ local function bindCharacter(char)
         end
         if hum.Health <= 0 then
             State.isDead = true
+            State.isKillingIntentActive = false
         else
             State.isDead = false
+    State.isKillingIntentActive = false
         end
         activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
+            State.isKillingIntentActive = false
         end)
     end)
 end
@@ -1412,6 +1417,7 @@ function State.init()
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
     State.isDead = false
+    State.isKillingIntentActive = false
     State.isEvading = false
     State.isCombatEngaged = false
     State.isCombatRetreating = false
@@ -1421,6 +1427,7 @@ function State.init()
     State.combatStance = "Idle"
     State.isBtDamaging = false
     State.isSoulAttacking = false
+    State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
@@ -1494,6 +1501,7 @@ function State.init()
         table.insert(connections, conn)
         local remConn = LocalPlayer.CharacterRemoving:Connect(function()
             State.isDead = true
+            State.isKillingIntentActive = false
         end)
         table.insert(connections, remConn)
     end
@@ -1508,6 +1516,7 @@ function State.destroy()
     State.isCounterAttacking = false
     State.combatStance = "Idle"
     State.isSoulAttacking = false
+    State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil

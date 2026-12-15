@@ -65,8 +65,8 @@ local function getSkillCooldown(skillName)
         QuickSlash = 1.2,
         PoisonBubble = 1.8,
         Special = 2.0,
-        SoulAttack = 1.05,
-        SpherePunch = 1.02,
+        SoulAttack = 0.52,
+        SpherePunch = 0.78,
         BulletPunch = 0.52,
         Punch = 0.52,
         SoulReap = 1.05,
@@ -96,6 +96,7 @@ local function endSoulAttack()
 end
 
 local function endKillingIntent()
+    State.isKillingIntentActive = false
     if counter.killingIntentActive then
         counter.killingIntentActive = false
         State.fireRemote({ "Skill_KillingIntent_End" })
@@ -375,7 +376,7 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
 
     if unlocked.KillingIntent
         and pp >= 1e8
-        and dist <= 35
+        and dist <= 30
         and (not hasForceField)
         and myChar
         and myChar:FindFirstChild("KillingIntentPart") == nil
@@ -383,6 +384,7 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     then
         State.fireRemote({ "Skill_KillingIntent_Start" })
         counter.killingIntentActive = true
+        State.isKillingIntentActive = true
         markSkillUsed("KillingIntent")
     end
 

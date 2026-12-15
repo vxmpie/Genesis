@@ -627,7 +627,7 @@ def test_spts_contracts() -> None:
     check(
         "Contract v4.13: Combat v2, Ultra Instinct & Mob Auto-Dodge, & BT Tier-1 Net-Drain Escalation",
         "BulletPunch = 0.52" in combat_src
-        and "SpherePunch = 1.02" in combat_src
+        and "SpherePunch = 0.78" in combat_src
         and "Punch = 0.52" in combat_src
         and ("zone.bt * 0.4" in combat_src or "zoneBt * 0.4" in combat_src)
         and '"Auto Smart (Hover / FS Orbit)"' in combat_src
@@ -2019,6 +2019,43 @@ def test_pvp_survival_regressions() -> None:
     )
 
 
+def test_update_1_33_v1549_contracts() -> None:
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    combat_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+
+    check(
+        "Update 1.33 (v1549): No Skill_SoulReap in combat_service.lua & Hellfire gated by pp > zonePp",
+        "Skill_SoulReap" not in combat_src
+        and '"SoulReap"' not in combat_src
+        and 'isSkillAllowed("Hellfire", unlocked)' in combat_src
+        and "(isManual or (zonePp > 0 and pp > zonePp))" in combat_src,
+    )
+    check(
+        "Update 1.33 (v1549): Cooldowns synced (SpherePunch=0.78, SoulAttack=0.52) in combat & rep services",
+        "SpherePunch = 0.78" in combat_src
+        and "SoulAttack = 0.52" in combat_src
+        and "SpherePunch = 0.78" in rep_src
+        and "SoulAttack = 0.52" in rep_src,
+    )
+    check(
+        "Update 1.33 (v1549): Opt-in PvE Killing Intent + State.isKillingIntentActive Auto-Invis guard + kiQuest=30 + PvP dist<=30",
+        "cb_use_killing_intent = false" in cfg_src
+        and "Hellfire = true" in cfg_src
+        and "isKillingIntentActive = false" in state_src
+        and "State.isKillingIntentActive ~= true" in train_src
+        and "tonumber(kiInfo.QuestNo) or 30" in reg_src
+        and "v >= 100000000" in reg_src
+        and "dist <= 30" in rep_src
+        and '"cb_use_killing_intent"' in combat_ui_src
+        and '"Hellfire"' in combat_ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2042,6 +2079,7 @@ def main() -> int:
     test_phase3_sovereign_command_layer()
     test_audit3_hotfix_contracts()
     test_pvp_survival_regressions()
+    test_update_1_33_v1549_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

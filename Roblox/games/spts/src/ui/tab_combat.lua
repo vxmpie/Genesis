@@ -205,7 +205,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     })
     local manualSkillDep = hub:addDependencyBox(box)
     manualSkillDep:AddDropdown("cb_manual_skills", {
-        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
         Default = Theme.multiMapToArray(Config.get("cb_manual_skills")),
         Multi = true,
         Text = "Manual Skills",
@@ -216,6 +216,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP")
     Theme.addToggle(box, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 

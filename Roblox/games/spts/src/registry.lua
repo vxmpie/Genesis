@@ -903,7 +903,9 @@ function Registry.getUnlockedSkills()
     local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
     local hasGhostRider = (inv ~= nil and inv.GhostRiderPass == true)
     local function statBucket(v)
-        if v >= 100000 then
+        if v >= 100000000 then
+            return 5
+        elseif v >= 100000 then
             return 4
         elseif v >= 10000 then
             return 3
@@ -1070,7 +1072,7 @@ function Registry.getUnlockedSkills()
     end
     if not unlocked.KillingIntent and pp >= 100000000 then
         local kiInfo = type(uInfo) == "table" and uInfo.KillingIntentAura or nil
-        local kiQuest = type(kiInfo) == "table" and tonumber(kiInfo.QuestNo) or 0
+        local kiQuest = type(kiInfo) == "table" and tonumber(kiInfo.QuestNo) or 30
         if mq >= kiQuest then
             unlocked.KillingIntent = true
         end

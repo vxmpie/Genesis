@@ -2865,6 +2865,7 @@ function TrainService.stepSurvival()
     if Config.get("surv_auto_invis") == true
         and State.isSoulAttacking ~= true
         and State.isCombatEngaged ~= true
+        and State.isKillingIntentActive ~= true
     then
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()

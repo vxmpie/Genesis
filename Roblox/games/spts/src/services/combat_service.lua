@@ -52,6 +52,7 @@ local zoneClearedAt = {}
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
+local killingIntentActive = false
 local soulTargetModel = nil
 local lastSoulRefreshAt = 0
 local lastIndexClaimAt = 0
@@ -116,8 +117,8 @@ local function getSkillCooldown(skillName)
         Hellfire = 1.05,
         KillingIntent = 0.25,
         Special = 2.0,
-        SoulAttack = 1.05,
-        SpherePunch = 1.02,
+        SoulAttack = 0.52,
+        SpherePunch = 0.78,
         BulletPunch = 0.52,
         Punch = 0.52,
     }
@@ -194,12 +195,22 @@ local function endSoulAttack()
     end
 end
 
+local function endKillingIntent()
+    State.isKillingIntentActive = false
+    if killingIntentActive then
+        killingIntentActive = false
+        State.fireRemote({ "Skill_KillingIntent_End" })
+    end
+end
+
 function CombatService.resetTransientState()
     endSoulAttack()
+    endKillingIntent()
 end
 
 function CombatService.cleanupIfIdle()
     endSoulAttack()
+    endKillingIntent()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.isSoulAttacking = false
@@ -238,6 +249,7 @@ local function markZoneSwitched(newZoneId)
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         tracker.lastDeathAt[currentZoneId] = nil
         endSoulAttack()
+        endKillingIntent()
         activeMob = nil
         tracker.stallModel = nil
     end
@@ -1566,6 +1578,47 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
     return living[idx] or primaryMob
 end
 
+local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
+    local myChar = State.getCharacter()
+    local shouldRun = false
+    if Config.get("cb_use_killing_intent") == true
+        and unlocked.KillingIntent == true
+        and pp >= 1e8
+        and zonePp > 0
+        and pp > zonePp * 1000
+        and myHrp ~= nil
+        and myChar ~= nil
+        and not Movement.isInSafeZone()
+        and myChar:FindFirstChildOfClass("ForceField") == nil
+        and type(liveMobs) == "table"
+    then
+        for _, lm in ipairs(liveMobs) do
+            if lm and lm.hrp and lm.hrp.Parent and lm.humanoid and lm.humanoid.Health > 0 then
+                if (lm.hrp.Position - myHrp.Position).Magnitude <= 29 then
+                    shouldRun = true
+                    break
+                end
+            end
+        end
+    end
+    if shouldRun then
+        if myChar:FindFirstChild("KillingIntentPart") == nil and isSkillReady("KillingIntent") then
+            if fireCombatSkillRemote({ "Skill_KillingIntent_Start" }) then
+                markSkillUsed("KillingIntent")
+                killingIntentActive = true
+                State.isKillingIntentActive = true
+                return 1
+            end
+        elseif myChar:FindFirstChild("KillingIntentPart") ~= nil then
+            killingIntentActive = true
+            State.isKillingIntentActive = true
+        end
+    else
+        endKillingIntent()
+    end
+    return 0
+end
+
 local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local engagedNow = os.clock()
     if mob and mob.model then
@@ -1704,24 +1757,19 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
-        and isSkillAllowed("SoulReap", unlocked) and isSkillReady("SoulReap")
-    then
-        if fireCombatSkillRemote({ "Skill_SoulReap", aoEPart }) then
-            State.lastSelfProjectileAt = os.clock()
-            markSkillUsed("SoulReap")
-            skillsFired = skillsFired + 1
-        end
-    end
-
-    if aoESafe
-        and skillsFired < MAX_SKILLS_PER_TICK
-        and isSkillAllowed("Hellfire", unlocked) and isSkillReady("Hellfire")
+        and isSkillAllowed("Hellfire", unlocked)
+        and (isManual or (zonePp > 0 and pp > zonePp))
+        and isSkillReady("Hellfire")
     then
         if fireCombatSkillRemote({ "Skill_Hellfire", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("Hellfire")
             skillsFired = skillsFired + 1
         end
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK then
+        skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
     end
 
     if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
@@ -1889,7 +1937,7 @@ function CombatService.getStrategySummary()
         or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
     local activeNames = {}
-    local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulReap", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
+    local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
             table.insert(activeNames, name)
@@ -1992,6 +2040,7 @@ function CombatService.step()
         State.isCombatRetreating = combatRetreating
         if combatRetreating then
             endSoulAttack()
+            endKillingIntent()
             Movement.setNoclip(false)
             State.isCombatEngaged = false
             State.combatStance = "Idle"
@@ -2263,6 +2312,7 @@ function CombatService.step()
 
     if not activeMob then
         endSoulAttack()
+        endKillingIntent()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
         local now = os.clock()
@@ -2412,6 +2462,7 @@ end
 
 function CombatService.destroy()
     endSoulAttack()
+    endKillingIntent()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.combatStance = "Idle"
