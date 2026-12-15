@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "d379f12",
-    builtAt = "2026-12-15 11:05",
+    commit = "ef344fc",
+    builtAt = "2026-12-15 11:22",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "ef344fc", date = "2026-12-15", message = "fix(spts): close Killing Intent exit leaks, add hazard check, and sync SwordRain 1.05s CD" },
+        { hash = "2a992a9", date = "2026-12-15", message = "build(spts): rebuild main.lua bundle for Update 1.33" },
         { hash = "d379f12", date = "2026-12-15", message = "feat(spts): align PvE skills, cooldowns, and Killing Intent with Update 1.33" },
         { hash = "76f2f05", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with quest survival guards" },
         { hash = "68024b6", date = "2026-12-14", message = "fix(spts): guard quest auto-claims and Sath walk against survival states" },
         { hash = "0a0a84b", date = "2026-12-14", message = "chore(spts): rebuild main.lua bundle for Update 1.32" },
         { hash = "898f9a1", date = "2026-12-14", message = "feat(spts): align special skills and PvP dodge with Update 1.32" },
         { hash = "b4916ce", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with PvP survival regression fixes" },
-        { hash = "fe1ab1c", date = "2026-12-14", message = "fix(spts): resolve four PvP survival regressions in hop shield, ambush reflex, UseSkill, and retreat radar" },
-        { hash = "a55fbe5", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle after Audit 3 fixes" },
     },
 }
 end
@@ -12722,12 +12722,11 @@ end
 local function getSkillCooldown(skillName)
     local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
-        SwordRain = 2.05,
+        SwordRain = 1.05,
         SlamHammer = 1.05,
         DragonBreath = 1.6,
         QuickSlash = 1.2,
         PoisonBubble = 1.8,
-        SoulReap = 1.05,
         Hellfire = 1.05,
         KillingIntent = 0.25,
         Special = 2.0,
@@ -14192,7 +14191,7 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
     return living[idx] or primaryMob
 end
 
-local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
+local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, canFireRemote)
     local myChar = State.getCharacter()
     local shouldRun = false
     if Config.get("cb_use_killing_intent") == true
@@ -14204,6 +14203,7 @@ local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
         and myChar ~= nil
         and not Movement.isInSafeZone()
         and myChar:FindFirstChildOfClass("ForceField") == nil
+        and isPointSafeFromHazards(myHrp.Position, 30, hazards)
         and type(liveMobs) == "table"
     then
         for _, lm in ipairs(liveMobs) do
@@ -14216,7 +14216,7 @@ local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
         end
     end
     if shouldRun then
-        if myChar:FindFirstChild("KillingIntentPart") == nil and isSkillReady("KillingIntent") then
+        if canFireRemote and myChar:FindFirstChild("KillingIntentPart") == nil and isSkillReady("KillingIntent") then
             if fireCombatSkillRemote({ "Skill_KillingIntent_Start" }) then
                 markSkillUsed("KillingIntent")
                 killingIntentActive = true
@@ -14382,9 +14382,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK then
-        skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
-    end
+    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
 
     if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
@@ -14695,6 +14693,7 @@ function CombatService.step()
     local zone, reason = CombatService.selectTargetZone()
     if reason == "index_train_wait" and zone then
         endSoulAttack()
+        endKillingIntent()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -14719,6 +14718,7 @@ function CombatService.step()
 
     if not zone then
         endSoulAttack()
+        endKillingIntent()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -14759,6 +14759,7 @@ function CombatService.step()
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
         endSoulAttack()
+        endKillingIntent()
         Movement.setNoclip(false)
         State.isCombatEngaged = false
         State.combatStance = "Idle"
@@ -14851,6 +14852,7 @@ function CombatService.step()
 
     if currentZoneId ~= nil and currentZoneId ~= zone.id then
         endSoulAttack()
+        endKillingIntent()
         activeMob = nil
         v3State.closeInActive = false
     end
@@ -19625,7 +19627,7 @@ local counter = {
 local function getSkillCooldown(skillName)
     local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
     local base = {
-        SwordRain = 2.05,
+        SwordRain = 1.05,
         SlamHammer = 1.05,
         DragonBreath = 1.6,
         QuickSlash = 1.2,
@@ -25229,7 +25231,6 @@ function State.init()
     State.combatStance = "Idle"
     State.isBtDamaging = false
     State.isSoulAttacking = false
-    State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
