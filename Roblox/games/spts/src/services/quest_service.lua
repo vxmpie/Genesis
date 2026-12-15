@@ -863,7 +863,7 @@ function QuestService.getSpecialQuestTargets()
     return out
 end
 
-local function findPrioritizedTarget(filterStat)
+local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local order = {
         tostring(Config.get("q_priority_1") or "Daily"),
         tostring(Config.get("q_priority_2") or "Main"),
@@ -876,12 +876,18 @@ local function findPrioritizedTarget(filterStat)
         Weekly = QuestService.getWeeklyQuestTargets,
         Special = QuestService.getSpecialQuestTargets,
     }
+    local skipMsJf = skipConcurrentRemoteMsJf == true
+        and Config.get("tr_concurrent_ms_jf") == true
+        and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     for _, bucket in ipairs(order) do
         local getter = getterMap[bucket]
         if getter then
             local targets = getter()
             for _, t in ipairs(targets) do
-                if t.eligible == true and (filterStat == nil or t.statCode == filterStat) then
+                local isSkippedMsJf = skipMsJf
+                    and (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
+                    and (t.statCode == "MS" or t.statCode == "JF")
+                if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     return t
                 end
             end
@@ -891,7 +897,7 @@ local function findPrioritizedTarget(filterStat)
 end
 
 function QuestService.getNextPrioritizedTarget()
-    return findPrioritizedTarget(nil)
+    return findPrioritizedTarget(nil, true)
 end
 
 function QuestService.getActiveTrainingEta(activeStat)

@@ -2070,6 +2070,33 @@ def test_update_1_33_v1549_contracts() -> None:
     )
 
 
+def test_upgrade_whitelist_and_quest_concurrent_contracts() -> None:
+    up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services/quest_service.lua").read_text(encoding="utf-8")
+    match_block = up_src.split('if buyMode == "Match Active Training" then', 1)[1].split("if buyMode ==", 1)[0]
+    upgrade_stat_block = up_src.split("function UpgradeService.upgradeStat(statCode)", 1)[1].split("function UpgradeService.upgradeAllAffordable()", 1)[0]
+    find_target_block = quest_src.split("local function findPrioritizedTarget(", 1)[1].split("function QuestService.getActiveTrainingEta(", 1)[0]
+
+    check(
+        "UpgradeService: Match Active Training filters against up_priority_1..5 via getPriorityWhitelist & polls multiplier verification",
+        "local function getPriorityWhitelist()" in up_src
+        and "local whitelist = getPriorityWhitelist()" in match_block
+        and "whitelist[primary]" in match_block
+        and "whitelist[dual]" in match_block
+        and 'primary .. "(Skip)->Priority"' in match_block
+        and "for _ = 1, 4 do" in upgrade_stat_block
+        and "task.wait(0.15)" in upgrade_stat_block,
+    )
+    check(
+        "QuestService: getNextPrioritizedTarget skips Remote MS/JF takeover when tr_concurrent_ms_jf is enabled",
+        'Config.get("tr_concurrent_ms_jf") == true' in find_target_block
+        and 'tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"' in find_target_block
+        and '(bucket == "Daily" or bucket == "Weekly" or bucket == "Main")' in find_target_block
+        and '(t.statCode == "MS" or t.statCode == "JF")' in find_target_block
+        and "return findPrioritizedTarget(nil, true)" in find_target_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2094,6 +2121,7 @@ def main() -> int:
     test_audit3_hotfix_contracts()
     test_pvp_survival_regressions()
     test_update_1_33_v1549_contracts()
+    test_upgrade_whitelist_and_quest_concurrent_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

@@ -42,6 +42,17 @@ local function appendPriorityStats(allowed, seen)
     end
 end
 
+local function getPriorityWhitelist()
+    local whitelist = {}
+    for _, pKey in ipairs(PRIORITY_KEYS) do
+        local code = tostring(Config.get(pKey) or "None")
+        if VALID_STAT_SET[code] then
+            whitelist[code] = true
+        end
+    end
+    return whitelist
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -78,20 +89,25 @@ function UpgradeService.getAllowedStats()
     local allowed = {}
     if buyMode == "Match Active Training" then
         local seen = {}
+        local whitelist = getPriorityWhitelist()
         local primary, dual = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
         if VALID_STAT_SET[primary] then
-            seen[primary] = true
-            table.insert(allowed, primary)
-            if VALID_STAT_SET[dual] and not seen[dual] then
-                seen[dual] = true
-                table.insert(allowed, dual)
-                syncLabel = primary .. "+" .. dual
+            if whitelist[primary] then
+                seen[primary] = true
+                table.insert(allowed, primary)
+                if VALID_STAT_SET[dual] and whitelist[dual] and not seen[dual] then
+                    seen[dual] = true
+                    table.insert(allowed, dual)
+                    syncLabel = primary .. "+" .. dual
+                else
+                    syncLabel = primary
+                end
             else
-                syncLabel = primary
+                syncLabel = primary .. "(Skip)->Priority"
+                appendPriorityStats(allowed, seen)
             end
-        end
-        if not VALID_STAT_SET[primary] then
+        else
             appendPriorityStats(allowed, seen)
         end
         return allowed, buyMode, syncLabel
@@ -211,10 +227,16 @@ function UpgradeService.upgradeStat(statCode)
     if not ok then
         return false, "Remote failed"
     end
-    task.wait(0.15)
-    local afterTokens = State.getStat("Tokens")
-    local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
-    local verified = (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti)
+    local verified = false
+    for _ = 1, 4 do
+        task.wait(0.15)
+        local afterTokens = State.getStat("Tokens")
+        local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
+        if (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti) then
+            verified = true
+            break
+        end
+    end
     if verified then
         Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
     else
