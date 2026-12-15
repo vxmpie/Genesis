@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "68024b6",
-    builtAt = "2026-12-14 21:48",
+    commit = "d379f12",
+    builtAt = "2026-12-15 11:05",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d379f12", date = "2026-12-15", message = "feat(spts): align PvE skills, cooldowns, and Killing Intent with Update 1.33" },
+        { hash = "76f2f05", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with quest survival guards" },
         { hash = "68024b6", date = "2026-12-14", message = "fix(spts): guard quest auto-claims and Sath walk against survival states" },
         { hash = "0a0a84b", date = "2026-12-14", message = "chore(spts): rebuild main.lua bundle for Update 1.32" },
         { hash = "898f9a1", date = "2026-12-14", message = "feat(spts): align special skills and PvP dodge with Update 1.32" },
         { hash = "b4916ce", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with PvP survival regression fixes" },
         { hash = "fe1ab1c", date = "2026-12-14", message = "fix(spts): resolve four PvP survival regressions in hop shield, ambush reflex, UseSkill, and retreat radar" },
         { hash = "a55fbe5", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle after Audit 3 fixes" },
-        { hash = "14bcef2", date = "2026-12-14", message = "fix(spts): apply Audit 3 fixes for neighbor radius, SwordRain threshold, async gear roll, and hidePlayers" },
-        { hash = "e3f29f6", date = "2026-12-14", message = "build(spts): rebuild main.lua with survival and dodge gap fixes" },
     },
 }
 end
@@ -10066,12 +10066,14 @@ local DEFAULTS = {
         QuickSlash = true,
         PoisonBubble = true,
         SpecialSkills = true,
+        Hellfire = true,
         SoulAttack = true,
         SpherePunch = true,
         BulletPunch = true,
         Punch = true,
     },
     cb_use_punch_fallback = true,
+    cb_use_killing_intent = false,
     cb_prioritize_mob_over_train = true,
     cb_hp_retreat_enabled = true,
     cb_hp_retreat_mode = "Safe Train (No-Dmg)",
@@ -11728,7 +11730,9 @@ function Registry.getUnlockedSkills()
     local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
     local hasGhostRider = (inv ~= nil and inv.GhostRiderPass == true)
     local function statBucket(v)
-        if v >= 100000 then
+        if v >= 100000000 then
+            return 5
+        elseif v >= 100000 then
             return 4
         elseif v >= 10000 then
             return 3
@@ -11895,7 +11899,7 @@ function Registry.getUnlockedSkills()
     end
     if not unlocked.KillingIntent and pp >= 100000000 then
         local kiInfo = type(uInfo) == "table" and uInfo.KillingIntentAura or nil
-        local kiQuest = type(kiInfo) == "table" and tonumber(kiInfo.QuestNo) or 0
+        local kiQuest = type(kiInfo) == "table" and tonumber(kiInfo.QuestNo) or 30
         if mq >= kiQuest then
             unlocked.KillingIntent = true
         end
@@ -12662,6 +12666,7 @@ local zoneClearedAt = {}
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
+local killingIntentActive = false
 local soulTargetModel = nil
 local lastSoulRefreshAt = 0
 local lastIndexClaimAt = 0
@@ -12726,8 +12731,8 @@ local function getSkillCooldown(skillName)
         Hellfire = 1.05,
         KillingIntent = 0.25,
         Special = 2.0,
-        SoulAttack = 1.05,
-        SpherePunch = 1.02,
+        SoulAttack = 0.52,
+        SpherePunch = 0.78,
         BulletPunch = 0.52,
         Punch = 0.52,
     }
@@ -12804,12 +12809,22 @@ local function endSoulAttack()
     end
 end
 
+local function endKillingIntent()
+    State.isKillingIntentActive = false
+    if killingIntentActive then
+        killingIntentActive = false
+        State.fireRemote({ "Skill_KillingIntent_End" })
+    end
+end
+
 function CombatService.resetTransientState()
     endSoulAttack()
+    endKillingIntent()
 end
 
 function CombatService.cleanupIfIdle()
     endSoulAttack()
+    endKillingIntent()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.isSoulAttacking = false
@@ -12848,6 +12863,7 @@ local function markZoneSwitched(newZoneId)
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         tracker.lastDeathAt[currentZoneId] = nil
         endSoulAttack()
+        endKillingIntent()
         activeMob = nil
         tracker.stallModel = nil
     end
@@ -14176,6 +14192,47 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
     return living[idx] or primaryMob
 end
 
+local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
+    local myChar = State.getCharacter()
+    local shouldRun = false
+    if Config.get("cb_use_killing_intent") == true
+        and unlocked.KillingIntent == true
+        and pp >= 1e8
+        and zonePp > 0
+        and pp > zonePp * 1000
+        and myHrp ~= nil
+        and myChar ~= nil
+        and not Movement.isInSafeZone()
+        and myChar:FindFirstChildOfClass("ForceField") == nil
+        and type(liveMobs) == "table"
+    then
+        for _, lm in ipairs(liveMobs) do
+            if lm and lm.hrp and lm.hrp.Parent and lm.humanoid and lm.humanoid.Health > 0 then
+                if (lm.hrp.Position - myHrp.Position).Magnitude <= 29 then
+                    shouldRun = true
+                    break
+                end
+            end
+        end
+    end
+    if shouldRun then
+        if myChar:FindFirstChild("KillingIntentPart") == nil and isSkillReady("KillingIntent") then
+            if fireCombatSkillRemote({ "Skill_KillingIntent_Start" }) then
+                markSkillUsed("KillingIntent")
+                killingIntentActive = true
+                State.isKillingIntentActive = true
+                return 1
+            end
+        elseif myChar:FindFirstChild("KillingIntentPart") ~= nil then
+            killingIntentActive = true
+            State.isKillingIntentActive = true
+        end
+    else
+        endKillingIntent()
+    end
+    return 0
+end
+
 local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local engagedNow = os.clock()
     if mob and mob.model then
@@ -14314,24 +14371,19 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     if aoESafe
         and skillsFired < MAX_SKILLS_PER_TICK
-        and isSkillAllowed("SoulReap", unlocked) and isSkillReady("SoulReap")
-    then
-        if fireCombatSkillRemote({ "Skill_SoulReap", aoEPart }) then
-            State.lastSelfProjectileAt = os.clock()
-            markSkillUsed("SoulReap")
-            skillsFired = skillsFired + 1
-        end
-    end
-
-    if aoESafe
-        and skillsFired < MAX_SKILLS_PER_TICK
-        and isSkillAllowed("Hellfire", unlocked) and isSkillReady("Hellfire")
+        and isSkillAllowed("Hellfire", unlocked)
+        and (isManual or (zonePp > 0 and pp > zonePp))
+        and isSkillReady("Hellfire")
     then
         if fireCombatSkillRemote({ "Skill_Hellfire", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("Hellfire")
             skillsFired = skillsFired + 1
         end
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK then
+        skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs)
     end
 
     if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
@@ -14499,7 +14551,7 @@ function CombatService.getStrategySummary()
         or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
     local activeNames = {}
-    local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SoulReap", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
+    local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
             table.insert(activeNames, name)
@@ -14602,6 +14654,7 @@ function CombatService.step()
         State.isCombatRetreating = combatRetreating
         if combatRetreating then
             endSoulAttack()
+            endKillingIntent()
             Movement.setNoclip(false)
             State.isCombatEngaged = false
             State.combatStance = "Idle"
@@ -14873,6 +14926,7 @@ function CombatService.step()
 
     if not activeMob then
         endSoulAttack()
+        endKillingIntent()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
         local now = os.clock()
@@ -15022,6 +15076,7 @@ end
 
 function CombatService.destroy()
     endSoulAttack()
+    endKillingIntent()
     Movement.setNoclip(false)
     State.isCombatEngaged = false
     State.combatStance = "Idle"
@@ -19576,8 +19631,8 @@ local function getSkillCooldown(skillName)
         QuickSlash = 1.2,
         PoisonBubble = 1.8,
         Special = 2.0,
-        SoulAttack = 1.05,
-        SpherePunch = 1.02,
+        SoulAttack = 0.52,
+        SpherePunch = 0.78,
         BulletPunch = 0.52,
         Punch = 0.52,
         SoulReap = 1.05,
@@ -19607,6 +19662,7 @@ local function endSoulAttack()
 end
 
 local function endKillingIntent()
+    State.isKillingIntentActive = false
     if counter.killingIntentActive then
         counter.killingIntentActive = false
         State.fireRemote({ "Skill_KillingIntent_End" })
@@ -19886,7 +19942,7 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
 
     if unlocked.KillingIntent
         and pp >= 1e8
-        and dist <= 35
+        and dist <= 30
         and (not hasForceField)
         and myChar
         and myChar:FindFirstChild("KillingIntentPart") == nil
@@ -19894,6 +19950,7 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     then
         State.fireRemote({ "Skill_KillingIntent_Start" })
         counter.killingIntentActive = true
+        State.isKillingIntentActive = true
         markSkillUsed("KillingIntent")
     end
 
@@ -23086,6 +23143,7 @@ function TrainService.stepSurvival()
     if Config.get("surv_auto_invis") == true
         and State.isSoulAttacking ~= true
         and State.isCombatEngaged ~= true
+        and State.isKillingIntentActive ~= true
     then
         if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
@@ -23791,6 +23849,7 @@ local State = {
     combatStance = "Idle",
     isBtDamaging = false,
     isSoulAttacking = false,
+    isKillingIntentActive = false,
     isQuestTalking = false,
     isRollingPack = false,
     uiDodgeHopRequested = false,
@@ -25036,6 +25095,7 @@ local function bindCharacter(char)
         activeDiedConn = nil
     end
     State.isDead = false
+    State.isKillingIntentActive = false
     task.spawn(function()
         local hum = char:WaitForChild("Humanoid", 8)
         if not hum or not State.running or (LocalPlayer and LocalPlayer.Character ~= char) then
@@ -25049,11 +25109,14 @@ local function bindCharacter(char)
         end
         if hum.Health <= 0 then
             State.isDead = true
+            State.isKillingIntentActive = false
         else
             State.isDead = false
+    State.isKillingIntentActive = false
         end
         activeDiedConn = hum.Died:Connect(function()
             State.isDead = true
+            State.isKillingIntentActive = false
         end)
     end)
 end
@@ -25156,6 +25219,7 @@ function State.init()
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
     State.isDead = false
+    State.isKillingIntentActive = false
     State.isEvading = false
     State.isCombatEngaged = false
     State.isCombatRetreating = false
@@ -25165,6 +25229,7 @@ function State.init()
     State.combatStance = "Idle"
     State.isBtDamaging = false
     State.isSoulAttacking = false
+    State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
@@ -25238,6 +25303,7 @@ function State.init()
         table.insert(connections, conn)
         local remConn = LocalPlayer.CharacterRemoving:Connect(function()
             State.isDead = true
+            State.isKillingIntentActive = false
         end)
         table.insert(connections, remConn)
     end
@@ -25252,6 +25318,7 @@ function State.destroy()
     State.isCounterAttacking = false
     State.combatStance = "Idle"
     State.isSoulAttacking = false
+    State.isKillingIntentActive = false
     State.isQuestTalking = false
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
@@ -25488,7 +25555,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     })
     local manualSkillDep = hub:addDependencyBox(box)
     manualSkillDep:AddDropdown("cb_manual_skills", {
-        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
+        Values = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "SpecialSkills", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch", "Punch" },
         Default = Theme.multiMapToArray(Config.get("cb_manual_skills")),
         Multi = true,
         Text = "Manual Skills",
@@ -25499,6 +25566,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
+    Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP")
     Theme.addToggle(box, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
