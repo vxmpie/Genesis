@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "ef344fc",
-    builtAt = "2026-12-15 11:22",
+    commit = "f701255",
+    builtAt = "2026-12-15 12:43",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f701255", date = "2026-12-15", message = "fix(spts): filter Match Active Training by priority whitelist and skip concurrent Remote MS/JF quest takeover" },
+        { hash = "8cfaf18", date = "2026-12-15", message = "chore(spts): rebuild main.lua bundle for ef344fc" },
         { hash = "ef344fc", date = "2026-12-15", message = "fix(spts): close Killing Intent exit leaks, add hazard check, and sync SwordRain 1.05s CD" },
         { hash = "2a992a9", date = "2026-12-15", message = "build(spts): rebuild main.lua bundle for Update 1.33" },
         { hash = "d379f12", date = "2026-12-15", message = "feat(spts): align PvE skills, cooldowns, and Killing Intent with Update 1.33" },
         { hash = "76f2f05", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with quest survival guards" },
         { hash = "68024b6", date = "2026-12-14", message = "fix(spts): guard quest auto-claims and Sath walk against survival states" },
         { hash = "0a0a84b", date = "2026-12-14", message = "chore(spts): rebuild main.lua bundle for Update 1.32" },
-        { hash = "898f9a1", date = "2026-12-14", message = "feat(spts): align special skills and PvP dodge with Update 1.32" },
-        { hash = "b4916ce", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with PvP survival regression fixes" },
     },
 }
 end
@@ -18886,7 +18886,7 @@ function QuestService.getSpecialQuestTargets()
     return out
 end
 
-local function findPrioritizedTarget(filterStat)
+local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local order = {
         tostring(Config.get("q_priority_1") or "Daily"),
         tostring(Config.get("q_priority_2") or "Main"),
@@ -18899,12 +18899,18 @@ local function findPrioritizedTarget(filterStat)
         Weekly = QuestService.getWeeklyQuestTargets,
         Special = QuestService.getSpecialQuestTargets,
     }
+    local skipMsJf = skipConcurrentRemoteMsJf == true
+        and Config.get("tr_concurrent_ms_jf") == true
+        and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     for _, bucket in ipairs(order) do
         local getter = getterMap[bucket]
         if getter then
             local targets = getter()
             for _, t in ipairs(targets) do
-                if t.eligible == true and (filterStat == nil or t.statCode == filterStat) then
+                local isSkippedMsJf = skipMsJf
+                    and (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
+                    and (t.statCode == "MS" or t.statCode == "JF")
+                if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     return t
                 end
             end
@@ -18914,7 +18920,7 @@ local function findPrioritizedTarget(filterStat)
 end
 
 function QuestService.getNextPrioritizedTarget()
-    return findPrioritizedTarget(nil)
+    return findPrioritizedTarget(nil, true)
 end
 
 function QuestService.getActiveTrainingEta(activeStat)
@@ -23364,6 +23370,17 @@ local function appendPriorityStats(allowed, seen)
     end
 end
 
+local function getPriorityWhitelist()
+    local whitelist = {}
+    for _, pKey in ipairs(PRIORITY_KEYS) do
+        local code = tostring(Config.get(pKey) or "None")
+        if VALID_STAT_SET[code] then
+            whitelist[code] = true
+        end
+    end
+    return whitelist
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -23400,20 +23417,25 @@ function UpgradeService.getAllowedStats()
     local allowed = {}
     if buyMode == "Match Active Training" then
         local seen = {}
+        local whitelist = getPriorityWhitelist()
         local primary, dual = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
         if VALID_STAT_SET[primary] then
-            seen[primary] = true
-            table.insert(allowed, primary)
-            if VALID_STAT_SET[dual] and not seen[dual] then
-                seen[dual] = true
-                table.insert(allowed, dual)
-                syncLabel = primary .. "+" .. dual
+            if whitelist[primary] then
+                seen[primary] = true
+                table.insert(allowed, primary)
+                if VALID_STAT_SET[dual] and whitelist[dual] and not seen[dual] then
+                    seen[dual] = true
+                    table.insert(allowed, dual)
+                    syncLabel = primary .. "+" .. dual
+                else
+                    syncLabel = primary
+                end
             else
-                syncLabel = primary
+                syncLabel = primary .. "(Skip)->Priority"
+                appendPriorityStats(allowed, seen)
             end
-        end
-        if not VALID_STAT_SET[primary] then
+        else
             appendPriorityStats(allowed, seen)
         end
         return allowed, buyMode, syncLabel
@@ -23533,10 +23555,16 @@ function UpgradeService.upgradeStat(statCode)
     if not ok then
         return false, "Remote failed"
     end
-    task.wait(0.15)
-    local afterTokens = State.getStat("Tokens")
-    local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
-    local verified = (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti)
+    local verified = false
+    for _ = 1, 4 do
+        task.wait(0.15)
+        local afterTokens = State.getStat("Tokens")
+        local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
+        if (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti) then
+            verified = true
+            break
+        end
+    end
     if verified then
         Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
     else
