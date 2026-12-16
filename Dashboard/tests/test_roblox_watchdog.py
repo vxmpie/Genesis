@@ -487,6 +487,108 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         mock_rec_pres.assert_called_once()
         self.assertEqual(mock_rec_pres.call_args.kwargs.get("reason"), "logcat_error")
 
+    def test_resolve_surfaceflinger_display_id_prefers_dumpsys_display_over_hwc(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+        dumpsys_display_out = (
+            "mViewports=[DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=6, "
+            "uniqueId='local:4619827203584079877', physicalPort=5, orientation=0}, "
+            "DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=7, "
+            "uniqueId='local:4619827052952829958', physicalPort=6, orientation=0}]\n"
+        )
+        sf_out = (
+            "Display 4619827203584079877 (HWC display 5): port=5 pnpId=EMU\n"
+            "Display 4619827052952829958 (HWC display 6): port=6 pnpId=EMU\n"
+        )
+
+        def fake_run(cmd, *args, **kwargs):
+            if "display" in cmd:
+                return MagicMock(returncode=0, stdout=dumpsys_display_out)
+            if "SurfaceFlinger" in cmd:
+                return MagicMock(returncode=0, stdout=sf_out)
+            return MagicMock(returncode=1, stdout="")
+
+        with patch.object(rw.subprocess, "run", side_effect=fake_run):
+            sf_id = rw.resolve_surfaceflinger_display_id(adb, serial, 6)
+        self.assertEqual(sf_id, "4619827203584079877")
+
+    def test_probe_screen_ocr_error_falls_back_on_blank_targeted_ocr(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+        dumpsys_display_out = (
+            "DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=6, "
+            "uniqueId='local:4619827203584079877', physicalPort=5}\n"
+        )
+        targeted_png = b"\x89PNG\r\n\x1a\n" + b"A" * 128
+        default_png = b"\x89PNG\r\n\x1a\n" + b"B" * 128
+        screencap_cmds: list[list[str]] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            if "display" in cmd:
+                return MagicMock(returncode=0, stdout=dumpsys_display_out)
+            if "screencap" in cmd:
+                screencap_cmds.append(cmd)
+                if "-d" in cmd:
+                    return MagicMock(returncode=0, stdout=targeted_png)
+                return MagicMock(returncode=0, stdout=default_png)
+            return MagicMock(returncode=1, stdout="")
+
+        with patch.object(rw.subprocess, "run", side_effect=fake_run), patch.object(
+            rw, "_run_winrt_ocr_on_png", side_effect=["   ", "Disconnected\nError Code: 277\nReconnect  Leave"]
+        ) as mock_ocr:
+            hit, code, excerpt = rw.probe_screen_ocr_error(adb, serial, display_id=6)
+
+        self.assertTrue(hit)
+        self.assertEqual(code, 277)
+        self.assertIn("277", excerpt)
+        self.assertEqual(mock_ocr.call_count, 2)
+        self.assertEqual(len(screencap_cmds), 2)
+        self.assertIn("-d", screencap_cmds[0])
+        self.assertNotIn("-d", screencap_cmds[1])
+
+    def test_parse_ocr_disconnect_text_guards_lone_disconnected_in_chat(self) -> None:
+        hit_chat, code_chat, _ = rw.parse_ocr_disconnect_text("Player1: Disconnected\nGG everyone")
+        self.assertFalse(hit_chat)
+        self.assertIsNone(code_chat)
+
+        hit_idle, code_idle, _ = rw.parse_ocr_disconnect_text(
+            "Disconnected\nYou were idle for 20 minutes\nLeave"
+        )
+        self.assertTrue(hit_idle)
+        self.assertIsNone(code_idle)
+
+    def test_filter_canonical_watchdog_devices_dedupes_legacy_7555_alias(self) -> None:
+        with patch.object(mm, "_cached_mumu_instances", [
+            {"type": "Emulator", "instance_index": 2, "adb_port": 16416},
+        ]):
+            filtered = mm.filter_canonical_watchdog_devices(
+                ["127.0.0.1:7555", "127.0.0.1:16416", "127.0.0.1:16416"]
+            )
+            self.assertEqual(filtered, ["127.0.0.1:16416"])
+
+            legacy_only = mm.filter_canonical_watchdog_devices(["127.0.0.1:7555"])
+            self.assertEqual(legacy_only, ["127.0.0.1:7555"])
+
+    def test_evaluate_presence_signal_respects_active_slots_for_duplicates(self) -> None:
+        usernames = {"1": "1_Marple", "2": "1_Marple"}
+        live = {
+            "2": {
+                "presence_status": "InGame",
+                "presence_type": 2,
+                "place_id": 2202352383,
+                "last_updated": 995.0,
+            }
+        }
+        sig_all, reason_all = rw.evaluate_presence_signal(2, usernames, live, now=1000.0)
+        self.assertEqual(sig_all, "unavailable")
+        self.assertEqual(reason_all, "duplicate_username")
+
+        sig_active, reason_active = rw.evaluate_presence_signal(
+            2, usernames, live, now=1000.0, active_slots={2}
+        )
+        self.assertEqual(sig_active, "in_game")
+        self.assertEqual(reason_active, "InGame:2202352383")
+
 
 if __name__ == "__main__":
     unittest.main()

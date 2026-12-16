@@ -50,6 +50,12 @@ _LOGCAT_NOISE_SUBSTRINGS = (
 )
 
 _DISPLAY_ID_RE = re.compile(r"^\s*Display:\s*mDisplayId=(\d+)", re.IGNORECASE)
+_DISPLAY_VIEWPORT_BLOCK_RE = re.compile(r"DisplayViewport\{([^}]+)\}", re.IGNORECASE)
+_DISPLAY_INFO_BLOCK_RE = re.compile(r"DisplayInfo\{([^}]+)\}", re.IGNORECASE)
+_VIEWPORT_DISPLAY_ID_RE = re.compile(r"\bdisplayId=(\d+)\b", re.IGNORECASE)
+_INFO_DISPLAY_ID_RE = re.compile(r"\bdisplayId\s+(\d+)\b", re.IGNORECASE)
+_LOCAL_UNIQUE_ID_RE = re.compile(r"\buniqueId[\s=]+['\"]local:(\d+)['\"]", re.IGNORECASE)
+_PHYSICAL_DISPLAY_ID_RE = re.compile(r"\bphysicalDisplayId=(\d+)\b", re.IGNORECASE)
 _SF_DISPLAY_LINE_RE = re.compile(r"Display\s+(\d+)\b", re.IGNORECASE)
 _SF_HWC_RE = re.compile(r"HWC\s+display\s+(\d+)", re.IGNORECASE)
 _SF_PORT_RE = re.compile(r"\bport=(\d+)\b", re.IGNORECASE)
@@ -57,8 +63,24 @@ _SF_PORT_RE = re.compile(r"\bport=(\d+)\b", re.IGNORECASE)
 _OCR_CODE_RE = re.compile(r"Error\s*Code\s*[:;]?\s*(\d{3,4})\b", re.IGNORECASE)
 _OCR_PHRASE_RE = re.compile(
     r"(Connection\s+Failed|Failed\s+to\s+connect|No\s+response\s+from\s+server|"
-    r"Disconnected|Same\s+account\s+launched|You\s+were\s+kicked|Lost\s+connection)",
+    r"Same\s+account\s+launched|You\s+were\s+kicked|Lost\s+connection|"
+    r"check\s+your\s+internet\s+connection|idle\s+for\s+20\s+minutes)",
     re.IGNORECASE,
+)
+_OCR_DISCONNECTED_RE = re.compile(r"\bdisconnected\b", re.IGNORECASE)
+_OCR_DISCONNECTED_CUES = (
+    "leave",
+    "reconnect",
+    "retry",
+    "cancel",
+    "internet connection",
+    "try again",
+    "error code",
+    "kicked",
+    "experience",
+    "server",
+    "account",
+    "idle",
 )
 
 _WINRT_OCR_SCRIPT = (
@@ -297,6 +319,7 @@ def evaluate_presence_signal(
     instance_usernames: dict,
     live_presence: dict,
     now: float | None = None,
+    active_slots: set[int] | None = None,
 ) -> tuple[str, str]:
     ts = now if now is not None else time.time()
     slot_key = str(slot_idx)
@@ -305,10 +328,12 @@ def evaluate_presence_signal(
         return ("unavailable", "no_username")
 
     uname_lower = username.lower()
+    active_keys = {str(s) for s in active_slots} if active_slots is not None else None
     dup_count = sum(
         1
-        for val in instance_usernames.values()
-        if str(val or "").strip().lower() == uname_lower
+        for key, val in instance_usernames.items()
+        if (active_keys is None or str(key) in active_keys)
+        and str(val or "").strip().lower() == uname_lower
     )
     if dup_count > 1:
         return ("unavailable", "duplicate_username")
@@ -436,12 +461,38 @@ def parse_ocr_disconnect_text(text: str) -> tuple[bool, int | None, str]:
 
     lower = text.lower()
     button_combo = "reconnect" in lower and ("leave" in lower or "retry" in lower)
+    disconnected_modal = bool(_OCR_DISCONNECTED_RE.search(text)) and any(
+        cue in lower for cue in _OCR_DISCONNECTED_CUES
+    )
 
-    if matched_code is not None or phrase_match or button_combo:
+    if matched_code is not None or phrase_match or button_combo or disconnected_modal:
         excerpt = " ".join(text.split())[:140]
         return (True, matched_code, excerpt)
 
     return (False, None, "")
+
+
+def _parse_dumpsys_display_sf_id(stdout: str, logical_display_id: int) -> str | None:
+    for block in _DISPLAY_VIEWPORT_BLOCK_RE.findall(stdout):
+        did_match = _VIEWPORT_DISPLAY_ID_RE.search(block)
+        if not did_match or int(did_match.group(1)) != logical_display_id:
+            continue
+        uid_match = _LOCAL_UNIQUE_ID_RE.search(block)
+        if uid_match:
+            return uid_match.group(1)
+
+    for block in _DISPLAY_INFO_BLOCK_RE.findall(stdout):
+        did_match = _INFO_DISPLAY_ID_RE.search(block)
+        if not did_match or int(did_match.group(1)) != logical_display_id:
+            continue
+        uid_match = _LOCAL_UNIQUE_ID_RE.search(block)
+        if uid_match:
+            return uid_match.group(1)
+        phys_match = _PHYSICAL_DISPLAY_ID_RE.search(block)
+        if phys_match:
+            return phys_match.group(1)
+
+    return None
 
 
 def resolve_surfaceflinger_display_id(
@@ -451,6 +502,23 @@ def resolve_surfaceflinger_display_id(
 ) -> str | None:
     if logical_display_id is None:
         return None
+
+    try:
+        disp_res = subprocess.run(
+            [str(adb), "-s", serial, "shell", "dumpsys", "display"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        if disp_res.returncode == 0 and disp_res.stdout:
+            sf_from_display = _parse_dumpsys_display_sf_id(disp_res.stdout, logical_display_id)
+            if sf_from_display:
+                return sf_from_display
+    except (subprocess.SubprocessError, OSError):
+        pass
 
     try:
         res = subprocess.run(
@@ -483,39 +551,14 @@ def resolve_surfaceflinger_display_id(
     return None
 
 
-def probe_screen_ocr_error(
-    adb: Path,
-    serial: str,
-    display_id: int | None = None,
-) -> tuple[bool, int | None, str]:
+def _run_winrt_ocr_on_png(png_bytes: bytes) -> str:
+    if not png_bytes or len(png_bytes) < 64:
+        return ""
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
             tmp_path = Path(tf.name)
-
-        sf_id = resolve_surfaceflinger_display_id(adb, serial, display_id) if display_id is not None else None
-        cap = None
-        if sf_id:
-            cap = subprocess.run(
-                [str(adb), "-s", serial, "exec-out", "screencap", "-d", sf_id, "-p"],
-                capture_output=True,
-                timeout=6,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-            if cap.returncode != 0 or len(cap.stdout) < 64:
-                cap = None
-
-        if cap is None:
-            cap = subprocess.run(
-                [str(adb), "-s", serial, "exec-out", "screencap", "-p"],
-                capture_output=True,
-                timeout=6,
-                creationflags=_CREATE_NO_WINDOW,
-            )
-        if cap.returncode != 0 or len(cap.stdout) < 64:
-            return (False, None, "")
-
-        tmp_path.write_bytes(cap.stdout)
+        tmp_path.write_bytes(png_bytes)
 
         env = os.environ.copy()
         env["AGY_OCR_IMG"] = str(tmp_path)
@@ -538,14 +581,51 @@ def probe_screen_ocr_error(
             creationflags=_CREATE_NO_WINDOW,
         )
         if ocr_res.returncode != 0 or not ocr_res.stdout:
-            return (False, None, "")
-
-        return parse_ocr_disconnect_text(ocr_res.stdout)
+            return ""
+        return ocr_res.stdout
     except (subprocess.SubprocessError, OSError):
-        return (False, None, "")
+        return ""
     finally:
         if tmp_path is not None:
             try:
                 tmp_path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _capture_screencap_png(adb: Path, serial: str, sf_id: str | None = None) -> bytes | None:
+    cmd = [str(adb), "-s", serial, "exec-out", "screencap"]
+    if sf_id:
+        cmd.extend(["-d", sf_id])
+    cmd.append("-p")
+    try:
+        cap = subprocess.run(
+            cmd,
+            capture_output=True,
+            timeout=6,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if cap.returncode != 0 or len(cap.stdout) < 64:
+        return None
+    return cap.stdout
+
+
+def probe_screen_ocr_error(
+    adb: Path,
+    serial: str,
+    display_id: int | None = None,
+) -> tuple[bool, int | None, str]:
+    sf_id = resolve_surfaceflinger_display_id(adb, serial, display_id) if display_id is not None else None
+    if sf_id:
+        targeted_png = _capture_screencap_png(adb, serial, sf_id=sf_id)
+        if targeted_png:
+            ocr_text = _run_winrt_ocr_on_png(targeted_png)
+            if ocr_text.strip():
+                return parse_ocr_disconnect_text(ocr_text)
+
+    fallback_png = _capture_screencap_png(adb, serial, sf_id=None)
+    if not fallback_png:
+        return (False, None, "")
+    return parse_ocr_disconnect_text(_run_winrt_ocr_on_png(fallback_png))

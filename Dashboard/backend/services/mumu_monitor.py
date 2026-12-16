@@ -5,6 +5,7 @@ import re
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Callable
@@ -334,6 +335,45 @@ def resolve_instance_index_from_serial(serial: str, fallback_idx: int = 1) -> in
     if step > 0 and port >= base_port and (port - base_port) % step == 0:
         return ((port - base_port) // step) + 1
     return fallback_idx
+
+
+def filter_canonical_watchdog_devices(devices: list[str]) -> list[str]:
+    if not devices:
+        return []
+    with _process_sampler_lock:
+        cached_ports = {
+            int(inst["adb_port"])
+            for inst in _cached_mumu_instances
+            if inst.get("type") == "Emulator"
+            and isinstance(inst.get("adb_port"), int)
+            and inst["adb_port"] > 0
+        }
+    with CONFIG_LOCK:
+        mumu_cfg = CONFIG.get("mumu", {})
+        base_port = int(mumu_cfg.get("adb_base_port", 16384))
+        step = int(mumu_cfg.get("adb_port_step", 32))
+
+    def _is_canonical(serial: str) -> bool:
+        match = re.search(r":(\d+)$", str(serial or "").strip())
+        if not match:
+            return False
+        port = int(match.group(1))
+        if port in cached_ports:
+            return True
+        return step > 0 and port >= base_port and (port - base_port) % step == 0
+
+    has_canonical = any(_is_canonical(s) for s in devices)
+    candidates = [s for s in devices if _is_canonical(s)] if has_canonical else list(devices)
+
+    deduped: list[str] = []
+    seen_slots: set[int] = set()
+    for enum_idx, serial in enumerate(candidates, 1):
+        slot_idx = resolve_instance_index_from_serial(serial, enum_idx)
+        if slot_idx in seen_slots:
+            continue
+        seen_slots.add(slot_idx)
+        deduped.append(serial)
+    return deduped
 
 
 def is_auto_rejoin_enabled(instance_idx: int | str, serial: str = "") -> bool:
@@ -941,8 +981,14 @@ def get_roblox_user_id_sync(username: str) -> int | None:
     return None
 
 
+_presence_auth_backoff_until: float = 0.0
+
+
 def get_roblox_user_presence_sync(user_id: int) -> dict | None:
+    global _presence_auth_backoff_until
     if not user_id or user_id <= 0:
+        return None
+    if time.time() < _presence_auth_backoff_until:
         return None
     try:
         payload = json.dumps({"userIds": [user_id]}).encode("utf-8")
@@ -967,6 +1013,9 @@ def get_roblox_user_presence_sync(user_id: int) -> dict | None:
                     "game_name": last_loc,
                     "game_id": p.get("gameId"),
                 }
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            _presence_auth_backoff_until = time.time() + 300.0
     except Exception:
         pass
     return None
@@ -1796,13 +1845,21 @@ def evaluate_watchdog_device_sync(
     with CONFIG_LOCK:
         mumu_cfg = CONFIG.get("mumu", {})
         instance_usernames = dict(mumu_cfg.get("instance_usernames", {}))
-        ocr_interval = max(1, int(mumu_cfg.get("ocr_safety_interval_ticks", 4)))
+        ocr_interval = max(1, int(mumu_cfg.get("ocr_safety_interval_ticks", 1)))
+
+    with _process_sampler_lock:
+        active_slots = {
+            int(inst["instance_index"])
+            for inst in _cached_mumu_instances
+            if inst.get("type") == "Emulator" and inst.get("instance_index") is not None
+        }
 
     presence_signal, presence_detail = evaluate_presence_signal(
         slot_idx,
         instance_usernames,
         _instance_live_presence,
         now=ts,
+        active_slots=active_slots if active_slots else None,
     )
 
     logcat_hit, logcat_code, logcat_detail = probe_roblox_logcat_error(adb, serial, pid=pid_out)
@@ -1919,6 +1976,7 @@ async def mumu_game_watchdog_loop() -> None:
                 if adb:
                     await asyncio.to_thread(ensure_mumu_adb_connected, adb)
                     devices = await asyncio.to_thread(get_mumu_adb_devices)
+                    devices = filter_canonical_watchdog_devices(devices)
                     for enum_idx, serial in enumerate(devices, 1):
                         await asyncio.to_thread(evaluate_watchdog_device_sync, adb, serial, enum_idx)
             else:
