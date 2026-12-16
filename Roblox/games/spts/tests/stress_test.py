@@ -2156,6 +2156,44 @@ def test_spts_v5_1_contracts() -> None:
         < refresh_loop_block.index("Watcher.getPerfSnapshot()"),
     )
 
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    unequip_block = train_src.split("local function ensureChainUnequippedBeforeWarp(", 1)[1].split("local function applyLadderStep(", 1)[0]
+    check(
+        "v5.1.1 Same-tier chain preservation on retreat",
+        "desiredTier > 0 and desiredTier == liveTier" in unequip_block
+        and "(not forceUnequipForDeepRetreat)" not in unequip_block,
+    )
+
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    check(
+        "v5.1.1 BT Overclock baseline-before-probe (12s) and 60s duty-cycle net-rate gate",
+        "baselineElapsed >= 12.0" in oc_block
+        and "btOverclockState.baselineRatePerSec > 0" in oc_block
+        and "activeWindowStartAt" in train_src
+        and "activeWindowStartBT" in train_src
+        and "windowElapsed < 60.0" in train_src
+        and "baseRate * 1.03" in train_src
+        and "btOverclockState.activeRetreatCount >= 2" in train_src,
+    )
+
+    retreat_ladder_block = train_src.split("local ocRetreatActive =", 1)[1].split("ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)", 1)[0]
+    check(
+        "v5.1.1 BT Overclock retreat ladder indices (T1=best, T2=best-1, T3=best-2/safe)",
+        "ladder[bestStepIdx]" in retreat_ladder_block
+        and "ladder[bestStepIdx - 1]" in retreat_ladder_block
+        and "ladder[bestStepIdx - 2]" in retreat_ladder_block,
+    )
+
+    check(
+        "v5.1.1 Watcher btLadder telemetry export & TabTraining activeStat ETA",
+        "btLadder = btLadder" in watcher_src
+        and "getBtLadderTelemetry" in watcher_src
+        and "baselineRatePerSec = baseRate" in train_src
+        and "activeNetRatePerSec = activeNetRate" in train_src
+        and "local activeStat = select(1, TrainService.resolveTargetStat())" in tr_ui_src
+        and "pcall(QuestService.getActiveTrainingEta, activeStat)" in tr_ui_src,
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")

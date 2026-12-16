@@ -12,7 +12,8 @@ local TabTraining = {}
 
 -- --- Helpers ---
 function TabTraining.formatQuestEtaLine()
-    local okEta, eta = pcall(QuestService.getActiveTrainingEta)
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
     if not okEta or type(eta) ~= "table" then
         return "Quest Goal: All active prioritized goals met"
     end

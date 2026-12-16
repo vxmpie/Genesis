@@ -208,11 +208,20 @@ function Watcher.dumpNow()
     local elapsedMin = math.max(1 / 60, (os.clock() - (State.startedAt or os.clock())) / 60)
     local remotesPerMin = math.floor(((State.remoteCount or 0) / elapsedMin) * 10) / 10
     local btRetreat = nil
+    local btLadder = nil
     local okTs, ts = pcall(require, "services/train_service")
-    if okTs and type(ts) == "table" and type(ts.getBtRetreatState) == "function" then
-        local okSt, st = pcall(ts.getBtRetreatState)
-        if okSt then
-            btRetreat = st
+    if okTs and type(ts) == "table" then
+        if type(ts.getBtRetreatState) == "function" then
+            local okSt, st = pcall(ts.getBtRetreatState)
+            if okSt then
+                btRetreat = st
+            end
+        end
+        if type(ts.getBtLadderTelemetry) == "function" then
+            local okLad, lad = pcall(ts.getBtLadderTelemetry)
+            if okLad then
+                btLadder = lad
+            end
         end
     end
     local trainingEta = nil
@@ -271,6 +280,7 @@ function Watcher.dumpNow()
         remoteCount = State.remoteCount,
         remotesPerMin = remotesPerMin,
         btRetreat = btRetreat,
+        btLadder = btLadder,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
