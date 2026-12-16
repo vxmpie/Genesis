@@ -109,12 +109,16 @@ local function buildProximityHopSubTab(ctx, box)
         })
         Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
         Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP Threat)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        if proxProf.prefix == "surv_prox_farm_" then
+            Theme.addToggle(pDep, "surv_prox_farm_zone_sidestep", "Sidestep Occupied Zone (45s)", "Skip to another safe mob zone for 45s before hopping when non-hostile player enters radius")
+        end
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
     end
 
     hub:addSectionHeader(box, "SERVER HOP")
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
+    Theme.addSlider(box, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
     box:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
         Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),

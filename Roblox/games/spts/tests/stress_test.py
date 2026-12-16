@@ -2195,6 +2195,93 @@ def test_spts_v5_1_contracts() -> None:
     )
 
 
+def test_spts_v5_2_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
+    wh_src = (SPTS_SRC / "services/webhook_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
+    surv_ui_src = (SPTS_SRC / "ui/tab_survival.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui/tab_system.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.2 Config: Best AFK Farm defaults & watchdog/grace/sidestep keys",
+        "surv_prox_hop_grace_sec = 30" in cfg_src
+        and "surv_prox_farm_zone_sidestep = true" in cfg_src
+        and "wh_stall_alert_enabled = true" in cfg_src
+        and "wh_stall_drop_pct = 60" in cfg_src
+        and "wh_stall_min_sec = 300" in cfg_src
+        and "tr_bt_hp_return_pct = 80" in cfg_src
+        and "surv_prox_train_radius = 140" in cfg_src
+        and "surv_prox_farm_radius = 160" in cfg_src
+        and "surv_prox_farm_smart_only = true" in cfg_src,
+    )
+
+    check(
+        "v5.2 BT Overclock: probe-abort gating (120s window / 15% HP drop) & 4s post-retreat baseline guard",
+        "probeRetreatAborts" in train_src
+        and "probeAbortCount" in train_src
+        and "probeAbortWindowStartAt" in train_src
+        and "probeStartHpPct" in train_src
+        and "returnedFromRetreatAt" in train_src
+        and "sinceRetreatReturn >= 4.0" in train_src
+        and "probe-aborted by low HP, gating" in train_src,
+    )
+
+    check(
+        "v5.2 Survival & Combat: Smart Witness Hop grace + non-circular Zone Sidestep",
+        "function TrainService.setFarmZoneSidestepHandler(" in train_src
+        and "inHopGrace" in train_src
+        and 'Config.get("surv_prox_hop_grace_sec")' in train_src
+        and 'Config.get("surv_prox_farm_zone_sidestep")' in train_src
+        and "sidesteppedZones" in combat_src
+        and "function CombatService.sidestepCurrentZone(" in combat_src
+        and "isZoneSidestepped(" in combat_src
+        and "TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)" in init_src
+        and 'require("services/combat_service")' not in train_src,
+    )
+
+    check(
+        "v5.2 Gear & Upgrade: getActivePresenceInfo & getTokenRoiInfo",
+        "function GearService.getActivePresenceInfo()" in gear_src
+        and "function UpgradeService.getTokenRoiInfo(activeStat, activeEta)" in up_src
+        and "etaSavedSec" in up_src
+        and "summaryText" in up_src,
+    )
+
+    check(
+        "v5.2 Watcher & Webhook: non-circular Rate-Drop/Stall Watchdog & spts_diag telemetry",
+        "function Watcher.stepRateWatchdog()" in watcher_src
+        and "function Watcher.getRateHealth()" in watcher_src
+        and "function Watcher.setStallAlertHandler(" in watcher_src
+        and "rateHealth = Watcher.getRateHealth()" in watcher_src
+        and "presenceAura = presenceAura" in watcher_src
+        and "tokenRoi = tokenRoi" in watcher_src
+        and "Watcher.stepRateWatchdog" in init_src
+        and "Watcher.setStallAlertHandler(" in init_src
+        and "bypassRareToggle" in wh_src
+        and 'require("services/webhook_service")' not in watcher_src,
+    )
+
+    check(
+        "v5.2 UI: Best AFK Farm preset, numeric slider sync, Token ROI, & Survival/System controls",
+        "best_afk_farm = {" in cmd_ui_src
+        and 'elseif type(v) == "number" then' in cmd_ui_src
+        and "Config.flushIfDirty(true)" in cmd_ui_src
+        and "UpgradeService.getTokenRoiInfo" in cmd_ui_src
+        and '"Smart Only (>=50% MaxHP Threat)"' in surv_ui_src
+        and '"surv_prox_farm_zone_sidestep"' in surv_ui_src
+        and '"surv_prox_hop_grace_sec"' in surv_ui_src
+        and '"wh_stall_alert_enabled"' in sys_ui_src
+        and '"best_afk_farm"' in ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2221,6 +2308,7 @@ def main() -> int:
     test_update_1_33_v1549_contracts()
     test_upgrade_whitelist_and_quest_concurrent_contracts()
     test_spts_v5_1_contracts()
+    test_spts_v5_2_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

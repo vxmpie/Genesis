@@ -98,6 +98,7 @@ local evadeState = {
     reason = nil,
     killLogUntil = 0,
 }
+local farmZoneSidestepHandler = nil
 
 local function resetBtRetreatState()
     btRetreatActive = false
@@ -115,11 +116,14 @@ local btOverclockState = {
     nextStepLabel = "None",
     probeStartAt = 0,
     probeStartBT = 0,
+    probeStartHpPct = 100,
     probeStepKey = nil,
+    probeRetreatAborts = {},
     baselineRatePerSec = 0,
     baselineStepKey = nil,
     baselineStartAt = 0,
     baselineStartBT = 0,
+    returnedFromRetreatAt = 0,
     activeWindowStartAt = 0,
     activeWindowStartBT = 0,
     activeStepKey = nil,
@@ -235,8 +239,47 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             end
         end
         if btOverclockState.state == "PROBING" then
-            btOverclockState.probeStepKey = nil
-            btOverclockState.state = "BASELINING"
+            local pKey = btOverclockState.probeStepKey
+            if pKey then
+                local rec = btOverclockState.probeRetreatAborts[pKey]
+                if not rec or (nowClock - rec.probeAbortWindowStartAt) > 120.0 then
+                    rec = {
+                        probeAbortCount = 1,
+                        probeAbortWindowStartAt = nowClock,
+                    }
+                    btOverclockState.probeRetreatAborts[pKey] = rec
+                else
+                    rec.probeAbortCount = rec.probeAbortCount + 1
+                end
+                local probeElapsed = math.max(0, nowClock - (btOverclockState.probeStartAt or nowClock))
+                local hpDrop = (btOverclockState.probeStartHpPct or 100) - State.getHpPercent()
+                local fastHpDrop = (probeElapsed < 7.0) and (hpDrop >= 15.0)
+                if rec.probeAbortCount >= 2 or fastHpDrop then
+                    local gatedLabel = tostring(btOverclockState.currentStepLabel or pKey)
+                    btOverclockState.gatedSteps[pKey] = {
+                        btAtGate = bt,
+                        btBucket = btBucket,
+                    }
+                    btOverclockState.probeStepKey = nil
+                    btOverclockState.state = "GATE-LOCKED"
+                    clearBtOverclockActiveWindow()
+                    Watcher.recordAction(
+                        "BT_OVERCLOCK",
+                        string.format(
+                            "Step %s probe-aborted by low HP, gating (aborts=%d, dHP=%.1f%%)",
+                            gatedLabel,
+                            rec.probeAbortCount,
+                            hpDrop
+                        )
+                    )
+                else
+                    btOverclockState.probeStepKey = nil
+                    btOverclockState.state = "BASELINING"
+                end
+            else
+                btOverclockState.probeStepKey = nil
+                btOverclockState.state = "BASELINING"
+            end
         elseif btOverclockState.state == "ACTIVE" then
             if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
                 btOverclockState.activeStepIdx = bestStepIdx
@@ -246,7 +289,10 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         btOverclockState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
         return bestStepIdx
     end
-    btOverclockState.wasRetreating = false
+    if btOverclockState.wasRetreating then
+        btOverclockState.wasRetreating = false
+        btOverclockState.returnedFromRetreatAt = nowClock
+    end
 
     local baselineElapsed = (btOverclockState.baselineStepKey == baseKey and btOverclockState.baselineStartAt > 0)
         and (nowClock - btOverclockState.baselineStartAt)
@@ -270,6 +316,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                     if (not gated) or (bt >= gated.btAtGate * 1.15) then
                         if gated and bt >= gated.btAtGate * 1.15 then
                             btOverclockState.gatedSteps[sKey] = nil
+                            btOverclockState.probeRetreatAborts[sKey] = nil
                         end
                         candidateIdx = idx
                     end
@@ -290,6 +337,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             btOverclockState.probeStepKey = chosenKey
             btOverclockState.probeStartAt = nowClock
             btOverclockState.probeStartBT = bt
+            btOverclockState.probeStartHpPct = State.getHpPercent()
             btOverclockState.state = "PROBING"
             clearBtOverclockActiveWindow()
         elseif btOverclockState.state == "PROBING" and (nowClock - btOverclockState.probeStartAt) >= 7.0 then
@@ -348,12 +396,13 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     end
 
     if chosenIdx == bestStepIdx then
+        local sinceRetreatReturn = nowClock - (btOverclockState.returnedFromRetreatAt or 0)
         if btOverclockState.baselineStepKey ~= baseKey then
             btOverclockState.baselineStepKey = baseKey
             btOverclockState.baselineStartAt = nowClock
             btOverclockState.baselineStartBT = bt
             btOverclockState.baselineRatePerSec = 0
-        elseif (nowClock - btOverclockState.baselineStartAt) >= 3.0 then
+        elseif sinceRetreatReturn >= 4.0 and (nowClock - btOverclockState.baselineStartAt) >= 3.0 then
             local dBase = bt - btOverclockState.baselineStartBT
             if dBase > 0 then
                 btOverclockState.baselineRatePerSec = dBase / (nowClock - btOverclockState.baselineStartAt)
@@ -2395,6 +2444,10 @@ function TrainService.triggerServerHop(reason, opts)
     return true
 end
 
+function TrainService.setFarmZoneSidestepHandler(fn)
+    farmZoneSidestepHandler = type(fn) == "function" and fn or nil
+end
+
 function TrainService.panicSafeZone()
     Config.set("pause_all", true)
     State.setPaused(true)
@@ -2445,11 +2498,11 @@ local function checkProximityThreat()
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp and (hrp.Position - myHrp.Position).Magnitude <= prof.radius then
+                local isHostile = KillLogService.isBlackListed(plr)
+                    or KillLogService.isEnemySquadMember(plr)
+                    or KillLogService.isRevengeTarget(plr)
                 local isThreat = true
                 if prof.smartOnly then
-                    local isHostile = KillLogService.isBlackListed(plr)
-                        or KillLogService.isEnemySquadMember(plr)
-                        or KillLogService.isRevengeTarget(plr)
                     if not isHostile then
                         local theirHum = char:FindFirstChildOfClass("Humanoid")
                         local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
@@ -2470,6 +2523,18 @@ local function checkProximityThreat()
                 if isThreat then
                     local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
                     local now = os.clock()
+                    if isFarming == true
+                        and Config.get("surv_prox_farm_zone_sidestep") == true
+                        and (not isHostile)
+                        and type(farmZoneSidestepHandler) == "function"
+                    then
+                        local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
+                        if okSide and sidestepped == true then
+                            Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
+                            State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
+                            return false
+                        end
+                    end
                     if (now - proxLoopWindowStart) > 90 then
                         proxLoopWindowStart = now
                         proxLoopCount = 0
@@ -2477,8 +2542,17 @@ local function checkProximityThreat()
                     proxLoopCount = proxLoopCount + 1
                     proxLastThreatPlr = plr
                     State.recordProxDodge()
-                    Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                    if prof.action == "Server Hop" then
+                    local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
+                    local sinceJoin = now - (tonumber(State.startedAt) or now)
+                    local sinceHop = (lastHopAt > 0) and (now - lastHopAt) or sinceJoin
+                    local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
+                    if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
+                        local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
+                        Movement.tpToSafeZone()
+                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                    elseif prof.action == "Server Hop" then
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
@@ -2490,9 +2564,11 @@ local function checkProximityThreat()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         end
                     elseif prof.action == "Sky Perch (In-Bounds)" then
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     else
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     end
@@ -3336,6 +3412,7 @@ function TrainService.destroy()
     cachedAuraVisible = false
     notifier = nil
     toggleSyncFn = nil
+    farmZoneSidestepHandler = nil
     if btFlyManaged then exitRealFly() end
     State.isBtDamaging = false
     currentDeathTrainActive = false

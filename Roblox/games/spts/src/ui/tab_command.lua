@@ -22,6 +22,11 @@ local function applyConfigPatch(hub, patch)
             if tog and type(tog.SetValue) == "function" then
                 pcall(tog.SetValue, tog, v)
             end
+        elseif type(v) == "number" then
+            local opt = hub and hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, v)
+            end
         else
             local opt = hub and hub.Options and hub.Options[k]
             if opt and type(opt.SetValue) == "function" then
@@ -40,6 +45,7 @@ local function applyConfigPatch(hub, patch)
     if patch.pause_all ~= nil then
         State.setPaused(patch.pause_all == true or State.updateGuardPaused == true)
     end
+    Config.flushIfDirty(true)
 end
 
 function TabCommand.resolveDecisionTrace()
@@ -288,8 +294,12 @@ function TabCommand.formatCharacterRichText()
         )
         or "Time Coins: Syncing..."
     local readinessLine = formatWalletReadinessLine()
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, activeStat, okEta and activeEta or nil)
+    local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -302,6 +312,7 @@ function TabCommand.formatCharacterRichText()
         State.formatNumber(s.Shards),
         Theme.escapeRichText(tcLine),
         Theme.escapeRichText(readinessLine),
+        Theme.escapeRichText(roiLine),
         Theme.escapeRichText(Theme.getActiveBoostsText()),
         Theme.escapeRichText(Theme.getPassiveBonusText())
     )
@@ -514,6 +525,81 @@ local function buildHeroAndControls(ctx, tab)
 end
 
 local PRESET_PATCHES = {
+    best_afk_farm = {
+        label = "Best AFK Farm",
+        icon = "crown",
+        extra = function()
+            pcall(TrainService.applyOptimalGameSettings)
+        end,
+        patch = {
+            pause_all = false,
+            tr_enabled = true,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            tr_mode = "Quest Priority Auto",
+            q_follow_priority_in_train = true,
+            tr_fallback_stat = "PP",
+            tr_bt_mode = "Death-Train",
+            tr_bt_chain_overclock = true,
+            tr_bt_chain_overclock_steps = 1,
+            tr_auto_chain = true,
+            tr_bt_hp_retreat = true,
+            tr_bt_hp_retreat_pct = 35,
+            tr_bt_hp_deep_retreat_pct = 25,
+            tr_bt_hp_emergency_pct = 15,
+            tr_bt_hp_return_pct = 80,
+            tr_dual_bt_fs = false,
+            tr_dual_bt_pp_fly = false,
+            tr_auto_weight = true,
+            tr_auto_dumbbell = true,
+            tr_concurrent_ms_jf = true,
+            tr_ms_jf_method = "Remote",
+            tr_dumbbell_farm_mobs = true,
+            tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
+            up_auto_multi = true,
+            up_buy_mode = "Match Active Training",
+            up_strict_priority = false,
+            gear_auto_best = true,
+            gear_auto_best_on_stat_switch = true,
+            q_auto_main = true,
+            q_auto_daily = true,
+            q_auto_weekly = true,
+            q_auto_collection = true,
+            q_auto_index = true,
+            event_auto_claim_enabled = true,
+            surv_prox_train_enabled = true,
+            surv_prox_train_radius = 140,
+            surv_prox_train_action = "SafeZone",
+            surv_prox_train_smart_only = true,
+            surv_prox_train_allow_friends = true,
+            surv_prox_train_allow_squad = true,
+            surv_prox_farm_enabled = true,
+            surv_prox_farm_radius = 160,
+            surv_prox_farm_action = "Server Hop",
+            surv_prox_farm_smart_only = true,
+            surv_prox_farm_zone_sidestep = true,
+            surv_prox_hop_grace_sec = 30,
+            surv_low_pop_hop = true,
+            surv_hop_max_players = 8,
+            surv_crowd_hop_enabled = true,
+            surv_crowd_hop_grace = 20,
+            surv_crowd_hop_fallback = "Smart (Lower Only)",
+            surv_auto_invis = true,
+            surv_auto_conceal_aura = true,
+            surv_bloxy_guard = true,
+            surv_human_input_ping = true,
+            surv_block_game_rejoin = true,
+            surv_keep_outside_safezone = true,
+            surv_ui_dodge = true,
+            surv_admin_guard = true,
+            surv_admin_action = "Server Hop",
+            surv_threat_alert_action = "Server Hop",
+            perf_extreme_afk = true,
+            perf_vfx_nuke = true,
+            perf_hide_drop_vfx = true,
+            perf_auto_save = true,
+        },
+    },
     quest_pilot = {
         label = "Quest Pilot",
         icon = "zap",
@@ -615,6 +701,7 @@ local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
     local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
     local presets = {
+        { id = "best_afk_farm", label = "Best AFK Farm", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "bt_death", label = "BT Death-Train", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },

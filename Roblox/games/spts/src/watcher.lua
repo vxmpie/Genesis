@@ -33,6 +33,21 @@ local recentActions = {}
 local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
+local stallAlertHandler = nil
+local rateWatchdog = {
+    stat = nil,
+    sessionStartedAt = 0,
+    peakRatePerSec = 0,
+    peakWindow = {},
+    lastSampleAt = 0,
+    degradedSinceAt = 0,
+    lastAlertAt = 0,
+    status = "OK",
+    currentRatePerSec = 0,
+    ratioPct = 100,
+    stalledSec = 0,
+    reason = "Healthy",
+}
 
 -- --- Helpers ---
 local function ensureDirs()
@@ -186,6 +201,118 @@ function Watcher.getPerfSnapshot()
     }
 end
 
+function Watcher.setStallAlertHandler(fn)
+    stallAlertHandler = type(fn) == "function" and fn or nil
+end
+
+function Watcher.getRateHealth()
+    return {
+        status = rateWatchdog.status,
+        stat = rateWatchdog.stat,
+        currentRatePerSec = rateWatchdog.currentRatePerSec,
+        peakRatePerSec = rateWatchdog.peakRatePerSec,
+        ratioPct = rateWatchdog.ratioPct,
+        stalledSec = rateWatchdog.stalledSec,
+        reason = rateWatchdog.reason,
+    }
+end
+
+function Watcher.stepRateWatchdog()
+    local now = os.clock()
+    if Config.get("tr_enabled") ~= true or State.paused == true then
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.reason = State.paused == true and "Paused" or "Training Off"
+        return
+    end
+
+    local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
+    local sessStart = tonumber(State.startedAt) or now
+    if activeStat ~= rateWatchdog.stat or sessStart ~= rateWatchdog.sessionStartedAt then
+        rateWatchdog.stat = activeStat
+        rateWatchdog.sessionStartedAt = sessStart
+        rateWatchdog.peakRatePerSec = 0
+        rateWatchdog.peakWindow = {}
+        rateWatchdog.lastSampleAt = 0
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.currentRatePerSec = 0
+        rateWatchdog.ratioPct = 100
+        rateWatchdog.reason = "Warming up"
+        return
+    end
+
+    local curRate = tonumber(State.getRollingRatePerSec(activeStat)) or 0
+    if curRate ~= curRate or curRate == math.huge or curRate < 0 then
+        curRate = 0
+    end
+
+    if (now - rateWatchdog.lastSampleAt) >= 1.0 then
+        rateWatchdog.lastSampleAt = now
+        table.insert(rateWatchdog.peakWindow, { t = now, rate = curRate })
+    end
+    local pruned = {}
+    local peakRate = 0
+    for _, entry in ipairs(rateWatchdog.peakWindow) do
+        if (now - entry.t) <= 600 then
+            table.insert(pruned, entry)
+            if entry.rate > peakRate then
+                peakRate = entry.rate
+            end
+        end
+    end
+    rateWatchdog.peakWindow = pruned
+    if curRate > peakRate then
+        peakRate = curRate
+    end
+
+    rateWatchdog.currentRatePerSec = curRate
+    rateWatchdog.peakRatePerSec = peakRate
+    local ratioPct = (peakRate > 0) and ((curRate / peakRate) * 100) or (curRate > 0 and 100 or 0)
+    rateWatchdog.ratioPct = math.floor(ratioPct * 10) / 10
+
+    local dropThresholdPct = tonumber(Config.get("wh_stall_drop_pct")) or 60
+    local minStallSec = tonumber(Config.get("wh_stall_min_sec")) or 300
+    local zeroAfterWarmup = (curRate == 0) and ((now - sessStart) >= 45 or peakRate > 0)
+    local rateDropped = (peakRate > 0) and (ratioPct < dropThresholdPct)
+
+    if zeroAfterWarmup or rateDropped then
+        if rateWatchdog.degradedSinceAt == 0 then
+            rateWatchdog.degradedSinceAt = now
+        end
+        local stalledSec = now - rateWatchdog.degradedSinceAt
+        rateWatchdog.stalledSec = math.floor(stalledSec)
+        if stalledSec >= minStallSec then
+            rateWatchdog.status = (curRate <= 0) and "STALLED" or "DEGRADED"
+            rateWatchdog.reason = string.format("%s rate %.1f%% of 10m peak for %ds", tostring(activeStat), rateWatchdog.ratioPct, rateWatchdog.stalledSec)
+            if (now - rateWatchdog.lastAlertAt) >= 900 then
+                rateWatchdog.lastAlertAt = now
+                Watcher.recordAction(
+                    "WATCHDOG",
+                    string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
+                )
+                if Config.get("wh_stall_alert_enabled") == true and type(stallAlertHandler) == "function" then
+                    pcall(
+                        stallAlertHandler,
+                        "SPTS Rate Stall Alert",
+                        string.format("[%s] %s | cur=%s/s, 10m peak=%s/s", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
+                    )
+                end
+            end
+        else
+            rateWatchdog.status = "OK"
+            rateWatchdog.reason = string.format("Monitoring drop (%.1f%% for %ds/%ds)", rateWatchdog.ratioPct, rateWatchdog.stalledSec, minStallSec)
+        end
+    else
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.reason = "Healthy"
+    end
+end
+
 function Watcher.dumpNow()
     if type(writefile) ~= "function" then
         return false, "writefile unavailable"
@@ -230,6 +357,22 @@ function Watcher.dumpNow()
         local okEta, etaRes = pcall(qs.getActiveTrainingEta)
         if okEta then
             trainingEta = etaRes
+        end
+    end
+    local presenceAura = nil
+    local okGs, gs = pcall(require, "services/gear_service")
+    if okGs and type(gs) == "table" and type(gs.getActivePresenceInfo) == "function" then
+        local okPr, prRes = pcall(gs.getActivePresenceInfo)
+        if okPr then
+            presenceAura = prRes
+        end
+    end
+    local tokenRoi = nil
+    local okUs, us = pcall(require, "services/upgrade_service")
+    if okUs and type(us) == "table" and type(us.getTokenRoiInfo) == "function" then
+        local okRoi, roiRes = pcall(us.getTokenRoiInfo, State.activeTrainStat, trainingEta)
+        if okRoi then
+            tokenRoi = roiRes
         end
     end
 
@@ -281,6 +424,9 @@ function Watcher.dumpNow()
         remotesPerMin = remotesPerMin,
         btRetreat = btRetreat,
         btLadder = btLadder,
+        rateHealth = Watcher.getRateHealth(),
+        presenceAura = presenceAura,
+        tokenRoi = tokenRoi,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
@@ -600,6 +746,9 @@ function Watcher.destroy()
     end
     highSignalActions = {}
     perfMetaProvider = nil
+    stallAlertHandler = nil
+    rateWatchdog.peakWindow = {}
+    rateWatchdog.degradedSinceAt = 0
 end
 
 return Watcher

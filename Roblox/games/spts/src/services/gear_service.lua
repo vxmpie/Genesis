@@ -538,6 +538,60 @@ local function equipBestPresenceForStat(statCode)
     return ok
 end
 
+function GearService.getActivePresenceInfo()
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
+    local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
+    local bestUid = nil
+    local bestPrimary = -1
+    local bestTotal = -1
+    if fullStatName and items and cfgItems then
+        for itemId, rawQty in pairs(items) do
+            local qty = type(rawQty) == "number" and rawQty
+                or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
+            if qty > 0 then
+                local meta = cfgItems[itemId]
+                if type(meta) == "table" and meta.Type == "Aura" then
+                    local st = type(meta.Stat) == "table" and meta.Stat or {}
+                    local pBonus = tonumber(st[fullStatName]) or tonumber(st[activeStat]) or 0
+                    local tBonus = (tonumber(st.FistStrength) or 0) + (tonumber(st.BodyToughness) or 0) + (tonumber(st.PsychicPower) or 0)
+                    if pBonus > bestPrimary or (pBonus == bestPrimary and tBonus > bestTotal) then
+                        bestPrimary = pBonus
+                        bestTotal = tBonus
+                        bestUid = itemId
+                    end
+                end
+            end
+        end
+    end
+
+    local eqTable = type(data) == "table" and type(data.Equipped) == "table" and data.Equipped or nil
+    local mirrored = State.getMirroredSkins()
+    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    local eqMeta = (equippedAura ~= nil and cfgItems) and cfgItems[equippedAura] or nil
+    local itemName = (type(eqMeta) == "table" and tostring(eqMeta.Name or equippedAura)) or (equippedAura ~= nil and tostring(equippedAura) or "None")
+    local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
+    local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
+    local verified = false
+    if equippedAura ~= nil then
+        if bestUid ~= nil then
+            verified = (tostring(equippedAura) == tostring(bestUid))
+        else
+            verified = (primaryBonus > 0)
+        end
+    end
+    return {
+        stat = tostring(activeStat),
+        itemName = itemName,
+        itemId = equippedAura,
+        primaryBonus = primaryBonus,
+        verified = verified,
+    }
+end
+
 -- --- Auto Step ---
 function GearService.stepAuto()
     local now = os.clock()

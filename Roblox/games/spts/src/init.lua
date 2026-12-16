@@ -72,6 +72,10 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
     return false
 end)
 TrainService.ensureWarnWatcher()
+TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
+Watcher.setStallAlertHandler(function(title, detail)
+    WebhookService.notifyRareEvent(title, detail, true)
+end)
 
 GearService.setRareDropCallback(function(addedCount)
     WebhookService.notifyRareEvent(
@@ -121,6 +125,7 @@ task.spawn(function()
         profileCall("rolling_stats", function()
             State.sampleRollingStats(false)
         end)
+        profileCall("rate_watchdog", Watcher.stepRateWatchdog)
         profileCall("watcher_dump", Watcher.stepAutoDump)
         profileCall("config_flush", function()
             Config.flushIfDirty(false)

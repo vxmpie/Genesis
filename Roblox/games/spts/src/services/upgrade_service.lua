@@ -219,6 +219,63 @@ function UpgradeService.getAutoStatusText()
     )
 end
 
+function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
+    local stat = tostring(activeStat or State.activeTrainStat or Config.get("tr_stat") or "PP")
+    if not VALID_STAT_SET[stat] then
+        stat = "PP"
+    end
+    local nextPrice, nextMulti = UpgradeService.getUpgradeInfo(stat)
+    local currentTokens = tonumber(State.getStat("Tokens")) or 0
+    local canAfford = (nextPrice > 0) and (currentTokens >= nextPrice)
+    local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
+    local etaSavedSec = nil
+    if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
+        local data = State.getClientData()
+        local curMulti = type(data) == "table" and parseNumeric(data[stat .. "Multiplier"]) or 0
+        local factor = 2
+        if curMulti > 0 and nextMulti > curMulti then
+            factor = nextMulti / curMulti
+        elseif nextMulti > 1 and nextMulti <= 4 then
+            factor = nextMulti
+        end
+        if factor > 1 then
+            etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
+        end
+    end
+
+    local summaryText
+    if nextPrice <= 0 then
+        summaryText = string.format("Next %s Multi: MAX", stat)
+    elseif etaSavedSec and etaSavedSec > 0 then
+        summaryText = string.format(
+            "Next %s x%s (%s Tok) cuts ETA by ~%s%s",
+            stat,
+            State.formatNumber(nextMulti),
+            State.formatNumber(nextPrice),
+            State.formatDuration(etaSavedSec),
+            canAfford and " [READY]" or ""
+        )
+    else
+        summaryText = string.format(
+            "Next %s x%s (%s Tok)%s",
+            stat,
+            State.formatNumber(nextMulti),
+            State.formatNumber(nextPrice),
+            canAfford and " [READY]" or ""
+        )
+    end
+
+    return {
+        stat = stat,
+        nextPrice = nextPrice,
+        nextMulti = nextMulti,
+        currentTokens = currentTokens,
+        canAfford = canAfford,
+        etaSavedSec = etaSavedSec,
+        summaryText = summaryText,
+    }
+end
+
 -- --- Manual & Auto Execution ---
 function UpgradeService.upgradeStat(statCode)
     local price, beforeMulti = UpgradeService.getUpgradeInfo(statCode)

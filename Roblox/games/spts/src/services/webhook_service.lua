@@ -112,8 +112,11 @@ function WebhookService.sendTest()
     return postPayload(url, { embeds = { embed } })
 end
 
-function WebhookService.notifyRareEvent(title, detail)
-    if Config.get("wh_enabled") ~= true or Config.get("wh_rare_drop") ~= true then
+function WebhookService.notifyRareEvent(title, detail, bypassRareToggle)
+    if Config.get("wh_enabled") ~= true then
+        return
+    end
+    if not bypassRareToggle and Config.get("wh_rare_drop") ~= true then
         return
     end
     local url = tostring(Config.get("wh_url") or "")

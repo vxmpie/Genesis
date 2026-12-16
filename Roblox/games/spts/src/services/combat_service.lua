@@ -49,6 +49,7 @@ local blitzLastVisitedAt = {}
 local blitzZoneEnteredAt = 0
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
+local sidesteppedZones = {}
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -1038,6 +1039,18 @@ local function resolveHuntIndexTarget(zones, readOnly)
 end
 
 -- --- Zone Selection ---
+local function isZoneSidestepped(zoneId, now)
+    local exp = sidesteppedZones[zoneId]
+    if not exp then
+        return false
+    end
+    if now >= exp then
+        sidesteppedZones[zoneId] = nil
+        return false
+    end
+    return true
+end
+
 function CombatService.selectTargetZone(readOnly)
     local zones = Registry.getMonsterZones()
     if #zones == 0 then
@@ -1073,21 +1086,21 @@ function CombatService.selectTargetZone(readOnly)
     end
 
     if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
+        local now = os.clock()
         local minZone = math.max(1, tonumber(Config.get("cb_sweep_min_zone")) or 1)
         local safeZones = {}
         for i = #zones, 1, -1 do
             local z = zones[i]
-            if z.id >= minZone and CombatService.isZoneSafe(z) then
+            if z.id >= minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
                 table.insert(safeZones, z)
             end
         end
         if #safeZones == 0 then
             return nil, "low_stats"
         end
-        local now = os.clock()
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
-        if currentZone and CombatService.isZoneSafe(currentZone) and blitzZoneClearedAt[currentZone.id] == nil then
+        if currentZone and CombatService.isZoneSafe(currentZone) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             if #getActiveZoneLiveMonsters(currentZone) > 0 then
                 if not readOnly then
                     v3State.emptyConfirmSinceAt = 0
@@ -1155,7 +1168,7 @@ function CombatService.selectTargetZone(readOnly)
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
             for i = #zones, 1, -1 do
                 local z = zones[i]
-                if z.id < minZone and CombatService.isZoneSafe(z) and #getZoneLiveMonstersByRadius(z) > 0 then
+                if z.id < minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) and #getZoneLiveMonstersByRadius(z) > 0 then
                     return z, "shard_blitz_fill"
                 end
             end
@@ -1163,7 +1176,7 @@ function CombatService.selectTargetZone(readOnly)
             local bestLowerVisitedAt = math.huge
             for i = #zones, 1, -1 do
                 local z = zones[i]
-                if z.id < minZone and CombatService.isZoneSafe(z) then
+                if z.id < minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
                     local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
                     local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
                     local clearedAt = blitzZoneClearedAt[z.id]
@@ -1196,10 +1209,11 @@ function CombatService.selectTargetZone(readOnly)
         return oldestZone, "shard_blitz_idle"
     end
 
+    local nowAuto = os.clock()
     local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
-        if CombatService.isZoneSafe(z) then
+        if CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, nowAuto) then
             best = z
             break
         end
@@ -1208,6 +1222,31 @@ function CombatService.selectTargetZone(readOnly)
         return nil, "low_stats"
     end
     return best, "auto_safe"
+end
+
+function CombatService.sidestepCurrentZone(durationSec)
+    local dur = math.max(5, tonumber(durationSec) or 45)
+    local now = os.clock()
+    local zId = currentZoneId
+    if zId == nil then
+        local z = CombatService.selectTargetZone(true)
+        zId = z and z.id or nil
+    end
+    if zId == nil then
+        return false
+    end
+    sidesteppedZones[zId] = now + dur
+    local nextZone = CombatService.selectTargetZone(true)
+    if nextZone and nextZone.id ~= zId then
+        if currentZoneId == zId then
+            currentZoneId = nil
+        end
+        v3State.emptyConfirmSinceAt = 0
+        Watcher.recordAction("COMBAT", string.format("Sidestepped Zone %s (%ds) -> Zone %s", tostring(zId), dur, tostring(nextZone.id)))
+        return true
+    end
+    sidesteppedZones[zId] = nil
+    return false
 end
 
 local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
@@ -2519,6 +2558,7 @@ function CombatService.destroy()
     v3State.lastHpAt = 0
     v3State.burstShieldUntil = 0
     v3State.hazardStallSinceAt = 0
+    sidesteppedZones = {}
     toggleSyncFn = nil
     notifier = nil
 end
