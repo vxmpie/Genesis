@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e2ba749",
-    builtAt = "2026-12-17 01:52",
+    commit = "3106d4d",
+    builtAt = "2026-12-17 02:15",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "3106d4d", date = "2026-12-17", message = "feat(spts): add v5.2 Best AFK Farm preset, overclock probe-abort gate, stall watchdog, smart hop grace, and Token ROI" },
+        { hash = "029838a", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (e2ba749)" },
         { hash = "e2ba749", date = "2026-12-17", message = "fix(spts): fix BT overclock duty-cycle gate, retreat ladder indices, and chain churn" },
         { hash = "e1eb696", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for v5.1" },
         { hash = "5756183", date = "2026-12-17", message = "feat(spts): add v5.1 BT chain overclock, upgrade fallthrough, presence aura, and UI perf/telemetry fixes" },
         { hash = "81d838c", date = "2026-12-16", message = "fix(watchdog): resolve dumpsys display IDs, blank OCR fallback, 7555 alias dedupe, and presence 401 backoff" },
         { hash = "5fa187f", date = "2026-12-15", message = "build(spts): rebuild main.lua bundle after upgrade and quest fixes" },
         { hash = "f701255", date = "2026-12-15", message = "fix(spts): filter Match Active Training by priority whitelist and skip concurrent Remote MS/JF quest takeover" },
-        { hash = "8cfaf18", date = "2026-12-15", message = "chore(spts): rebuild main.lua bundle for ef344fc" },
-        { hash = "ef344fc", date = "2026-12-15", message = "fix(spts): close Killing Intent exit leaks, add hazard check, and sync SwordRain 1.05s CD" },
     },
 }
 end
@@ -9976,7 +9976,7 @@ local DEFAULTS = {
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
     tr_bt_hp_emergency_pct = 15,
-    tr_bt_hp_return_pct = 85,
+    tr_bt_hp_return_pct = 80,
     tr_auto_weight = true,
     tr_manual_weight = 0,
     tr_auto_chain = true,
@@ -10011,17 +10011,19 @@ local DEFAULTS = {
     surv_prox_radius = 120,
     surv_prox_action = "SafeZone",
     surv_prox_train_enabled = true,
-    surv_prox_train_radius = 80,
+    surv_prox_train_radius = 140,
     surv_prox_train_action = "SafeZone",
     surv_prox_train_allow_friends = true,
     surv_prox_train_allow_squad = true,
     surv_prox_train_smart_only = true,
     surv_prox_farm_enabled = true,
-    surv_prox_farm_radius = 120,
+    surv_prox_farm_radius = 160,
     surv_prox_farm_action = "Server Hop",
     surv_prox_farm_allow_friends = true,
     surv_prox_farm_allow_squad = true,
-    surv_prox_farm_smart_only = false,
+    surv_prox_farm_smart_only = true,
+    surv_prox_farm_zone_sidestep = true,
+    surv_prox_hop_grace_sec = 30,
     surv_ui_dodge = true,
     surv_ui_endurance_pct = 50,
     surv_ui_return_delay = 1.8,
@@ -10158,6 +10160,9 @@ local DEFAULTS = {
     wh_url = "",
     wh_interval_min = 60,
     wh_rare_drop = true,
+    wh_stall_alert_enabled = true,
+    wh_stall_drop_pct = 60,
+    wh_stall_min_sec = 300,
     pause_all = false,
     ui_mini_hud = true,
 }
@@ -10429,6 +10434,10 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
     return false
 end)
 TrainService.ensureWarnWatcher()
+TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
+Watcher.setStallAlertHandler(function(title, detail)
+    WebhookService.notifyRareEvent(title, detail, true)
+end)
 
 GearService.setRareDropCallback(function(addedCount)
     WebhookService.notifyRareEvent(
@@ -10478,6 +10487,7 @@ task.spawn(function()
         profileCall("rolling_stats", function()
             State.sampleRollingStats(false)
         end)
+        profileCall("rate_watchdog", Watcher.stepRateWatchdog)
         profileCall("watcher_dump", Watcher.stepAutoDump)
         profileCall("config_flush", function()
             Config.flushIfDirty(false)
@@ -12665,6 +12675,7 @@ local blitzLastVisitedAt = {}
 local blitzZoneEnteredAt = 0
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
+local sidesteppedZones = {}
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -13654,6 +13665,18 @@ local function resolveHuntIndexTarget(zones, readOnly)
 end
 
 -- --- Zone Selection ---
+local function isZoneSidestepped(zoneId, now)
+    local exp = sidesteppedZones[zoneId]
+    if not exp then
+        return false
+    end
+    if now >= exp then
+        sidesteppedZones[zoneId] = nil
+        return false
+    end
+    return true
+end
+
 function CombatService.selectTargetZone(readOnly)
     local zones = Registry.getMonsterZones()
     if #zones == 0 then
@@ -13689,21 +13712,21 @@ function CombatService.selectTargetZone(readOnly)
     end
 
     if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
+        local now = os.clock()
         local minZone = math.max(1, tonumber(Config.get("cb_sweep_min_zone")) or 1)
         local safeZones = {}
         for i = #zones, 1, -1 do
             local z = zones[i]
-            if z.id >= minZone and CombatService.isZoneSafe(z) then
+            if z.id >= minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
                 table.insert(safeZones, z)
             end
         end
         if #safeZones == 0 then
             return nil, "low_stats"
         end
-        local now = os.clock()
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
-        if currentZone and CombatService.isZoneSafe(currentZone) and blitzZoneClearedAt[currentZone.id] == nil then
+        if currentZone and CombatService.isZoneSafe(currentZone) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             if #getActiveZoneLiveMonsters(currentZone) > 0 then
                 if not readOnly then
                     v3State.emptyConfirmSinceAt = 0
@@ -13771,7 +13794,7 @@ function CombatService.selectTargetZone(readOnly)
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
             for i = #zones, 1, -1 do
                 local z = zones[i]
-                if z.id < minZone and CombatService.isZoneSafe(z) and #getZoneLiveMonstersByRadius(z) > 0 then
+                if z.id < minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) and #getZoneLiveMonstersByRadius(z) > 0 then
                     return z, "shard_blitz_fill"
                 end
             end
@@ -13779,7 +13802,7 @@ function CombatService.selectTargetZone(readOnly)
             local bestLowerVisitedAt = math.huge
             for i = #zones, 1, -1 do
                 local z = zones[i]
-                if z.id < minZone and CombatService.isZoneSafe(z) then
+                if z.id < minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
                     local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
                     local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
                     local clearedAt = blitzZoneClearedAt[z.id]
@@ -13812,10 +13835,11 @@ function CombatService.selectTargetZone(readOnly)
         return oldestZone, "shard_blitz_idle"
     end
 
+    local nowAuto = os.clock()
     local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
-        if CombatService.isZoneSafe(z) then
+        if CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, nowAuto) then
             best = z
             break
         end
@@ -13824,6 +13848,31 @@ function CombatService.selectTargetZone(readOnly)
         return nil, "low_stats"
     end
     return best, "auto_safe"
+end
+
+function CombatService.sidestepCurrentZone(durationSec)
+    local dur = math.max(5, tonumber(durationSec) or 45)
+    local now = os.clock()
+    local zId = currentZoneId
+    if zId == nil then
+        local z = CombatService.selectTargetZone(true)
+        zId = z and z.id or nil
+    end
+    if zId == nil then
+        return false
+    end
+    sidesteppedZones[zId] = now + dur
+    local nextZone = CombatService.selectTargetZone(true)
+    if nextZone and nextZone.id ~= zId then
+        if currentZoneId == zId then
+            currentZoneId = nil
+        end
+        v3State.emptyConfirmSinceAt = 0
+        Watcher.recordAction("COMBAT", string.format("Sidestepped Zone %s (%ds) -> Zone %s", tostring(zId), dur, tostring(nextZone.id)))
+        return true
+    end
+    sidesteppedZones[zId] = nil
+    return false
 end
 
 local function canUseRangedSkillInZone(zone, unlocked, isManual, fs, pp)
@@ -15135,6 +15184,7 @@ function CombatService.destroy()
     v3State.lastHpAt = 0
     v3State.burstShieldUntil = 0
     v3State.hazardStallSinceAt = 0
+    sidesteppedZones = {}
     toggleSyncFn = nil
     notifier = nil
 end
@@ -16572,6 +16622,60 @@ local function equipBestPresenceForStat(statCode)
         Watcher.recordAction("GEAR", string.format("Presence %s -> %s", tostring(statCode), bestName))
     end
     return ok
+end
+
+function GearService.getActivePresenceInfo()
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
+    local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
+    local bestUid = nil
+    local bestPrimary = -1
+    local bestTotal = -1
+    if fullStatName and items and cfgItems then
+        for itemId, rawQty in pairs(items) do
+            local qty = type(rawQty) == "number" and rawQty
+                or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
+            if qty > 0 then
+                local meta = cfgItems[itemId]
+                if type(meta) == "table" and meta.Type == "Aura" then
+                    local st = type(meta.Stat) == "table" and meta.Stat or {}
+                    local pBonus = tonumber(st[fullStatName]) or tonumber(st[activeStat]) or 0
+                    local tBonus = (tonumber(st.FistStrength) or 0) + (tonumber(st.BodyToughness) or 0) + (tonumber(st.PsychicPower) or 0)
+                    if pBonus > bestPrimary or (pBonus == bestPrimary and tBonus > bestTotal) then
+                        bestPrimary = pBonus
+                        bestTotal = tBonus
+                        bestUid = itemId
+                    end
+                end
+            end
+        end
+    end
+
+    local eqTable = type(data) == "table" and type(data.Equipped) == "table" and data.Equipped or nil
+    local mirrored = State.getMirroredSkins()
+    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    local eqMeta = (equippedAura ~= nil and cfgItems) and cfgItems[equippedAura] or nil
+    local itemName = (type(eqMeta) == "table" and tostring(eqMeta.Name or equippedAura)) or (equippedAura ~= nil and tostring(equippedAura) or "None")
+    local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
+    local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
+    local verified = false
+    if equippedAura ~= nil then
+        if bestUid ~= nil then
+            verified = (tostring(equippedAura) == tostring(bestUid))
+        else
+            verified = (primaryBonus > 0)
+        end
+    end
+    return {
+        stat = tostring(activeStat),
+        itemName = itemName,
+        itemId = equippedAura,
+        primaryBonus = primaryBonus,
+        verified = verified,
+    }
 end
 
 -- --- Auto Step ---
@@ -20456,6 +20560,7 @@ local evadeState = {
     reason = nil,
     killLogUntil = 0,
 }
+local farmZoneSidestepHandler = nil
 
 local function resetBtRetreatState()
     btRetreatActive = false
@@ -20473,11 +20578,14 @@ local btOverclockState = {
     nextStepLabel = "None",
     probeStartAt = 0,
     probeStartBT = 0,
+    probeStartHpPct = 100,
     probeStepKey = nil,
+    probeRetreatAborts = {},
     baselineRatePerSec = 0,
     baselineStepKey = nil,
     baselineStartAt = 0,
     baselineStartBT = 0,
+    returnedFromRetreatAt = 0,
     activeWindowStartAt = 0,
     activeWindowStartBT = 0,
     activeStepKey = nil,
@@ -20593,8 +20701,47 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             end
         end
         if btOverclockState.state == "PROBING" then
-            btOverclockState.probeStepKey = nil
-            btOverclockState.state = "BASELINING"
+            local pKey = btOverclockState.probeStepKey
+            if pKey then
+                local rec = btOverclockState.probeRetreatAborts[pKey]
+                if not rec or (nowClock - rec.probeAbortWindowStartAt) > 120.0 then
+                    rec = {
+                        probeAbortCount = 1,
+                        probeAbortWindowStartAt = nowClock,
+                    }
+                    btOverclockState.probeRetreatAborts[pKey] = rec
+                else
+                    rec.probeAbortCount = rec.probeAbortCount + 1
+                end
+                local probeElapsed = math.max(0, nowClock - (btOverclockState.probeStartAt or nowClock))
+                local hpDrop = (btOverclockState.probeStartHpPct or 100) - State.getHpPercent()
+                local fastHpDrop = (probeElapsed < 7.0) and (hpDrop >= 15.0)
+                if rec.probeAbortCount >= 2 or fastHpDrop then
+                    local gatedLabel = tostring(btOverclockState.currentStepLabel or pKey)
+                    btOverclockState.gatedSteps[pKey] = {
+                        btAtGate = bt,
+                        btBucket = btBucket,
+                    }
+                    btOverclockState.probeStepKey = nil
+                    btOverclockState.state = "GATE-LOCKED"
+                    clearBtOverclockActiveWindow()
+                    Watcher.recordAction(
+                        "BT_OVERCLOCK",
+                        string.format(
+                            "Step %s probe-aborted by low HP, gating (aborts=%d, dHP=%.1f%%)",
+                            gatedLabel,
+                            rec.probeAbortCount,
+                            hpDrop
+                        )
+                    )
+                else
+                    btOverclockState.probeStepKey = nil
+                    btOverclockState.state = "BASELINING"
+                end
+            else
+                btOverclockState.probeStepKey = nil
+                btOverclockState.state = "BASELINING"
+            end
         elseif btOverclockState.state == "ACTIVE" then
             if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
                 btOverclockState.activeStepIdx = bestStepIdx
@@ -20604,7 +20751,10 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         btOverclockState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
         return bestStepIdx
     end
-    btOverclockState.wasRetreating = false
+    if btOverclockState.wasRetreating then
+        btOverclockState.wasRetreating = false
+        btOverclockState.returnedFromRetreatAt = nowClock
+    end
 
     local baselineElapsed = (btOverclockState.baselineStepKey == baseKey and btOverclockState.baselineStartAt > 0)
         and (nowClock - btOverclockState.baselineStartAt)
@@ -20628,6 +20778,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                     if (not gated) or (bt >= gated.btAtGate * 1.15) then
                         if gated and bt >= gated.btAtGate * 1.15 then
                             btOverclockState.gatedSteps[sKey] = nil
+                            btOverclockState.probeRetreatAborts[sKey] = nil
                         end
                         candidateIdx = idx
                     end
@@ -20648,6 +20799,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             btOverclockState.probeStepKey = chosenKey
             btOverclockState.probeStartAt = nowClock
             btOverclockState.probeStartBT = bt
+            btOverclockState.probeStartHpPct = State.getHpPercent()
             btOverclockState.state = "PROBING"
             clearBtOverclockActiveWindow()
         elseif btOverclockState.state == "PROBING" and (nowClock - btOverclockState.probeStartAt) >= 7.0 then
@@ -20706,12 +20858,13 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     end
 
     if chosenIdx == bestStepIdx then
+        local sinceRetreatReturn = nowClock - (btOverclockState.returnedFromRetreatAt or 0)
         if btOverclockState.baselineStepKey ~= baseKey then
             btOverclockState.baselineStepKey = baseKey
             btOverclockState.baselineStartAt = nowClock
             btOverclockState.baselineStartBT = bt
             btOverclockState.baselineRatePerSec = 0
-        elseif (nowClock - btOverclockState.baselineStartAt) >= 3.0 then
+        elseif sinceRetreatReturn >= 4.0 and (nowClock - btOverclockState.baselineStartAt) >= 3.0 then
             local dBase = bt - btOverclockState.baselineStartBT
             if dBase > 0 then
                 btOverclockState.baselineRatePerSec = dBase / (nowClock - btOverclockState.baselineStartAt)
@@ -22753,6 +22906,10 @@ function TrainService.triggerServerHop(reason, opts)
     return true
 end
 
+function TrainService.setFarmZoneSidestepHandler(fn)
+    farmZoneSidestepHandler = type(fn) == "function" and fn or nil
+end
+
 function TrainService.panicSafeZone()
     Config.set("pause_all", true)
     State.setPaused(true)
@@ -22803,11 +22960,11 @@ local function checkProximityThreat()
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp and (hrp.Position - myHrp.Position).Magnitude <= prof.radius then
+                local isHostile = KillLogService.isBlackListed(plr)
+                    or KillLogService.isEnemySquadMember(plr)
+                    or KillLogService.isRevengeTarget(plr)
                 local isThreat = true
                 if prof.smartOnly then
-                    local isHostile = KillLogService.isBlackListed(plr)
-                        or KillLogService.isEnemySquadMember(plr)
-                        or KillLogService.isRevengeTarget(plr)
                     if not isHostile then
                         local theirHum = char:FindFirstChildOfClass("Humanoid")
                         local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
@@ -22828,6 +22985,18 @@ local function checkProximityThreat()
                 if isThreat then
                     local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
                     local now = os.clock()
+                    if isFarming == true
+                        and Config.get("surv_prox_farm_zone_sidestep") == true
+                        and (not isHostile)
+                        and type(farmZoneSidestepHandler) == "function"
+                    then
+                        local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
+                        if okSide and sidestepped == true then
+                            Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
+                            State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
+                            return false
+                        end
+                    end
                     if (now - proxLoopWindowStart) > 90 then
                         proxLoopWindowStart = now
                         proxLoopCount = 0
@@ -22835,8 +23004,17 @@ local function checkProximityThreat()
                     proxLoopCount = proxLoopCount + 1
                     proxLastThreatPlr = plr
                     State.recordProxDodge()
-                    Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                    if prof.action == "Server Hop" then
+                    local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
+                    local sinceJoin = now - (tonumber(State.startedAt) or now)
+                    local sinceHop = (lastHopAt > 0) and (now - lastHopAt) or sinceJoin
+                    local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
+                    if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
+                        local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
+                        Movement.tpToSafeZone()
+                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                    elseif prof.action == "Server Hop" then
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
@@ -22848,9 +23026,11 @@ local function checkProximityThreat()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                         end
                     elseif prof.action == "Sky Perch (In-Bounds)" then
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     else
+                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                     end
@@ -23694,6 +23874,7 @@ function TrainService.destroy()
     cachedAuraVisible = false
     notifier = nil
     toggleSyncFn = nil
+    farmZoneSidestepHandler = nil
     if btFlyManaged then exitRealFly() end
     State.isBtDamaging = false
     currentDeathTrainActive = false
@@ -23936,6 +24117,63 @@ function UpgradeService.getAutoStatusText()
         stateStr,
         State.formatNumber(tokens)
     )
+end
+
+function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
+    local stat = tostring(activeStat or State.activeTrainStat or Config.get("tr_stat") or "PP")
+    if not VALID_STAT_SET[stat] then
+        stat = "PP"
+    end
+    local nextPrice, nextMulti = UpgradeService.getUpgradeInfo(stat)
+    local currentTokens = tonumber(State.getStat("Tokens")) or 0
+    local canAfford = (nextPrice > 0) and (currentTokens >= nextPrice)
+    local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
+    local etaSavedSec = nil
+    if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
+        local data = State.getClientData()
+        local curMulti = type(data) == "table" and parseNumeric(data[stat .. "Multiplier"]) or 0
+        local factor = 2
+        if curMulti > 0 and nextMulti > curMulti then
+            factor = nextMulti / curMulti
+        elseif nextMulti > 1 and nextMulti <= 4 then
+            factor = nextMulti
+        end
+        if factor > 1 then
+            etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
+        end
+    end
+
+    local summaryText
+    if nextPrice <= 0 then
+        summaryText = string.format("Next %s Multi: MAX", stat)
+    elseif etaSavedSec and etaSavedSec > 0 then
+        summaryText = string.format(
+            "Next %s x%s (%s Tok) cuts ETA by ~%s%s",
+            stat,
+            State.formatNumber(nextMulti),
+            State.formatNumber(nextPrice),
+            State.formatDuration(etaSavedSec),
+            canAfford and " [READY]" or ""
+        )
+    else
+        summaryText = string.format(
+            "Next %s x%s (%s Tok)%s",
+            stat,
+            State.formatNumber(nextMulti),
+            State.formatNumber(nextPrice),
+            canAfford and " [READY]" or ""
+        )
+    end
+
+    return {
+        stat = stat,
+        nextPrice = nextPrice,
+        nextMulti = nextMulti,
+        currentTokens = currentTokens,
+        canAfford = canAfford,
+        etaSavedSec = etaSavedSec,
+        summaryText = summaryText,
+    }
 end
 
 -- --- Manual & Auto Execution ---
@@ -24182,8 +24420,11 @@ function WebhookService.sendTest()
     return postPayload(url, { embeds = { embed } })
 end
 
-function WebhookService.notifyRareEvent(title, detail)
-    if Config.get("wh_enabled") ~= true or Config.get("wh_rare_drop") ~= true then
+function WebhookService.notifyRareEvent(title, detail, bypassRareToggle)
+    if Config.get("wh_enabled") ~= true then
+        return
+    end
+    if not bypassRareToggle and Config.get("wh_rare_drop") ~= true then
         return
     end
     local url = tostring(Config.get("wh_url") or "")
@@ -26132,6 +26373,11 @@ local function applyConfigPatch(hub, patch)
             if tog and type(tog.SetValue) == "function" then
                 pcall(tog.SetValue, tog, v)
             end
+        elseif type(v) == "number" then
+            local opt = hub and hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, v)
+            end
         else
             local opt = hub and hub.Options and hub.Options[k]
             if opt and type(opt.SetValue) == "function" then
@@ -26150,6 +26396,7 @@ local function applyConfigPatch(hub, patch)
     if patch.pause_all ~= nil then
         State.setPaused(patch.pause_all == true or State.updateGuardPaused == true)
     end
+    Config.flushIfDirty(true)
 end
 
 function TabCommand.resolveDecisionTrace()
@@ -26398,8 +26645,12 @@ function TabCommand.formatCharacterRichText()
         )
         or "Time Coins: Syncing..."
     local readinessLine = formatWalletReadinessLine()
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, activeStat, okEta and activeEta or nil)
+    local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -26412,6 +26663,7 @@ function TabCommand.formatCharacterRichText()
         State.formatNumber(s.Shards),
         Theme.escapeRichText(tcLine),
         Theme.escapeRichText(readinessLine),
+        Theme.escapeRichText(roiLine),
         Theme.escapeRichText(Theme.getActiveBoostsText()),
         Theme.escapeRichText(Theme.getPassiveBonusText())
     )
@@ -26624,6 +26876,81 @@ local function buildHeroAndControls(ctx, tab)
 end
 
 local PRESET_PATCHES = {
+    best_afk_farm = {
+        label = "Best AFK Farm",
+        icon = "crown",
+        extra = function()
+            pcall(TrainService.applyOptimalGameSettings)
+        end,
+        patch = {
+            pause_all = false,
+            tr_enabled = true,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            tr_mode = "Quest Priority Auto",
+            q_follow_priority_in_train = true,
+            tr_fallback_stat = "PP",
+            tr_bt_mode = "Death-Train",
+            tr_bt_chain_overclock = true,
+            tr_bt_chain_overclock_steps = 1,
+            tr_auto_chain = true,
+            tr_bt_hp_retreat = true,
+            tr_bt_hp_retreat_pct = 35,
+            tr_bt_hp_deep_retreat_pct = 25,
+            tr_bt_hp_emergency_pct = 15,
+            tr_bt_hp_return_pct = 80,
+            tr_dual_bt_fs = false,
+            tr_dual_bt_pp_fly = false,
+            tr_auto_weight = true,
+            tr_auto_dumbbell = true,
+            tr_concurrent_ms_jf = true,
+            tr_ms_jf_method = "Remote",
+            tr_dumbbell_farm_mobs = true,
+            tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
+            up_auto_multi = true,
+            up_buy_mode = "Match Active Training",
+            up_strict_priority = false,
+            gear_auto_best = true,
+            gear_auto_best_on_stat_switch = true,
+            q_auto_main = true,
+            q_auto_daily = true,
+            q_auto_weekly = true,
+            q_auto_collection = true,
+            q_auto_index = true,
+            event_auto_claim_enabled = true,
+            surv_prox_train_enabled = true,
+            surv_prox_train_radius = 140,
+            surv_prox_train_action = "SafeZone",
+            surv_prox_train_smart_only = true,
+            surv_prox_train_allow_friends = true,
+            surv_prox_train_allow_squad = true,
+            surv_prox_farm_enabled = true,
+            surv_prox_farm_radius = 160,
+            surv_prox_farm_action = "Server Hop",
+            surv_prox_farm_smart_only = true,
+            surv_prox_farm_zone_sidestep = true,
+            surv_prox_hop_grace_sec = 30,
+            surv_low_pop_hop = true,
+            surv_hop_max_players = 8,
+            surv_crowd_hop_enabled = true,
+            surv_crowd_hop_grace = 20,
+            surv_crowd_hop_fallback = "Smart (Lower Only)",
+            surv_auto_invis = true,
+            surv_auto_conceal_aura = true,
+            surv_bloxy_guard = true,
+            surv_human_input_ping = true,
+            surv_block_game_rejoin = true,
+            surv_keep_outside_safezone = true,
+            surv_ui_dodge = true,
+            surv_admin_guard = true,
+            surv_admin_action = "Server Hop",
+            surv_threat_alert_action = "Server Hop",
+            perf_extreme_afk = true,
+            perf_vfx_nuke = true,
+            perf_hide_drop_vfx = true,
+            perf_auto_save = true,
+        },
+    },
     quest_pilot = {
         label = "Quest Pilot",
         icon = "zap",
@@ -26725,6 +27052,7 @@ local function buildPresetSwitcher(ctx, tab)
     local hub = ctx.hub
     local presetBox = hub:addLeftGroupbox(tab, "1-Click Mode Switcher", "zap")
     local presets = {
+        { id = "best_afk_farm", label = "Best AFK Farm", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "quest_pilot", label = "Quest Pilot", accent = "active", onClick = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "bt_death", label = "BT Death-Train", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
@@ -27772,12 +28100,16 @@ local function buildProximityHopSubTab(ctx, box)
         })
         Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
         Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Only React To Stronger Players (>=50% MaxHP)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP Threat)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        if proxProf.prefix == "surv_prox_farm_" then
+            Theme.addToggle(pDep, "surv_prox_farm_zone_sidestep", "Sidestep Occupied Zone (45s)", "Skip to another safe mob zone for 45s before hopping when non-hostile player enters radius")
+        end
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
     end
 
     hub:addSectionHeader(box, "SERVER HOP")
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
+    Theme.addSlider(box, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
     box:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
         Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
@@ -28344,6 +28676,7 @@ local function buildWebhookSubTab(ctx, box)
     })
     Theme.addSlider(box, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
     Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
+    Theme.addToggle(box, "wh_stall_alert_enabled", "Alert Rate Drop / Stall", "Send Discord alert if active training rate drops or stalls")
     hub:addPairedButtons(box, {
         Text = "Send Test",
         Tooltip = "Send test webhook embed",
@@ -29553,6 +29886,7 @@ local function registerQuickCommands(hub, ctx)
         return 0
     end
     local cmds = {
+        { id = "mode_best_afk", title = "Mode: Best AFK Farm", subtitle = "Optimal endgame AFK farm, stealth, overclock & ROI", category = "Mode", keywords = "best afk farm preset optimal endgame", run = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "mode_quest", title = "Mode: Quest Pilot", subtitle = "Auto-route training to main quest priority", category = "Mode", keywords = "quest pilot auto train", run = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "mode_blitz", title = "Mode: Shard Blitz", subtitle = "Sweep all safe mob zones with dumbbell", category = "Mode", keywords = "shard blitz mob combat", run = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "mode_bt", title = "Mode: BT Death-Train", subtitle = "High-risk BT chain ladder training", category = "Mode", keywords = "bt death train body toughness", run = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
@@ -29943,6 +30277,21 @@ local recentActions = {}
 local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
+local stallAlertHandler = nil
+local rateWatchdog = {
+    stat = nil,
+    sessionStartedAt = 0,
+    peakRatePerSec = 0,
+    peakWindow = {},
+    lastSampleAt = 0,
+    degradedSinceAt = 0,
+    lastAlertAt = 0,
+    status = "OK",
+    currentRatePerSec = 0,
+    ratioPct = 100,
+    stalledSec = 0,
+    reason = "Healthy",
+}
 
 -- --- Helpers ---
 local function ensureDirs()
@@ -30096,6 +30445,118 @@ function Watcher.getPerfSnapshot()
     }
 end
 
+function Watcher.setStallAlertHandler(fn)
+    stallAlertHandler = type(fn) == "function" and fn or nil
+end
+
+function Watcher.getRateHealth()
+    return {
+        status = rateWatchdog.status,
+        stat = rateWatchdog.stat,
+        currentRatePerSec = rateWatchdog.currentRatePerSec,
+        peakRatePerSec = rateWatchdog.peakRatePerSec,
+        ratioPct = rateWatchdog.ratioPct,
+        stalledSec = rateWatchdog.stalledSec,
+        reason = rateWatchdog.reason,
+    }
+end
+
+function Watcher.stepRateWatchdog()
+    local now = os.clock()
+    if Config.get("tr_enabled") ~= true or State.paused == true then
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.reason = State.paused == true and "Paused" or "Training Off"
+        return
+    end
+
+    local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
+    local sessStart = tonumber(State.startedAt) or now
+    if activeStat ~= rateWatchdog.stat or sessStart ~= rateWatchdog.sessionStartedAt then
+        rateWatchdog.stat = activeStat
+        rateWatchdog.sessionStartedAt = sessStart
+        rateWatchdog.peakRatePerSec = 0
+        rateWatchdog.peakWindow = {}
+        rateWatchdog.lastSampleAt = 0
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.currentRatePerSec = 0
+        rateWatchdog.ratioPct = 100
+        rateWatchdog.reason = "Warming up"
+        return
+    end
+
+    local curRate = tonumber(State.getRollingRatePerSec(activeStat)) or 0
+    if curRate ~= curRate or curRate == math.huge or curRate < 0 then
+        curRate = 0
+    end
+
+    if (now - rateWatchdog.lastSampleAt) >= 1.0 then
+        rateWatchdog.lastSampleAt = now
+        table.insert(rateWatchdog.peakWindow, { t = now, rate = curRate })
+    end
+    local pruned = {}
+    local peakRate = 0
+    for _, entry in ipairs(rateWatchdog.peakWindow) do
+        if (now - entry.t) <= 600 then
+            table.insert(pruned, entry)
+            if entry.rate > peakRate then
+                peakRate = entry.rate
+            end
+        end
+    end
+    rateWatchdog.peakWindow = pruned
+    if curRate > peakRate then
+        peakRate = curRate
+    end
+
+    rateWatchdog.currentRatePerSec = curRate
+    rateWatchdog.peakRatePerSec = peakRate
+    local ratioPct = (peakRate > 0) and ((curRate / peakRate) * 100) or (curRate > 0 and 100 or 0)
+    rateWatchdog.ratioPct = math.floor(ratioPct * 10) / 10
+
+    local dropThresholdPct = tonumber(Config.get("wh_stall_drop_pct")) or 60
+    local minStallSec = tonumber(Config.get("wh_stall_min_sec")) or 300
+    local zeroAfterWarmup = (curRate == 0) and ((now - sessStart) >= 45 or peakRate > 0)
+    local rateDropped = (peakRate > 0) and (ratioPct < dropThresholdPct)
+
+    if zeroAfterWarmup or rateDropped then
+        if rateWatchdog.degradedSinceAt == 0 then
+            rateWatchdog.degradedSinceAt = now
+        end
+        local stalledSec = now - rateWatchdog.degradedSinceAt
+        rateWatchdog.stalledSec = math.floor(stalledSec)
+        if stalledSec >= minStallSec then
+            rateWatchdog.status = (curRate <= 0) and "STALLED" or "DEGRADED"
+            rateWatchdog.reason = string.format("%s rate %.1f%% of 10m peak for %ds", tostring(activeStat), rateWatchdog.ratioPct, rateWatchdog.stalledSec)
+            if (now - rateWatchdog.lastAlertAt) >= 900 then
+                rateWatchdog.lastAlertAt = now
+                Watcher.recordAction(
+                    "WATCHDOG",
+                    string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
+                )
+                if Config.get("wh_stall_alert_enabled") == true and type(stallAlertHandler) == "function" then
+                    pcall(
+                        stallAlertHandler,
+                        "SPTS Rate Stall Alert",
+                        string.format("[%s] %s | cur=%s/s, 10m peak=%s/s", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
+                    )
+                end
+            end
+        else
+            rateWatchdog.status = "OK"
+            rateWatchdog.reason = string.format("Monitoring drop (%.1f%% for %ds/%ds)", rateWatchdog.ratioPct, rateWatchdog.stalledSec, minStallSec)
+        end
+    else
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.reason = "Healthy"
+    end
+end
+
 function Watcher.dumpNow()
     if type(writefile) ~= "function" then
         return false, "writefile unavailable"
@@ -30140,6 +30601,22 @@ function Watcher.dumpNow()
         local okEta, etaRes = pcall(qs.getActiveTrainingEta)
         if okEta then
             trainingEta = etaRes
+        end
+    end
+    local presenceAura = nil
+    local okGs, gs = pcall(require, "services/gear_service")
+    if okGs and type(gs) == "table" and type(gs.getActivePresenceInfo) == "function" then
+        local okPr, prRes = pcall(gs.getActivePresenceInfo)
+        if okPr then
+            presenceAura = prRes
+        end
+    end
+    local tokenRoi = nil
+    local okUs, us = pcall(require, "services/upgrade_service")
+    if okUs and type(us) == "table" and type(us.getTokenRoiInfo) == "function" then
+        local okRoi, roiRes = pcall(us.getTokenRoiInfo, State.activeTrainStat, trainingEta)
+        if okRoi then
+            tokenRoi = roiRes
         end
     end
 
@@ -30191,6 +30668,9 @@ function Watcher.dumpNow()
         remotesPerMin = remotesPerMin,
         btRetreat = btRetreat,
         btLadder = btLadder,
+        rateHealth = Watcher.getRateHealth(),
+        presenceAura = presenceAura,
+        tokenRoi = tokenRoi,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
@@ -30510,6 +30990,9 @@ function Watcher.destroy()
     end
     highSignalActions = {}
     perfMetaProvider = nil
+    stallAlertHandler = nil
+    rateWatchdog.peakWindow = {}
+    rateWatchdog.degradedSinceAt = 0
 end
 
 return Watcher
