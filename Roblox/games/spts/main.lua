@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "f701255",
-    builtAt = "2026-12-15 12:43",
+    commit = "5756183",
+    builtAt = "2026-12-17 01:34",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "5756183", date = "2026-12-17", message = "feat(spts): add v5.1 BT chain overclock, upgrade fallthrough, presence aura, and UI perf/telemetry fixes" },
+        { hash = "81d838c", date = "2026-12-16", message = "fix(watchdog): resolve dumpsys display IDs, blank OCR fallback, 7555 alias dedupe, and presence 401 backoff" },
+        { hash = "5fa187f", date = "2026-12-15", message = "build(spts): rebuild main.lua bundle after upgrade and quest fixes" },
         { hash = "f701255", date = "2026-12-15", message = "fix(spts): filter Match Active Training by priority whitelist and skip concurrent Remote MS/JF quest takeover" },
         { hash = "8cfaf18", date = "2026-12-15", message = "chore(spts): rebuild main.lua bundle for ef344fc" },
         { hash = "ef344fc", date = "2026-12-15", message = "fix(spts): close Killing Intent exit leaks, add hazard check, and sync SwordRain 1.05s CD" },
         { hash = "2a992a9", date = "2026-12-15", message = "build(spts): rebuild main.lua bundle for Update 1.33" },
         { hash = "d379f12", date = "2026-12-15", message = "feat(spts): align PvE skills, cooldowns, and Killing Intent with Update 1.33" },
-        { hash = "76f2f05", date = "2026-12-14", message = "build(spts): rebuild main.lua bundle with quest survival guards" },
-        { hash = "68024b6", date = "2026-12-14", message = "fix(spts): guard quest auto-claims and Sath walk against survival states" },
-        { hash = "0a0a84b", date = "2026-12-14", message = "chore(spts): rebuild main.lua bundle for Update 1.32" },
     },
 }
 end
@@ -9970,6 +9970,8 @@ local DEFAULTS = {
     tr_manual_zone_pp = "",
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
+    tr_bt_chain_overclock = true,
+    tr_bt_chain_overclock_steps = 1,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
@@ -16060,6 +16062,14 @@ local needShardNpcProximity = false
 local isAutoRolling = false
 local rareDropCallback = nil
 
+local FULL_STAT_NAMES = {
+    FS = "FistStrength",
+    BT = "BodyToughness",
+    PP = "PsychicPower",
+    MS = "MovementSpeed",
+    JF = "JumpForce",
+}
+
 -- --- Helpers ---
 local function countInventoryItems()
     local data = State.getClientData()
@@ -16507,6 +16517,63 @@ function GearService.buyShopItem(itemId)
     return ok
 end
 
+local function equipBestPresenceForStat(statCode)
+    local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
+    if not fullStatName then
+        return nil
+    end
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if not items or not cfgItems or next(cfgItems) == nil then
+        return nil
+    end
+
+    local bestUid = nil
+    local bestPrimary = -1
+    local bestTotal = -1
+    local bestName = ""
+    for itemId, rawQty in pairs(items) do
+        local qty = type(rawQty) == "number" and rawQty
+            or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
+        if qty > 0 then
+            local meta = cfgItems[itemId]
+            if type(meta) == "table" and meta.Type == "Aura" then
+                local st = type(meta.Stat) == "table" and meta.Stat or {}
+                local primaryBonus = tonumber(st[fullStatName]) or tonumber(st[statCode]) or 0
+                local totalBonus = (tonumber(st.FistStrength) or 0)
+                    + (tonumber(st.BodyToughness) or 0)
+                    + (tonumber(st.PsychicPower) or 0)
+                if primaryBonus > bestPrimary or (primaryBonus == bestPrimary and totalBonus > bestTotal) then
+                    bestPrimary = primaryBonus
+                    bestTotal = totalBonus
+                    bestUid = itemId
+                    bestName = tostring(meta.Name or itemId)
+                end
+            end
+        end
+    end
+
+    if not bestUid then
+        return true
+    end
+
+    local eqTable = type(data.Equipped) == "table" and data.Equipped or nil
+    local mirrored = State.getMirroredSkins()
+    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    if equippedAura ~= nil and tostring(equippedAura) == tostring(bestUid) then
+        return true
+    end
+
+    local ok = State.fireRemote({ "InvRequest", "Equip", { UID = bestUid } })
+    if ok then
+        lastEquipBestAt = os.clock()
+        Watcher.recordAction("GEAR", string.format("Presence %s -> %s", tostring(statCode), bestName))
+    end
+    return ok
+end
+
 -- --- Auto Step ---
 function GearService.stepAuto()
     local now = os.clock()
@@ -16529,7 +16596,12 @@ function GearService.stepAuto()
             trainStatChangedAt = now
         end
         if (now - trainStatChangedAt) >= 1.5 and lastPresenceSyncStat ~= lastSeenTrainStat and (now - lastEquipBestAt) >= 5.0 then
-            if GearService.equipBestNow() then
+            local presenceRes = equipBestPresenceForStat(lastSeenTrainStat)
+            if presenceRes == nil then
+                if GearService.equipBestNow() then
+                    lastPresenceSyncStat = lastSeenTrainStat
+                end
+            elseif presenceRes == true then
                 lastPresenceSyncStat = lastSeenTrainStat
             end
         end
@@ -20394,6 +20466,148 @@ local function resetBtRetreatState()
     btTier2EnteredAt = 0
     btTier2EntryHpPct = 100
 end
+
+local btOverclockState = {
+    state = "OFF",
+    currentStepLabel = "None",
+    nextStepLabel = "None",
+    probeStartAt = 0,
+    probeStartBT = 0,
+    probeStepKey = nil,
+    baselineRatePerSec = 0,
+    baselineStepKey = nil,
+    baselineStartAt = 0,
+    baselineStartBT = 0,
+    gatedSteps = {},
+    activeStepIdx = 0,
+    baseStepIdx = 0,
+}
+
+local function formatBtStepLabel(step)
+    if not step or not step.area then
+        return "None"
+    end
+    local areaLbl = tostring(step.area.label or step.areaIdx or "?")
+    if (tonumber(step.chainIdx) or 0) > 0 then
+        return string.format("%s + C#%d", areaLbl, tonumber(step.chainIdx))
+    end
+    return areaLbl
+end
+
+local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btMode, isRetreating)
+    if bestStepIdx <= 0 or not ladder[bestStepIdx] then
+        btOverclockState.state = "OFF"
+        btOverclockState.probeStepKey = nil
+        btOverclockState.currentStepLabel = "None"
+        btOverclockState.nextStepLabel = "None"
+        return bestStepIdx
+    end
+
+    local overclockEnabled = (btMode == "Death-Train")
+        and (Config.get("tr_bt_chain_overclock") == true)
+        and (Config.get("tr_zone_mode") ~= "Manual")
+    local overclockSteps = math.clamp(math.floor(tonumber(Config.get("tr_bt_chain_overclock_steps")) or 1), 0, 2)
+    local btBucket = math.floor(math.log10(math.max(1, bt)) * 4)
+    local baseStep = ladder[bestStepIdx]
+    local baseKey = string.format("%d:%d", baseStep.chainIdx, baseStep.areaIdx)
+    local nowClock = os.clock()
+
+    if isRetreating then
+        btOverclockState.probeStepKey = nil
+        btOverclockState.currentStepLabel = formatBtStepLabel(baseStep)
+        btOverclockState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
+        return bestStepIdx
+    end
+
+    local candidateIdx = nil
+    local anySameChainHigher = false
+    if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 then
+        local sameChainCount = 0
+        for idx = bestStepIdx + 1, #ladder do
+            local st = ladder[idx]
+            if st.chainIdx == bestChainIdx then
+                sameChainCount = sameChainCount + 1
+                anySameChainHigher = true
+                local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
+                local gated = btOverclockState.gatedSteps[sKey]
+                if (not gated) or (bt >= gated.btAtGate * 1.15) then
+                    if gated and bt >= gated.btAtGate * 1.15 then
+                        btOverclockState.gatedSteps[sKey] = nil
+                    end
+                    candidateIdx = idx
+                end
+                if sameChainCount >= overclockSteps then
+                    break
+                end
+            end
+        end
+    end
+
+    local chosenIdx = bestStepIdx
+    if candidateIdx and ladder[candidateIdx] then
+        chosenIdx = candidateIdx
+        local chosenStep = ladder[chosenIdx]
+        local chosenKey = string.format("%d:%d", chosenStep.chainIdx, chosenStep.areaIdx)
+        if btOverclockState.probeStepKey ~= chosenKey then
+            btOverclockState.probeStepKey = chosenKey
+            btOverclockState.probeStartAt = nowClock
+            btOverclockState.probeStartBT = bt
+            btOverclockState.state = "PROBING"
+        elseif btOverclockState.state == "PROBING" and (nowClock - btOverclockState.probeStartAt) >= 7.0 then
+            local elapsed = math.max(1.0, nowClock - btOverclockState.probeStartAt)
+            local deltaBT = bt - btOverclockState.probeStartBT
+            local probeRate = deltaBT / elapsed
+            local baseRate = (btOverclockState.baselineStepKey == baseKey) and btOverclockState.baselineRatePerSec or 0
+            if deltaBT <= 0 or (baseRate > 0 and probeRate < baseRate) then
+                btOverclockState.gatedSteps[chosenKey] = {
+                    btAtGate = bt,
+                    btBucket = btBucket,
+                }
+                btOverclockState.probeStepKey = nil
+                btOverclockState.state = "GATE-LOCKED"
+                chosenIdx = bestStepIdx
+                Watcher.recordAction(
+                    "BT_OVERCLOCK",
+                    string.format(
+                        "Step %s + Chain #%d server-gated (dBT=%s), falling back",
+                        tostring(chosenStep.area and chosenStep.area.label or chosenStep.areaIdx),
+                        chosenStep.chainIdx,
+                        State.formatNumber(deltaBT)
+                    )
+                )
+            else
+                btOverclockState.state = "ACTIVE"
+            end
+        end
+    else
+        btOverclockState.probeStepKey = nil
+        if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 and anySameChainHigher then
+            btOverclockState.state = "GATE-LOCKED"
+        else
+            btOverclockState.state = "OFF"
+        end
+    end
+
+    if chosenIdx == bestStepIdx then
+        if btOverclockState.baselineStepKey ~= baseKey then
+            btOverclockState.baselineStepKey = baseKey
+            btOverclockState.baselineStartAt = nowClock
+            btOverclockState.baselineStartBT = bt
+            btOverclockState.baselineRatePerSec = 0
+        elseif (nowClock - btOverclockState.baselineStartAt) >= 3.0 then
+            local dBase = bt - btOverclockState.baselineStartBT
+            if dBase > 0 then
+                btOverclockState.baselineRatePerSec = dBase / (nowClock - btOverclockState.baselineStartAt)
+            end
+        end
+    end
+
+    btOverclockState.activeStepIdx = chosenIdx
+    btOverclockState.baseStepIdx = bestStepIdx
+    btOverclockState.currentStepLabel = formatBtStepLabel(ladder[chosenIdx])
+    btOverclockState.nextStepLabel = formatBtStepLabel(ladder[chosenIdx + 1])
+    return chosenIdx
+end
 local wasDead = false
 local warnConn = nil
 local lastFlyAttemptAt = 0
@@ -21037,6 +21251,26 @@ function TrainService.getBtRetreatState()
         emergency = btEmergencyRetreat,
         appliedChainIdx = appliedChainIdx,
         liveChainTier = getLiveBTChainTier(),
+    }
+end
+
+function TrainService.getBtLadderTelemetry()
+    local bt = math.max(1, tonumber(State.getStat("BT")) or 0)
+    local effMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
+    local ratio = effMaxHp / bt
+    local text = string.format(
+        "BT Ladder: %s | Next: %s | Overclock: %s | HP/BT: %.2fx",
+        tostring(btOverclockState.currentStepLabel or "None"),
+        tostring(btOverclockState.nextStepLabel or "None"),
+        tostring(btOverclockState.state or "OFF"),
+        ratio
+    )
+    return {
+        currentStep = btOverclockState.currentStepLabel or "None",
+        nextStep = btOverclockState.nextStepLabel or "None",
+        overclockState = btOverclockState.state or "OFF",
+        hpBtRatio = ratio,
+        text = text,
     }
 end
 
@@ -21746,7 +21980,11 @@ local function trainBT()
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
-                local returnPct = math.max(retreatPct + 5, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
+                local ocOn = (btMode == "Death-Train")
+                    and (Config.get("tr_bt_chain_overclock") == true)
+                    and ((tonumber(Config.get("tr_bt_chain_overclock_steps")) or 1) > 0)
+                local minHyst = ocOn and 15 or 5
+                local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
                 if not btRetreatActive and hpPct <= retreatPct then
                     btRetreatActive = true
                 elseif btRetreatActive and hpPct >= returnPct then
@@ -21755,6 +21993,17 @@ local function trainBT()
             end
         else
             resetBtRetreatState()
+        end
+
+        if #ladder > 0 and bestStepIdx > 0 then
+            local chosenIdx = resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btMode, btRetreatActive)
+            if not btRetreatActive and chosenIdx ~= bestStepIdx and ladder[chosenIdx] then
+                local chosenStep = ladder[chosenIdx]
+                bestArea = chosenStep.area
+                bestChainIdx = chosenStep.chainIdx
+                isDeath = chosenStep.isDeath == true
+                currentDeathTrainActive = isDeath
+            end
         end
 
         local wantDualFlyBT = (not btRetreatActive)
@@ -21834,7 +22083,12 @@ local function trainBT()
                     retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
             else
-                local retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
+                local retreatStep
+                if btOverclockState.activeStepIdx > bestStepIdx and bestStepIdx > 0 then
+                    retreatStep = ladder[bestStepIdx]
+                else
+                    retreatStep = (bestStepIdx > 1) and ladder[bestStepIdx - 1] or nil
+                end
                 if retreatStep and retreatStep.area then
                     applyLadderStep(retreatStep, false)
                     State.setDoing(
@@ -23430,6 +23684,9 @@ function UpgradeService.getAllowedStats()
                     syncLabel = primary .. "+" .. dual
                 else
                     syncLabel = primary
+                end
+                if Config.get("up_strict_priority") ~= true then
+                    appendPriorityStats(allowed, seen)
                 end
             else
                 syncLabel = primary .. "(Skip)->Priority"
@@ -25720,8 +25977,10 @@ local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
+local GearService = require("services/gear_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
 
 -- --- Module ---
@@ -25787,7 +26046,7 @@ function TabCommand.resolveDecisionTrace()
         end
         return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
     end
-    if mode == "Training" then
+    if string.sub(mode, 1, 5) == "Train" then
         local trMode = tostring(Config.get("tr_mode") or "Manual")
         local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
         if string.find(trMode, "Quest", 1, true) then
@@ -25933,6 +26192,61 @@ function TabCommand.formatQuestEtaRichText()
     return table.concat(lines, "\n")
 end
 
+local function formatWalletReadinessLine()
+    local upText = "Up: MAX"
+    local okAllowed, allowed = pcall(UpgradeService.getAllowedStats)
+    if okAllowed and type(allowed) == "table" then
+        local tokens = tonumber(State.getStat("Tokens")) or 0
+        for _, code in ipairs(allowed) do
+            local price, nextMulti = UpgradeService.getUpgradeInfo(code)
+            if price > 0 then
+                if tokens >= price then
+                    upText = string.format("Up: %s x%s [READY]", tostring(code), State.formatNumber(nextMulti))
+                else
+                    upText = string.format("Up: %s (%s/%s)", tostring(code), State.formatNumber(tokens), State.formatNumber(price))
+                end
+                break
+            end
+        end
+    end
+
+    local packText = "Pack: --"
+    local packs = Registry.getPacks()
+    if type(packs) == "table" and #packs > 0 then
+        local packId = tonumber(Config.get("pack_id")) or 1
+        local targetPack = nil
+        for _, p in ipairs(packs) do
+            if p.id == packId then
+                targetPack = p
+                break
+            end
+        end
+        if targetPack and GearService.isPackOwned(targetPack.id) then
+            for _, p in ipairs(packs) do
+                if not GearService.isPackOwned(p.id) then
+                    targetPack = p
+                    break
+                end
+            end
+        end
+        targetPack = targetPack or packs[1]
+        if targetPack then
+            if GearService.isPackOwned(targetPack.id) then
+                packText = string.format("Pack #%d [OWNED]", targetPack.id)
+            else
+                local shards = tonumber(State.getStat("Shards")) or 0
+                local price = tonumber(targetPack.price) or 0
+                if price > 0 and shards >= price then
+                    packText = string.format("Pack #%d [READY]", targetPack.id)
+                elseif price > 0 then
+                    packText = string.format("Pack #%d (%s/%s)", targetPack.id, State.formatNumber(shards), State.formatNumber(price))
+                end
+            end
+        end
+    end
+    return upText .. " | " .. packText
+end
+
 function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
@@ -25946,8 +26260,9 @@ function TabCommand.formatCharacterRichText()
             tonumber(tc.nextCoinMin) or 0
         )
         or "Time Coins: Syncing..."
+    local readinessLine = formatWalletReadinessLine()
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -25959,6 +26274,7 @@ function TabCommand.formatCharacterRichText()
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
         Theme.escapeRichText(tcLine),
+        Theme.escapeRichText(readinessLine),
         Theme.escapeRichText(Theme.getActiveBoostsText()),
         Theme.escapeRichText(Theme.getPassiveBonusText())
     )
@@ -28152,6 +28468,12 @@ local function buildBtLadderSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, probe up to 1-2 higher same-chain BT pools with 7s live gain verification and safe step-down")
+    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 2, 0, " step")
+    ctx.btLadderStatusLabel = box:AddLabel({
+        Text = "BT Ladder: Idle",
+        DoesWrap = true,
+    })
     local retreatTog = Theme.addToggle(box, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
     local retreatDep = hub:addDependencyBox(box)
     Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
@@ -28375,6 +28697,14 @@ function TabTraining.refresh(ctx, now, lastRefreshAt)
         local ok, txt = pcall(TrainService.getChainDumbbellStatus)
         if ok and type(txt) == "string" then
             ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, txt)
+        end
+    end
+    if ctx.btLadderStatusLabel and Theme.isLabelVisible(ctx.btLadderStatusLabel) then
+        local ok, tel = pcall(TrainService.getBtLadderTelemetry)
+        if ok and type(tel) == "table" and type(tel.text) == "string" then
+            ctx.setLabelIfChanged("btLadderStatus", ctx.btLadderStatusLabel, tel.text)
+        elseif ok and type(tel) == "string" then
+            ctx.setLabelIfChanged("btLadderStatus", ctx.btLadderStatusLabel, tel)
         end
     end
 end
@@ -28859,7 +29189,7 @@ local function updateMiniHud(ctx, perf)
             status = "paused"
         elseif State.isEvading == true or State.isCombatRetreating == true then
             status = "retreat"
-        elseif mode == "Combat" or mode == "Training" then
+        elseif mode == "Combat" or string.sub(mode, 1, 5) == "Train" then
             status = "active"
         end
         if type(pill.setStatus) == "function" then
@@ -29302,15 +29632,24 @@ local function startLiveRefreshLoop(ctx)
     task.spawn(function()
         local lastAfkAt = 0
         while UI.running and State.running do
-            local t0 = os.clock()
-            local perf = Watcher.getPerfSnapshot()
-            updateMiniHud(ctx, perf)
-            refreshActiveTab(ctx, lastRefreshAt)
-            if (t0 - lastAfkAt) >= 2.0 then
-                lastAfkAt = t0
-                updateAfkOverlay(ctx, perf)
+            local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+            local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
+            local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
+            if mainVisible or miniVisible or afkVisible then
+                local t0 = os.clock()
+                local perf = Watcher.getPerfSnapshot()
+                if miniVisible then
+                    updateMiniHud(ctx, perf)
+                end
+                if mainVisible then
+                    refreshActiveTab(ctx, lastRefreshAt)
+                end
+                if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                    lastAfkAt = t0
+                    updateAfkOverlay(ctx, perf)
+                end
+                Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
-            Watcher.recordTiming("ui_refresh", os.clock() - t0)
             task.wait(1.0)
         end
     end)
