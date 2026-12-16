@@ -24,6 +24,8 @@ import type {
   RobloxLivePresence,
   SessionSummary,
   ShaderCacheInfo,
+  ShadowCleanupResult,
+  SptsTelemetryStatus,
   SystemMetrics,
   TimerResolutionInfo,
   ToastMessage,
@@ -189,10 +191,13 @@ interface DashboardState {
   chartZoom: 5 | 15 | 30;
   deepCleanPreview: DeepCleanPreviewItem[];
   autoCleanStatus: AutoCleanStatus | null;
+  sptsStatus: SptsTelemetryStatus | null;
 
   isDeepCleaning: boolean;
   isScanningClean: boolean;
   isCompactingVdi: boolean;
+  isCleaningComponents: boolean;
+  isCleaningShadows: boolean;
   isBoosting: boolean;
   isTestingAlert: boolean;
   isSavingAlerts: boolean;
@@ -235,6 +240,7 @@ interface DashboardState {
   setChartZoom: (zoom: 5 | 15 | 30) => void;
   setDeepCleanPreview: (items: DeepCleanPreviewItem[]) => void;
   setAutoCleanStatus: (status: AutoCleanStatus) => void;
+  setSptsStatus: (status: SptsTelemetryStatus) => void;
   updateAutoBoost: (partial: Partial<AutoBoostConfig>) => void;
   setTimerResolution: (t: TimerResolutionInfo) => void;
   setPcoreAffinity: (a: CoreAffinityInfo) => void;
@@ -326,10 +332,13 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   chartZoom: 30,
   deepCleanPreview: [],
   autoCleanStatus: null,
+  sptsStatus: null,
 
   isDeepCleaning: false,
   isScanningClean: false,
   isCompactingVdi: false,
+  isCleaningComponents: false,
+  isCleaningShadows: false,
   isBoosting: false,
   isTestingAlert: false,
   isSavingAlerts: false,
@@ -431,6 +440,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
   setChartZoom: (chartZoom) => set({ chartZoom }),
   setDeepCleanPreview: (deepCleanPreview) => set({ deepCleanPreview }),
   setAutoCleanStatus: (autoCleanStatus) => set({ autoCleanStatus }),
+  setSptsStatus: (sptsStatus) => set({ sptsStatus }),
 
   updateAutoBoost: (partial) =>
     set((s) => {
@@ -797,6 +807,7 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         pcoreAffinity: data.pcore_affinity ?? s.pcoreAffinity,
         shaderCache: data.shader_cache ?? s.shaderCache,
         autoCleanStatus: data.auto_clean_status ?? s.autoCleanStatus,
+        sptsStatus: data.spts_status ?? s.sptsStatus,
         lastVdiCompactResult:
           data.auto_clean_status?.last_vdi_compact_result ?? s.lastVdiCompactResult,
         alertsStatus: data.alerts_status ?? s.alertsStatus,

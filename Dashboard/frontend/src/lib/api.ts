@@ -3,6 +3,11 @@ import type {
   AlertsPurgeResult,
   AlertsStatus,
   AlertTestResult,
+  ComponentCleanupPreview,
+  ComponentCleanupResult,
+  ShadowCleanupPreview,
+  ShadowCleanupResult,
+  SptsTelemetryStatus,
   TunnelRestartResult,
 } from '../types/dashboard';
 import { isRecord } from '../types/ws';
@@ -126,6 +131,16 @@ export async function postRestartTunnel(
   return apiFetch<TunnelRestartResult>(
     '/api/tunnel/restart',
     { method: 'POST', body: JSON.stringify({}) },
+    token
+  );
+}
+
+export async function fetchSptsStatus(
+  token: string
+): Promise<ApiResponse<SptsTelemetryStatus>> {
+  return apiFetch<SptsTelemetryStatus>(
+    '/api/spts/status',
+    { method: 'GET' },
     token
   );
 }

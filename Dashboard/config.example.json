@@ -85,7 +85,9 @@
     "notify_on_drift": true,
     "notify_on_tunnel_change": true,
     "notify_on_net_outage": true,
-    "notify_on_auto_clean": true
+    "notify_on_auto_clean": true,
+    "notify_on_spts_stall": true,
+    "notify_on_spts_milestone": true
   },
   "tunnel": {
     "provider": "ngrok",

@@ -57,6 +57,7 @@ from backend.services.mumu_monitor import (
     set_instance_username,
     update_game_preset,
 )
+from backend.services.spts_telemetry import get_spts_telemetry_status
 from backend.services.telemetry import (
     flush_dns_cache,
     get_network_observatory,
@@ -161,6 +162,12 @@ async def api_auth_status(request: Request):
 
 
 # --- MuMu & Bot Endpoints ---
+@router.get("/api/spts/status")
+async def api_spts_status():
+    status = await asyncio.to_thread(get_spts_telemetry_status)
+    return JSONResponse(status)
+
+
 @router.get("/api/mumu/presets")
 async def api_mumu_get_presets():
     presets = await asyncio.to_thread(get_game_presets)

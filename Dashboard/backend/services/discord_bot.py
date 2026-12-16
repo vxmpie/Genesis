@@ -60,6 +60,7 @@ from backend.services.mumu_monitor import (
     recover_roblox_instance,
 )
 from backend.services.telemetry import get_session_summary, get_system_metrics, get_top_processes
+from backend.services.spts_telemetry import format_duration_seconds, get_spts_telemetry_status
 from backend.services.tunnel import get_tunnel_status
 
 # --- Constants & Motherboard Topology ---
@@ -290,11 +291,27 @@ SLASH_COMMANDS: list[dict] = [
         ],
     },
     {
+        "_group_en": "MuMu Drone Fleet",
+        "_group_th": "จัดการจอ MuMu และบอท Roblox",
+        "_desc_th": "ดูค่า Telemetry สดของบอท SPTS (โหมด, เรท, เควส, Token ROI, HP, FPS, Rate Health)",
+        "name": "spts",
+        "description": "Inspect live SPTS farm telemetry, rate health, quest ETA, and token ROI",
+        "type": 1,
+    },
+    {
         "_group_en": "Omniscient Intel Cortex",
         "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
         "_desc_th": "เรดาร์อัปเดต Google AI, โมเดล Gemini, DeepMind, Gemini CLI และเวอร์ชัน Antigravity ในเครื่อง",
         "name": "google",
         "description": "Google, Gemini models, DeepMind, Gemini CLI & local Antigravity radar",
+        "type": 1,
+    },
+    {
+        "_group_en": "MuMu Drone Fleet",
+        "_group_th": "จัดการจอ MuMu และบอท Roblox",
+        "_desc_th": "ดูค่า Telemetry สดของบอท SPTS (โหมด, เรท, เควส, Token ROI, HP, FPS, Rate Health)",
+        "name": "spts",
+        "description": "Inspect live SPTS farm telemetry, rate health, quest ETA, and token ROI",
         "type": 1,
     },
     {
@@ -306,6 +323,14 @@ SLASH_COMMANDS: list[dict] = [
         "type": 1,
     },
     {
+        "_group_en": "MuMu Drone Fleet",
+        "_group_th": "จัดการจอ MuMu และบอท Roblox",
+        "_desc_th": "ดูค่า Telemetry สดของบอท SPTS (โหมด, เรท, เควส, Token ROI, HP, FPS, Rate Health)",
+        "name": "spts",
+        "description": "Inspect live SPTS farm telemetry, rate health, quest ETA, and token ROI",
+        "type": 1,
+    },
+    {
         "_group_en": "Omniscient Intel Cortex",
         "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
         "_desc_th": "ดึง Hacker News, GitHub Trending, CISA Zero-Day CVE และ The Verge",
@@ -314,11 +339,27 @@ SLASH_COMMANDS: list[dict] = [
         "type": 1,
     },
     {
+        "_group_en": "MuMu Drone Fleet",
+        "_group_th": "จัดการจอ MuMu และบอท Roblox",
+        "_desc_th": "ดูค่า Telemetry สดของบอท SPTS (โหมด, เรท, เควส, Token ROI, HP, FPS, Rate Health)",
+        "name": "spts",
+        "description": "Inspect live SPTS farm telemetry, rate health, quest ETA, and token ROI",
+        "type": 1,
+    },
+    {
         "_group_en": "Omniscient Intel Cortex",
         "_group_th": "เรดาร์ข่าวสารและข้อมูลโลก",
         "_desc_th": "ดึงข่าวโลก BBC, สภาพอากาศ กทม., ราคาคริปโต/THB และ GitHub Activity",
         "name": "world",
         "description": "Planetary World Pulse, Bangkok Weather, Markets & GitHub Radar",
+        "type": 1,
+    },
+    {
+        "_group_en": "MuMu Drone Fleet",
+        "_group_th": "จัดการจอ MuMu และบอท Roblox",
+        "_desc_th": "ดูค่า Telemetry สดของบอท SPTS (โหมด, เรท, เควส, Token ROI, HP, FPS, Rate Health)",
+        "name": "spts",
+        "description": "Inspect live SPTS farm telemetry, rate health, quest ETA, and token ROI",
         "type": 1,
     },
     {
@@ -1278,6 +1319,78 @@ def build_processes_payload(lang: str | None = None) -> dict:
         }
     ]
     return {"embeds": [embed], "components": components}
+
+
+def build_spts_payload(lang: str | None = None) -> dict:
+    mode = normalize_lang(lang or get_current_lang())
+    status = get_spts_telemetry_status()
+    snap = status.get("snapshot") if isinstance(status, dict) else None
+
+    if not status.get("available") or not isinstance(snap, dict):
+        embed = {
+            "title": "[IDLE] SPTS Live Telemetry",
+            "description": tr(
+                mode,
+                "Waiting for SPTS snapshot from MuMu ADB. No active diagnostic file found.",
+                "กำลังรอข้อมูล SPTS จาก MuMu ADB ยังไม่พบไฟล์ snapshot ที่ใช้งานอยู่",
+            ),
+            "color": 0x64748B,
+            "footer": {"text": f"Genesis Motherboard SPTS Telemetry | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+            "timestamp": _utc_iso_now(),
+        }
+        return {"embeds": [embed]}
+
+    rate_health = snap.get("rate_health") or {}
+    rh_status = str(rate_health.get("status") or "OK").upper()
+    is_stale = bool(snap.get("is_stale", False))
+    stale_sec = int(snap.get("stale_seconds") or 0)
+    age_text = format_duration_seconds(stale_sec)
+    if is_stale:
+        age_text = f"{age_text} (STALE)"
+
+    if rh_status == "STALLED" or is_stale:
+        color = 0xEF4444
+        tag = "[STALLED]" if rh_status == "STALLED" else "[STALE]"
+    elif rh_status == "DEGRADED":
+        color = 0xF59E0B
+        tag = "[DEGRADED]"
+    else:
+        color = 0x10B981
+        tag = "[OK]"
+
+    perf = snap.get("perf") or {}
+    bt_ladder = snap.get("bt_ladder") or {}
+    presence_aura = snap.get("presence_aura") or {}
+    token_roi = snap.get("token_roi") or {}
+    training_eta = snap.get("training_eta") or {}
+
+    inst_label = str(snap.get("instance_name") or snap.get("serial") or "MuMu")
+    hp_val = float(snap.get("hp_pct", 100.0))
+    deaths_val = int(snap.get("deaths", 0))
+    fps_val = int(perf.get("fps", 0))
+
+    fields = [
+        {"name": "Active Mode", "value": f"`{strip_emojis(str(snap.get('active_mode') or 'Idle'))}`", "inline": True},
+        {"name": "Current Zone", "value": f"`{strip_emojis(str(snap.get('current_zone') or 'Unknown'))}`", "inline": True},
+        {"name": "Live Rate/hr", "value": f"`{snap.get('live_rate_display') or '0/hr'}`", "inline": True},
+        {"name": "Main Quest ETA", "value": f"`#{snap.get('main_quest_no', 0)} | {training_eta.get('display', 'N/A')}`", "inline": True},
+        {"name": "Token ROI", "value": f"`{token_roi.get('display', 'N/A')}`", "inline": True},
+        {"name": "BT Overclock", "value": f"`{bt_ladder.get('display', 'Inactive')}`", "inline": True},
+        {"name": "Presence Aura", "value": f"`{presence_aura.get('display', 'None')}`", "inline": True},
+        {"name": "HP% / Deaths / FPS", "value": f"`{hp_val:.0f}% / {deaths_val} / {fps_val} FPS`", "inline": True},
+        {"name": "Rate Health", "value": f"`{rh_status} ({rate_health.get('ratio_pct', 100)}%)`", "inline": True},
+        {"name": "Snapshot Age", "value": f"`{age_text}`", "inline": True},
+    ]
+
+    embed = {
+        "title": f"{tag} SPTS Live Telemetry - {strip_emojis(inst_label)}",
+        "description": strip_emojis(str(rate_health.get("reason") or "Healthy")),
+        "color": color,
+        "fields": fields,
+        "footer": {"text": f"Genesis Motherboard SPTS Telemetry | Mode: {mode.upper()} | Host: {socket.gethostname()}"},
+        "timestamp": _utc_iso_now(),
+    }
+    return {"embeds": [embed]}
 
 
 def build_mumu_payload(lang: str | None = None) -> dict:
@@ -2275,6 +2388,9 @@ async def _execute_command_action(
 
     if action == "status":
         return await asyncio.to_thread(build_status_payload, lang), None
+
+    if action == "spts":
+        return await asyncio.to_thread(build_spts_payload, lang), None
 
     if action in ("deck", "bridge", "deck_refresh"):
         return await asyncio.to_thread(build_deck_payload, lang), None

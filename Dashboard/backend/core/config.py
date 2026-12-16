@@ -41,6 +41,8 @@ DEFAULT_ALERTS_CONFIG: dict = {
     "notify_on_tunnel_change": True,
     "notify_on_net_outage": True,
     "notify_on_auto_clean": True,
+    "notify_on_spts_stall": True,
+    "notify_on_spts_milestone": True,
 }
 
 ALERT_TOGGLE_KEYS = (
@@ -53,6 +55,8 @@ ALERT_TOGGLE_KEYS = (
     "notify_on_tunnel_change",
     "notify_on_net_outage",
     "notify_on_auto_clean",
+    "notify_on_spts_stall",
+    "notify_on_spts_milestone",
 )
 
 DEFAULT_CONFIG: dict = {
