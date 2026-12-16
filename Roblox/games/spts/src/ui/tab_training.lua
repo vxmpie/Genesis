@@ -102,6 +102,12 @@ local function buildBtLadderSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, probe up to 1-2 higher same-chain BT pools with 7s live gain verification and safe step-down")
+    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 2, 0, " step")
+    ctx.btLadderStatusLabel = box:AddLabel({
+        Text = "BT Ladder: Idle",
+        DoesWrap = true,
+    })
     local retreatTog = Theme.addToggle(box, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
     local retreatDep = hub:addDependencyBox(box)
     Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
@@ -325,6 +331,14 @@ function TabTraining.refresh(ctx, now, lastRefreshAt)
         local ok, txt = pcall(TrainService.getChainDumbbellStatus)
         if ok and type(txt) == "string" then
             ctx.setLabelIfChanged("chainDbStatus", ctx.chainDbStatusLabel, txt)
+        end
+    end
+    if ctx.btLadderStatusLabel and Theme.isLabelVisible(ctx.btLadderStatusLabel) then
+        local ok, tel = pcall(TrainService.getBtLadderTelemetry)
+        if ok and type(tel) == "table" and type(tel.text) == "string" then
+            ctx.setLabelIfChanged("btLadderStatus", ctx.btLadderStatusLabel, tel.text)
+        elseif ok and type(tel) == "string" then
+            ctx.setLabelIfChanged("btLadderStatus", ctx.btLadderStatusLabel, tel)
         end
     end
 end

@@ -4,8 +4,10 @@ local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
+local GearService = require("services/gear_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
+local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
 
 -- --- Module ---
@@ -71,7 +73,7 @@ function TabCommand.resolveDecisionTrace()
         end
         return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
     end
-    if mode == "Training" then
+    if string.sub(mode, 1, 5) == "Train" then
         local trMode = tostring(Config.get("tr_mode") or "Manual")
         local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
         if string.find(trMode, "Quest", 1, true) then
@@ -217,6 +219,61 @@ function TabCommand.formatQuestEtaRichText()
     return table.concat(lines, "\n")
 end
 
+local function formatWalletReadinessLine()
+    local upText = "Up: MAX"
+    local okAllowed, allowed = pcall(UpgradeService.getAllowedStats)
+    if okAllowed and type(allowed) == "table" then
+        local tokens = tonumber(State.getStat("Tokens")) or 0
+        for _, code in ipairs(allowed) do
+            local price, nextMulti = UpgradeService.getUpgradeInfo(code)
+            if price > 0 then
+                if tokens >= price then
+                    upText = string.format("Up: %s x%s [READY]", tostring(code), State.formatNumber(nextMulti))
+                else
+                    upText = string.format("Up: %s (%s/%s)", tostring(code), State.formatNumber(tokens), State.formatNumber(price))
+                end
+                break
+            end
+        end
+    end
+
+    local packText = "Pack: --"
+    local packs = Registry.getPacks()
+    if type(packs) == "table" and #packs > 0 then
+        local packId = tonumber(Config.get("pack_id")) or 1
+        local targetPack = nil
+        for _, p in ipairs(packs) do
+            if p.id == packId then
+                targetPack = p
+                break
+            end
+        end
+        if targetPack and GearService.isPackOwned(targetPack.id) then
+            for _, p in ipairs(packs) do
+                if not GearService.isPackOwned(p.id) then
+                    targetPack = p
+                    break
+                end
+            end
+        end
+        targetPack = targetPack or packs[1]
+        if targetPack then
+            if GearService.isPackOwned(targetPack.id) then
+                packText = string.format("Pack #%d [OWNED]", targetPack.id)
+            else
+                local shards = tonumber(State.getStat("Shards")) or 0
+                local price = tonumber(targetPack.price) or 0
+                if price > 0 and shards >= price then
+                    packText = string.format("Pack #%d [READY]", targetPack.id)
+                elseif price > 0 then
+                    packText = string.format("Pack #%d (%s/%s)", targetPack.id, State.formatNumber(shards), State.formatNumber(price))
+                end
+            end
+        end
+    end
+    return upText .. " | " .. packText
+end
+
 function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
@@ -230,8 +287,9 @@ function TabCommand.formatCharacterRichText()
             tonumber(tc.nextCoinMin) or 0
         )
         or "Time Coins: Syncing..."
+    local readinessLine = formatWalletReadinessLine()
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -243,6 +301,7 @@ function TabCommand.formatCharacterRichText()
         State.formatNumber(s.Tokens),
         State.formatNumber(s.Shards),
         Theme.escapeRichText(tcLine),
+        Theme.escapeRichText(readinessLine),
         Theme.escapeRichText(Theme.getActiveBoostsText()),
         Theme.escapeRichText(Theme.getPassiveBonusText())
     )

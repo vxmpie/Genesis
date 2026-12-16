@@ -103,6 +103,9 @@ function UpgradeService.getAllowedStats()
                 else
                     syncLabel = primary
                 end
+                if Config.get("up_strict_priority") ~= true then
+                    appendPriorityStats(allowed, seen)
+                end
             else
                 syncLabel = primary .. "(Skip)->Priority"
                 appendPriorityStats(allowed, seen)

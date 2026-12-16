@@ -77,7 +77,7 @@ local function updateMiniHud(ctx, perf)
             status = "paused"
         elseif State.isEvading == true or State.isCombatRetreating == true then
             status = "retreat"
-        elseif mode == "Combat" or mode == "Training" then
+        elseif mode == "Combat" or string.sub(mode, 1, 5) == "Train" then
             status = "active"
         end
         if type(pill.setStatus) == "function" then
@@ -520,15 +520,24 @@ local function startLiveRefreshLoop(ctx)
     task.spawn(function()
         local lastAfkAt = 0
         while UI.running and State.running do
-            local t0 = os.clock()
-            local perf = Watcher.getPerfSnapshot()
-            updateMiniHud(ctx, perf)
-            refreshActiveTab(ctx, lastRefreshAt)
-            if (t0 - lastAfkAt) >= 2.0 then
-                lastAfkAt = t0
-                updateAfkOverlay(ctx, perf)
+            local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+            local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
+            local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
+            if mainVisible or miniVisible or afkVisible then
+                local t0 = os.clock()
+                local perf = Watcher.getPerfSnapshot()
+                if miniVisible then
+                    updateMiniHud(ctx, perf)
+                end
+                if mainVisible then
+                    refreshActiveTab(ctx, lastRefreshAt)
+                end
+                if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                    lastAfkAt = t0
+                    updateAfkOverlay(ctx, perf)
+                end
+                Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
-            Watcher.recordTiming("ui_refresh", os.clock() - t0)
             task.wait(1.0)
         end
     end)

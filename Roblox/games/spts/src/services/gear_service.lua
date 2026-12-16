@@ -26,6 +26,14 @@ local needShardNpcProximity = false
 local isAutoRolling = false
 local rareDropCallback = nil
 
+local FULL_STAT_NAMES = {
+    FS = "FistStrength",
+    BT = "BodyToughness",
+    PP = "PsychicPower",
+    MS = "MovementSpeed",
+    JF = "JumpForce",
+}
+
 -- --- Helpers ---
 local function countInventoryItems()
     local data = State.getClientData()
@@ -473,6 +481,63 @@ function GearService.buyShopItem(itemId)
     return ok
 end
 
+local function equipBestPresenceForStat(statCode)
+    local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
+    if not fullStatName then
+        return nil
+    end
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if not items or not cfgItems or next(cfgItems) == nil then
+        return nil
+    end
+
+    local bestUid = nil
+    local bestPrimary = -1
+    local bestTotal = -1
+    local bestName = ""
+    for itemId, rawQty in pairs(items) do
+        local qty = type(rawQty) == "number" and rawQty
+            or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
+        if qty > 0 then
+            local meta = cfgItems[itemId]
+            if type(meta) == "table" and meta.Type == "Aura" then
+                local st = type(meta.Stat) == "table" and meta.Stat or {}
+                local primaryBonus = tonumber(st[fullStatName]) or tonumber(st[statCode]) or 0
+                local totalBonus = (tonumber(st.FistStrength) or 0)
+                    + (tonumber(st.BodyToughness) or 0)
+                    + (tonumber(st.PsychicPower) or 0)
+                if primaryBonus > bestPrimary or (primaryBonus == bestPrimary and totalBonus > bestTotal) then
+                    bestPrimary = primaryBonus
+                    bestTotal = totalBonus
+                    bestUid = itemId
+                    bestName = tostring(meta.Name or itemId)
+                end
+            end
+        end
+    end
+
+    if not bestUid then
+        return true
+    end
+
+    local eqTable = type(data.Equipped) == "table" and data.Equipped or nil
+    local mirrored = State.getMirroredSkins()
+    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    if equippedAura ~= nil and tostring(equippedAura) == tostring(bestUid) then
+        return true
+    end
+
+    local ok = State.fireRemote({ "InvRequest", "Equip", { UID = bestUid } })
+    if ok then
+        lastEquipBestAt = os.clock()
+        Watcher.recordAction("GEAR", string.format("Presence %s -> %s", tostring(statCode), bestName))
+    end
+    return ok
+end
+
 -- --- Auto Step ---
 function GearService.stepAuto()
     local now = os.clock()
@@ -495,7 +560,12 @@ function GearService.stepAuto()
             trainStatChangedAt = now
         end
         if (now - trainStatChangedAt) >= 1.5 and lastPresenceSyncStat ~= lastSeenTrainStat and (now - lastEquipBestAt) >= 5.0 then
-            if GearService.equipBestNow() then
+            local presenceRes = equipBestPresenceForStat(lastSeenTrainStat)
+            if presenceRes == nil then
+                if GearService.equipBestNow() then
+                    lastPresenceSyncStat = lastSeenTrainStat
+                end
+            elseif presenceRes == true then
                 lastPresenceSyncStat = lastSeenTrainStat
             end
         end

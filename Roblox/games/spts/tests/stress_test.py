@@ -2097,6 +2097,66 @@ def test_upgrade_whitelist_and_quest_concurrent_contracts() -> None:
     )
 
 
+def test_spts_v5_1_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui/tab_training.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.1 BT Chain Overclock: config, 7s probe, 15% re-test gate, hysteresis, & telemetry",
+        "tr_bt_chain_overclock = true" in cfg_src
+        and "tr_bt_chain_overclock_steps = 1" in cfg_src
+        and "resolveBtOverclockStep(" in train_src
+        and "probeStartAt" in train_src
+        and "probeStartBT" in train_src
+        and "probeStepKey" in train_src
+        and "gated.btAtGate * 1.15" in train_src
+        and "minHyst = ocOn and 15 or 5" in train_src
+        and "function TrainService.getBtLadderTelemetry()" in train_src
+        and '"tr_bt_chain_overclock"' in tr_ui_src
+        and '"tr_bt_chain_overclock_steps"' in tr_ui_src
+        and "btLadderStatusLabel" in tr_ui_src,
+    )
+
+    match_block = up_src.split('if buyMode == "Match Active Training" then', 1)[1].split("if buyMode ==", 1)[0]
+    whitelist_branch = match_block.split("if whitelist[primary] then", 1)[1].split("else\n                syncLabel", 1)[0]
+    check(
+        "v5.1 UpgradeService: Match Active Training falls through to priority stats when not strict",
+        'Config.get("up_strict_priority") ~= true' in whitelist_branch
+        and "appendPriorityStats(allowed, seen)" in whitelist_branch,
+    )
+
+    check(
+        "v5.1 GearService: stat-aware Aura Presence equip with equipBestNow fallback",
+        "local function equipBestPresenceForStat(statCode)" in gear_src
+        and 'meta.Type == "Aura"' in gear_src
+        and '"InvRequest", "Equip", { UID = bestUid }' in gear_src
+        and "equipBestPresenceForStat(lastSeenTrainStat)" in gear_src
+        and "GearService.equipBestNow()" in gear_src,
+    )
+
+    check(
+        "v5.1 UI Mode Prefix & Wallet Readiness: Train prefix matching & readiness line",
+        'string.sub(mode, 1, 5) == "Train"' in cmd_ui_src
+        and 'string.sub(mode, 1, 5) == "Train"' in ui_src
+        and 'mode == "Training"' not in cmd_ui_src
+        and 'mode == "Training"' not in ui_src
+        and "formatWalletReadinessLine()" in cmd_ui_src,
+    )
+
+    refresh_loop_block = ui_src.split("local function startLiveRefreshLoop(ctx)", 1)[1].split("function UI.init(", 1)[0]
+    check(
+        "v5.1 UI Idle Perf Guard: skips Watcher.getPerfSnapshot & refresh when all UI surfaces hidden",
+        "if mainVisible or miniVisible or afkVisible then" in refresh_loop_block
+        and refresh_loop_block.index("if mainVisible or miniVisible or afkVisible then")
+        < refresh_loop_block.index("Watcher.getPerfSnapshot()"),
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2122,6 +2182,7 @@ def main() -> int:
     test_pvp_survival_regressions()
     test_update_1_33_v1549_contracts()
     test_upgrade_whitelist_and_quest_concurrent_contracts()
+    test_spts_v5_1_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
