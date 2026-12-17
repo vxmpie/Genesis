@@ -313,7 +313,11 @@ function TabCommand.formatCharacterRichText()
     local activeStat = select(1, TrainService.resolveTargetStat())
     local roiStat = resolveAnchoredRoiStat(activeStat)
     local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okEta and activeEta or nil)
+    local okRoiEta, roiEta = okEta, activeEta
+    if roiStat ~= activeStat then
+        okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+    end
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
         '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
@@ -880,12 +884,14 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
                 local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
                 local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
                 local roiStat = resolveAnchoredRoiStat(activeStat)
-                local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
-                if okRoi and type(roiInfo) == "table" then
-                    local effSec = tonumber(roiInfo.effectiveEtaSec)
-                    local baseSec = tonumber(eta.etaSec)
-                    if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
-                        valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                if tostring(roiStat) == tostring(eta.stat) then
+                    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
+                    if okRoi and type(roiInfo) == "table" then
+                        local effSec = tonumber(roiInfo.effectiveEtaSec)
+                        local baseSec = tonumber(eta.etaSec)
+                        if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                            valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                        end
                     end
                 end
                 local metricKey = "train:" .. tostring(eta.stat)

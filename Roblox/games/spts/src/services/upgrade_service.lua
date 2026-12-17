@@ -249,7 +249,8 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         end
     end
 
-    local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
+    local etaStatMatch = type(activeEta) == "table" and (activeEta.stat == nil or tostring(activeEta.stat) == stat)
+    local etaSec = (etaStatMatch and tonumber(activeEta.etaSec)) or nil
     local etaSavedSec = nil
     local effectiveEtaSec = nil
     if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then

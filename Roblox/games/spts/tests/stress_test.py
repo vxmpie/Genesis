@@ -2297,7 +2297,7 @@ def test_spts_v5_2_contracts() -> None:
         "v5.2.1 GearService: lastEquippedPresence tracking & Aura/SPTS_InvAcc_Aura telemetry fallback",
         "local lastEquippedPresence = nil" in gear_src
         and "lastEquippedPresence = {" in gear_src
-        and "data.EquippedItems" in gear_src
+        and ('"EquippedItems"' in gear_src or "data.EquippedItems" in gear_src)
         and 'char:FindFirstChild("SPTS_InvAcc_Aura")' in gear_src,
     )
 
@@ -2688,7 +2688,7 @@ def test_v5_6_1_vararg_and_guard_contracts() -> None:
         "v5.6.1 Watcher: exports hopCount & long-term anchored tokenRoi",
         "hopCount = State.hopCount or 0" in dump_block
         and "State.longTermTrainStat" in dump_block
-        and "pcall(us.getTokenRoiInfo, roiStat, trainingEta)" in dump_block,
+        and "pcall(us.getTokenRoiInfo, roiStat, roiEta)" in dump_block,
     )
 
 
@@ -2754,7 +2754,7 @@ def test_v5_6_2_full_audit_polish_contracts() -> None:
     check(
         "v5.6.2 TabCommand: anchored ROI stat, Goal Bar EffETA & full session counter Reset",
         "local roiStat = resolveAnchoredRoiStat(activeStat)" in char_rt_block
-        and "pcall(UpgradeService.getTokenRoiInfo, roiStat, okEta and activeEta or nil)" in char_rt_block
+        and "pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)" in char_rt_block
         and "local roiStat = resolveAnchoredRoiStat(activeStat)" in refresh_block
         and "effSec < (baseSec - 60)" in refresh_block
         and "(Eff %s)" in refresh_block
@@ -2763,6 +2763,45 @@ def test_v5_6_2_full_audit_polish_contracts() -> None:
         and "State.proxDodgeCount = 0" in reset_block
         and "State.uiDodgeCount = 0" in reset_block
         and "State.mobDodgeCount = 0" in reset_block,
+    )
+
+
+def test_v5_6_3_presence_and_roi_stat_guard_contracts() -> None:
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+
+    presence_info_block = gear_src.split("function GearService.getActivePresenceInfo()", 1)[1].split("function GearService.syncPresenceForStat(", 1)[0]
+    check(
+        "v5.6.3 GearService: getActivePresenceInfo uses getEquippedFunctionalAura & ignores mirrored.Aura",
+        "getEquippedFunctionalAura(data, cfgItems)" in presence_info_block
+        and "mirrored.Aura" not in presence_info_block
+        and "getMirroredSkins" not in presence_info_block,
+    )
+
+    roi_block = up_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
+    check(
+        "v5.6.3 UpgradeService: getTokenRoiInfo guards activeEta.stat matching stat",
+        "activeEta.stat == nil or tostring(activeEta.stat) == stat" in roi_block,
+    )
+
+    dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
+    selftest_block = watcher_src.split("function Watcher.runSelfTest(", 1)[1]
+    check(
+        "v5.6.3 Watcher: dumpNow fetches matching roiStat ETA & runSelfTest records GearService.PresenceAura",
+        "qs.getActiveTrainingEta, roiStat" in dump_block
+        and "pcall(us.getTokenRoiInfo, roiStat, roiEta)" in dump_block
+        and '"GearService.PresenceAura"' in selftest_block,
+    )
+
+    char_rt_block = cmd_src.split("function TabCommand.formatCharacterRichText()", 1)[1].split("function TabCommand.formatSessionEventRichText()", 1)[0]
+    refresh_block = cmd_src.split("function TabCommand.refresh(", 1)[1]
+    check(
+        "v5.6.3 TabCommand: fetches matching roiStat ETA & gates Goal Bar EffETA on stat match",
+        "QuestService.getActiveTrainingEta, roiStat" in char_rt_block
+        and "pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)" in char_rt_block
+        and "tostring(roiStat) == tostring(eta.stat)" in refresh_block,
     )
 
 
@@ -2966,6 +3005,7 @@ def main() -> int:
     test_v5_6_audit_bugfix_and_roi_contracts()
     test_v5_6_1_vararg_and_guard_contracts()
     test_v5_6_2_full_audit_polish_contracts()
+    test_v5_6_3_presence_and_roi_stat_guard_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

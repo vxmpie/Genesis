@@ -599,26 +599,7 @@ function GearService.getActivePresenceInfo()
         end
     end
 
-    local eqTable = type(data) == "table" and type(data.Equipped) == "table" and data.Equipped or nil
-    local mirrored = State.getMirroredSkins()
-    local equippedAura = (eqTable and eqTable.Aura) or nil
-    if equippedAura == nil and type(data) == "table" and type(data.EquippedItems) == "table" then
-        if data.EquippedItems.Aura ~= nil then
-            equippedAura = data.EquippedItems.Aura
-        elseif cfgItems then
-            for k, v in pairs(data.EquippedItems) do
-                local cand = (type(v) == "string" or type(v) == "number") and v or k
-                local meta = cfgItems[cand]
-                if type(meta) == "table" and meta.Type == "Aura" then
-                    equippedAura = cand
-                    break
-                end
-            end
-        end
-    end
-    if equippedAura == nil and type(mirrored) == "table" then
-        equippedAura = mirrored.Aura
-    end
+    local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     local charAccAura = nil
     local char = LocalPlayer and LocalPlayer.Character
     if char then

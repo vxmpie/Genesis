@@ -458,7 +458,16 @@ function Watcher.dumpNow()
     if okUs and type(us) == "table" and type(us.getTokenRoiInfo) == "function" then
         local roiStat = ((State.activeTrainReason == "priority_daily" or State.activeTrainReason == "priority_weekly") and State.longTermTrainStat)
             or State.activeTrainStat
-        local okRoi, roiRes = pcall(us.getTokenRoiInfo, roiStat, trainingEta)
+        local roiEta = trainingEta
+        if roiStat ~= nil and (type(trainingEta) ~= "table" or tostring(trainingEta.stat) ~= tostring(roiStat)) then
+            if okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
+                local okRoiEta, rEta = pcall(qs.getActiveTrainingEta, roiStat)
+                roiEta = okRoiEta and rEta or nil
+            else
+                roiEta = nil
+            end
+        end
+        local okRoi, roiRes = pcall(us.getTokenRoiInfo, roiStat, roiEta)
         if okRoi then
             tokenRoi = roiRes
         end
@@ -742,6 +751,19 @@ function Watcher.runSelfTest(services)
             pack1OwnedCount = ownedCount,
             pack1TotalCount = totalCount,
         })
+    end
+
+    if svc.GearService and type(svc.GearService.getActivePresenceInfo) == "function" then
+        local okPr, info = pcall(svc.GearService.getActivePresenceInfo)
+        if okPr and type(info) == "table" then
+            local autoSwitch = Config.get("gear_auto_best_on_stat_switch") == true
+            local st = tostring(info.stat or "")
+            local isTrainStat = (st == "FS" or st == "BT" or st == "PP")
+            local presenceOk = (not autoSwitch) or (not isTrainStat) or (info.verified == true)
+            record("GearService.PresenceAura", presenceOk, info)
+        else
+            record("GearService.PresenceAura", false, { error = tostring(info) })
+        end
     end
 
     if svc.RadarService and type(svc.RadarService.getPlayerList) == "function" then
