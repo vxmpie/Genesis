@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "6a3c2ff",
-    builtAt = "2026-12-17 23:30",
+    commit = "c760139",
+    builtAt = "2026-12-17 23:52",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c760139", date = "2026-12-17", message = "feat(spts): add adaptive shard blitz yield optimizer and fix rep_service parity" },
+        { hash = "1063322", date = "2026-12-17", message = "build(spts): rebuild main.lua with AFK sync and multiplier re-anchor fixes" },
         { hash = "6a3c2ff", date = "2026-12-17", message = "fix(spts): pace AFK setting sync without ghost keys and re-anchor rate on multiplier upgrade" },
         { hash = "790970e", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (v5.6.3)" },
         { hash = "7b007ec", date = "2026-12-17", message = "fix(spts): fix presenceAura Equipment lookup, guard cross-stat ROI ETA, and add PresenceAura self-test" },
         { hash = "ae5bfd4", date = "2026-12-17", message = "chore(spts): rebuild main.lua for v5.6.2 (65afece)" },
         { hash = "65afece", date = "2026-12-17", message = "fix(spts): v5.6.2 full-audit bugfixes, idempotent AFK sync & Goal Bar EffETA" },
         { hash = "fb62d68", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for commit 679e14a" },
-        { hash = "679e14a", date = "2026-12-17", message = "fix(spts): fix Luau vararg syntax error, seal Short-Quest guard leaks, and add static Luau syntax gate" },
-        { hash = "f1f792b", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.6 audit fixes" },
     },
 }
 end
@@ -10308,6 +10308,7 @@ local DEFAULTS = {
     cb_multi_zone_sweep = true,
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = false,
+    cb_blitz_adaptive_yield = true,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {
@@ -12939,6 +12940,9 @@ local zoneSwitchJitter = 0
 local blitzZoneClearedAt = {}
 local blitzLastVisitedAt = {}
 local blitzZoneEnteredAt = 0
+local zoneYield = {}
+local blitzZoneStartShards = 0
+local blitzZoneStartAt = 0
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
 local sidesteppedZones = {}
@@ -13123,8 +13127,87 @@ function CombatService.cleanupIfIdle()
     zoneArrivedAt = 0
     zoneClearedAt = {}
     blitzZoneClearedAt = {}
+    blitzZoneStartShards = 0
+    blitzZoneStartAt = 0
     tracker.lastDeathAt = {}
     State.setCombatTarget("None")
+end
+
+local function resetBlitzYieldSnapshot()
+    blitzZoneStartShards = 0
+    blitzZoneStartAt = 0
+end
+
+local function snapshotBlitzZoneArrival(now)
+    if Config.get("cb_zone_mode") ~= "Shard Blitz (All Safe)" then
+        return
+    end
+    if blitzZoneStartAt == 0 then
+        blitzZoneStartShards = State.getStat("Shards")
+        blitzZoneStartAt = now or os.clock()
+    end
+end
+
+local function recordBlitzZoneYield(zoneId, now)
+    if not zoneId or blitzZoneStartAt == 0 then
+        resetBlitzYieldSnapshot()
+        return
+    end
+    if State.isRollingPack == true then
+        resetBlitzYieldSnapshot()
+        return
+    end
+    local dt = math.min(60, math.max(1.0, (now or os.clock()) - blitzZoneStartAt))
+    local dShards = math.max(0, State.getStat("Shards") - blitzZoneStartShards)
+    local instRate = dShards / dt
+    local entry = zoneYield[zoneId]
+    if not entry then
+        entry = {
+            samples = 0,
+            emaShardsPerSec = 0,
+            totalShards = 0,
+            totalSec = 0,
+        }
+        zoneYield[zoneId] = entry
+    end
+    if entry.samples == 0 then
+        entry.emaShardsPerSec = instRate
+    else
+        entry.emaShardsPerSec = (0.35 * instRate) + (0.65 * entry.emaShardsPerSec)
+    end
+    entry.samples = entry.samples + 1
+    entry.totalShards = entry.totalShards + dShards
+    entry.totalSec = entry.totalSec + dt
+    resetBlitzYieldSnapshot()
+end
+
+local function isBetterBlitzZone(z, bestZ, bestTs, adaptiveYield)
+    local ts = blitzLastVisitedAt[z.id] or 0
+    if bestZ == nil then
+        return true, ts
+    end
+    if not adaptiveYield then
+        return (z.id > bestZ.id or (z.id == bestZ.id and ts < bestTs)), ts
+    end
+    local sA = (zoneYield[z.id] and zoneYield[z.id].samples) or 0
+    local sB = (zoneYield[bestZ.id] and zoneYield[bestZ.id].samples) or 0
+    local unsampledA = (sA == 0)
+    local unsampledB = (sB == 0)
+    if unsampledA ~= unsampledB then
+        return unsampledA, ts
+    end
+    if unsampledA then
+        return (z.id > bestZ.id or (z.id == bestZ.id and ts < bestTs)), ts
+    end
+    local emaA = (zoneYield[z.id] and zoneYield[z.id].emaShardsPerSec) or 0
+    local emaB = (zoneYield[bestZ.id] and zoneYield[bestZ.id].emaShardsPerSec) or 0
+    if math.abs(emaA - emaB) > 1e-6 then
+        return (emaA > emaB), ts
+    end
+    if z.id ~= bestZ.id then
+        return (z.id > bestZ.id), ts
+    end
+    return (ts < bestTs), ts
 end
 
 function CombatService.hasLiveTarget()
@@ -13155,6 +13238,7 @@ local function markZoneSwitched(newZoneId)
             blitzZoneClearedAt[newZoneId] = nil
             zoneClearedAt[newZoneId] = nil
         end
+        resetBlitzYieldSnapshot()
     end
     zoneArrivedAt = 0
     currentZoneId = newZoneId
@@ -14020,19 +14104,19 @@ function CombatService.selectTargetZone(readOnly)
             end
             if not readOnly then
                 v3State.emptyConfirmSinceAt = 0
+                recordBlitzZoneYield(currentZoneId, now)
                 blitzZoneClearedAt[currentZoneId] = now
                 blitzLastVisitedAt[currentZoneId] = now
             end
         end
 
+        local adaptiveYield = (Config.get("cb_blitz_adaptive_yield") == true)
         local bestLive = nil
-        local bestLiveId = -1
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
             if (z.id ~= currentZoneId or #safeZones == 1) and #getZoneLiveMonstersByRadius(z) > 0 then
-                local ts = blitzLastVisitedAt[z.id] or 0
-                if z.id > bestLiveId or (z.id == bestLiveId and ts < bestLiveVisitedAt) then
-                    bestLiveId = z.id
+                local better, ts = isBetterBlitzZone(z, bestLive, bestLiveVisitedAt, adaptiveYield)
+                if better then
                     bestLiveVisitedAt = ts
                     bestLive = z
                 end
@@ -14043,7 +14127,6 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local bestReady = nil
-        local bestReadyId = -1
         local bestClearedAt = math.huge
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
@@ -14052,9 +14135,8 @@ function CombatService.selectTargetZone(readOnly)
             if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
                 and (clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
-                local ts = blitzLastVisitedAt[z.id] or 0
-                if z.id > bestReadyId or (z.id == bestReadyId and ts < bestClearedAt) then
-                    bestReadyId = z.id
+                local better, ts = isBetterBlitzZone(z, bestReady, bestClearedAt, adaptiveYield)
+                if better then
                     bestClearedAt = ts
                     bestReady = z
                 end
@@ -15309,6 +15391,7 @@ function CombatService.step()
             local streamGrace = getAdaptiveStreamGrace()
             if zoneArrivedAt == 0 then
                 zoneArrivedAt = now
+                snapshotBlitzZoneArrival(now)
             end
             if (now - zoneArrivedAt) < streamGrace then
                 positionNearTarget(zone.position, nil, stance)
@@ -15335,6 +15418,7 @@ function CombatService.step()
             end
             zoneClearedAt[zone.id] = now
             if isBlitzMode then
+                recordBlitzZoneYield(zone.id, now)
                 blitzZoneClearedAt[zone.id] = now
                 blitzLastVisitedAt[zone.id] = now
             end
@@ -15370,6 +15454,9 @@ function CombatService.step()
 
     zoneClearedAt[zone.id] = nil
     blitzZoneClearedAt[zone.id] = nil
+    if zoneArrivedAt == 0 then
+        snapshotBlitzZoneArrival(now)
+    end
     zoneArrivedAt = os.clock()
     v3State.emptyConfirmSinceAt = 0
 
@@ -15427,6 +15514,23 @@ function CombatService.step()
     return true
 end
 
+function CombatService.getBlitzYieldSummary()
+    local summary = {}
+    for zId, entry in pairs(zoneYield) do
+        if type(entry) == "table" and (entry.samples or 0) > 0 then
+            table.insert(summary, {
+                zoneId = zId,
+                samples = entry.samples,
+                shardsPerHr = math.floor((entry.emaShardsPerSec or 0) * 3600 + 0.5),
+            })
+        end
+    end
+    table.sort(summary, function(a, b)
+        return a.zoneId < b.zoneId
+    end)
+    return summary
+end
+
 function CombatService.destroy()
     endSoulAttack()
     endKillingIntent()
@@ -15442,6 +15546,8 @@ function CombatService.destroy()
     sweepZoneId = nil
     blitzZoneClearedAt = {}
     blitzLastVisitedAt = {}
+    zoneYield = {}
+    resetBlitzYieldSnapshot()
     blitzZoneEnteredAt = 0
     zoneArrivedAt = 0
     zoneClearedAt = {}
@@ -20380,8 +20486,9 @@ local function isSafeToEngage(hum, unlocked)
     end
     local maxHp = getPlayerRealMaxHp(hum)
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
-    local myFS = State.getStat("FS")
-    local myPP = State.getStat("PP")
+    local mult = State.getDamageMultiplier()
+    local myFS = State.getStat("FS") * mult
+    local myPP = State.getStat("PP") * mult
     if myFS >= (maxHp * safetyMult) then
         return true
     end
@@ -20403,9 +20510,32 @@ local function matchesSide(rep)
 end
 
 local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
-    State.fireRemote({ "Setting", "DmgHeroes", dmgHeroes == true })
-    State.fireRemote({ "Setting", "DmgVillains", dmgVillains == true })
-    State.fireRemote({ "Setting", "DmgInnocents", dmgInnocents == true })
+    local data = State.getClientData()
+    local settings = type(data) == "table" and data.Settings or nil
+    local desired = {
+        { "DmgHeroes", dmgHeroes == true },
+        { "DmgVillains", dmgVillains == true },
+        { "DmgInnocents", dmgInnocents == true },
+    }
+    local pending = {}
+    for _, item in ipairs(desired) do
+        local key = item[1]
+        local val = item[2]
+        if type(settings) ~= "table" or settings[key] ~= val then
+            table.insert(pending, item)
+        end
+    end
+    if #pending == 0 then
+        return
+    end
+    task.spawn(function()
+        for i, item in ipairs(pending) do
+            State.fireRemote({ "Setting", item[1], item[2] })
+            if i < #pending then
+                task.wait(0.25)
+            end
+        end
+    end)
 end
 
 local function syncDamageFilterSettings()
@@ -20733,6 +20863,7 @@ function RepService.getServerSummary()
     local unlocked = Registry.getUnlockedSkills()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
     local heroes, innocents, villains, valid = 0, 0, 0, 0
     local blacklisted = 0
 
@@ -20753,7 +20884,8 @@ function RepService.getServerSummary()
                 innocents = innocents + 1
             end
             local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) then
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked) then
@@ -26846,6 +26978,7 @@ local function buildMobBlitzSubTab(ctx, box)
     Theme.bindDependency(hub, sweepDep, { { sweepTog or "cb_multi_zone_sweep", true } })
 
     Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(box, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
     Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
 end
 
@@ -31529,6 +31662,14 @@ function Watcher.dumpNow()
             tokenRoi = roiRes
         end
     end
+    local blitzYield = nil
+    local okCs, cs = pcall(require, "services/combat_service")
+    if okCs and type(cs) == "table" and type(cs.getBlitzYieldSummary) == "function" then
+        local okBy, byRes = pcall(cs.getBlitzYieldSummary)
+        if okBy then
+            blitzYield = byRes
+        end
+    end
 
     local klSummary = KillLogService.getThreatSummary()
     local klDefeatStats = KillLogService.getDefeatLogStats()
@@ -31582,6 +31723,7 @@ function Watcher.dumpNow()
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
+        blitzYield = blitzYield,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
