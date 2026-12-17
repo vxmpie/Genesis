@@ -2880,6 +2880,52 @@ def test_v5_7_adaptive_blitz_and_rep_contracts() -> None:
     )
 
 
+def test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+
+    record_block = combat_src.split("local function recordBlitzZoneYield(", 1)[1].split("\nend", 1)[0]
+    sidestep_block = combat_src.split("function CombatService.sidestepCurrentZone(", 1)[1].split("\nend", 1)[0]
+    strategy_block = combat_src.split("function CombatService.getStrategySummary()", 1)[1].split("\nend", 1)[0]
+    step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    after_not_active_mob = step_block.split("if not activeMob then", 2)[2].split("State.isCombatEngaged = true", 1)[0]
+    retreat_block = step_block.split("if combatRetreating then", 1)[1].split("local zone, reason = CombatService.selectTargetZone()", 1)[0]
+
+    check(
+        "v5.7.1 Blitz Yield Integrity: blitzYieldState, empty-probe & shard-spend guards, reset on retreat/sidestep, no undefined now",
+        "local blitzYieldState = {" in combat_src
+        and "zoneId = nil" in combat_src
+        and "startKills = 0" in combat_src
+        and "blitzYieldState.zoneId ~= zoneId" in record_block
+        and "killsDelta <= 0" in record_block
+        and "curShards < blitzYieldState.startShards" in record_block
+        and "snapshotBlitzZoneArrival(now)" not in combat_src
+        and "snapshotBlitzZoneArrival(zone.id, os.clock())" in after_not_active_mob
+        and "resetBlitzYieldSnapshot()" in retreat_block
+        and "resetBlitzYieldSnapshot()" in sidestep_block
+        and "function CombatService.resetBlitzYield()" in combat_src
+        and "Blitz Yield:" in strategy_block,
+    )
+
+    reset_block = tab_cmd_src.split('Text = "Reset"', 1)[1].split('Text = "Panic"', 1)[0]
+    check(
+        "v5.7.1 TabCommand Reset: clears Adaptive Blitz yield via CombatService.resetBlitzYield()",
+        "CombatService.resetBlitzYield()" in reset_block,
+    )
+
+    dmg_switch_block = rep_src.split("local function applyDamageSwitches(", 1)[1].split("\nend", 1)[0]
+    rep_destroy_block = rep_src.split("function RepService.destroy()", 1)[1].split("\nend", 1)[0]
+    check(
+        "v5.7.1 RepService Generation Guard: switchSyncGen cancels stale async applyDamageSwitches bursts",
+        "local switchSyncGen = 0" in rep_src
+        and "switchSyncGen = switchSyncGen + 1" in dmg_switch_block
+        and "local myGen = switchSyncGen" in dmg_switch_block
+        and "myGen ~= switchSyncGen" in dmg_switch_block
+        and "switchSyncGen = switchSyncGen + 1" in rep_destroy_block,
+    )
+
+
 def _check_luau_file_syntax_and_varargs(path: Path, rel: str) -> list[str]:
     cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
     errors: list[str] = []
@@ -3083,6 +3129,7 @@ def main() -> int:
     test_v5_6_3_presence_and_roi_stat_guard_contracts()
     test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts()
     test_v5_7_adaptive_blitz_and_rep_contracts()
+    test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

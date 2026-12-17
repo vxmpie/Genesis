@@ -39,6 +39,7 @@ local engagedLastHp = nil
 local engagedLastDmgAt = 0
 local lastDeathCount = 0
 local lastSettingKey = nil
+local switchSyncGen = 0
 local emptySinceAt = 0
 local soulAttacking = false
 local punchHand = "Left"
@@ -206,6 +207,8 @@ local function matchesSide(rep)
 end
 
 local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
+    switchSyncGen = switchSyncGen + 1
+    local myGen = switchSyncGen
     local data = State.getClientData()
     local settings = type(data) == "table" and data.Settings or nil
     local desired = {
@@ -226,9 +229,15 @@ local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
     end
     task.spawn(function()
         for i, item in ipairs(pending) do
+            if myGen ~= switchSyncGen then
+                return
+            end
             State.fireRemote({ "Setting", item[1], item[2] })
             if i < #pending then
                 task.wait(0.25)
+                if myGen ~= switchSyncGen then
+                    return
+                end
             end
         end
     end)
@@ -752,6 +761,7 @@ function RepService.step()
 end
 
 function RepService.destroy()
+    switchSyncGen = switchSyncGen + 1
     endCounter(false)
     clearEngagement()
     lastSettingKey = nil

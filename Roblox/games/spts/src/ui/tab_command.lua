@@ -483,6 +483,7 @@ local function buildHeroAndControls(ctx, tab)
         Tooltip = "Reset session baseline counters and telemetry",
         Func = function()
             State.captureBaseline()
+            CombatService.resetBlitzYield()
             State.mobKills = 0
             State.repKills = 0
             State.counterKills = 0
