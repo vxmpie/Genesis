@@ -273,6 +273,13 @@ local function stepMilestones()
         local curMult = tonumber(State.getMultiplier(code)) or 0
         local prevMult = milestoneState.lastMulti[code]
         if prevMult ~= nil and prevMult > 0 and curMult > prevMult then
+            State.resetRollingSamples()
+            if code == rateWatchdog.stat then
+                rateWatchdog.peakRatePerSec = 0
+                rateWatchdog.peakWindow = {}
+                rateWatchdog.degradedSinceAt = 0
+                rateWatchdog.stalledSec = 0
+            end
             notifyMilestone(
                 "SPTS Multiplier Upgrade",
                 string.format("%s Multiplier: x%s -> x%s", code, State.formatNumber(prevMult), State.formatNumber(curMult))

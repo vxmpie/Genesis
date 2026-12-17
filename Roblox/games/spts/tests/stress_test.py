@@ -475,7 +475,7 @@ def test_spts_contracts() -> None:
         and 'Config.get("surv_admin_guard")' in train_src
         and 'Config.get("surv_admin_action")' in train_src
         and '{ "HideOtherAuras", true }' in train_src
-        and '{ "HideRankFx", true }' in train_src
+        and '{ "Hide_AdvSkill_EFX", true }' in train_src
         and '{ "HideActiveSquadFx", true }' in train_src
         and '{ "HideStrongSquadFx", true }' in train_src,
     )
@@ -2805,6 +2805,34 @@ def test_v5_6_3_presence_and_roi_stat_guard_contracts() -> None:
     )
 
 
+def test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    opt_block = train_src.split("local OPTIMAL_AFK_SETTINGS = {", 1)[1].split("\n}", 1)[0]
+    apply_afk_block = train_src.split("function TrainService.applyOptimalGameSettings()", 1)[1].split("function TrainService.syncOptimalGameSettingsIfNeeded()", 1)[0]
+    sync_afk_block = train_src.split("function TrainService.syncOptimalGameSettingsIfNeeded()", 1)[1].split("local function isEmitterActive(", 1)[0]
+    check(
+        "v5.6.4 AFK Settings: verified Hide_AdvSkill_EFX key, no ghost HideRankFx, nil-check & paced remotes",
+        '{ "Hide_AdvSkill_EFX", true }' in opt_block
+        and "HideRankFx" not in train_src
+        and "curSettings[pair[1]] ~= nil" in sync_afk_block
+        and "task.wait(0.35)" in sync_afk_block
+        and "task.spawn(" in apply_afk_block
+        and "task.wait(0.25)" in apply_afk_block,
+    )
+
+    milestone_block = watcher_src.split("local function stepMilestones()", 1)[1].split("function Watcher.stepRateWatchdog()", 1)[0]
+    check(
+        "v5.6.4 Multiplier Upgrade Re-Anchor: resets rolling samples and rateWatchdog peakWindow",
+        "State.resetRollingSamples()" in milestone_block
+        and "rateWatchdog.peakRatePerSec = 0" in milestone_block
+        and "rateWatchdog.peakWindow = {}" in milestone_block
+        and "rateWatchdog.degradedSinceAt = 0" in milestone_block
+        and "rateWatchdog.stalledSec = 0" in milestone_block,
+    )
+
+
 def _check_luau_file_syntax_and_varargs(path: Path, rel: str) -> list[str]:
     cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
     errors: list[str] = []
@@ -3006,6 +3034,7 @@ def main() -> int:
     test_v5_6_1_vararg_and_guard_contracts()
     test_v5_6_2_full_audit_polish_contracts()
     test_v5_6_3_presence_and_roi_stat_guard_contracts()
+    test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

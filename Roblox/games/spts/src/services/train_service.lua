@@ -2702,21 +2702,27 @@ local OPTIMAL_AFK_SETTINGS = {
     { "ShortXpText", true },
     { "ToggleFlight", true },
     { "ToggleWaterRun", true },
-    { "HideRankFx", true },
+    { "Hide_AdvSkill_EFX", true },
     { "HideOtherAuras", true },
     { "HideActiveSquadFx", true },
     { "HideStrongSquadFx", true },
 }
 
 function TrainService.applyOptimalGameSettings()
-    local sent = 0
-    for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
-        if State.fireRemote({ "Setting", pair[1], pair[2] }) then
-            sent = sent + 1
+    local total = #OPTIMAL_AFK_SETTINGS
+    task.spawn(function()
+        local sent = 0
+        for idx, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
+            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+                sent = sent + 1
+            end
+            if idx < total then
+                task.wait(0.25)
+            end
         end
-    end
-    Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
-    return sent
+        Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
+    end)
+    return total
 end
 
 function TrainService.syncOptimalGameSettingsIfNeeded()
@@ -2725,12 +2731,19 @@ function TrainService.syncOptimalGameSettingsIfNeeded()
     if not curSettings then
         return 0
     end
-    local sent = 0
+    local pending = {}
     for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
-        if curSettings[pair[1]] ~= pair[2] then
-            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
-                sent = sent + 1
-            end
+        if curSettings[pair[1]] ~= nil and curSettings[pair[1]] ~= pair[2] then
+            table.insert(pending, pair)
+        end
+    end
+    local sent = 0
+    for idx, pair in ipairs(pending) do
+        if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+            sent = sent + 1
+        end
+        if idx < #pending then
+            task.wait(0.35)
         end
     end
     if sent > 0 then
