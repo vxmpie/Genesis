@@ -520,9 +520,9 @@ def test_spts_contracts() -> None:
         and "activeDiedConn" in state_src,
     )
     check(
-        "Contract v4.8: UpgradeService.getAutoStatusText, up_strict_priority = false, & 0.35s wait",
+        "Contract v4.8: UpgradeService.getAutoStatusText, up_strict_priority = true, & 0.35s wait",
         "function UpgradeService.getAutoStatusText()" in up_src
-        and "up_strict_priority = false" in cfg_src
+        and "up_strict_priority = true" in cfg_src
         and "task.wait(0.35)" in up_src
         and "ctx.upgradeStatusLabel" in ui_src,
     )
@@ -2335,6 +2335,41 @@ def test_spts_v5_3_contracts() -> None:
     )
 
 
+def test_spts_v5_4_contracts() -> None:
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.4 QuestService: does not skip Daily/Weekly MS/JF during Meditate or PP",
+        'State.activeTrainStat == "PP"' in quest_src
+        and 'char:FindFirstChild("Meditate") ~= nil' in quest_src
+        and "concurrentMsJfBlocked" in quest_src
+        and "not (concurrentMsJfBlocked and isDailyOrWeekly)" in quest_src,
+    )
+    best_preset_block = cmd_ui_src.split("best_afk_farm = {", 1)[1].split("},", 1)[0]
+    check(
+        "v5.4 Upgrades: up_strict_priority = true in config.lua and best_afk_farm preset",
+        "up_strict_priority = true" in config_src
+        and "up_strict_priority = true" in best_preset_block,
+    )
+    check(
+        "v5.4 TrainService: 0.95s Dumbbell lift cadence & isConcurrentMsJfBlocked helper",
+        train_src.count("(now - lastDumbbellLiftAt) >= 0.95") == 2
+        and "(now - lastDumbbellLiftAt) >= 1.05" not in train_src
+        and "function TrainService.isConcurrentMsJfBlocked()" in train_src,
+    )
+    check(
+        "v5.4 CombatService: Weekend x2 guard defers Hunt Index takeover while training",
+        'snap.weekendStatus == "Active (x2)"' in combat_src
+        and "weekendHuntDeferredLogged" in combat_src
+        and 'Config.get("cb_hunt_index_enabled") == true' in combat_src
+        and 'Config.get("tr_enabled") == true' in combat_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2363,6 +2398,7 @@ def main() -> int:
     test_spts_v5_1_contracts()
     test_spts_v5_2_contracts()
     test_spts_v5_3_contracts()
+    test_spts_v5_4_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

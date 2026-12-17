@@ -1223,7 +1223,7 @@ function TrainService.ensureCombatDumbbellNonBlocking()
             end
         end
     end
-    if (now - lastDumbbellLiftAt) >= 1.05 then
+    if (now - lastDumbbellLiftAt) >= 0.95 then
         lastDumbbellLiftAt = now
         pcall(tool.Activate, tool)
     end
@@ -1278,7 +1278,7 @@ function TrainService.pulseDumbbellLift()
         tool = char and char:FindFirstChild("Fist Training2")
     end
     local now = os.clock()
-    if tool and (now - lastDumbbellLiftAt) >= 1.05 then
+    if tool and (now - lastDumbbellLiftAt) >= 0.95 then
         lastDumbbellLiftAt = now
         pcall(tool.Activate, tool)
     end
@@ -3340,6 +3340,18 @@ function TrainService.stepSurvival()
 end
 
 -- --- Concurrent MS/JF Tick ---
+function TrainService.isConcurrentMsJfBlocked()
+    if State.activeTrainStat == "PP" then
+        return true
+    end
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    if char and char:FindFirstChild("Meditate") ~= nil then
+        return true
+    end
+    return false
+end
+
 function TrainService.stepConcurrentMsJf()
     if Config.get("tr_concurrent_ms_jf") ~= true then
         return
@@ -3350,11 +3362,11 @@ function TrainService.stepConcurrentMsJf()
     if Movement.isInSafeZone() then
         return
     end
-    local lp = Players.LocalPlayer
-    local char = lp and lp.Character
-    if char and char:FindFirstChild("Meditate") ~= nil then
+    if TrainService.isConcurrentMsJfBlocked() then
         return
     end
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
     local equippedTool = ""
     if char then
         local tool = char:FindFirstChildOfClass("Tool")

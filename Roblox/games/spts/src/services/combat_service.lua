@@ -57,6 +57,7 @@ local killingIntentActive = false
 local soulTargetModel = nil
 local lastSoulRefreshAt = 0
 local lastIndexClaimAt = 0
+local weekendHuntDeferredLogged = false
 local punchHand = "Left"
 local lastSkillAt = {}
 local v3State = {
@@ -2047,8 +2048,25 @@ function CombatService.step()
         blitzZoneEnteredAt = 0
         zoneArrivedAt = 0
         zoneClearedAt = {}
+        weekendHuntDeferredLogged = false
         return false
     end
+
+    if Config.get("cb_hunt_index_enabled") == true
+        and Config.get("cb_enabled") ~= true
+        and Config.get("tr_enabled") == true
+    then
+        local snap = Registry.getLiveEventsSnapshot and Registry.getLiveEventsSnapshot() or nil
+        if snap and snap.weekendStatus == "Active (x2)" then
+            if not weekendHuntDeferredLogged then
+                weekendHuntDeferredLogged = true
+                Watcher.recordAction("INDEX", "Deferred Hunt Index: Weekend x2 Stats active (protecting training)")
+            end
+            CombatService.cleanupIfIdle()
+            return false
+        end
+    end
+    weekendHuntDeferredLogged = false
 
     if Config.get("cb_hp_retreat_enabled") == true then
         local hpPct = State.getHpPercent()

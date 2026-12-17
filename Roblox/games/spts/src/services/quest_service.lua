@@ -876,6 +876,9 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         Weekly = QuestService.getWeeklyQuestTargets,
         Special = QuestService.getSpecialQuestTargets,
     }
+    local char = State.getCharacter and State.getCharacter() or nil
+    local concurrentMsJfBlocked = State.activeTrainStat == "PP"
+        or (char ~= nil and char:FindFirstChild("Meditate") ~= nil)
     local skipMsJf = skipConcurrentRemoteMsJf == true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
@@ -884,9 +887,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         if getter then
             local targets = getter()
             for _, t in ipairs(targets) do
+                local isDailyOrWeekly = (bucket == "Daily" or bucket == "Weekly")
                 local isSkippedMsJf = skipMsJf
                     and (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
                     and (t.statCode == "MS" or t.statCode == "JF")
+                    and not (concurrentMsJfBlocked and isDailyOrWeekly)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     return t
                 end
