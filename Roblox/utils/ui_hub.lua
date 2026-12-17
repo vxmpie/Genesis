@@ -332,12 +332,46 @@ local function writeAutoStartMode(mode)
     end
 end
 
-local function applyMainFrameRim(Library)
-    if type(Library) ~= "table" or not Library.ScreenGui then
-        return
+local function resolveMainFrame(Library)
+    if type(Library) ~= "table" then
+        return nil
     end
-    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
-    if not mainFrame or not mainFrame:IsA("GuiObject") then
+    if type(Library.Window) == "table" and typeof(Library.Window.MainFrame) == "Instance" and Library.Window.MainFrame:IsA("GuiObject") then
+        return Library.Window.MainFrame
+    end
+    if typeof(Library.MainFrame) == "Instance" and Library.MainFrame:IsA("GuiObject") then
+        return Library.MainFrame
+    end
+    if typeof(Library.ScreenGui) == "Instance" then
+        local direct = Library.ScreenGui:FindFirstChild("Main")
+        if direct and direct:IsA("GuiObject") then
+            return direct
+        end
+        local deep = Library.ScreenGui:FindFirstChild("Main", true)
+        if deep and deep:IsA("GuiObject") then
+            return deep
+        end
+        local bestObj = nil
+        local bestArea = 0
+        for _, child in ipairs(Library.ScreenGui:GetChildren()) do
+            if child:IsA("Frame") or child:IsA("TextButton") or child:IsA("CanvasGroup") then
+                local area = child.AbsoluteSize.X * child.AbsoluteSize.Y
+                if area > bestArea then
+                    bestArea = area
+                    bestObj = child
+                end
+            end
+        end
+        if bestObj then
+            return bestObj
+        end
+    end
+    return nil
+end
+
+local function applyMainFrameRim(Library)
+    local mainFrame = resolveMainFrame(Library)
+    if not mainFrame then
         return
     end
 
@@ -362,11 +396,12 @@ local function applyMainFrameRim(Library)
             rimFrame.Name = "GenesisGoldRimFrame"
             rimFrame.Parent = mainFrame
         end
-        rimFrame.Size = UDim2.fromScale(1, 1)
-        rimFrame.Position = UDim2.fromOffset(0, 0)
+        rimFrame.Size = UDim2.new(1, -4, 1, -4)
+        rimFrame.Position = UDim2.fromOffset(2, 2)
         rimFrame.BackgroundTransparency = 1
         rimFrame.BorderSizePixel = 0
         rimFrame.Active = false
+        rimFrame.Visible = true
         rimFrame.ZIndex = 999
 
         local corner = rimFrame:FindFirstChildOfClass("UICorner")
@@ -374,7 +409,7 @@ local function applyMainFrameRim(Library)
             corner = Instance.new("UICorner")
             corner.Parent = rimFrame
         end
-        corner.CornerRadius = UDim.new(0, 10)
+        corner.CornerRadius = UDim.new(0, 8)
 
         local rim = rimFrame:FindFirstChild("GenesisGoldRim")
         if not rim or not rim:IsA("UIStroke") then
@@ -385,6 +420,7 @@ local function applyMainFrameRim(Library)
             rim.Name = "GenesisGoldRim"
             rim.Parent = rimFrame
         end
+        rim.Enabled = true
         rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
         rim.Transparency = 0
@@ -487,53 +523,102 @@ local function stripRichTextTrim(str)
     return string.match(plain, "^%s*(.-)%s*$") or ""
 end
 
-local function fixWindowHeaderTitle(Library, titleText)
-    if type(Library) ~= "table" or not Library.ScreenGui then
-        return
-    end
-    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
-    if not mainFrame or not mainFrame:IsA("GuiObject") then
-        return
+local function findWindowTitleLabel(mainFrame, titleText)
+    if not mainFrame then
+        return nil
     end
     local wanted = stripRichTextTrim(titleText or "")
-    if wanted == "" then
-        return
-    end
-    pcall(function()
-        elevateIdentity()
-        local mainTopY = mainFrame.AbsolutePosition.Y
-        local hasLayout = mainFrame.AbsoluteSize.Y > 0
-        for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") then
+    local mainTopY = mainFrame.AbsolutePosition.Y
+    local hasLayout = mainFrame.AbsoluteSize.Y > 0
+    local fallbackCandidate = nil
+    for _, inst in ipairs(mainFrame:GetDescendants()) do
+        if inst:IsA("TextLabel") then
+            if inst:GetAttribute("GenesisWindowTitle") == true then
+                return inst
+            end
+            local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
+            if inHeader then
                 local stripped = stripRichTextTrim(inst.Text)
-                local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
-                if inHeader and (inst.Text == wanted or stripped == wanted) then
-                    inst.TextSize = 14
-                    inst.TextScaled = false
-                    inst.TextTruncate = Enum.TextTruncate.None
-                    inst.TextWrapped = false
-                    inst.AutomaticSize = Enum.AutomaticSize.X
-                    inst.Size = UDim2.new(0, 0, 1, 0)
-                    inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
-                    for _, child in ipairs(inst:GetChildren()) do
-                        if child:IsA("UISizeConstraint") then
-                            child.MaxSize = Vector2.new(math.huge, math.huge)
-                        end
+                if wanted ~= "" and (inst.Text == wanted or stripped == wanted) then
+                    return inst
+                end
+                local p = inst.Parent
+                if p and p:IsA("Frame") and p:FindFirstChildOfClass("UIListLayout") then
+                    local gp = p.Parent
+                    if gp and gp.Parent == mainFrame and not fallbackCandidate then
+                        fallbackCandidate = inst
                     end
-                    local cur = inst.Parent
-                    local depth = 0
-                    while cur and cur ~= mainFrame and depth < 4 do
-                        if cur:IsA("GuiObject") then
-                            cur.ClipsDescendants = false
-                        end
-                        cur = cur.Parent
-                        depth = depth + 1
-                    end
-                    break
                 end
             end
         end
+    end
+    return fallbackCandidate
+end
+
+local function fixWindowHeaderTitle(Library, titleText)
+    local mainFrame = resolveMainFrame(Library)
+    if not mainFrame then
+        return
+    end
+    local wanted = stripRichTextTrim(titleText or (Library and Library._genesisTitle) or "")
+    if wanted == "" then
+        return
+    end
+    if Library._genesisFixingTitle then
+        return
+    end
+    Library._genesisFixingTitle = true
+    pcall(function()
+        elevateIdentity()
+        local inst = findWindowTitleLabel(mainFrame, wanted)
+        if not inst then
+            return
+        end
+        inst:SetAttribute("GenesisWindowTitle", true)
+        inst.Text = wanted
+        inst.TextSize = 14
+        inst.TextScaled = false
+        inst.TextTruncate = Enum.TextTruncate.None
+        inst.TextWrapped = false
+        inst.AutomaticSize = Enum.AutomaticSize.X
+        inst.Size = UDim2.new(0, 0, 1, 0)
+        inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+        for _, child in ipairs(inst:GetChildren()) do
+            if child:IsA("UISizeConstraint") then
+                child.MaxSize = Vector2.new(math.huge, math.huge)
+            elseif child:IsA("UIFlexItem") then
+                child.FlexMode = Enum.UIFlexMode.None
+            end
+        end
+        local cur = inst.Parent
+        local depth = 0
+        while cur and cur ~= mainFrame and depth < 4 do
+            if cur:IsA("GuiObject") then
+                cur.ClipsDescendants = false
+            end
+            cur = cur.Parent
+            depth = depth + 1
+        end
+        if inst:GetAttribute("GenesisTitleHooked") ~= true then
+            inst:SetAttribute("GenesisTitleHooked", true)
+            local function scheduleRefix()
+                if Library._genesisTitleRefixPending or Library._genesisFixingTitle then
+                    return
+                end
+                Library._genesisTitleRefixPending = true
+                task.defer(function()
+                    Library._genesisTitleRefixPending = false
+                    fixWindowHeaderTitle(Library, Library._genesisTitle or wanted)
+                end)
+            end
+            inst:GetPropertyChangedSignal("Size"):Connect(scheduleRefix)
+            inst:GetPropertyChangedSignal("TextTruncate"):Connect(scheduleRefix)
+            if inst.Parent and inst.Parent:IsA("GuiObject") then
+                inst.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(scheduleRefix)
+            end
+        end
     end)
+    Library._genesisFixingTitle = false
 end
 
 local function applyGenesisChrome(Library, titleText, floatingToggle)
@@ -582,6 +667,23 @@ local function hookLibraryChromeMethods(Library)
                 applyGenesisChrome(Library)
             end
             return table.unpack(res, 1, res.n)
+        end
+    end
+    local win = Library.Window
+    if type(win) == "table" and not win._genesisChromeHooked then
+        win._genesisChromeHooked = true
+        for _, methodName in ipairs({ "SetSidebarWidth", "ChangeTitle", "RefreshTitleSize" }) do
+            if type(win[methodName]) == "function" then
+                local origFn = win[methodName]
+                win[methodName] = function(self, ...)
+                    local res = table.pack(origFn(self, ...))
+                    if methodName == "ChangeTitle" and type(select(1, ...)) == "string" then
+                        Library._genesisTitle = select(1, ...)
+                    end
+                    fixWindowHeaderTitle(Library, Library._genesisTitle)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
         end
     end
 end
@@ -3401,6 +3503,21 @@ local function makeFallbackHub(fallbackGui, Library)
         fallbackGui = fallbackGui,
         Library = Library,
         Window = nil,
+        getChromeDiagnostics = function()
+            return {
+                isFallback = true,
+                mainFrameFound = false,
+                mainFrameName = "",
+                clipsDescendants = false,
+                goldRimExists = false,
+                goldRimVisible = false,
+                titleFound = false,
+                titleText = "",
+                titleTextFits = false,
+                titleAbsWidth = 0,
+                titleParentWidth = 0,
+            }
+        end,
         addTab = function()
             return nil
         end,
@@ -4000,6 +4117,30 @@ function UIHub.create(opts)
             return false
         end
         return true
+    end
+
+    function hub:getChromeDiagnostics()
+        local mainFrame = resolveMainFrame(self.Library)
+        local rimFrame = mainFrame and mainFrame:FindFirstChild("GenesisGoldRimFrame") or nil
+        local rimStroke = rimFrame and rimFrame:FindFirstChild("GenesisGoldRim") or nil
+        local titleLabel = findWindowTitleLabel(mainFrame, self.Library and self.Library._genesisTitle)
+        local parentObj = titleLabel and titleLabel.Parent
+        return {
+            isFallback = false,
+            mainFrameFound = mainFrame ~= nil,
+            mainFrameName = mainFrame and mainFrame.Name or "",
+            clipsDescendants = mainFrame and mainFrame.ClipsDescendants == true or false,
+            goldRimExists = rimStroke ~= nil and rimStroke:IsA("UIStroke"),
+            goldRimVisible = (mainFrame ~= nil and mainFrame.Visible == true)
+                and (rimFrame ~= nil and rimFrame:IsA("GuiObject") and rimFrame.Visible == true and rimFrame.AbsoluteSize.X > 0 and rimFrame.AbsoluteSize.Y > 0)
+                and (rimStroke ~= nil and rimStroke:IsA("UIStroke") and rimStroke.Enabled ~= false and rimStroke.Transparency < 1),
+            titleFound = titleLabel ~= nil,
+            titleText = titleLabel and tostring(titleLabel.Text) or "",
+            titleTextFits = titleLabel and (titleLabel.TextFits == true) or false,
+            titleAbsWidth = titleLabel and (math.floor(titleLabel.AbsoluteSize.X * 10 + 0.5) / 10) or 0,
+            titleParentWidth = (parentObj and parentObj:IsA("GuiObject"))
+                and (math.floor(parentObj.AbsoluteSize.X * 10 + 0.5) / 10) or 0,
+        }
     end
 
     function hub:destroy()

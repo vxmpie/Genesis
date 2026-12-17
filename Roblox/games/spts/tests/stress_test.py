@@ -898,7 +898,7 @@ def test_spts_contracts() -> None:
         and "prof.allowFriends and State.isFriendCached(plr, false)" in train_src
         and "prof.allowSquad and KillLogService.isAllySquadMember(plr)" in train_src
         and "proxLoopCount" in train_src
-        and "Proximity Loop (" in train_src
+        and ('"Spot Camped ("' in repr(train_src) or "Spot Camped (" in train_src or "Proximity Loop (" in train_src)
         and "State.isFriendCached(attackerPlr, false)" in dodge_src
         and "State.isFriendCached(plr, false)" in dodge_src
         and "State.isFriendCached(plr, true)" in rep_src
@@ -2370,6 +2370,44 @@ def test_spts_v5_4_contracts() -> None:
     )
 
 
+def test_spts_v5_4_chrome_and_prox_deadlock_contracts() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    ui_hub_src = (ROBLOX_DIR / "utils" / "ui_hub.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.4.1 TrainService: proxWaitStartedAt 12s camp-hop escape with Any Low-Pop",
+        "local proxWaitStartedAt = 0" in train_src
+        and "waitedSec >= 12.0" in train_src
+        and 'fallbackMode = "Any Low-Pop"' in train_src
+        and 'Spot Camped (" .. camperName .. ")"' in train_src,
+    )
+    check(
+        "v5.4.1 TabCommand: Evade mode maps to EVADE HeroCard and Proximity Dodge trace",
+        'elseif mode == "Evade" then' in cmd_ui_src
+        and 'tag, state, accent = "EVADE", "retreat", "gold"' in cmd_ui_src
+        and 'return "Proximity Dodge (SafeZone)"' in cmd_ui_src,
+    )
+    check(
+        "v5.4.1 UIHub: inset GenesisGoldRimFrame + getChromeDiagnostics + Window chrome hooks",
+        "UDim2.new(1, -4, 1, -4)" in ui_hub_src
+        and "UDim2.fromOffset(2, 2)" in ui_hub_src
+        and "function hub:getChromeDiagnostics()" in ui_hub_src
+        and "SetSidebarWidth" in ui_hub_src,
+    )
+    check(
+        "v5.4.1 Watcher & UI: UI.ChromeSanity self-test wired from ui.lua and tab_system.lua",
+        'record("UI.ChromeSanity"' in watcher_src
+        and "chrome.goldRimVisible == true" in watcher_src
+        and "chrome.titleTextFits == true" in watcher_src
+        and "getChromeDiagnostics" in ui_src
+        and "getChromeDiagnostics" in sys_ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2399,6 +2437,7 @@ def main() -> int:
     test_spts_v5_2_contracts()
     test_spts_v5_3_contracts()
     test_spts_v5_4_contracts()
+    test_spts_v5_4_chrome_and_prox_deadlock_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

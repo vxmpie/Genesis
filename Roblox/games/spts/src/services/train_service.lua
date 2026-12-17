@@ -68,6 +68,7 @@ local activeHopCandidates = nil
 local activeHopIndex = 0
 local hopInitFailedConn = nil
 local proxDodgeUntil = 0
+local proxWaitStartedAt = 0
 local proxLoopCount = 0
 local proxLoopWindowStart = 0
 local proxLastThreatPlr = nil
@@ -2574,10 +2575,12 @@ local function checkProximityThreat()
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     elseif prof.action == "Server Hop" then
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
                             isCrowdHop = true,
                             fallbackMode = "Smart (Lower Only)",
@@ -2590,10 +2593,12 @@ local function checkProximityThreat()
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     else
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     end
                     State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
                     return true
@@ -3099,6 +3104,10 @@ function TrainService.stepSurvival()
     if wasDead then
         wasDead = false
         lastRespawnAt = os.clock()
+        proxDodgeUntil = 0
+        proxWaitStartedAt = 0
+        proxLoopCount = 0
+        proxLastThreatPlr = nil
         appliedWeightIdx = -1
         lastWeightFireAt = 0
         appliedChainIdx = -1
@@ -3187,18 +3196,34 @@ function TrainService.stepSurvival()
             local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
             local proxRadius = tonumber(Config.get(isFarmHold and "surv_prox_farm_radius" or "surv_prox_train_radius")) or (isFarmHold and 120 or 80)
             if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
-                if proxLoopCount >= 3 and (Config.get("surv_crowd_hop_enabled") == true or Config.get("surv_low_pop_hop") == true) then
+                local waitedSec = nowProx - (proxWaitStartedAt > 0 and proxWaitStartedAt or nowProx)
+                local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
+                local sinceJoin = nowProx - (tonumber(State.startedAt) or nowProx)
+                local sinceHop = (lastHopAt > 0) and (nowProx - lastHopAt) or sinceJoin
+                local inHopGrace = (sinceJoin < graceSec) and (sinceHop < graceSec)
+                if (waitedSec >= 12.0 or proxLoopCount >= 3) and (not inHopGrace) then
+                    local camperName = proxLastThreatPlr.Name
                     proxLoopCount = 0
                     proxDodgeUntil = 0
-                    TrainService.triggerServerHop("Proximity Loop (" .. proxLastThreatPlr.Name .. ")")
+                    proxWaitStartedAt = 0
+                    Watcher.recordAction("PROX", string.format("[CampHop] %s camped spot for %ds -> hopping Any Low-Pop", camperName, math.floor(waitedSec)))
+                    TrainService.triggerServerHop("Spot Camped (" .. camperName .. ")", {
+                        isCrowdHop = false,
+                        fallbackMode = "Any Low-Pop",
+                    })
                     return true
                 end
+                if proxWaitStartedAt <= 0 then
+                    proxWaitStartedAt = nowProx
+                end
                 proxDodgeUntil = nowProx + 2.5
-                State.setDoing("Proximity Dodge Wait (" .. proxLastThreatPlr.Name .. ")", "Evade")
+                State.setDoing(string.format("Proximity Dodge Wait (%s, %ds)", proxLastThreatPlr.Name, math.floor(waitedSec)), "Evade")
                 return true
             end
         end
         proxDodgeUntil = 0
+        proxWaitStartedAt = 0
+        proxLastThreatPlr = nil
     end
 
     if State.isEvading and evadeState.reason == "KillLogThreat" then
@@ -3494,6 +3519,7 @@ function TrainService.destroy()
     currentDeathTrainActive = false
     resetBtRetreatState()
     proxDodgeUntil = 0
+    proxWaitStartedAt = 0
     proxLoopCount = 0
     proxLoopWindowStart = 0
     proxLastThreatPlr = nil

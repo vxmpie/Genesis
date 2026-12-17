@@ -150,6 +150,9 @@ local function buildDiagnosticsSubTab(ctx, box)
                 KillLogService = KillLogService,
                 RadarService = RadarService,
                 PerfService = PerfService,
+                getChromeDiagnostics = function()
+                    return hub:getChromeDiagnostics()
+                end,
             })
             if not okCall then
                 Watcher.recordAction("SELFTEST_ERR", tostring(ok))

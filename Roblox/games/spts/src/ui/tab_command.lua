@@ -66,6 +66,9 @@ function TabCommand.resolveDecisionTrace()
     end
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "")
+    if mode == "Evade" then
+        return "Proximity Dodge (SafeZone)"
+    end
     if State.isDumbbellMobSync == true then
         return "Dumbbell FS+Mobs > " .. (string.find(doing, "Blitz", 1, true) and "Blitz" or "Combat")
     end
@@ -107,6 +110,8 @@ local function resolveHeroState()
         tag, state, accent = "PAUSED", "paused", "danger"
     elseif State.isEvading == true or State.isCombatRetreating == true then
         tag, state, accent = "RETREAT", "retreat", "gold"
+    elseif mode == "Evade" then
+        tag, state, accent = "EVADE", "retreat", "gold"
     elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
         tag, state, accent = "BLITZ", "blitz", "blitz"
     else

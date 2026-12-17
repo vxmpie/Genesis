@@ -737,6 +737,23 @@ function Watcher.runSelfTest(services)
         record("DodgeService.Status", true, dodgeSvc.getStats())
     end
 
+    if type(svc.getChromeDiagnostics) == "function" then
+        local okChrome, chrome = pcall(svc.getChromeDiagnostics)
+        if okChrome and type(chrome) == "table" then
+            if chrome.isFallback == true then
+                record("UI.ChromeSanity", true, { skipped = "fallback_hub" })
+            else
+                local chromeOk = (chrome.mainFrameFound == true)
+                    and (chrome.goldRimVisible == true)
+                    and (chrome.titleFound == true)
+                    and (chrome.titleTextFits == true)
+                record("UI.ChromeSanity", chromeOk, chrome)
+            end
+        else
+            record("UI.ChromeSanity", false, { error = tostring(chrome) })
+        end
+    end
+
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))
     local remotesPerMin = (State.remoteCount or 0) / math.max(1 / 60, elapsedSec / 60)
     local maxRate = 120
