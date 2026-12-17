@@ -479,6 +479,14 @@ function Watcher.dumpNow()
             tokenRoi = roiRes
         end
     end
+    local blitzYield = nil
+    local okCs, cs = pcall(require, "services/combat_service")
+    if okCs and type(cs) == "table" and type(cs.getBlitzYieldSummary) == "function" then
+        local okBy, byRes = pcall(cs.getBlitzYieldSummary)
+        if okBy then
+            blitzYield = byRes
+        end
+    end
 
     local klSummary = KillLogService.getThreatSummary()
     local klDefeatStats = KillLogService.getDefeatLogStats()
@@ -532,6 +540,7 @@ function Watcher.dumpNow()
         rateHealth = Watcher.getRateHealth(),
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
+        blitzYield = blitzYield,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,

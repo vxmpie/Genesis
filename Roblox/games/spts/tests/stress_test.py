@@ -2513,8 +2513,9 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
         "v5.5 CombatService: SwordRain canOneHitPP requires 25x & Shard Blitz prioritizes highest safe z.id",
         "(pp * dmgMult) >= (zonePp * 25)" in is_safe_block
         and "unlocked.SwordRain and zonePp > 0 and pp > zonePp" not in is_safe_block
-        and "z.id > bestLiveId" in select_zone_block
-        and "z.id > bestReadyId" in select_zone_block,
+        and "isBetterBlitzZone(z, bestLive" in select_zone_block
+        and "isBetterBlitzZone(z, bestReady" in select_zone_block
+        and "z.id > bestZ.id" in combat_src,
     )
 
     attack_plr_block = rep_src.split("local function attackPlayer(", 1)[1].split("local function endCounter(", 1)[0]
@@ -2833,6 +2834,52 @@ def test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts() -> None:
     )
 
 
+def test_v5_7_adaptive_blitz_and_rep_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    tab_combat_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.7 Config & UI: cb_blitz_adaptive_yield exists in DEFAULTS and tab_combat",
+        "cb_blitz_adaptive_yield = true" in cfg_src
+        and '"cb_blitz_adaptive_yield"' in tab_combat_src,
+    )
+
+    destroy_block = combat_src.split("function CombatService.destroy()", 1)[1].split("\nend", 1)[0]
+    check(
+        "v5.7 Adaptive Blitz: EWMA zoneYield tracking, getBlitzYieldSummary, and destroy reset",
+        "local zoneYield = {}" in combat_src
+        and "emaShardsPerSec" in combat_src
+        and "0.35 * instRate" in combat_src
+        and "State.isRollingPack" in combat_src
+        and "function CombatService.getBlitzYieldSummary()" in combat_src
+        and "zoneYield = {}" in destroy_block
+        and "resetBlitzYieldSnapshot()" in destroy_block,
+    )
+
+    dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
+    check(
+        "v5.7 Watcher Telemetry: dumpNow exports blitzYield via combat_service",
+        "getBlitzYieldSummary" in dump_block
+        and "blitzYield = blitzYield" in dump_block,
+    )
+
+    safe_engage_block = rep_src.split("local function isSafeToEngage(", 1)[1].split("\nend", 1)[0]
+    summary_block = rep_src.split("function RepService.getServerSummary()", 1)[1].split("function RepService.getTelemetryText()", 1)[0]
+    dmg_switch_block = rep_src.split("local function applyDamageSwitches(", 1)[1].split("\nend", 1)[0]
+    check(
+        "v5.7 RepService Parity: damageMult in isSafeToEngage, rep_skip_allies in getServerSummary, async paced applyDamageSwitches",
+        "State.getDamageMultiplier()" in safe_engage_block
+        and 'Config.get("rep_skip_allies")' in summary_block
+        and "KillLogService.isAllySquadMember(plr)" in summary_block
+        and "data.Settings" in dmg_switch_block
+        and "task.spawn(" in dmg_switch_block
+        and "task.wait(0.25)" in dmg_switch_block,
+    )
+
+
 def _check_luau_file_syntax_and_varargs(path: Path, rel: str) -> list[str]:
     cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
     errors: list[str] = []
@@ -3035,6 +3082,7 @@ def main() -> int:
     test_v5_6_2_full_audit_polish_contracts()
     test_v5_6_3_presence_and_roi_stat_guard_contracts()
     test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts()
+    test_v5_7_adaptive_blitz_and_rep_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

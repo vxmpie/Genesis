@@ -111,6 +111,7 @@ local DEFAULTS = {
     cb_multi_zone_sweep = true,
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = false,
+    cb_blitz_adaptive_yield = true,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {

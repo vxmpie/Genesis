@@ -182,8 +182,9 @@ local function isSafeToEngage(hum, unlocked)
     end
     local maxHp = getPlayerRealMaxHp(hum)
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
-    local myFS = State.getStat("FS")
-    local myPP = State.getStat("PP")
+    local mult = State.getDamageMultiplier()
+    local myFS = State.getStat("FS") * mult
+    local myPP = State.getStat("PP") * mult
     if myFS >= (maxHp * safetyMult) then
         return true
     end
@@ -205,9 +206,32 @@ local function matchesSide(rep)
 end
 
 local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
-    State.fireRemote({ "Setting", "DmgHeroes", dmgHeroes == true })
-    State.fireRemote({ "Setting", "DmgVillains", dmgVillains == true })
-    State.fireRemote({ "Setting", "DmgInnocents", dmgInnocents == true })
+    local data = State.getClientData()
+    local settings = type(data) == "table" and data.Settings or nil
+    local desired = {
+        { "DmgHeroes", dmgHeroes == true },
+        { "DmgVillains", dmgVillains == true },
+        { "DmgInnocents", dmgInnocents == true },
+    }
+    local pending = {}
+    for _, item in ipairs(desired) do
+        local key = item[1]
+        local val = item[2]
+        if type(settings) ~= "table" or settings[key] ~= val then
+            table.insert(pending, item)
+        end
+    end
+    if #pending == 0 then
+        return
+    end
+    task.spawn(function()
+        for i, item in ipairs(pending) do
+            State.fireRemote({ "Setting", item[1], item[2] })
+            if i < #pending then
+                task.wait(0.25)
+            end
+        end
+    end)
 end
 
 local function syncDamageFilterSettings()
@@ -535,6 +559,7 @@ function RepService.getServerSummary()
     local unlocked = Registry.getUnlockedSkills()
     local now = os.clock()
     local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
     local heroes, innocents, villains, valid = 0, 0, 0, 0
     local blacklisted = 0
 
@@ -555,7 +580,8 @@ function RepService.getServerSummary()
                 innocents = innocents + 1
             end
             local blUntil = blacklistUntil[plr.UserId]
-            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) then
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked) then
