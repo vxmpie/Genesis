@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "9048352",
-    builtAt = "2026-12-17 22:03",
+    commit = "0880cb3",
+    builtAt = "2026-12-17 22:13",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "0880cb3", date = "2026-12-17", message = "fix(spts): resolve 5 v5.5 audit bugs and upgrade Token ROI ETA" },
+        { hash = "2f854c0", date = "2026-12-17", message = "chore(spts): rebuild main.lua for 9048352" },
         { hash = "9048352", date = "2026-12-17", message = "fix(spts): resolve 4 runtime bugs, add stealth refresh, and prioritize high-tier Shard Blitz" },
         { hash = "a614e64", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 hotfix" },
         { hash = "663f27d", date = "2026-12-17", message = "fix(spts): restore ReqMulti BT ladder base and pause stall watchdog during ForceField" },
         { hash = "e9b1309", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 alignment" },
         { hash = "c5ae073", date = "2026-12-17", message = "fix(spts): align BT chain growth, dumbbell tie-breaker, spawn shield, HellGate dodge, and token mirror for v1570" },
         { hash = "11606c4", date = "2026-12-17", message = "build(spts): rebuild main.lua for eec1d3c" },
-        { hash = "eec1d3c", date = "2026-12-17", message = "fix(ui,spts): fix Proximity SafeZone deadlock, Obsidian clipped gold rim, and GENE title truncation with live ChromeSanity self-test" },
-        { hash = "d16a2d4", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.4 (commit a606797)" },
     },
 }
 end
@@ -14059,6 +14059,7 @@ function CombatService.selectTargetZone(readOnly)
                 end
             end
             local bestLower = nil
+            local bestLowerId = -1
             local bestLowerVisitedAt = math.huge
             for i = #zones, 1, -1 do
                 local z = zones[i]
@@ -14070,7 +14071,8 @@ function CombatService.selectTargetZone(readOnly)
                         and (clearedAt == nil or (now - clearedAt) >= zoneCd)
                     then
                         local ts = blitzLastVisitedAt[z.id] or 0
-                        if ts < bestLowerVisitedAt then
+                        if z.id > bestLowerId or (z.id == bestLowerId and ts < bestLowerVisitedAt) then
+                            bestLowerId = z.id
                             bestLowerVisitedAt = ts
                             bestLower = z
                         end
@@ -15159,7 +15161,7 @@ function CombatService.step()
                 local bestSweepMobs = nil
                 for i = #zones, 1, -1 do
                     local z = zones[i]
-                    if z.id < zone.id and z.id >= minZone and CombatService.isZoneSafe(z) then
+                    if z.id < zone.id and z.id >= minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, os.clock()) then
                         local zm = getFilteredLiveMonsters(z.id)
                         if #zm > 0 then
                             bestSweep = z
@@ -19397,6 +19399,16 @@ function QuestService.getMainQuestTargets()
     return out
 end
 
+function QuestService.getUnderlyingLongTermStat()
+    local targets = QuestService.getMainQuestTargets()
+    for _, t in ipairs(targets) do
+        if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 then
+            return t.statCode
+        end
+    end
+    return tostring(Config.get("tr_fallback_stat") or "PP")
+end
+
 function QuestService.getSpecialQuestTargets()
     local out = {}
     if Config.get("event_auto_farm_enabled") ~= true then
@@ -22417,6 +22429,7 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
 end
 
 function TrainService.stepDumbbellFallback(isHpRetreat)
+    TrainService.unequipTrainingLocks()
     State.isBtDamaging = false
     exitRealFly(true)
     currentDeathTrainActive = false
@@ -22497,6 +22510,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 end
 
 local function trainFS()
+    TrainService.unequipTrainingLocks()
     State.isBtDamaging = false
     exitRealFly(true)
     currentDeathTrainActive = false
@@ -23027,9 +23041,11 @@ function TrainService.stepSafeHpRegenTrain()
     end
 
     if stat == "PP" then
+        State.setActiveTrainStats("PP", nil, "safe_regen", nil)
         trainPP()
         return true, "Safe Train PP"
     elseif stat == "FS" then
+        State.setActiveTrainStats("FS", nil, "safe_regen", nil)
         trainFS()
         return true, "Safe Train FS"
     elseif stat == "BT" then
@@ -23063,9 +23079,11 @@ function TrainService.stepSafeHpRegenTrain()
             end
         end
         if hasSafePp then
+            State.setActiveTrainStats("PP", nil, "safe_regen", nil)
             trainPP()
             return true, "Safe Train PP"
         end
+        State.setActiveTrainStats("FS", nil, "safe_regen", nil)
         trainFS()
         return true, "Safe Train FS"
     elseif stat == "MS" or stat == "JF" then
@@ -23330,6 +23348,7 @@ function TrainService.triggerServerHop(reason, opts)
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
+                State.recordHop()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
                 end)
@@ -23347,6 +23366,7 @@ function TrainService.triggerServerHop(reason, opts)
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
+                State.recordHop()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -24017,6 +24037,7 @@ function TrainService.stepSurvival()
         auraBackoffUntil = 0
         auraHiddenSince = 0
         lastAuraAt = 0
+        lastInvisRefreshAt = 0
         lastAuraCheckAt = 0
         cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
@@ -24214,7 +24235,10 @@ function TrainService.stepSurvival()
                 if head.Transparency < 0.5 then
                     lastInvisAt = nowInvis
                     State.fireRemote({ "Skill_Invisible" })
-                elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN then
+                elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN
+                    and State.isEvading ~= true
+                    and State.isCombatRetreating ~= true
+                then
                     local invisPower = tonumber(LocalPlayer:GetAttribute("SPTS_Invisible")) or 0
                     local pp = State.getStat("PP")
                     if invisPower > 0 and pp >= (invisPower * 1.25) then
@@ -24223,7 +24247,7 @@ function TrainService.stepSurvival()
                         if myHrp then
                             for _, plr in ipairs(Players:GetPlayers()) do
                                 if plr ~= LocalPlayer
-                                    and (not State.isFriendCached(plr, true))
+                                    and (not State.isFriendCached(plr, false))
                                     and (not KillLogService.isAllySquadMember(plr))
                                 then
                                     local tChar = plr.Character
@@ -24236,8 +24260,9 @@ function TrainService.stepSurvival()
                             end
                         end
                         if not nearThreat then
+                            local reCloakDelay = 1.6
                             lastInvisRefreshAt = nowInvis
-                            lastInvisAt = nowInvis
+                            lastInvisAt = nowInvis - (INVIS_COOLDOWN - reCloakDelay)
                             State.fireRemote({ "Skill_Invisible" })
                             Watcher.recordAction("SURV", "Refreshed stealth power (PP >= 1.25x SPTS_Invisible)")
                         end
@@ -24399,20 +24424,25 @@ function TrainService.step()
 
     ensureDesiredLegWeight()
 
+    local longTermStat = nil
+    if reason == "priority_daily" or reason == "priority_weekly" then
+        longTermStat = QuestService.getUnderlyingLongTermStat()
+    end
+
     if stat == "FS" then
-        State.setActiveTrainStats("FS", nil)
+        State.setActiveTrainStats("FS", nil, reason, longTermStat)
         trainFS()
     elseif stat == "BT" then
         local dualStat = trainBT()
-        State.setActiveTrainStats("BT", dualStat)
+        State.setActiveTrainStats("BT", dualStat, reason, longTermStat)
     elseif stat == "PP" then
-        State.setActiveTrainStats("PP", nil)
+        State.setActiveTrainStats("PP", nil, reason, longTermStat)
         trainPP()
     elseif stat == "MS" or stat == "JF" then
-        State.setActiveTrainStats(stat, nil)
+        State.setActiveTrainStats(stat, nil, reason, longTermStat)
         trainMSorJF(stat)
     else
-        State.setActiveTrainStats(nil, nil)
+        State.setActiveTrainStats(nil, nil, nil, nil)
     end
 end
 
@@ -24459,7 +24489,8 @@ function TrainService.destroy()
     lastInputPingAt = 0
     lastFlyAttemptAt = 0
     lastFlyExitAt = 0
-    State.setActiveTrainStats(nil, nil)
+    lastInvisRefreshAt = 0
+    State.setActiveTrainStats(nil, nil, nil, nil)
 end
 
 return TrainService
@@ -24561,7 +24592,17 @@ function UpgradeService.getAllowedStats()
         local whitelist = getPriorityWhitelist()
         local primary, dual = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
-        if VALID_STAT_SET[primary] then
+        local trainReason = State.activeTrainReason
+        local longTerm = State.longTermTrainStat
+        local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
+            seen[longTerm] = true
+            table.insert(allowed, longTerm)
+            syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+            if Config.get("up_strict_priority") ~= true then
+                appendPriorityStats(allowed, seen)
+            end
+        elseif VALID_STAT_SET[primary] then
             if whitelist[primary] then
                 seen[primary] = true
                 table.insert(allowed, primary)
@@ -24696,8 +24737,23 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local nextPrice, nextMulti = UpgradeService.getUpgradeInfo(stat)
     local currentTokens = tonumber(State.getStat("Tokens")) or 0
     local canAfford = (nextPrice > 0) and (currentTokens >= nextPrice)
+    local rates = State.getSessionRates()
+    local tokensRatePerSec = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+    if tokensRatePerSec ~= tokensRatePerSec or tokensRatePerSec == math.huge or tokensRatePerSec < 0 then
+        tokensRatePerSec = 0
+    end
+    local tokensEtaSec = nil
+    if nextPrice > 0 then
+        if canAfford then
+            tokensEtaSec = 0
+        elseif tokensRatePerSec > 0 then
+            tokensEtaSec = math.max(0, (nextPrice - currentTokens) / tokensRatePerSec)
+        end
+    end
+
     local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
     local etaSavedSec = nil
+    local effectiveEtaSec = nil
     if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
         local curMulti = tonumber(State.getMultiplier(stat)) or 0
         local factor = 2
@@ -24708,20 +24764,32 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         end
         if factor > 1 then
             etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
+            if tokensEtaSec ~= nil then
+                if tokensEtaSec <= 0 then
+                    effectiveEtaSec = etaSec / factor
+                elseif tokensEtaSec < etaSec then
+                    effectiveEtaSec = tokensEtaSec + ((etaSec - tokensEtaSec) / factor)
+                else
+                    effectiveEtaSec = etaSec
+                end
+            end
         end
     end
 
+    local tokTag = canAfford and " [READY]" or (tokensEtaSec and tokensEtaSec > 0 and (" | TokETA " .. State.formatDuration(tokensEtaSec)) or "")
+    local effTag = (effectiveEtaSec and effectiveEtaSec > 0) and (" | EffETA " .. State.formatDuration(effectiveEtaSec)) or ""
     local summaryText
     if nextPrice <= 0 then
         summaryText = string.format("Next %s Multi: MAX", stat)
     elseif etaSavedSec and etaSavedSec > 0 then
         summaryText = string.format(
-            "Next %s x%s (%s Tok) cuts ETA by ~%s%s",
+            "Next %s x%s (%s Tok) cuts ~%s%s%s",
             stat,
             State.formatNumber(nextMulti),
             State.formatNumber(nextPrice),
             State.formatDuration(etaSavedSec),
-            canAfford and " [READY]" or ""
+            effTag,
+            tokTag
         )
     else
         summaryText = string.format(
@@ -24729,7 +24797,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
             stat,
             State.formatNumber(nextMulti),
             State.formatNumber(nextPrice),
-            canAfford and " [READY]" or ""
+            tokTag
         )
     end
 
@@ -24740,6 +24808,9 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         currentTokens = currentTokens,
         canAfford = canAfford,
         etaSavedSec = etaSavedSec,
+        tokensRatePerSec = tokensRatePerSec,
+        tokensEtaSec = tokensEtaSec,
+        effectiveEtaSec = effectiveEtaSec,
         summaryText = summaryText,
     }
 end
@@ -25072,6 +25143,9 @@ local State = {
     activeMode = "Idle",
     activeTrainStat = nil,
     activeTrainDualStat = nil,
+    activeTrainReason = nil,
+    longTermTrainStat = nil,
+    hopCount = 0,
     currentZone = "None",
     combatTarget = "None",
     isDead = false,
@@ -26088,9 +26162,24 @@ function State.setDoing(text, mode)
     end
 end
 
-function State.setActiveTrainStats(primaryStat, dualStat)
+function State.recordHop()
+    State.hopCount = (tonumber(State.hopCount) or 0) + 1
+    return State.hopCount
+end
+
+function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
     State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
+    if select("#", ...) >= 3 then
+        State.activeTrainReason = (type(reason) == "string" and #reason > 0) and reason or nil
+    elseif not State.activeTrainStat then
+        State.activeTrainReason = nil
+    end
+    if select("#", ...) >= 4 then
+        State.longTermTrainStat = (type(longTermStat) == "string" and #longTermStat > 0) and longTermStat or nil
+    elseif not State.activeTrainStat then
+        State.longTermTrainStat = nil
+    end
     if State.activeTrainStat then
         State.lastTrainStat = State.activeTrainStat
         State.lastTrainDualStat = State.activeTrainDualStat
@@ -26268,6 +26357,7 @@ function State.getSessionGains()
         PP = gain("PP"),
         MS = gain("MS"),
         JF = gain("JF"),
+        TP = gain("TP"),
         Tokens = gain("Tokens"),
         Shards = gain("Shards"),
         Kills = math.max(0, tonumber(State.mobKills) or 0),
@@ -26455,6 +26545,9 @@ function State.init()
     State.paused = false
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
+    State.activeTrainReason = nil
+    State.longTermTrainStat = nil
+    State.hopCount = 0
     State.isDead = false
     State.isKillingIntentActive = false
     State.isEvading = false
@@ -26549,6 +26642,9 @@ function State.destroy()
     State.running = false
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
+    State.activeTrainReason = nil
+    State.longTermTrainStat = nil
+    State.hopCount = 0
     State.isCombatEngaged = false
     State.isDumbbellMobSync = false
     State.isCounterAttacking = false
@@ -31078,9 +31174,9 @@ local function stepMilestones()
 
     if curMode ~= "" and curMode ~= "Idle" then
         if milestoneState.lastActiveMode ~= nil and milestoneState.lastActiveMode ~= curMode then
-            notifyMilestone(
-                "SPTS Mode Switch",
-                string.format("%s -> %s", tostring(milestoneState.lastActiveMode), tostring(curMode))
+            Watcher.recordAction(
+                "MILESTONE",
+                string.format("Mode Switch: %s -> %s", tostring(milestoneState.lastActiveMode), tostring(curMode))
             )
         end
         milestoneState.lastActiveMode = curMode
@@ -31115,6 +31211,26 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
         rateWatchdog.reason = State.paused == true and "Paused" or "Training Off"
+        return
+    end
+
+    local nonTrainReason = nil
+    if State.activeMode == "Combat" and State.isDumbbellMobSync ~= true then
+        nonTrainReason = "Paused (Combat)"
+    elseif State.isEvading == true then
+        nonTrainReason = "Paused (Evading)"
+    elseif State.isCombatRetreating == true then
+        nonTrainReason = "Paused (Combat Retreat)"
+    elseif State.isQuestTalking == true then
+        nonTrainReason = "Paused (Quest Dialogue)"
+    elseif State.isRollingPack == true then
+        nonTrainReason = "Paused (Rolling Pack)"
+    end
+    if nonTrainReason then
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.reason = nonTrainReason
         return
     end
 
