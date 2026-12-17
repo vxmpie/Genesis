@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "eec1d3c",
-    builtAt = "2026-12-17 09:34",
+    commit = "c5ae073",
+    builtAt = "2026-12-17 21:36",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c5ae073", date = "2026-12-17", message = "fix(spts): align BT chain growth, dumbbell tie-breaker, spawn shield, HellGate dodge, and token mirror for v1570" },
+        { hash = "11606c4", date = "2026-12-17", message = "build(spts): rebuild main.lua for eec1d3c" },
         { hash = "eec1d3c", date = "2026-12-17", message = "fix(ui,spts): fix Proximity SafeZone deadlock, Obsidian clipped gold rim, and GENE title truncation with live ChromeSanity self-test" },
         { hash = "d16a2d4", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.4 (commit a606797)" },
         { hash = "a606797", date = "2026-12-17", message = "perf(spts): fix MS/JF Daily/Weekly token starvation during PP, lock strict active-stat multi savings, tighten dumbbell cadence, add Weekend x2 guard" },
         { hash = "e3b3168", date = "2026-12-17", message = "refactor(dashboard): remove SPTS-specific telemetry, card, and /spts command to keep dashboard game-agnostic" },
         { hash = "aad4fc9", date = "2026-12-17", message = "build(spts): rebuild bundle for commit 165eeb5" },
         { hash = "165eeb5", date = "2026-12-17", message = "fix(ui,spts): isolate gold rim overlay, fix header title truncation, skip concurrent MS/JF during Meditate, add milestone webhooks" },
-        { hash = "4cf1bbf", date = "2026-12-17", message = "fix(dashboard): align SPTS telemetry normalizer with v5.2 diag schema and hourly rates" },
-        { hash = "3cef35f", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle" },
     },
 }
 end
@@ -11719,6 +11719,8 @@ local function readWeightTable(cdsKey, frameName, prefix)
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
                 local reqMulti = tonumber(entry.ReqMulti) or 0
                 local areaStartBT = tonumber(entry.AreaStartBT) or req
+                local reqGrowth = tonumber(entry.ReqGrowth) or 2.65
+                local giveGrowth = tonumber(entry.GiveGrowth) or 2
                 local reqMainQuest = (type(entry.Req) == "table" and tonumber(entry.Req.MainQuest)) or 0
                 local label = tostring(entry.Name or labelMap[numIdx] or (prefix .. " #" .. tostring(numIdx)))
                 table.insert(list, {
@@ -11727,6 +11729,8 @@ local function readWeightTable(cdsKey, frameName, prefix)
                     reqStat = req,
                     reqMulti = reqMulti,
                     areaStartBT = areaStartBT,
+                    reqGrowth = reqGrowth,
+                    giveGrowth = giveGrowth,
                     reqMainQuest = reqMainQuest,
                     give = give,
                     raw = entry,
@@ -14534,6 +14538,10 @@ local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazard
 end
 
 local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
+    local myChar = State.getCharacter()
+    if myChar and myChar:FindFirstChildOfClass("ForceField") then
+        return 0, false
+    end
     local engagedNow = os.clock()
     if mob and mob.model then
         v3State.recentEngagedMobs[mob.model] = engagedNow
@@ -16086,6 +16094,30 @@ local function handleRemoteClientEvent(...)
     elseif evt == "SpecialVFX" then
         local vfxTag = tostring(args[2] or "")
         local subTag = tostring(args[3] or "")
+        if vfxTag == "HellfireChain" and subTag == "Gate" then
+            local casterObj = args[4]
+            local attackerPlr = nil
+            if typeof(casterObj) == "Instance" then
+                if casterObj:IsA("Player") then
+                    attackerPlr = casterObj
+                elseif casterObj:IsA("Model") then
+                    attackerPlr = Players:GetPlayerFromCharacter(casterObj)
+                end
+            end
+            if attackerPlr and attackerPlr ~= LocalPlayer
+                and not State.isFriendCached(attackerPlr, false)
+                and not KillLogService.isAllySquadMember(attackerPlr) then
+                local payload = args[6]
+                local floorPos = type(payload) == "table" and payload.Floor or nil
+                if typeof(floorPos) == "Vector3" and myHrp then
+                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
+                    if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
+                        tryCounterOrDodgePlayer(attackerPlr, nil, "HellGate", 0)
+                    end
+                end
+            end
+            return
+        end
         local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
             or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
         if not isPullOrReap then
@@ -21961,7 +21993,7 @@ local function pickBestDumbbell()
     local best = nil
     for _, d in ipairs(Registry.getDumbbells()) do
         if fs >= d.reqStat and mq >= (tonumber(d.reqMainQuest) or 0) then
-            if (not best) or (d.give >= best.give) then
+            if (not best) or (d.give > best.give) or (d.give == best.give and d.id > best.id) then
                 best = d
             end
         end
@@ -22554,15 +22586,18 @@ local function trainBT()
 
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
-                local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                local areaStart = tonumber(ch.areaStartBT) or 0
+                local baseReq = (areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)
+                local reqGrowth = tonumber(ch.reqGrowth) or 2.65
                 local chGive = math.max(1, tonumber(ch.give) or 1)
+                local giveGrowth = tonumber(ch.giveGrowth) or 2
                 for vIdx, area in ipairs(verifiedAreas) do
                     table.insert(ladder, {
                         chainIdx = ch.id,
                         areaIdx = vIdx,
                         area = area,
-                        reqBT = baseReq * (2.65 ^ math.max(0, vIdx - 1)),
-                        give = chGive * (2 ^ math.max(0, vIdx - 1)),
+                        reqBT = baseReq * (reqGrowth ^ math.max(0, vIdx - 1)),
+                        give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
                         isDeath = false,
                     })
                 end
@@ -26265,6 +26300,8 @@ local function onMirroredClientEvent(...)
         end
     elseif GAIN_MIRROR_KEYS[ev] and args[2] ~= nil then
         mirroredData[GAIN_MIRROR_KEYS[ev]] = args[2]
+    elseif ev == "GiveTokenNoti" and args[3] ~= nil then
+        mirroredData.Token = args[3]
     elseif ev == "Inv_Handler" then
         local action = args[2]
         local payload = args[3]
