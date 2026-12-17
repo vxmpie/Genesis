@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "663f27d",
-    builtAt = "2026-12-17 21:47",
+    commit = "9048352",
+    builtAt = "2026-12-17 22:03",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "9048352", date = "2026-12-17", message = "fix(spts): resolve 4 runtime bugs, add stealth refresh, and prioritize high-tier Shard Blitz" },
+        { hash = "a614e64", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 hotfix" },
         { hash = "663f27d", date = "2026-12-17", message = "fix(spts): restore ReqMulti BT ladder base and pause stall watchdog during ForceField" },
         { hash = "e9b1309", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 alignment" },
         { hash = "c5ae073", date = "2026-12-17", message = "fix(spts): align BT chain growth, dumbbell tie-breaker, spawn shield, HellGate dodge, and token mirror for v1570" },
         { hash = "11606c4", date = "2026-12-17", message = "build(spts): rebuild main.lua for eec1d3c" },
         { hash = "eec1d3c", date = "2026-12-17", message = "fix(ui,spts): fix Proximity SafeZone deadlock, Obsidian clipped gold rim, and GENE title truncation with live ChromeSanity self-test" },
         { hash = "d16a2d4", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.4 (commit a606797)" },
-        { hash = "a606797", date = "2026-12-17", message = "perf(spts): fix MS/JF Daily/Weekly token starvation during PP, lock strict active-stat multi savings, tighten dumbbell cadence, add Weekend x2 guard" },
-        { hash = "e3b3168", date = "2026-12-17", message = "refactor(dashboard): remove SPTS-specific telemetry, card, and /spts command to keep dashboard game-agnostic" },
     },
 }
 end
@@ -10770,8 +10770,9 @@ task.spawn(function()
                     end
                     if not handledRep then
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
+                        local trMode = Config.get("tr_mode")
                         local questOverrideActive = Config.get("tr_enabled") == true
-                            and Config.get("tr_mode") == "Main Quest Auto"
+                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
                             and Config.get("cb_quest_override") == true
                             and CombatService.getQuestMobZoneId() ~= nil
                         local mobTakesPriority = (Config.get("tr_enabled") ~= true)
@@ -13634,7 +13635,7 @@ function CombatService.isZoneSafe(zone)
     local zoneHp = tonumber(zone.hp) or 0
     local hasSpecialZoneSkill, canSpecialMelt = hasUsableSpecialSkillForZone(zone, unlocked, false, pp)
     local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
-        or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
+        or (unlocked.SwordRain and zonePp > 0 and (pp * dmgMult) >= (zonePp * 25))
         or canSpecialMelt
     local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
         or (unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)) and hasUsableFS
@@ -13683,8 +13684,9 @@ function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
     end
+    local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and Config.get("tr_mode") == "Main Quest Auto"
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -13936,8 +13938,9 @@ function CombatService.selectTargetZone(readOnly)
         return nil, "no_zones"
     end
 
+    local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and Config.get("tr_mode") == "Main Quest Auto"
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -14010,11 +14013,13 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local bestLive = nil
+        local bestLiveId = -1
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
             if (z.id ~= currentZoneId or #safeZones == 1) and #getZoneLiveMonstersByRadius(z) > 0 then
                 local ts = blitzLastVisitedAt[z.id] or 0
-                if ts < bestLiveVisitedAt then
+                if z.id > bestLiveId or (z.id == bestLiveId and ts < bestLiveVisitedAt) then
+                    bestLiveId = z.id
                     bestLiveVisitedAt = ts
                     bestLive = z
                 end
@@ -14025,6 +14030,7 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local bestReady = nil
+        local bestReadyId = -1
         local bestClearedAt = math.huge
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
@@ -14034,7 +14040,8 @@ function CombatService.selectTargetZone(readOnly)
                 and (clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
                 local ts = blitzLastVisitedAt[z.id] or 0
-                if ts < bestClearedAt then
+                if z.id > bestReadyId or (z.id == bestReadyId and ts < bestClearedAt) then
+                    bestReadyId = z.id
                     bestClearedAt = ts
                     bestReady = z
                 end
@@ -19436,16 +19443,37 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         Weekly = QuestService.getWeeklyQuestTargets,
         Special = QuestService.getSpecialQuestTargets,
     }
-    local char = State.getCharacter and State.getCharacter() or nil
-    local concurrentMsJfBlocked = State.activeTrainStat == "PP"
-        or (char ~= nil and char:FindFirstChild("Meditate") ~= nil)
+    local bucketTargets = {}
+    for _, bucket in ipairs(order) do
+        local getter = getterMap[bucket]
+        if getter then
+            bucketTargets[bucket] = getter()
+        end
+    end
+    local underlyingStat = tostring(Config.get("tr_fallback_stat") or "PP")
+    for _, bucket in ipairs(order) do
+        local targets = bucketTargets[bucket]
+        if targets then
+            local found = false
+            for _, t in ipairs(targets) do
+                if t.eligible == true and t.statCode ~= nil and t.statCode ~= "MS" and t.statCode ~= "JF" then
+                    underlyingStat = tostring(t.statCode)
+                    found = true
+                    break
+                end
+            end
+            if found then
+                break
+            end
+        end
+    end
+    local concurrentMsJfBlocked = (underlyingStat == "PP")
     local skipMsJf = skipConcurrentRemoteMsJf == true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     for _, bucket in ipairs(order) do
-        local getter = getterMap[bucket]
-        if getter then
-            local targets = getter()
+        local targets = bucketTargets[bucket]
+        if targets then
             for _, t in ipairs(targets) do
                 local isDailyOrWeekly = (bucket == "Daily" or bucket == "Weekly")
                 local isSkippedMsJf = skipMsJf
@@ -20267,11 +20295,36 @@ local function isProtectedTarget(plr)
     return false
 end
 
+local function getPlayerRealMaxHp(hum)
+    if not hum then
+        return 100
+    end
+    local maxHpVal = hum:FindFirstChild("MaxHP", true)
+    if maxHpVal and maxHpVal:IsA("ValueBase") then
+        local v = tonumber(maxHpVal.Value)
+        if v and v > 0 then
+            return v
+        end
+    end
+    local raw = tonumber(hum.MaxHealth)
+    if raw and raw > 0 then
+        return raw
+    end
+    return 100
+end
+
+local function formatTargetHp(hum)
+    local hp = hum and tonumber(hum.Health) or 0
+    local humMax = (hum and tonumber(hum.MaxHealth) and hum.MaxHealth > 0) and hum.MaxHealth or 1
+    local pct = math.clamp(math.floor((hp / humMax) * 100 + 0.5), 0, 100)
+    return string.format("%d%% / %s", pct, State.formatNumber(getPlayerRealMaxHp(hum)))
+end
+
 local function isSafeToEngage(hum, unlocked)
     if Config.get("rep_safe_only") ~= true then
         return true
     end
-    local maxHp = tonumber(hum.MaxHealth) or 100
+    local maxHp = getPlayerRealMaxHp(hum)
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
     local myFS = State.getStat("FS")
     local myPP = State.getStat("PP")
@@ -20439,7 +20492,7 @@ local function selectBestTarget(unlocked)
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
                     if hum and hrp and isSafeToEngage(hum, unlocked) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-                        local score = hum.MaxHealth + (dist * 0.25)
+                        local score = getPlayerRealMaxHp(hum) + (dist * 0.25)
                         local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
                         if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
                             bestIsRevenge = isRev
@@ -20488,6 +20541,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     local pp = State.getStat("PP")
     local soulRange = math.min(500, pp / 10000)
     local hasForceField = myChar ~= nil and myChar:FindFirstChildOfClass("ForceField") ~= nil
+    if hasForceField then
+        return
+    end
     local skillsFired = 0
 
     if unlocked.KillingIntent
@@ -20720,7 +20776,7 @@ function RepService.step()
         TrainService.unequipChainIfNeeded()
         TrainService.unequipDumbbellIfNeeded(false)
         positionForPvP(cHrp)
-        State.setCombatTarget(string.format("[COUNTER] %s (%s/%s)", cTarget.Name, State.formatNumber(cHum.Health), State.formatNumber(cHum.MaxHealth)))
+        State.setCombatTarget(string.format("[COUNTER] %s (%s)", cTarget.Name, formatTargetHp(cHum)))
         State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
         attackPlayer(cTarget, cHrp, unlocked)
         return true
@@ -20807,7 +20863,7 @@ function RepService.step()
     TrainService.unequipChainIfNeeded()
     TrainService.unequipDumbbellIfNeeded(false)
     positionForPvP(targetHrp)
-    State.setCombatTarget(string.format("[PvP] %s (%s/%s)", activeTarget.Name, State.formatNumber(targetHum.Health), State.formatNumber(targetHum.MaxHealth)))
+    State.setCombatTarget(string.format("[PvP] %s (%s)", activeTarget.Name, formatTargetHp(targetHum)))
     State.setDoing("Rep Hunter: " .. activeTarget.Name, "Rep")
     attackPlayer(activeTarget, targetHrp, unlocked)
     return true
@@ -20850,6 +20906,7 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
+local INVIS_REFRESH_COOLDOWN = 120.0
 local AURA_COOLDOWN = 2.5
 local AURA_BACKOFF_STEPS = { 3.5, 7.0, 15.0 }
 local AURA_HIDDEN_RESET_SEC = 10.0
@@ -20865,6 +20922,7 @@ local TrainService = {}
 local notifier = nil
 local toggleSyncFn = nil
 local lastInvisAt = 0
+local lastInvisRefreshAt = 0
 local lastAuraAt = 0
 local auraConcealAttempts = 0
 local auraBackoffUntil = 0
@@ -22509,6 +22567,9 @@ local function trainFS()
 end
 
 local function trainBT()
+    if Config.get("tr_dual_bt_pp_fly") ~= true then
+        TrainService.unequipTrainingLocks()
+    end
     local bt = State.getStat("BT")
     local mq = State.getStat("MainQuestNo")
     local btMode = tostring(Config.get("tr_bt_mode") or "Safe AFK")
@@ -22829,6 +22890,7 @@ local function trainBT()
                 end
                 dualStat = "PP"
             else
+                TrainService.unequipTrainingLocks()
                 TrainService.unequipDumbbellIfNeeded(false)
                 State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
             end
@@ -22903,6 +22965,7 @@ end
 
 local function trainMSorJF(statKey)
     exitRealFly(true)
+    TrainService.unequipTrainingLocks()
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
     TrainService.unequipDumbbellIfNeeded(false)
@@ -22933,6 +22996,7 @@ local function trainMSorJF(statKey)
     local now = os.clock()
     if State.getStat("MainQuestNo") >= 2 and (now - lastMsJfAt) >= REMOTE_MS_JF_COOLDOWN then
         lastMsJfAt = now
+        lastConcurrentMsJfAt = now
         if statKey == "MS" then
             State.fireRemote({ "Add_MS_Request" })
         else
@@ -24032,7 +24096,7 @@ function TrainService.stepSurvival()
                 local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
                 local sinceJoin = nowProx - (tonumber(State.startedAt) or nowProx)
                 local sinceHop = (lastHopAt > 0) and (nowProx - lastHopAt) or sinceJoin
-                local inHopGrace = (sinceJoin < graceSec) and (sinceHop < graceSec)
+                local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
                 if (waitedSec >= 12.0 or proxLoopCount >= 3) and (not inHopGrace) then
                     local camperName = proxLastThreatPlr.Name
                     proxLoopCount = 0
@@ -24142,12 +24206,43 @@ function TrainService.stepSurvival()
         and State.isCombatEngaged ~= true
         and State.isKillingIntentActive ~= true
     then
-        if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
+        local nowInvis = os.clock()
+        if skills.Invisible and (nowInvis - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
             local head = char and char:FindFirstChild("Head")
-            if head and head:IsA("BasePart") and head.Transparency < 0.5 then
-                lastInvisAt = os.clock()
-                State.fireRemote({ "Skill_Invisible" })
+            if head and head:IsA("BasePart") then
+                if head.Transparency < 0.5 then
+                    lastInvisAt = nowInvis
+                    State.fireRemote({ "Skill_Invisible" })
+                elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN then
+                    local invisPower = tonumber(LocalPlayer:GetAttribute("SPTS_Invisible")) or 0
+                    local pp = State.getStat("PP")
+                    if invisPower > 0 and pp >= (invisPower * 1.25) then
+                        local myHrp = State.getHRP()
+                        local nearThreat = false
+                        if myHrp then
+                            for _, plr in ipairs(Players:GetPlayers()) do
+                                if plr ~= LocalPlayer
+                                    and (not State.isFriendCached(plr, true))
+                                    and (not KillLogService.isAllySquadMember(plr))
+                                then
+                                    local tChar = plr.Character
+                                    local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+                                    if tHrp and (tHrp.Position - myHrp.Position).Magnitude <= 300 then
+                                        nearThreat = true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if not nearThreat then
+                            lastInvisRefreshAt = nowInvis
+                            lastInvisAt = nowInvis
+                            State.fireRemote({ "Skill_Invisible" })
+                            Watcher.recordAction("SURV", "Refreshed stealth power (PP >= 1.25x SPTS_Invisible)")
+                        end
+                    end
+                end
             end
         end
     end
@@ -24243,10 +24338,12 @@ function TrainService.stepConcurrentMsJf()
     if now < concurrentMsJfState.backoffUntil then
         return
     end
-    if (now - lastConcurrentMsJfAt) < REMOTE_MS_JF_COOLDOWN then
+    local lastAnyMsJfAt = math.max(lastConcurrentMsJfAt, lastMsJfAt)
+    if (now - lastAnyMsJfAt) < REMOTE_MS_JF_COOLDOWN then
         return
     end
     lastConcurrentMsJfAt = now
+    lastMsJfAt = now
     local curMs = State.getStat("MS")
     local curJf = State.getStat("JF")
     if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
@@ -24602,8 +24699,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
     local etaSavedSec = nil
     if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
-        local data = State.getClientData()
-        local curMulti = type(data) == "table" and parseNumeric(data[stat .. "Multiplier"]) or 0
+        local curMulti = tonumber(State.getMultiplier(stat)) or 0
         local factor = 2
         if curMulti > 0 and nextMulti > curMulti then
             factor = nextMulti / curMulti
