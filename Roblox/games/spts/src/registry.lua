@@ -632,6 +632,8 @@ local function readWeightTable(cdsKey, frameName, prefix)
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
                 local reqMulti = tonumber(entry.ReqMulti) or 0
                 local areaStartBT = tonumber(entry.AreaStartBT) or req
+                local reqGrowth = tonumber(entry.ReqGrowth) or 2.65
+                local giveGrowth = tonumber(entry.GiveGrowth) or 2
                 local reqMainQuest = (type(entry.Req) == "table" and tonumber(entry.Req.MainQuest)) or 0
                 local label = tostring(entry.Name or labelMap[numIdx] or (prefix .. " #" .. tostring(numIdx)))
                 table.insert(list, {
@@ -640,6 +642,8 @@ local function readWeightTable(cdsKey, frameName, prefix)
                     reqStat = req,
                     reqMulti = reqMulti,
                     areaStartBT = areaStartBT,
+                    reqGrowth = reqGrowth,
+                    giveGrowth = giveGrowth,
                     reqMainQuest = reqMainQuest,
                     give = give,
                     raw = entry,

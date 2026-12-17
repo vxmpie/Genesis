@@ -1660,6 +1660,10 @@ local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazard
 end
 
 local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
+    local myChar = State.getCharacter()
+    if myChar and myChar:FindFirstChildOfClass("ForceField") then
+        return 0, false
+    end
     local engagedNow = os.clock()
     if mob and mob.model then
         v3State.recentEngagedMobs[mob.model] = engagedNow

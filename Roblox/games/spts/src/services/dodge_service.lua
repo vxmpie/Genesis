@@ -624,6 +624,30 @@ local function handleRemoteClientEvent(...)
     elseif evt == "SpecialVFX" then
         local vfxTag = tostring(args[2] or "")
         local subTag = tostring(args[3] or "")
+        if vfxTag == "HellfireChain" and subTag == "Gate" then
+            local casterObj = args[4]
+            local attackerPlr = nil
+            if typeof(casterObj) == "Instance" then
+                if casterObj:IsA("Player") then
+                    attackerPlr = casterObj
+                elseif casterObj:IsA("Model") then
+                    attackerPlr = Players:GetPlayerFromCharacter(casterObj)
+                end
+            end
+            if attackerPlr and attackerPlr ~= LocalPlayer
+                and not State.isFriendCached(attackerPlr, false)
+                and not KillLogService.isAllySquadMember(attackerPlr) then
+                local payload = args[6]
+                local floorPos = type(payload) == "table" and payload.Floor or nil
+                if typeof(floorPos) == "Vector3" and myHrp then
+                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
+                    if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
+                        tryCounterOrDodgePlayer(attackerPlr, nil, "HellGate", 0)
+                    end
+                end
+            end
+            return
+        end
         local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
             or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
         if not isPullOrReap then

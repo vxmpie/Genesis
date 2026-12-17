@@ -616,7 +616,7 @@ def test_spts_contracts() -> None:
         and "local function hideWeightFrame(" in train_src
         and train_src.index('equipToolNow("BTWeight")') < train_src.index('"BTWeight_Request"')
         and train_src.index('equipToolNow("Fist Training2")') < train_src.index('"FistWeight_Request"')
-        and "2.65 ^" in train_src
+        and "reqGrowth ^" in train_src
         and "area.give * chGive" not in train_src
         and "btEmergencyRetreat" in train_src
         and "reqMainQuest" in reg_src
@@ -2408,6 +2408,57 @@ def test_spts_v5_4_chrome_and_prox_deadlock_contracts() -> None:
     )
 
 
+def test_update_1_34_v1570_contracts() -> None:
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services/dodge_service.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+
+    read_wt_block = reg_src.split("local function readWeightTable(", 1)[1].split("function Registry.getDumbbells(", 1)[0]
+    check(
+        "Update 1.34 (v1570) Registry: readWeightTable extracts reqGrowth & giveGrowth",
+        "tonumber(entry.ReqGrowth) or 2.65" in read_wt_block
+        and "tonumber(entry.GiveGrowth) or 2" in read_wt_block
+        and "reqGrowth = reqGrowth" in read_wt_block
+        and "giveGrowth = giveGrowth" in read_wt_block,
+    )
+
+    pick_db_block = train_src.split("local function pickBestDumbbell()", 1)[1].split("function TrainService.equipBestDumbbellForCombat()", 1)[0]
+    train_bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    check(
+        "Update 1.34 (v1570) TrainService: BT chain uses reqGrowth/giveGrowth & dumbbell tie-breaks by id",
+        "tonumber(ch.reqGrowth) or 2.65" in train_bt_block
+        and "tonumber(ch.giveGrowth) or 2" in train_bt_block
+        and "reqGrowth ^ math.max(0, vIdx - 1)" in train_bt_block
+        and "giveGrowth ^ math.max(0, vIdx - 1)" in train_bt_block
+        and "d.give == best.give and d.id > best.id" in pick_db_block,
+    )
+
+    atk_block = combat_src.split("local function attackMob(", 1)[1].split("local unlocked = Registry.getUnlockedSkills()", 1)[0]
+    check(
+        "Update 1.34 (v1570) CombatService: attackMob guards active ForceField spawn shield",
+        'myChar:FindFirstChildOfClass("ForceField")' in atk_block
+        and "return 0, false" in atk_block,
+    )
+
+    vfx_block = dodge_src.split('elseif evt == "SpecialVFX" then', 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    check(
+        "Update 1.34 (v1570) DodgeService: SpecialVFX proactively dodges aimed HellfireChain Gate",
+        'vfxTag == "HellfireChain" and subTag == "Gate"' in vfx_block
+        and "payload.Floor" in vfx_block
+        and "tonumber(payload.Radius)) or 30" in vfx_block
+        and '"HellGate"' in vfx_block,
+    )
+
+    mirror_block = state_src.split("local function onMirroredClientEvent(", 1)[1].split("local function onTimeCoinClientEvent(", 1)[0]
+    check(
+        "Update 1.34 (v1570) State: onMirroredClientEvent mirrors GiveTokenNoti",
+        'elseif ev == "GiveTokenNoti" and args[3] ~= nil then' in mirror_block
+        and "mirroredData.Token = args[3]" in mirror_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2438,6 +2489,7 @@ def main() -> int:
     test_spts_v5_3_contracts()
     test_spts_v5_4_contracts()
     test_spts_v5_4_chrome_and_prox_deadlock_contracts()
+    test_update_1_34_v1570_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

@@ -1169,7 +1169,7 @@ local function pickBestDumbbell()
     local best = nil
     for _, d in ipairs(Registry.getDumbbells()) do
         if fs >= d.reqStat and mq >= (tonumber(d.reqMainQuest) or 0) then
-            if (not best) or (d.give >= best.give) then
+            if (not best) or (d.give > best.give) or (d.give == best.give and d.id > best.id) then
                 best = d
             end
         end
@@ -1762,15 +1762,18 @@ local function trainBT()
 
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
-                local baseReq = math.max(ch.reqStat or 0, ch.areaStartBT or 0)
+                local areaStart = tonumber(ch.areaStartBT) or 0
+                local baseReq = (areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)
+                local reqGrowth = tonumber(ch.reqGrowth) or 2.65
                 local chGive = math.max(1, tonumber(ch.give) or 1)
+                local giveGrowth = tonumber(ch.giveGrowth) or 2
                 for vIdx, area in ipairs(verifiedAreas) do
                     table.insert(ladder, {
                         chainIdx = ch.id,
                         areaIdx = vIdx,
                         area = area,
-                        reqBT = baseReq * (2.65 ^ math.max(0, vIdx - 1)),
-                        give = chGive * (2 ^ math.max(0, vIdx - 1)),
+                        reqBT = baseReq * (reqGrowth ^ math.max(0, vIdx - 1)),
+                        give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
                         isDeath = false,
                     })
                 end

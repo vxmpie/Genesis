@@ -1364,6 +1364,8 @@ local function onMirroredClientEvent(...)
         end
     elseif GAIN_MIRROR_KEYS[ev] and args[2] ~= nil then
         mirroredData[GAIN_MIRROR_KEYS[ev]] = args[2]
+    elseif ev == "GiveTokenNoti" and args[3] ~= nil then
+        mirroredData.Token = args[3]
     elseif ev == "Inv_Handler" then
         local action = args[2]
         local payload = args[3]
