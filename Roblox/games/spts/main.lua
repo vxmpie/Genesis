@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "c5ae073",
-    builtAt = "2026-12-17 21:36",
+    commit = "663f27d",
+    builtAt = "2026-12-17 21:47",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "663f27d", date = "2026-12-17", message = "fix(spts): restore ReqMulti BT ladder base and pause stall watchdog during ForceField" },
+        { hash = "e9b1309", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 alignment" },
         { hash = "c5ae073", date = "2026-12-17", message = "fix(spts): align BT chain growth, dumbbell tie-breaker, spawn shield, HellGate dodge, and token mirror for v1570" },
         { hash = "11606c4", date = "2026-12-17", message = "build(spts): rebuild main.lua for eec1d3c" },
         { hash = "eec1d3c", date = "2026-12-17", message = "fix(ui,spts): fix Proximity SafeZone deadlock, Obsidian clipped gold rim, and GENE title truncation with live ChromeSanity self-test" },
         { hash = "d16a2d4", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.4 (commit a606797)" },
         { hash = "a606797", date = "2026-12-17", message = "perf(spts): fix MS/JF Daily/Weekly token starvation during PP, lock strict active-stat multi savings, tighten dumbbell cadence, add Weekend x2 guard" },
         { hash = "e3b3168", date = "2026-12-17", message = "refactor(dashboard): remove SPTS-specific telemetry, card, and /spts command to keep dashboard game-agnostic" },
-        { hash = "aad4fc9", date = "2026-12-17", message = "build(spts): rebuild bundle for commit 165eeb5" },
-        { hash = "165eeb5", date = "2026-12-17", message = "fix(ui,spts): isolate gold rim overlay, fix header title truncation, skip concurrent MS/JF during Meditate, add milestone webhooks" },
     },
 }
 end
@@ -15215,7 +15215,11 @@ function CombatService.step()
             v3State.hazardStallSinceAt = 0
         else
             local curHp = activeMob.humanoid.Health
-            if tracker.stallModel ~= activeMob.model then
+            local myChar = State.getCharacter()
+            if myChar and myChar:FindFirstChildOfClass("ForceField") then
+                tracker.stallLastDmgAt = nowStall
+                v3State.closeInActive = false
+            elseif tracker.stallModel ~= activeMob.model then
                 tracker.stallModel = activeMob.model
                 tracker.stallLastHp = curHp
                 tracker.stallLastDmgAt = nowStall
@@ -22586,8 +22590,9 @@ local function trainBT()
 
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
+                local reqMulti = tonumber(ch.reqMulti) or 0
                 local areaStart = tonumber(ch.areaStartBT) or 0
-                local baseReq = (areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)
+                local baseReq = (reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0))
                 local reqGrowth = tonumber(ch.reqGrowth) or 2.65
                 local chGive = math.max(1, tonumber(ch.give) or 1)
                 local giveGrowth = tonumber(ch.giveGrowth) or 2
