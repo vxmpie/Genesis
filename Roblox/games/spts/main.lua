@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "a606797",
-    builtAt = "2026-12-17 09:15",
+    commit = "eec1d3c",
+    builtAt = "2026-12-17 09:34",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "eec1d3c", date = "2026-12-17", message = "fix(ui,spts): fix Proximity SafeZone deadlock, Obsidian clipped gold rim, and GENE title truncation with live ChromeSanity self-test" },
+        { hash = "d16a2d4", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.4 (commit a606797)" },
         { hash = "a606797", date = "2026-12-17", message = "perf(spts): fix MS/JF Daily/Weekly token starvation during PP, lock strict active-stat multi savings, tighten dumbbell cadence, add Weekend x2 guard" },
         { hash = "e3b3168", date = "2026-12-17", message = "refactor(dashboard): remove SPTS-specific telemetry, card, and /spts command to keep dashboard game-agnostic" },
         { hash = "aad4fc9", date = "2026-12-17", message = "build(spts): rebuild bundle for commit 165eeb5" },
         { hash = "165eeb5", date = "2026-12-17", message = "fix(ui,spts): isolate gold rim overlay, fix header title truncation, skip concurrent MS/JF during Meditate, add milestone webhooks" },
         { hash = "4cf1bbf", date = "2026-12-17", message = "fix(dashboard): align SPTS telemetry normalizer with v5.2 diag schema and hourly rates" },
         { hash = "3cef35f", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle" },
-        { hash = "f0038fd", date = "2026-12-17", message = "fix(spts): guard BT overclock probe HP/reqBT and fix presenceAura telemetry" },
-        { hash = "9439fdc", date = "2026-12-17", message = "feat(dashboard): add SPTS live telemetry card, ADB poller, /spts command, and Discord alert bridge" },
     },
 }
 end
@@ -379,12 +379,46 @@ local function writeAutoStartMode(mode)
     end
 end
 
-local function applyMainFrameRim(Library)
-    if type(Library) ~= "table" or not Library.ScreenGui then
-        return
+local function resolveMainFrame(Library)
+    if type(Library) ~= "table" then
+        return nil
     end
-    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
-    if not mainFrame or not mainFrame:IsA("GuiObject") then
+    if type(Library.Window) == "table" and typeof(Library.Window.MainFrame) == "Instance" and Library.Window.MainFrame:IsA("GuiObject") then
+        return Library.Window.MainFrame
+    end
+    if typeof(Library.MainFrame) == "Instance" and Library.MainFrame:IsA("GuiObject") then
+        return Library.MainFrame
+    end
+    if typeof(Library.ScreenGui) == "Instance" then
+        local direct = Library.ScreenGui:FindFirstChild("Main")
+        if direct and direct:IsA("GuiObject") then
+            return direct
+        end
+        local deep = Library.ScreenGui:FindFirstChild("Main", true)
+        if deep and deep:IsA("GuiObject") then
+            return deep
+        end
+        local bestObj = nil
+        local bestArea = 0
+        for _, child in ipairs(Library.ScreenGui:GetChildren()) do
+            if child:IsA("Frame") or child:IsA("TextButton") or child:IsA("CanvasGroup") then
+                local area = child.AbsoluteSize.X * child.AbsoluteSize.Y
+                if area > bestArea then
+                    bestArea = area
+                    bestObj = child
+                end
+            end
+        end
+        if bestObj then
+            return bestObj
+        end
+    end
+    return nil
+end
+
+local function applyMainFrameRim(Library)
+    local mainFrame = resolveMainFrame(Library)
+    if not mainFrame then
         return
     end
 
@@ -409,11 +443,12 @@ local function applyMainFrameRim(Library)
             rimFrame.Name = "GenesisGoldRimFrame"
             rimFrame.Parent = mainFrame
         end
-        rimFrame.Size = UDim2.fromScale(1, 1)
-        rimFrame.Position = UDim2.fromOffset(0, 0)
+        rimFrame.Size = UDim2.new(1, -4, 1, -4)
+        rimFrame.Position = UDim2.fromOffset(2, 2)
         rimFrame.BackgroundTransparency = 1
         rimFrame.BorderSizePixel = 0
         rimFrame.Active = false
+        rimFrame.Visible = true
         rimFrame.ZIndex = 999
 
         local corner = rimFrame:FindFirstChildOfClass("UICorner")
@@ -421,7 +456,7 @@ local function applyMainFrameRim(Library)
             corner = Instance.new("UICorner")
             corner.Parent = rimFrame
         end
-        corner.CornerRadius = UDim.new(0, 10)
+        corner.CornerRadius = UDim.new(0, 8)
 
         local rim = rimFrame:FindFirstChild("GenesisGoldRim")
         if not rim or not rim:IsA("UIStroke") then
@@ -432,6 +467,7 @@ local function applyMainFrameRim(Library)
             rim.Name = "GenesisGoldRim"
             rim.Parent = rimFrame
         end
+        rim.Enabled = true
         rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
         rim.Transparency = 0
@@ -534,53 +570,102 @@ local function stripRichTextTrim(str)
     return string.match(plain, "^%s*(.-)%s*$") or ""
 end
 
-local function fixWindowHeaderTitle(Library, titleText)
-    if type(Library) ~= "table" or not Library.ScreenGui then
-        return
-    end
-    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
-    if not mainFrame or not mainFrame:IsA("GuiObject") then
-        return
+local function findWindowTitleLabel(mainFrame, titleText)
+    if not mainFrame then
+        return nil
     end
     local wanted = stripRichTextTrim(titleText or "")
-    if wanted == "" then
-        return
-    end
-    pcall(function()
-        elevateIdentity()
-        local mainTopY = mainFrame.AbsolutePosition.Y
-        local hasLayout = mainFrame.AbsoluteSize.Y > 0
-        for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") then
+    local mainTopY = mainFrame.AbsolutePosition.Y
+    local hasLayout = mainFrame.AbsoluteSize.Y > 0
+    local fallbackCandidate = nil
+    for _, inst in ipairs(mainFrame:GetDescendants()) do
+        if inst:IsA("TextLabel") then
+            if inst:GetAttribute("GenesisWindowTitle") == true then
+                return inst
+            end
+            local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
+            if inHeader then
                 local stripped = stripRichTextTrim(inst.Text)
-                local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
-                if inHeader and (inst.Text == wanted or stripped == wanted) then
-                    inst.TextSize = 14
-                    inst.TextScaled = false
-                    inst.TextTruncate = Enum.TextTruncate.None
-                    inst.TextWrapped = false
-                    inst.AutomaticSize = Enum.AutomaticSize.X
-                    inst.Size = UDim2.new(0, 0, 1, 0)
-                    inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
-                    for _, child in ipairs(inst:GetChildren()) do
-                        if child:IsA("UISizeConstraint") then
-                            child.MaxSize = Vector2.new(math.huge, math.huge)
-                        end
+                if wanted ~= "" and (inst.Text == wanted or stripped == wanted) then
+                    return inst
+                end
+                local p = inst.Parent
+                if p and p:IsA("Frame") and p:FindFirstChildOfClass("UIListLayout") then
+                    local gp = p.Parent
+                    if gp and gp.Parent == mainFrame and not fallbackCandidate then
+                        fallbackCandidate = inst
                     end
-                    local cur = inst.Parent
-                    local depth = 0
-                    while cur and cur ~= mainFrame and depth < 4 do
-                        if cur:IsA("GuiObject") then
-                            cur.ClipsDescendants = false
-                        end
-                        cur = cur.Parent
-                        depth = depth + 1
-                    end
-                    break
                 end
             end
         end
+    end
+    return fallbackCandidate
+end
+
+local function fixWindowHeaderTitle(Library, titleText)
+    local mainFrame = resolveMainFrame(Library)
+    if not mainFrame then
+        return
+    end
+    local wanted = stripRichTextTrim(titleText or (Library and Library._genesisTitle) or "")
+    if wanted == "" then
+        return
+    end
+    if Library._genesisFixingTitle then
+        return
+    end
+    Library._genesisFixingTitle = true
+    pcall(function()
+        elevateIdentity()
+        local inst = findWindowTitleLabel(mainFrame, wanted)
+        if not inst then
+            return
+        end
+        inst:SetAttribute("GenesisWindowTitle", true)
+        inst.Text = wanted
+        inst.TextSize = 14
+        inst.TextScaled = false
+        inst.TextTruncate = Enum.TextTruncate.None
+        inst.TextWrapped = false
+        inst.AutomaticSize = Enum.AutomaticSize.X
+        inst.Size = UDim2.new(0, 0, 1, 0)
+        inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+        for _, child in ipairs(inst:GetChildren()) do
+            if child:IsA("UISizeConstraint") then
+                child.MaxSize = Vector2.new(math.huge, math.huge)
+            elseif child:IsA("UIFlexItem") then
+                child.FlexMode = Enum.UIFlexMode.None
+            end
+        end
+        local cur = inst.Parent
+        local depth = 0
+        while cur and cur ~= mainFrame and depth < 4 do
+            if cur:IsA("GuiObject") then
+                cur.ClipsDescendants = false
+            end
+            cur = cur.Parent
+            depth = depth + 1
+        end
+        if inst:GetAttribute("GenesisTitleHooked") ~= true then
+            inst:SetAttribute("GenesisTitleHooked", true)
+            local function scheduleRefix()
+                if Library._genesisTitleRefixPending or Library._genesisFixingTitle then
+                    return
+                end
+                Library._genesisTitleRefixPending = true
+                task.defer(function()
+                    Library._genesisTitleRefixPending = false
+                    fixWindowHeaderTitle(Library, Library._genesisTitle or wanted)
+                end)
+            end
+            inst:GetPropertyChangedSignal("Size"):Connect(scheduleRefix)
+            inst:GetPropertyChangedSignal("TextTruncate"):Connect(scheduleRefix)
+            if inst.Parent and inst.Parent:IsA("GuiObject") then
+                inst.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(scheduleRefix)
+            end
+        end
     end)
+    Library._genesisFixingTitle = false
 end
 
 local function applyGenesisChrome(Library, titleText, floatingToggle)
@@ -629,6 +714,23 @@ local function hookLibraryChromeMethods(Library)
                 applyGenesisChrome(Library)
             end
             return table.unpack(res, 1, res.n)
+        end
+    end
+    local win = Library.Window
+    if type(win) == "table" and not win._genesisChromeHooked then
+        win._genesisChromeHooked = true
+        for _, methodName in ipairs({ "SetSidebarWidth", "ChangeTitle", "RefreshTitleSize" }) do
+            if type(win[methodName]) == "function" then
+                local origFn = win[methodName]
+                win[methodName] = function(self, ...)
+                    local res = table.pack(origFn(self, ...))
+                    if methodName == "ChangeTitle" and type(select(1, ...)) == "string" then
+                        Library._genesisTitle = select(1, ...)
+                    end
+                    fixWindowHeaderTitle(Library, Library._genesisTitle)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
         end
     end
 end
@@ -3448,6 +3550,21 @@ local function makeFallbackHub(fallbackGui, Library)
         fallbackGui = fallbackGui,
         Library = Library,
         Window = nil,
+        getChromeDiagnostics = function()
+            return {
+                isFallback = true,
+                mainFrameFound = false,
+                mainFrameName = "",
+                clipsDescendants = false,
+                goldRimExists = false,
+                goldRimVisible = false,
+                titleFound = false,
+                titleText = "",
+                titleTextFits = false,
+                titleAbsWidth = 0,
+                titleParentWidth = 0,
+            }
+        end,
         addTab = function()
             return nil
         end,
@@ -4047,6 +4164,30 @@ function UIHub.create(opts)
             return false
         end
         return true
+    end
+
+    function hub:getChromeDiagnostics()
+        local mainFrame = resolveMainFrame(self.Library)
+        local rimFrame = mainFrame and mainFrame:FindFirstChild("GenesisGoldRimFrame") or nil
+        local rimStroke = rimFrame and rimFrame:FindFirstChild("GenesisGoldRim") or nil
+        local titleLabel = findWindowTitleLabel(mainFrame, self.Library and self.Library._genesisTitle)
+        local parentObj = titleLabel and titleLabel.Parent
+        return {
+            isFallback = false,
+            mainFrameFound = mainFrame ~= nil,
+            mainFrameName = mainFrame and mainFrame.Name or "",
+            clipsDescendants = mainFrame and mainFrame.ClipsDescendants == true or false,
+            goldRimExists = rimStroke ~= nil and rimStroke:IsA("UIStroke"),
+            goldRimVisible = (mainFrame ~= nil and mainFrame.Visible == true)
+                and (rimFrame ~= nil and rimFrame:IsA("GuiObject") and rimFrame.Visible == true and rimFrame.AbsoluteSize.X > 0 and rimFrame.AbsoluteSize.Y > 0)
+                and (rimStroke ~= nil and rimStroke:IsA("UIStroke") and rimStroke.Enabled ~= false and rimStroke.Transparency < 1),
+            titleFound = titleLabel ~= nil,
+            titleText = titleLabel and tostring(titleLabel.Text) or "",
+            titleTextFits = titleLabel and (titleLabel.TextFits == true) or false,
+            titleAbsWidth = titleLabel and (math.floor(titleLabel.AbsoluteSize.X * 10 + 0.5) / 10) or 0,
+            titleParentWidth = (parentObj and parentObj:IsA("GuiObject"))
+                and (math.floor(parentObj.AbsoluteSize.X * 10 + 0.5) / 10) or 0,
+        }
     end
 
     function hub:destroy()
@@ -20719,6 +20860,7 @@ local activeHopCandidates = nil
 local activeHopIndex = 0
 local hopInitFailedConn = nil
 local proxDodgeUntil = 0
+local proxWaitStartedAt = 0
 local proxLoopCount = 0
 local proxLoopWindowStart = 0
 local proxLastThreatPlr = nil
@@ -23225,10 +23367,12 @@ local function checkProximityThreat()
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     elseif prof.action == "Server Hop" then
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
                             isCrowdHop = true,
                             fallbackMode = "Smart (Lower Only)",
@@ -23241,10 +23385,12 @@ local function checkProximityThreat()
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSkyPerch()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     else
                         Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
                         Movement.tpToSafeZone()
                         proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     end
                     State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
                     return true
@@ -23750,6 +23896,10 @@ function TrainService.stepSurvival()
     if wasDead then
         wasDead = false
         lastRespawnAt = os.clock()
+        proxDodgeUntil = 0
+        proxWaitStartedAt = 0
+        proxLoopCount = 0
+        proxLastThreatPlr = nil
         appliedWeightIdx = -1
         lastWeightFireAt = 0
         appliedChainIdx = -1
@@ -23838,18 +23988,34 @@ function TrainService.stepSurvival()
             local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
             local proxRadius = tonumber(Config.get(isFarmHold and "surv_prox_farm_radius" or "surv_prox_train_radius")) or (isFarmHold and 120 or 80)
             if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
-                if proxLoopCount >= 3 and (Config.get("surv_crowd_hop_enabled") == true or Config.get("surv_low_pop_hop") == true) then
+                local waitedSec = nowProx - (proxWaitStartedAt > 0 and proxWaitStartedAt or nowProx)
+                local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
+                local sinceJoin = nowProx - (tonumber(State.startedAt) or nowProx)
+                local sinceHop = (lastHopAt > 0) and (nowProx - lastHopAt) or sinceJoin
+                local inHopGrace = (sinceJoin < graceSec) and (sinceHop < graceSec)
+                if (waitedSec >= 12.0 or proxLoopCount >= 3) and (not inHopGrace) then
+                    local camperName = proxLastThreatPlr.Name
                     proxLoopCount = 0
                     proxDodgeUntil = 0
-                    TrainService.triggerServerHop("Proximity Loop (" .. proxLastThreatPlr.Name .. ")")
+                    proxWaitStartedAt = 0
+                    Watcher.recordAction("PROX", string.format("[CampHop] %s camped spot for %ds -> hopping Any Low-Pop", camperName, math.floor(waitedSec)))
+                    TrainService.triggerServerHop("Spot Camped (" .. camperName .. ")", {
+                        isCrowdHop = false,
+                        fallbackMode = "Any Low-Pop",
+                    })
                     return true
                 end
+                if proxWaitStartedAt <= 0 then
+                    proxWaitStartedAt = nowProx
+                end
                 proxDodgeUntil = nowProx + 2.5
-                State.setDoing("Proximity Dodge Wait (" .. proxLastThreatPlr.Name .. ")", "Evade")
+                State.setDoing(string.format("Proximity Dodge Wait (%s, %ds)", proxLastThreatPlr.Name, math.floor(waitedSec)), "Evade")
                 return true
             end
         end
         proxDodgeUntil = 0
+        proxWaitStartedAt = 0
+        proxLastThreatPlr = nil
     end
 
     if State.isEvading and evadeState.reason == "KillLogThreat" then
@@ -24145,6 +24311,7 @@ function TrainService.destroy()
     currentDeathTrainActive = false
     resetBtRetreatState()
     proxDodgeUntil = 0
+    proxWaitStartedAt = 0
     proxLoopCount = 0
     proxLoopWindowStart = 0
     proxLastThreatPlr = nil
@@ -26684,6 +26851,9 @@ function TabCommand.resolveDecisionTrace()
     end
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "")
+    if mode == "Evade" then
+        return "Proximity Dodge (SafeZone)"
+    end
     if State.isDumbbellMobSync == true then
         return "Dumbbell FS+Mobs > " .. (string.find(doing, "Blitz", 1, true) and "Blitz" or "Combat")
     end
@@ -26725,6 +26895,8 @@ local function resolveHeroState()
         tag, state, accent = "PAUSED", "paused", "danger"
     elseif State.isEvading == true or State.isCombatRetreating == true then
         tag, state, accent = "RETREAT", "retreat", "gold"
+    elseif mode == "Evade" then
+        tag, state, accent = "EVADE", "retreat", "gold"
     elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
         tag, state, accent = "BLITZ", "blitz", "blitz"
     else
@@ -28986,6 +29158,9 @@ local function buildDiagnosticsSubTab(ctx, box)
                 KillLogService = KillLogService,
                 RadarService = RadarService,
                 PerfService = PerfService,
+                getChromeDiagnostics = function()
+                    return hub:getChromeDiagnostics()
+                end,
             })
             if not okCall then
                 Watcher.recordAction("SELFTEST_ERR", tostring(ok))
@@ -30167,7 +30342,7 @@ local function registerQuickCommands(hub, ctx)
         { id = "act_claim_main", title = "Claim Sath Main Quest", subtitle = "Attempt to claim main quest reward", category = "Action", keywords = "claim sath main quest", run = function() QuestService.claimMainNow(true) end },
         { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
         { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
-        { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService }) end },
+        { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService, getChromeDiagnostics = function() return hub:getChromeDiagnostics() end }) end },
         { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); State.requestDataRefresh() end },
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
         { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
@@ -31247,6 +31422,23 @@ function Watcher.runSelfTest(services)
     local dodgeSvc = svc.DodgeService or (okDodgeMod and reqDodge or nil)
     if type(dodgeSvc) == "table" and type(dodgeSvc.getStats) == "function" then
         record("DodgeService.Status", true, dodgeSvc.getStats())
+    end
+
+    if type(svc.getChromeDiagnostics) == "function" then
+        local okChrome, chrome = pcall(svc.getChromeDiagnostics)
+        if okChrome and type(chrome) == "table" then
+            if chrome.isFallback == true then
+                record("UI.ChromeSanity", true, { skipped = "fallback_hub" })
+            else
+                local chromeOk = (chrome.mainFrameFound == true)
+                    and (chrome.goldRimVisible == true)
+                    and (chrome.titleFound == true)
+                    and (chrome.titleTextFits == true)
+                record("UI.ChromeSanity", chromeOk, chrome)
+            end
+        else
+            record("UI.ChromeSanity", false, { error = tostring(chrome) })
+        end
     end
 
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))
