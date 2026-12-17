@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "65afece",
-    builtAt = "2026-12-17 22:59",
+    commit = "7b007ec",
+    builtAt = "2026-12-17 23:10",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "7b007ec", date = "2026-12-17", message = "fix(spts): fix presenceAura Equipment lookup, guard cross-stat ROI ETA, and add PresenceAura self-test" },
+        { hash = "ae5bfd4", date = "2026-12-17", message = "chore(spts): rebuild main.lua for v5.6.2 (65afece)" },
         { hash = "65afece", date = "2026-12-17", message = "fix(spts): v5.6.2 full-audit bugfixes, idempotent AFK sync & Goal Bar EffETA" },
         { hash = "fb62d68", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for commit 679e14a" },
         { hash = "679e14a", date = "2026-12-17", message = "fix(spts): fix Luau vararg syntax error, seal Short-Quest guard leaks, and add static Luau syntax gate" },
         { hash = "f1f792b", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.6 audit fixes" },
         { hash = "0880cb3", date = "2026-12-17", message = "fix(spts): resolve 5 v5.5 audit bugs and upgrade Token ROI ETA" },
         { hash = "2f854c0", date = "2026-12-17", message = "chore(spts): rebuild main.lua for 9048352" },
-        { hash = "9048352", date = "2026-12-17", message = "fix(spts): resolve 4 runtime bugs, add stealth refresh, and prioritize high-tier Shard Blitz" },
-        { hash = "a614e64", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 hotfix" },
     },
 }
 end
@@ -17028,26 +17028,7 @@ function GearService.getActivePresenceInfo()
         end
     end
 
-    local eqTable = type(data) == "table" and type(data.Equipped) == "table" and data.Equipped or nil
-    local mirrored = State.getMirroredSkins()
-    local equippedAura = (eqTable and eqTable.Aura) or nil
-    if equippedAura == nil and type(data) == "table" and type(data.EquippedItems) == "table" then
-        if data.EquippedItems.Aura ~= nil then
-            equippedAura = data.EquippedItems.Aura
-        elseif cfgItems then
-            for k, v in pairs(data.EquippedItems) do
-                local cand = (type(v) == "string" or type(v) == "number") and v or k
-                local meta = cfgItems[cand]
-                if type(meta) == "table" and meta.Type == "Aura" then
-                    equippedAura = cand
-                    break
-                end
-            end
-        end
-    end
-    if equippedAura == nil and type(mirrored) == "table" then
-        equippedAura = mirrored.Aura
-    end
+    local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     local charAccAura = nil
     local char = LocalPlayer and LocalPlayer.Character
     if char then
@@ -24843,7 +24824,8 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         end
     end
 
-    local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
+    local etaStatMatch = type(activeEta) == "table" and (activeEta.stat == nil or tostring(activeEta.stat) == stat)
+    local etaSec = (etaStatMatch and tonumber(activeEta.etaSec)) or nil
     local etaSavedSec = nil
     local effectiveEtaSec = nil
     if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
@@ -27434,7 +27416,11 @@ function TabCommand.formatCharacterRichText()
     local activeStat = select(1, TrainService.resolveTargetStat())
     local roiStat = resolveAnchoredRoiStat(activeStat)
     local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okEta and activeEta or nil)
+    local okRoiEta, roiEta = okEta, activeEta
+    if roiStat ~= activeStat then
+        okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+    end
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
         '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
@@ -28001,12 +27987,14 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
                 local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
                 local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
                 local roiStat = resolveAnchoredRoiStat(activeStat)
-                local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
-                if okRoi and type(roiInfo) == "table" then
-                    local effSec = tonumber(roiInfo.effectiveEtaSec)
-                    local baseSec = tonumber(eta.etaSec)
-                    if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
-                        valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                if tostring(roiStat) == tostring(eta.stat) then
+                    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
+                    if okRoi and type(roiInfo) == "table" then
+                        local effSec = tonumber(roiInfo.effectiveEtaSec)
+                        local baseSec = tonumber(eta.etaSec)
+                        if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                            valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                        end
                     end
                 end
                 local metricKey = "train:" .. tostring(eta.stat)
@@ -31507,7 +31495,16 @@ function Watcher.dumpNow()
     if okUs and type(us) == "table" and type(us.getTokenRoiInfo) == "function" then
         local roiStat = ((State.activeTrainReason == "priority_daily" or State.activeTrainReason == "priority_weekly") and State.longTermTrainStat)
             or State.activeTrainStat
-        local okRoi, roiRes = pcall(us.getTokenRoiInfo, roiStat, trainingEta)
+        local roiEta = trainingEta
+        if roiStat ~= nil and (type(trainingEta) ~= "table" or tostring(trainingEta.stat) ~= tostring(roiStat)) then
+            if okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
+                local okRoiEta, rEta = pcall(qs.getActiveTrainingEta, roiStat)
+                roiEta = okRoiEta and rEta or nil
+            else
+                roiEta = nil
+            end
+        end
+        local okRoi, roiRes = pcall(us.getTokenRoiInfo, roiStat, roiEta)
         if okRoi then
             tokenRoi = roiRes
         end
@@ -31791,6 +31788,19 @@ function Watcher.runSelfTest(services)
             pack1OwnedCount = ownedCount,
             pack1TotalCount = totalCount,
         })
+    end
+
+    if svc.GearService and type(svc.GearService.getActivePresenceInfo) == "function" then
+        local okPr, info = pcall(svc.GearService.getActivePresenceInfo)
+        if okPr and type(info) == "table" then
+            local autoSwitch = Config.get("gear_auto_best_on_stat_switch") == true
+            local st = tostring(info.stat or "")
+            local isTrainStat = (st == "FS" or st == "BT" or st == "PP")
+            local presenceOk = (not autoSwitch) or (not isTrainStat) or (info.verified == true)
+            record("GearService.PresenceAura", presenceOk, info)
+        else
+            record("GearService.PresenceAura", false, { error = tostring(info) })
+        end
     end
 
     if svc.RadarService and type(svc.RadarService.getPlayerList) == "function" then
