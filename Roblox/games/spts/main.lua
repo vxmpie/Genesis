@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "f0038fd",
-    builtAt = "2026-12-17 08:15",
+    commit = "165eeb5",
+    builtAt = "2026-12-17 08:44",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "165eeb5", date = "2026-12-17", message = "fix(ui,spts): isolate gold rim overlay, fix header title truncation, skip concurrent MS/JF during Meditate, add milestone webhooks" },
+        { hash = "4cf1bbf", date = "2026-12-17", message = "fix(dashboard): align SPTS telemetry normalizer with v5.2 diag schema and hourly rates" },
+        { hash = "3cef35f", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle" },
         { hash = "f0038fd", date = "2026-12-17", message = "fix(spts): guard BT overclock probe HP/reqBT and fix presenceAura telemetry" },
         { hash = "9439fdc", date = "2026-12-17", message = "feat(dashboard): add SPTS live telemetry card, ADB poller, /spts command, and Discord alert bridge" },
         { hash = "6e57789", date = "2026-12-17", message = "chore(spts): rebuild v5.2 bundle for 3106d4d" },
         { hash = "3106d4d", date = "2026-12-17", message = "feat(spts): add v5.2 Best AFK Farm preset, overclock probe-abort gate, stall watchdog, smart hop grace, and Token ROI" },
         { hash = "029838a", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (e2ba749)" },
-        { hash = "e2ba749", date = "2026-12-17", message = "fix(spts): fix BT overclock duty-cycle gate, retreat ladder indices, and chain churn" },
-        { hash = "e1eb696", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for v5.1" },
-        { hash = "5756183", date = "2026-12-17", message = "feat(spts): add v5.1 BT chain overclock, upgrade fallthrough, presence aura, and UI perf/telemetry fixes" },
     },
 }
 end
@@ -389,19 +389,48 @@ local function applyMainFrameRim(Library)
     end
 
     pcall(function()
-        local rim = mainFrame:FindFirstChild("GenesisGoldRim")
-        if not rim then
-            for _, child in ipairs(mainFrame:GetChildren()) do
-                if child:IsA("UIStroke") and child.Name ~= "GenesisShadowStroke" then
-                    rim = child
-                    break
+        elevateIdentity()
+        for _, child in ipairs(mainFrame:GetChildren()) do
+            if child:IsA("UIStroke") then
+                if child.Name == "GenesisShadowStroke" or child.Name == "GenesisGoldRim" then
+                    child:Destroy()
+                else
+                    child.Transparency = 1
                 end
             end
         end
-        if not rim then
+
+        local rimFrame = mainFrame:FindFirstChild("GenesisGoldRimFrame")
+        if not rimFrame or not rimFrame:IsA("Frame") then
+            if rimFrame then
+                rimFrame:Destroy()
+            end
+            rimFrame = Instance.new("Frame")
+            rimFrame.Name = "GenesisGoldRimFrame"
+            rimFrame.Parent = mainFrame
+        end
+        rimFrame.Size = UDim2.fromScale(1, 1)
+        rimFrame.Position = UDim2.fromOffset(0, 0)
+        rimFrame.BackgroundTransparency = 1
+        rimFrame.BorderSizePixel = 0
+        rimFrame.Active = false
+        rimFrame.ZIndex = 999
+
+        local corner = rimFrame:FindFirstChildOfClass("UICorner")
+        if not corner then
+            corner = Instance.new("UICorner")
+            corner.Parent = rimFrame
+        end
+        corner.CornerRadius = UDim.new(0, 10)
+
+        local rim = rimFrame:FindFirstChild("GenesisGoldRim")
+        if not rim or not rim:IsA("UIStroke") then
+            if rim then
+                rim:Destroy()
+            end
             rim = Instance.new("UIStroke")
             rim.Name = "GenesisGoldRim"
-            rim.Parent = mainFrame
+            rim.Parent = rimFrame
         end
         rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
@@ -409,7 +438,10 @@ local function applyMainFrameRim(Library)
         rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 
         local grad = rim:FindFirstChild("GenesisGoldGradient")
-        if not grad then
+        if not grad or not grad:IsA("UIGradient") then
+            if grad then
+                grad:Destroy()
+            end
             grad = Instance.new("UIGradient")
             grad.Name = "GenesisGoldGradient"
             grad.Parent = rim
@@ -420,11 +452,6 @@ local function applyMainFrameRim(Library)
             ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
             ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
         })
-
-        local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
-        if shadow then
-            shadow:Destroy()
-        end
     end)
 end
 
@@ -502,6 +529,11 @@ local function styleGroupbox(groupbox)
     end)
 end
 
+local function stripRichTextTrim(str)
+    local plain = string.gsub(tostring(str or ""), "<[^>]+>", "")
+    return string.match(plain, "^%s*(.-)%s*$") or ""
+end
+
 local function fixWindowHeaderTitle(Library, titleText)
     if type(Library) ~= "table" or not Library.ScreenGui then
         return
@@ -510,34 +542,99 @@ local function fixWindowHeaderTitle(Library, titleText)
     if not mainFrame or not mainFrame:IsA("GuiObject") then
         return
     end
-    local wanted = tostring(titleText or "")
+    local wanted = stripRichTextTrim(titleText or "")
+    if wanted == "" then
+        return
+    end
     pcall(function()
         elevateIdentity()
+        local mainTopY = mainFrame.AbsolutePosition.Y
+        local hasLayout = mainFrame.AbsoluteSize.Y > 0
         for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") and inst.Text == wanted then
-                inst.TextSize = 14
-                inst.TextScaled = false
-                inst.TextTruncate = Enum.TextTruncate.None
-                inst.TextWrapped = false
-                inst.AutomaticSize = Enum.AutomaticSize.X
-                inst.Size = UDim2.new(0, 0, 1, 0)
-                inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
-                local holder = inst.Parent
-                if holder and holder:IsA("GuiObject") then
-                    holder.ClipsDescendants = false
-                    if holder.Parent and holder.Parent:IsA("GuiObject") then
-                        holder.Parent.ClipsDescendants = false
+            if inst:IsA("TextLabel") then
+                local stripped = stripRichTextTrim(inst.Text)
+                local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
+                if inHeader and (inst.Text == wanted or stripped == wanted) then
+                    inst.TextSize = 14
+                    inst.TextScaled = false
+                    inst.TextTruncate = Enum.TextTruncate.None
+                    inst.TextWrapped = false
+                    inst.AutomaticSize = Enum.AutomaticSize.X
+                    inst.Size = UDim2.new(0, 0, 1, 0)
+                    inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+                    for _, child in ipairs(inst:GetChildren()) do
+                        if child:IsA("UISizeConstraint") then
+                            child.MaxSize = Vector2.new(math.huge, math.huge)
+                        end
                     end
+                    local cur = inst.Parent
+                    local depth = 0
+                    while cur and cur ~= mainFrame and depth < 4 do
+                        if cur:IsA("GuiObject") then
+                            cur.ClipsDescendants = false
+                        end
+                        cur = cur.Parent
+                        depth = depth + 1
+                    end
+                    break
                 end
-                break
             end
         end
     end)
 end
 
-local function applyComboWickStyling(Library, Window, floatingToggle)
+local function applyGenesisChrome(Library, titleText, floatingToggle)
+    if type(Library) ~= "table" then
+        return
+    end
+    local resolvedTitle = titleText or Library._genesisTitle or "Genesis Hub"
+    local resolvedFloat = floatingToggle or Library._genesisFloatingToggle
+    Library._genesisTitle = resolvedTitle
+    if resolvedFloat ~= nil then
+        Library._genesisFloatingToggle = resolvedFloat
+    end
     applyMainFrameRim(Library)
-    styleFloatingToggle(floatingToggle)
+    fixWindowHeaderTitle(Library, resolvedTitle)
+    styleFloatingToggle(resolvedFloat)
+end
+
+local function hookLibraryChromeMethods(Library)
+    if type(Library) ~= "table" then
+        return
+    end
+    if type(Library.UpdateColorsUsingRegistry) == "function" and not Library._genesisRegistryHooked then
+        Library._genesisRegistryHooked = true
+        local origRegistry = Library.UpdateColorsUsingRegistry
+        Library.UpdateColorsUsingRegistry = function(self, ...)
+            local res = table.pack(origRegistry(self, ...))
+            applyGenesisChrome(Library)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(Library.SetDPIScale) == "function" and not Library._genesisDpiHooked then
+        Library._genesisDpiHooked = true
+        local origDpi = Library.SetDPIScale
+        Library.SetDPIScale = function(self, ...)
+            local res = table.pack(origDpi(self, ...))
+            applyGenesisChrome(Library)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(Library.Toggle) == "function" and not Library._genesisToggleHooked then
+        Library._genesisToggleHooked = true
+        local origToggle = Library.Toggle
+        Library.Toggle = function(self, ...)
+            local res = table.pack(origToggle(self, ...))
+            if Library.Toggled ~= false then
+                applyGenesisChrome(Library)
+            end
+            return table.unpack(res, 1, res.n)
+        end
+    end
+end
+
+local function applyComboWickStyling(Library, Window, floatingToggle)
+    applyGenesisChrome(Library, Library and Library._genesisTitle, floatingToggle)
 end
 
 local function maskPlayerStrings(str)
@@ -3283,8 +3380,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager.UpdateTheme = function(self, ...)
                     local res = table.pack(origUpdate(self, ...))
                     enforceTypographyLock(Library, false)
-                    applyMainFrameRim(Library)
-                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+                    applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -3294,8 +3390,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager.ApplyTheme = function(self, ...)
                     local res = table.pack(origApply(self, ...))
                     enforceTypographyLock(Library, false)
-                    applyMainFrameRim(Library)
-                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+                    applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -3303,8 +3398,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager:LoadDefault()
             end)
             enforceTypographyLock(Library, false)
-            applyMainFrameRim(Library)
-            fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+            applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
         end)
     end
 
@@ -3313,6 +3407,8 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:LoadAutoloadConfig()
         end)
+        enforceTypographyLock(Library, false)
+        applyGenesisChrome(Library, Library and Library._genesisTitle or opts.title or "GENESIS")
     end
 
     if type(opts.onTabAdded) == "function" then
@@ -3542,16 +3638,26 @@ function UIHub.create(opts)
         })
     end
 
+    local origTitle = opts.title or "Genesis Hub"
+    local origFooter = opts.footer or "Genesis Suite"
+
     Window._genesisLibrary = Library
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
+    Library._genesisTitle = origTitle
+    Library._genesisFloatingToggle = floatingToggle
 
-    applyComboWickStyling(Library, Window, floatingToggle)
+    hookLibraryChromeMethods(Library)
+    applyGenesisChrome(Library, origTitle, floatingToggle)
     enforceTypographyLock(Library, true)
-    fixWindowHeaderTitle(Library, opts.title or "Genesis Hub")
-
-    local origTitle = opts.title or "Genesis Hub"
-    local origFooter = opts.footer or "Genesis Suite"
+    task.defer(function()
+        applyGenesisChrome(Library, origTitle, floatingToggle)
+        enforceTypographyLock(Library, false)
+    end)
+    task.delay(0.3, function()
+        applyGenesisChrome(Library, origTitle, floatingToggle)
+        enforceTypographyLock(Library, false)
+    end)
 
     local hub = {
         isFallback = false,
@@ -10161,6 +10267,7 @@ local DEFAULTS = {
     wh_interval_min = 60,
     wh_rare_drop = true,
     wh_stall_alert_enabled = true,
+    wh_milestone_alert_enabled = true,
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     pause_all = false,
@@ -20566,6 +20673,13 @@ local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
 local lastConcurrentMsJfAt = 0
+local concurrentMsJfState = {
+    lastMs = nil,
+    lastJf = nil,
+    zeroStreak = 0,
+    backoffUntil = 0,
+    modeKey = "",
+}
 local lastRespawnFireAt = 0
 local lastThreatAlertAt = 0
 local lastThreatEvadeAt = 0
@@ -23864,11 +23978,52 @@ function TrainService.stepConcurrentMsJf()
     if Movement.isInSafeZone() then
         return
     end
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    if char and char:FindFirstChild("Meditate") ~= nil then
+        return
+    end
+    local equippedTool = ""
+    if char then
+        local tool = char:FindFirstChildOfClass("Tool")
+        if tool then
+            equippedTool = tool.Name
+        end
+    end
+    local modeKey = tostring(State.activeTrainStat or "") .. "|" .. equippedTool
     local now = os.clock()
+    if modeKey ~= concurrentMsJfState.modeKey then
+        concurrentMsJfState.modeKey = modeKey
+        concurrentMsJfState.zeroStreak = 0
+        concurrentMsJfState.backoffUntil = 0
+        concurrentMsJfState.lastMs = State.getStat("MS")
+        concurrentMsJfState.lastJf = State.getStat("JF")
+    end
+    if now < concurrentMsJfState.backoffUntil then
+        return
+    end
     if (now - lastConcurrentMsJfAt) < REMOTE_MS_JF_COOLDOWN then
         return
     end
     lastConcurrentMsJfAt = now
+    local curMs = State.getStat("MS")
+    local curJf = State.getStat("JF")
+    if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
+        if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
+            concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+            if concurrentMsJfState.zeroStreak >= 5 then
+                concurrentMsJfState.backoffUntil = now + 30
+                concurrentMsJfState.zeroStreak = 0
+                concurrentMsJfState.lastMs = curMs
+                concurrentMsJfState.lastJf = curJf
+                return
+            end
+        else
+            concurrentMsJfState.zeroStreak = 0
+        end
+    end
+    concurrentMsJfState.lastMs = curMs
+    concurrentMsJfState.lastJf = curJf
     verifyPendingLegWeight()
     local bestWeight = ensureDesiredLegWeight()
     State.fireRemote({ "Add_MS_Request" })
@@ -24519,7 +24674,9 @@ end
 function WebhookService.stepSummary(fps)
     local curRank = State.getStat("Rank")
     if lastRank ~= nil and curRank ~= lastRank and curRank ~= "Unknown" then
-        WebhookService.notifyRareEvent("SPTS Rank Up", string.format("Rank changed: %s -> %s", tostring(lastRank), tostring(curRank)))
+        if Config.get("wh_rare_drop") == true or Config.get("wh_milestone_alert_enabled") == true then
+            WebhookService.notifyRareEvent("SPTS Rank Up", string.format("Rank changed: %s -> %s", tostring(lastRank), tostring(curRank)), true)
+        end
     end
     lastRank = curRank
 
@@ -28752,6 +28909,7 @@ local function buildWebhookSubTab(ctx, box)
     Theme.addSlider(box, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
     Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
     Theme.addToggle(box, "wh_stall_alert_enabled", "Alert Rate Drop / Stall", "Send Discord alert if active training rate drops or stalls")
+    Theme.addToggle(box, "wh_milestone_alert_enabled", "Alert Major Milestones", "Send Discord alert on training mode switches, quests, ranks, and multiplier upgrades")
     hub:addPairedButtons(box, {
         Text = "Send Test",
         Tooltip = "Send test webhook embed",
@@ -30536,7 +30694,73 @@ function Watcher.getRateHealth()
     }
 end
 
+local milestoneState = {
+    initialized = false,
+    lastActiveMode = nil,
+    lastQuestNo = nil,
+    lastMulti = {},
+}
+
+local function notifyMilestone(title, detail)
+    Watcher.recordAction("MILESTONE", detail)
+    if Config.get("wh_enabled") == true
+        and Config.get("wh_milestone_alert_enabled") == true
+        and type(stallAlertHandler) == "function"
+    then
+        pcall(stallAlertHandler, title, detail)
+    end
+end
+
+local function stepMilestones()
+    local curMode = tostring(State.activeMode or "")
+    local curQuest = tonumber(State.getStat("MainQuestNo")) or 0
+    local stats = { "FS", "BT", "PP", "MS", "JF" }
+
+    if not milestoneState.initialized then
+        milestoneState.initialized = true
+        if curMode ~= "" and curMode ~= "Idle" then
+            milestoneState.lastActiveMode = curMode
+        end
+        milestoneState.lastQuestNo = curQuest
+        for _, code in ipairs(stats) do
+            milestoneState.lastMulti[code] = tonumber(State.getMultiplier(code)) or 0
+        end
+        return
+    end
+
+    if curMode ~= "" and curMode ~= "Idle" then
+        if milestoneState.lastActiveMode ~= nil and milestoneState.lastActiveMode ~= curMode then
+            notifyMilestone(
+                "SPTS Mode Switch",
+                string.format("%s -> %s", tostring(milestoneState.lastActiveMode), tostring(curMode))
+            )
+        end
+        milestoneState.lastActiveMode = curMode
+    end
+
+    if milestoneState.lastQuestNo ~= nil and curQuest > milestoneState.lastQuestNo then
+        notifyMilestone(
+            "SPTS Quest Milestone",
+            string.format("Main Quest #%d -> #%d", milestoneState.lastQuestNo, curQuest)
+        )
+    end
+    milestoneState.lastQuestNo = curQuest
+
+    for _, code in ipairs(stats) do
+        local curMult = tonumber(State.getMultiplier(code)) or 0
+        local prevMult = milestoneState.lastMulti[code]
+        if prevMult ~= nil and prevMult > 0 and curMult > prevMult then
+            notifyMilestone(
+                "SPTS Multiplier Upgrade",
+                string.format("%s Multiplier: x%s -> x%s", code, State.formatNumber(prevMult), State.formatNumber(curMult))
+            )
+        end
+        milestoneState.lastMulti[code] = curMult
+    end
+end
+
 function Watcher.stepRateWatchdog()
+    stepMilestones()
     local now = os.clock()
     if Config.get("tr_enabled") ~= true or State.paused == true then
         rateWatchdog.degradedSinceAt = 0
