@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "7b007ec",
-    builtAt = "2026-12-17 23:10",
+    commit = "6a3c2ff",
+    builtAt = "2026-12-17 23:30",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6a3c2ff", date = "2026-12-17", message = "fix(spts): pace AFK setting sync without ghost keys and re-anchor rate on multiplier upgrade" },
+        { hash = "790970e", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (v5.6.3)" },
         { hash = "7b007ec", date = "2026-12-17", message = "fix(spts): fix presenceAura Equipment lookup, guard cross-stat ROI ETA, and add PresenceAura self-test" },
         { hash = "ae5bfd4", date = "2026-12-17", message = "chore(spts): rebuild main.lua for v5.6.2 (65afece)" },
         { hash = "65afece", date = "2026-12-17", message = "fix(spts): v5.6.2 full-audit bugfixes, idempotent AFK sync & Goal Bar EffETA" },
         { hash = "fb62d68", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for commit 679e14a" },
         { hash = "679e14a", date = "2026-12-17", message = "fix(spts): fix Luau vararg syntax error, seal Short-Quest guard leaks, and add static Luau syntax gate" },
         { hash = "f1f792b", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.6 audit fixes" },
-        { hash = "0880cb3", date = "2026-12-17", message = "fix(spts): resolve 5 v5.5 audit bugs and upgrade Token ROI ETA" },
-        { hash = "2f854c0", date = "2026-12-17", message = "chore(spts): rebuild main.lua for 9048352" },
     },
 }
 end
@@ -23640,21 +23640,27 @@ local OPTIMAL_AFK_SETTINGS = {
     { "ShortXpText", true },
     { "ToggleFlight", true },
     { "ToggleWaterRun", true },
-    { "HideRankFx", true },
+    { "Hide_AdvSkill_EFX", true },
     { "HideOtherAuras", true },
     { "HideActiveSquadFx", true },
     { "HideStrongSquadFx", true },
 }
 
 function TrainService.applyOptimalGameSettings()
-    local sent = 0
-    for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
-        if State.fireRemote({ "Setting", pair[1], pair[2] }) then
-            sent = sent + 1
+    local total = #OPTIMAL_AFK_SETTINGS
+    task.spawn(function()
+        local sent = 0
+        for idx, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
+            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+                sent = sent + 1
+            end
+            if idx < total then
+                task.wait(0.25)
+            end
         end
-    end
-    Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
-    return sent
+        Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
+    end)
+    return total
 end
 
 function TrainService.syncOptimalGameSettingsIfNeeded()
@@ -23663,12 +23669,19 @@ function TrainService.syncOptimalGameSettingsIfNeeded()
     if not curSettings then
         return 0
     end
-    local sent = 0
+    local pending = {}
     for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
-        if curSettings[pair[1]] ~= pair[2] then
-            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
-                sent = sent + 1
-            end
+        if curSettings[pair[1]] ~= nil and curSettings[pair[1]] ~= pair[2] then
+            table.insert(pending, pair)
+        end
+    end
+    local sent = 0
+    for idx, pair in ipairs(pending) do
+        if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+            sent = sent + 1
+        end
+        if idx < #pending then
+            task.wait(0.35)
         end
     end
     if sent > 0 then
@@ -31310,6 +31323,13 @@ local function stepMilestones()
         local curMult = tonumber(State.getMultiplier(code)) or 0
         local prevMult = milestoneState.lastMulti[code]
         if prevMult ~= nil and prevMult > 0 and curMult > prevMult then
+            State.resetRollingSamples()
+            if code == rateWatchdog.stat then
+                rateWatchdog.peakRatePerSec = 0
+                rateWatchdog.peakWindow = {}
+                rateWatchdog.degradedSinceAt = 0
+                rateWatchdog.stalledSec = 0
+            end
             notifyMilestone(
                 "SPTS Multiplier Upgrade",
                 string.format("%s Multiplier: x%s -> x%s", code, State.formatNumber(prevMult), State.formatNumber(curMult))
