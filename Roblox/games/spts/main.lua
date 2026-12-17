@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "3106d4d",
-    builtAt = "2026-12-17 02:15",
+    commit = "f0038fd",
+    builtAt = "2026-12-17 08:15",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f0038fd", date = "2026-12-17", message = "fix(spts): guard BT overclock probe HP/reqBT and fix presenceAura telemetry" },
+        { hash = "9439fdc", date = "2026-12-17", message = "feat(dashboard): add SPTS live telemetry card, ADB poller, /spts command, and Discord alert bridge" },
+        { hash = "6e57789", date = "2026-12-17", message = "chore(spts): rebuild v5.2 bundle for 3106d4d" },
         { hash = "3106d4d", date = "2026-12-17", message = "feat(spts): add v5.2 Best AFK Farm preset, overclock probe-abort gate, stall watchdog, smart hop grace, and Token ROI" },
         { hash = "029838a", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (e2ba749)" },
         { hash = "e2ba749", date = "2026-12-17", message = "fix(spts): fix BT overclock duty-cycle gate, retreat ladder indices, and chain churn" },
         { hash = "e1eb696", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for v5.1" },
         { hash = "5756183", date = "2026-12-17", message = "feat(spts): add v5.1 BT chain overclock, upgrade fallthrough, presence aura, and UI perf/telemetry fixes" },
-        { hash = "81d838c", date = "2026-12-16", message = "fix(watchdog): resolve dumpsys display IDs, blank OCR fallback, 7555 alias dedupe, and presence 401 backoff" },
-        { hash = "5fa187f", date = "2026-12-15", message = "build(spts): rebuild main.lua bundle after upgrade and quest fixes" },
-        { hash = "f701255", date = "2026-12-15", message = "fix(spts): filter Match Active Training by priority whitelist and skip concurrent Remote MS/JF quest takeover" },
     },
 }
 end
@@ -16108,6 +16108,7 @@ local lastEquipBestAt = 0
 local lastSeenTrainStat = nil
 local trainStatChangedAt = 0
 local lastPresenceSyncStat = nil
+local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
 local rareDropCallback = nil
@@ -16619,6 +16620,13 @@ local function equipBestPresenceForStat(statCode)
     local ok = State.fireRemote({ "InvRequest", "Equip", { UID = bestUid } })
     if ok then
         lastEquipBestAt = os.clock()
+        lastEquippedPresence = {
+            uid = bestUid,
+            name = bestName,
+            primaryBonus = bestPrimary,
+            stat = tostring(statCode),
+            at = lastEquipBestAt,
+        }
         Watcher.recordAction("GEAR", string.format("Presence %s -> %s", tostring(statCode), bestName))
     end
     return ok
@@ -16656,11 +16664,62 @@ function GearService.getActivePresenceInfo()
 
     local eqTable = type(data) == "table" and type(data.Equipped) == "table" and data.Equipped or nil
     local mirrored = State.getMirroredSkins()
-    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    local equippedAura = (eqTable and eqTable.Aura) or nil
+    if equippedAura == nil and type(data) == "table" and type(data.EquippedItems) == "table" then
+        if data.EquippedItems.Aura ~= nil then
+            equippedAura = data.EquippedItems.Aura
+        elseif cfgItems then
+            for k, v in pairs(data.EquippedItems) do
+                local cand = (type(v) == "string" or type(v) == "number") and v or k
+                local meta = cfgItems[cand]
+                if type(meta) == "table" and meta.Type == "Aura" then
+                    equippedAura = cand
+                    break
+                end
+            end
+        end
+    end
+    if equippedAura == nil and type(mirrored) == "table" then
+        equippedAura = mirrored.Aura
+    end
+    local charAccAura = nil
+    local char = LocalPlayer and LocalPlayer.Character
+    if char then
+        local acc = char:FindFirstChild("SPTS_InvAcc_Aura")
+        if acc then
+            charAccAura = acc:GetAttribute("UID") or acc:GetAttribute("ItemID") or acc:GetAttribute("ItemId")
+            if charAccAura == nil and acc:IsA("StringValue") then
+                charAccAura = acc.Value
+            end
+            if charAccAura == nil then
+                charAccAura = "SPTS_InvAcc_Aura"
+            end
+        end
+    end
+    if equippedAura == nil then
+        if charAccAura ~= nil and charAccAura ~= "SPTS_InvAcc_Aura" then
+            equippedAura = charAccAura
+        elseif type(lastEquippedPresence) == "table" and lastEquippedPresence.uid ~= nil then
+            equippedAura = lastEquippedPresence.uid
+        elseif charAccAura ~= nil then
+            equippedAura = charAccAura
+        end
+    end
     local eqMeta = (equippedAura ~= nil and cfgItems) and cfgItems[equippedAura] or nil
-    local itemName = (type(eqMeta) == "table" and tostring(eqMeta.Name or equippedAura)) or (equippedAura ~= nil and tostring(equippedAura) or "None")
+    local fallbackName = (type(lastEquippedPresence) == "table" and tostring(lastEquippedPresence.uid) == tostring(equippedAura))
+        and lastEquippedPresence.name
+        or nil
+    local itemName = (type(eqMeta) == "table" and tostring(eqMeta.Name or equippedAura))
+        or (fallbackName and tostring(fallbackName))
+        or (equippedAura ~= nil and tostring(equippedAura) or "None")
     local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
     local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
+    if primaryBonus == 0 and type(lastEquippedPresence) == "table"
+        and tostring(lastEquippedPresence.uid) == tostring(equippedAura)
+        and tostring(lastEquippedPresence.stat) == tostring(activeStat)
+    then
+        primaryBonus = tonumber(lastEquippedPresence.primaryBonus) or 0
+    end
     local verified = false
     if equippedAura ~= nil then
         if bestUid ~= nil then
@@ -20643,6 +20702,7 @@ local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket)
         btOverclockState.gatedSteps[gatedKey] = {
             btAtGate = bt,
             btBucket = btBucket,
+            unlockMult = 1.15,
         }
         btOverclockState.probeStepKey = nil
         btOverclockState.state = "GATE-LOCKED"
@@ -20721,9 +20781,11 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                     btOverclockState.gatedSteps[pKey] = {
                         btAtGate = bt,
                         btBucket = btBucket,
+                        unlockMult = 1.30,
                     }
                     btOverclockState.probeStepKey = nil
                     btOverclockState.state = "GATE-LOCKED"
+                    btOverclockState.activeStepIdx = bestStepIdx
                     clearBtOverclockActiveWindow()
                     Watcher.recordAction(
                         "BT_OVERCLOCK",
@@ -20773,14 +20835,18 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 sameChainCount = sameChainCount + 1
                 anySameChainHigher = true
                 if baselineReady then
-                    local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
-                    local gated = btOverclockState.gatedSteps[sKey]
-                    if (not gated) or (bt >= gated.btAtGate * 1.15) then
-                        if gated and bt >= gated.btAtGate * 1.15 then
-                            btOverclockState.gatedSteps[sKey] = nil
-                            btOverclockState.probeRetreatAborts[sKey] = nil
+                    local reqBt = tonumber(st.reqBT) or 0
+                    if reqBt <= (bt * 1.45) then
+                        local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
+                        local gated = btOverclockState.gatedSteps[sKey]
+                        local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
+                        if (not gated) or (bt >= gated.btAtGate * unlockMult) then
+                            if gated and bt >= gated.btAtGate * unlockMult then
+                                btOverclockState.gatedSteps[sKey] = nil
+                                btOverclockState.probeRetreatAborts[sKey] = nil
+                            end
+                            candidateIdx = idx
                         end
-                        candidateIdx = idx
                     end
                 end
                 if sameChainCount >= overclockSteps then
@@ -20796,12 +20862,20 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         local chosenStep = ladder[chosenIdx]
         local chosenKey = string.format("%d:%d", chosenStep.chainIdx, chosenStep.areaIdx)
         if btOverclockState.probeStepKey ~= chosenKey then
-            btOverclockState.probeStepKey = chosenKey
-            btOverclockState.probeStartAt = nowClock
-            btOverclockState.probeStartBT = bt
-            btOverclockState.probeStartHpPct = State.getHpPercent()
-            btOverclockState.state = "PROBING"
-            clearBtOverclockActiveWindow()
+            local hpPct = State.getHpPercent()
+            if hpPct < 92 then
+                chosenIdx = bestStepIdx
+                btOverclockState.probeStepKey = nil
+                btOverclockState.state = "WAITING_HP"
+                clearBtOverclockActiveWindow()
+            else
+                btOverclockState.probeStepKey = chosenKey
+                btOverclockState.probeStartAt = nowClock
+                btOverclockState.probeStartBT = bt
+                btOverclockState.probeStartHpPct = hpPct
+                btOverclockState.state = "PROBING"
+                clearBtOverclockActiveWindow()
+            end
         elseif btOverclockState.state == "PROBING" and (nowClock - btOverclockState.probeStartAt) >= 7.0 then
             local elapsed = math.max(1.0, nowClock - btOverclockState.probeStartAt)
             local deltaBT = bt - btOverclockState.probeStartBT
@@ -20811,6 +20885,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.gatedSteps[chosenKey] = {
                     btAtGate = bt,
                     btBucket = btBucket,
+                    unlockMult = 1.15,
                 }
                 btOverclockState.probeStepKey = nil
                 btOverclockState.state = "GATE-LOCKED"
