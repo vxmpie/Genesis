@@ -876,16 +876,37 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         Weekly = QuestService.getWeeklyQuestTargets,
         Special = QuestService.getSpecialQuestTargets,
     }
-    local char = State.getCharacter and State.getCharacter() or nil
-    local concurrentMsJfBlocked = State.activeTrainStat == "PP"
-        or (char ~= nil and char:FindFirstChild("Meditate") ~= nil)
+    local bucketTargets = {}
+    for _, bucket in ipairs(order) do
+        local getter = getterMap[bucket]
+        if getter then
+            bucketTargets[bucket] = getter()
+        end
+    end
+    local underlyingStat = tostring(Config.get("tr_fallback_stat") or "PP")
+    for _, bucket in ipairs(order) do
+        local targets = bucketTargets[bucket]
+        if targets then
+            local found = false
+            for _, t in ipairs(targets) do
+                if t.eligible == true and t.statCode ~= nil and t.statCode ~= "MS" and t.statCode ~= "JF" then
+                    underlyingStat = tostring(t.statCode)
+                    found = true
+                    break
+                end
+            end
+            if found then
+                break
+            end
+        end
+    end
+    local concurrentMsJfBlocked = (underlyingStat == "PP")
     local skipMsJf = skipConcurrentRemoteMsJf == true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
     for _, bucket in ipairs(order) do
-        local getter = getterMap[bucket]
-        if getter then
-            local targets = getter()
+        local targets = bucketTargets[bucket]
+        if targets then
             for _, t in ipairs(targets) do
                 local isDailyOrWeekly = (bucket == "Daily" or bucket == "Weekly")
                 local isSkippedMsJf = skipMsJf

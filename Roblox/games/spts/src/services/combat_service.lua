@@ -756,7 +756,7 @@ function CombatService.isZoneSafe(zone)
     local zoneHp = tonumber(zone.hp) or 0
     local hasSpecialZoneSkill, canSpecialMelt = hasUsableSpecialSkillForZone(zone, unlocked, false, pp)
     local canOneHitPP = (unlocked.SoulAttack and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
-        or (unlocked.SwordRain and zonePp > 0 and pp > zonePp)
+        or (unlocked.SwordRain and zonePp > 0 and (pp * dmgMult) >= (zonePp * 25))
         or canSpecialMelt
     local canOneHitFS = ((zoneHp > 0 and (fs * dmgMult) >= zoneHp)
         or (unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)) and hasUsableFS
@@ -805,8 +805,9 @@ function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
     end
+    local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and Config.get("tr_mode") == "Main Quest Auto"
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -1058,8 +1059,9 @@ function CombatService.selectTargetZone(readOnly)
         return nil, "no_zones"
     end
 
+    local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and Config.get("tr_mode") == "Main Quest Auto"
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -1132,11 +1134,13 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local bestLive = nil
+        local bestLiveId = -1
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
             if (z.id ~= currentZoneId or #safeZones == 1) and #getZoneLiveMonstersByRadius(z) > 0 then
                 local ts = blitzLastVisitedAt[z.id] or 0
-                if ts < bestLiveVisitedAt then
+                if z.id > bestLiveId or (z.id == bestLiveId and ts < bestLiveVisitedAt) then
+                    bestLiveId = z.id
                     bestLiveVisitedAt = ts
                     bestLive = z
                 end
@@ -1147,6 +1151,7 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local bestReady = nil
+        local bestReadyId = -1
         local bestClearedAt = math.huge
         for _, z in ipairs(safeZones) do
             local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
@@ -1156,7 +1161,8 @@ function CombatService.selectTargetZone(readOnly)
                 and (clearedAt == nil or (now - clearedAt) >= zoneCd)
             then
                 local ts = blitzLastVisitedAt[z.id] or 0
-                if ts < bestClearedAt then
+                if z.id > bestReadyId or (z.id == bestReadyId and ts < bestClearedAt) then
+                    bestReadyId = z.id
                     bestClearedAt = ts
                     bestReady = z
                 end

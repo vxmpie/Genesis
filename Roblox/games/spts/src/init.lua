@@ -160,8 +160,9 @@ task.spawn(function()
                     end
                     if not handledRep then
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
+                        local trMode = Config.get("tr_mode")
                         local questOverrideActive = Config.get("tr_enabled") == true
-                            and Config.get("tr_mode") == "Main Quest Auto"
+                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
                             and Config.get("cb_quest_override") == true
                             and CombatService.getQuestMobZoneId() ~= nil
                         local mobTakesPriority = (Config.get("tr_enabled") ~= true)

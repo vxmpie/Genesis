@@ -2342,12 +2342,15 @@ def test_spts_v5_4_contracts() -> None:
     train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
     combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
 
+    find_target_block = quest_src.split("local function findPrioritizedTarget(", 1)[1].split("function QuestService.getNextPrioritizedTarget()", 1)[0]
     check(
-        "v5.4 QuestService: does not skip Daily/Weekly MS/JF during Meditate or PP",
-        'State.activeTrainStat == "PP"' in quest_src
-        and 'char:FindFirstChild("Meditate") ~= nil' in quest_src
-        and "concurrentMsJfBlocked" in quest_src
-        and "not (concurrentMsJfBlocked and isDailyOrWeekly)" in quest_src,
+        "v5.4 QuestService: non-oscillating lookahead protects Daily/Weekly MS/JF during PP",
+        'State.activeTrainStat == "PP"' not in find_target_block
+        and 'char:FindFirstChild("Meditate") ~= nil' not in find_target_block
+        and "underlyingStat" in find_target_block
+        and 'Config.get("tr_fallback_stat") or "PP"' in find_target_block
+        and 'concurrentMsJfBlocked = (underlyingStat == "PP")' in find_target_block
+        and "not (concurrentMsJfBlocked and isDailyOrWeekly)" in find_target_block,
     )
     best_preset_block = cmd_ui_src.split("best_afk_farm = {", 1)[1].split("},", 1)[0]
     check(
@@ -2464,6 +2467,73 @@ def test_update_1_34_v1570_contracts() -> None:
     )
 
 
+def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+
+    train_ms_jf_block = train_src.split("local function trainMSorJF(statKey)", 1)[1].split("function TrainService.stepSafeHpRegenTrain()", 1)[0]
+    train_bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP(", 1)[0]
+    conc_block = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split("function TrainService.cleanupIfIdle()", 1)[0]
+    surv_block = train_src.split("function TrainService.stepSurvival()", 1)[1].split("function TrainService.isConcurrentMsJfBlocked()", 1)[0]
+
+    check(
+        "v5.5 TrainService: unequipTrainingLocks in trainMSorJF & non-Fly trainBT + coordinated MS/JF cooldown",
+        "TrainService.unequipTrainingLocks()" in train_ms_jf_block
+        and "TrainService.unequipTrainingLocks()" in train_bt_block
+        and "lastConcurrentMsJfAt = now" in train_ms_jf_block
+        and "math.max(lastConcurrentMsJfAt, lastMsJfAt)" in conc_block
+        and "lastMsJfAt = now" in conc_block,
+    )
+    check(
+        "v5.5 TrainService: stepSurvival camp-hop grace uses OR & safe SPTS_Invisible stealth refresh",
+        "local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)" in surv_block
+        and 'local inHopGrace = (sinceJoin < graceSec) and (sinceHop < graceSec)' not in train_src
+        and 'LocalPlayer:GetAttribute("SPTS_Invisible")' in surv_block
+        and "invisPower * 1.25" in surv_block
+        and "INVIS_REFRESH_COOLDOWN" in surv_block
+        and "> 300" not in surv_block
+        and "<= 300" in surv_block,
+    )
+
+    is_safe_block = combat_src.split("function CombatService.isZoneSafe(zone)", 1)[1].split("function CombatService.hasActiveWork()", 1)[0]
+    has_work_block = combat_src.split("function CombatService.hasActiveWork()", 1)[1].split("local function findZoneById(", 1)[0]
+    select_zone_block = combat_src.split("function CombatService.selectTargetZone(readOnly)", 1)[1].split("local function isTargetPointClearOfHazards(", 1)[0]
+
+    check(
+        "v5.5 Combat & Init: cb_quest_override supports Quest Priority Auto",
+        'trMode == "Main Quest Auto" or trMode == "Quest Priority Auto"' in init_src
+        and 'trMode == "Main Quest Auto" or trMode == "Quest Priority Auto"' in has_work_block
+        and 'trMode == "Main Quest Auto" or trMode == "Quest Priority Auto"' in select_zone_block,
+    )
+    check(
+        "v5.5 CombatService: SwordRain canOneHitPP requires 25x & Shard Blitz prioritizes highest safe z.id",
+        "(pp * dmgMult) >= (zonePp * 25)" in is_safe_block
+        and "unlocked.SwordRain and zonePp > 0 and pp > zonePp" not in is_safe_block
+        and "z.id > bestLiveId" in select_zone_block
+        and "z.id > bestReadyId" in select_zone_block,
+    )
+
+    attack_plr_block = rep_src.split("local function attackPlayer(", 1)[1].split("local function endCounter(", 1)[0]
+    check(
+        "v5.5 RepService: getPlayerRealMaxHp ValueBase helper & ForceField early return",
+        "local function getPlayerRealMaxHp(hum)" in rep_src
+        and 'hum:FindFirstChild("MaxHP", true)' in rep_src
+        and "getPlayerRealMaxHp(hum)" in rep_src
+        and "formatTargetHp(" in rep_src
+        and "if hasForceField then\n        return\n    end" in attack_plr_block,
+    )
+
+    roi_block = upgrade_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
+    check(
+        "v5.5 UpgradeService: getTokenRoiInfo reads curMulti via State.getMultiplier",
+        "State.getMultiplier(stat)" in roi_block
+        and 'data[stat .. "Multiplier"]' not in roi_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2495,6 +2565,7 @@ def main() -> int:
     test_spts_v5_4_contracts()
     test_spts_v5_4_chrome_and_prox_deadlock_contracts()
     test_update_1_34_v1570_contracts()
+    test_v5_5_runtime_bugfix_and_blitz_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

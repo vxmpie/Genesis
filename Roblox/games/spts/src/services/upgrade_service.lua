@@ -230,8 +230,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
     local etaSavedSec = nil
     if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
-        local data = State.getClientData()
-        local curMulti = type(data) == "table" and parseNumeric(data[stat .. "Multiplier"]) or 0
+        local curMulti = tonumber(State.getMultiplier(stat)) or 0
         local factor = 2
         if curMulti > 0 and nextMulti > curMulti then
             factor = nextMulti / curMulti

@@ -151,11 +151,36 @@ local function isProtectedTarget(plr)
     return false
 end
 
+local function getPlayerRealMaxHp(hum)
+    if not hum then
+        return 100
+    end
+    local maxHpVal = hum:FindFirstChild("MaxHP", true)
+    if maxHpVal and maxHpVal:IsA("ValueBase") then
+        local v = tonumber(maxHpVal.Value)
+        if v and v > 0 then
+            return v
+        end
+    end
+    local raw = tonumber(hum.MaxHealth)
+    if raw and raw > 0 then
+        return raw
+    end
+    return 100
+end
+
+local function formatTargetHp(hum)
+    local hp = hum and tonumber(hum.Health) or 0
+    local humMax = (hum and tonumber(hum.MaxHealth) and hum.MaxHealth > 0) and hum.MaxHealth or 1
+    local pct = math.clamp(math.floor((hp / humMax) * 100 + 0.5), 0, 100)
+    return string.format("%d%% / %s", pct, State.formatNumber(getPlayerRealMaxHp(hum)))
+end
+
 local function isSafeToEngage(hum, unlocked)
     if Config.get("rep_safe_only") ~= true then
         return true
     end
-    local maxHp = tonumber(hum.MaxHealth) or 100
+    local maxHp = getPlayerRealMaxHp(hum)
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
     local myFS = State.getStat("FS")
     local myPP = State.getStat("PP")
@@ -323,7 +348,7 @@ local function selectBestTarget(unlocked)
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
                     if hum and hrp and isSafeToEngage(hum, unlocked) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-                        local score = hum.MaxHealth + (dist * 0.25)
+                        local score = getPlayerRealMaxHp(hum) + (dist * 0.25)
                         local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
                         if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
                             bestIsRevenge = isRev
@@ -372,6 +397,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     local pp = State.getStat("PP")
     local soulRange = math.min(500, pp / 10000)
     local hasForceField = myChar ~= nil and myChar:FindFirstChildOfClass("ForceField") ~= nil
+    if hasForceField then
+        return
+    end
     local skillsFired = 0
 
     if unlocked.KillingIntent
@@ -604,7 +632,7 @@ function RepService.step()
         TrainService.unequipChainIfNeeded()
         TrainService.unequipDumbbellIfNeeded(false)
         positionForPvP(cHrp)
-        State.setCombatTarget(string.format("[COUNTER] %s (%s/%s)", cTarget.Name, State.formatNumber(cHum.Health), State.formatNumber(cHum.MaxHealth)))
+        State.setCombatTarget(string.format("[COUNTER] %s (%s)", cTarget.Name, formatTargetHp(cHum)))
         State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
         attackPlayer(cTarget, cHrp, unlocked)
         return true
@@ -691,7 +719,7 @@ function RepService.step()
     TrainService.unequipChainIfNeeded()
     TrainService.unequipDumbbellIfNeeded(false)
     positionForPvP(targetHrp)
-    State.setCombatTarget(string.format("[PvP] %s (%s/%s)", activeTarget.Name, State.formatNumber(targetHum.Health), State.formatNumber(targetHum.MaxHealth)))
+    State.setCombatTarget(string.format("[PvP] %s (%s)", activeTarget.Name, formatTargetHp(targetHum)))
     State.setDoing("Rep Hunter: " .. activeTarget.Name, "Rep")
     attackPlayer(activeTarget, targetHrp, unlocked)
     return true

@@ -22,6 +22,7 @@ local Watcher = require("watcher")
 local LocalPlayer = Players.LocalPlayer
 local SWAP_COOLDOWN = 2.25
 local INVIS_COOLDOWN = 6.0
+local INVIS_REFRESH_COOLDOWN = 120.0
 local AURA_COOLDOWN = 2.5
 local AURA_BACKOFF_STEPS = { 3.5, 7.0, 15.0 }
 local AURA_HIDDEN_RESET_SEC = 10.0
@@ -37,6 +38,7 @@ local TrainService = {}
 local notifier = nil
 local toggleSyncFn = nil
 local lastInvisAt = 0
+local lastInvisRefreshAt = 0
 local lastAuraAt = 0
 local auraConcealAttempts = 0
 local auraBackoffUntil = 0
@@ -1681,6 +1683,9 @@ local function trainFS()
 end
 
 local function trainBT()
+    if Config.get("tr_dual_bt_pp_fly") ~= true then
+        TrainService.unequipTrainingLocks()
+    end
     local bt = State.getStat("BT")
     local mq = State.getStat("MainQuestNo")
     local btMode = tostring(Config.get("tr_bt_mode") or "Safe AFK")
@@ -2001,6 +2006,7 @@ local function trainBT()
                 end
                 dualStat = "PP"
             else
+                TrainService.unequipTrainingLocks()
                 TrainService.unequipDumbbellIfNeeded(false)
                 State.setDoing(string.format("Training BT (%s)", bestArea.label), "Train BT")
             end
@@ -2075,6 +2081,7 @@ end
 
 local function trainMSorJF(statKey)
     exitRealFly(true)
+    TrainService.unequipTrainingLocks()
     currentDeathTrainActive = false
     TrainService.unequipChainIfNeeded()
     TrainService.unequipDumbbellIfNeeded(false)
@@ -2105,6 +2112,7 @@ local function trainMSorJF(statKey)
     local now = os.clock()
     if State.getStat("MainQuestNo") >= 2 and (now - lastMsJfAt) >= REMOTE_MS_JF_COOLDOWN then
         lastMsJfAt = now
+        lastConcurrentMsJfAt = now
         if statKey == "MS" then
             State.fireRemote({ "Add_MS_Request" })
         else
@@ -3204,7 +3212,7 @@ function TrainService.stepSurvival()
                 local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
                 local sinceJoin = nowProx - (tonumber(State.startedAt) or nowProx)
                 local sinceHop = (lastHopAt > 0) and (nowProx - lastHopAt) or sinceJoin
-                local inHopGrace = (sinceJoin < graceSec) and (sinceHop < graceSec)
+                local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
                 if (waitedSec >= 12.0 or proxLoopCount >= 3) and (not inHopGrace) then
                     local camperName = proxLastThreatPlr.Name
                     proxLoopCount = 0
@@ -3314,12 +3322,43 @@ function TrainService.stepSurvival()
         and State.isCombatEngaged ~= true
         and State.isKillingIntentActive ~= true
     then
-        if skills.Invisible and (os.clock() - lastInvisAt) >= INVIS_COOLDOWN then
+        local nowInvis = os.clock()
+        if skills.Invisible and (nowInvis - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
             local head = char and char:FindFirstChild("Head")
-            if head and head:IsA("BasePart") and head.Transparency < 0.5 then
-                lastInvisAt = os.clock()
-                State.fireRemote({ "Skill_Invisible" })
+            if head and head:IsA("BasePart") then
+                if head.Transparency < 0.5 then
+                    lastInvisAt = nowInvis
+                    State.fireRemote({ "Skill_Invisible" })
+                elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN then
+                    local invisPower = tonumber(LocalPlayer:GetAttribute("SPTS_Invisible")) or 0
+                    local pp = State.getStat("PP")
+                    if invisPower > 0 and pp >= (invisPower * 1.25) then
+                        local myHrp = State.getHRP()
+                        local nearThreat = false
+                        if myHrp then
+                            for _, plr in ipairs(Players:GetPlayers()) do
+                                if plr ~= LocalPlayer
+                                    and (not State.isFriendCached(plr, true))
+                                    and (not KillLogService.isAllySquadMember(plr))
+                                then
+                                    local tChar = plr.Character
+                                    local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+                                    if tHrp and (tHrp.Position - myHrp.Position).Magnitude <= 300 then
+                                        nearThreat = true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if not nearThreat then
+                            lastInvisRefreshAt = nowInvis
+                            lastInvisAt = nowInvis
+                            State.fireRemote({ "Skill_Invisible" })
+                            Watcher.recordAction("SURV", "Refreshed stealth power (PP >= 1.25x SPTS_Invisible)")
+                        end
+                    end
+                end
             end
         end
     end
@@ -3415,10 +3454,12 @@ function TrainService.stepConcurrentMsJf()
     if now < concurrentMsJfState.backoffUntil then
         return
     end
-    if (now - lastConcurrentMsJfAt) < REMOTE_MS_JF_COOLDOWN then
+    local lastAnyMsJfAt = math.max(lastConcurrentMsJfAt, lastMsJfAt)
+    if (now - lastAnyMsJfAt) < REMOTE_MS_JF_COOLDOWN then
         return
     end
     lastConcurrentMsJfAt = now
+    lastMsJfAt = now
     local curMs = State.getStat("MS")
     local curJf = State.getStat("JF")
     if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
