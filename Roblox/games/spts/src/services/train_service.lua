@@ -2695,26 +2695,47 @@ function TrainService.stepBootAndNotices()
     return false
 end
 
+local OPTIMAL_AFK_SETTINGS = {
+    { "BGMusic", false },
+    { "SFX", false },
+    { "HideTutorial", true },
+    { "ShortXpText", true },
+    { "ToggleFlight", true },
+    { "ToggleWaterRun", true },
+    { "HideRankFx", true },
+    { "HideOtherAuras", true },
+    { "HideActiveSquadFx", true },
+    { "HideStrongSquadFx", true },
+}
+
 function TrainService.applyOptimalGameSettings()
-    local settings = {
-        { "BGMusic", false },
-        { "SFX", false },
-        { "HideTutorial", true },
-        { "ShortXpText", true },
-        { "ToggleFlight", true },
-        { "ToggleWaterRun", true },
-        { "HideRankFx", true },
-        { "HideOtherAuras", true },
-        { "HideActiveSquadFx", true },
-        { "HideStrongSquadFx", true },
-    }
     local sent = 0
-    for _, pair in ipairs(settings) do
+    for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
         if State.fireRemote({ "Setting", pair[1], pair[2] }) then
             sent = sent + 1
         end
     end
     Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
+    return sent
+end
+
+function TrainService.syncOptimalGameSettingsIfNeeded()
+    local data = State.getClientData()
+    local curSettings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if not curSettings then
+        return 0
+    end
+    local sent = 0
+    for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
+        if curSettings[pair[1]] ~= pair[2] then
+            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+                sent = sent + 1
+            end
+        end
+    end
+    if sent > 0 then
+        Watcher.recordAction("PERF", string.format("Synced %d SPTS server AFK settings", sent))
+    end
     return sent
 end
 

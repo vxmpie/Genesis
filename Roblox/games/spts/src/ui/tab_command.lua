@@ -285,6 +285,17 @@ local function formatWalletReadinessLine()
     return upText .. " | " .. packText
 end
 
+local function resolveAnchoredRoiStat(activeStat)
+    local _, _, trainReason, longTerm = State.getRecentTrainStats(20)
+    if (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        and type(longTerm) == "string"
+        and longTerm ~= ""
+    then
+        return longTerm
+    end
+    return activeStat
+end
+
 function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
@@ -300,8 +311,9 @@ function TabCommand.formatCharacterRichText()
         or "Time Coins: Syncing..."
     local readinessLine = formatWalletReadinessLine()
     local activeStat = select(1, TrainService.resolveTargetStat())
+    local roiStat = resolveAnchoredRoiStat(activeStat)
     local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, activeStat, okEta and activeEta or nil)
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okEta and activeEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
         '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
@@ -471,6 +483,11 @@ local function buildHeroAndControls(ctx, tab)
             State.repKills = 0
             State.counterKills = 0
             State.deaths = 0
+            State.hopCount = 0
+            State.griefDeaths = 0
+            State.proxDodgeCount = 0
+            State.uiDodgeCount = 0
+            State.mobDodgeCount = 0
             ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, TabCommand.formatCharacterRichText())
             ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, TabCommand.formatSessionEventRichText())
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
@@ -862,6 +879,15 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
                 local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
                 local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
                 local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
+                local roiStat = resolveAnchoredRoiStat(activeStat)
+                local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
+                if okRoi and type(roiInfo) == "table" then
+                    local effSec = tonumber(roiInfo.effectiveEtaSec)
+                    local baseSec = tonumber(eta.etaSec)
+                    if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                        valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                    end
+                end
                 local metricKey = "train:" .. tostring(eta.stat)
                 local readout = string.format("+%s/hr", State.formatNumber(rateHr))
                 pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")

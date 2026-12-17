@@ -2692,6 +2692,80 @@ def test_v5_6_1_vararg_and_guard_contracts() -> None:
     )
 
 
+def test_v5_6_2_full_audit_polish_contracts() -> None:
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+
+    dodge_active_block = perf_src.split("local function isDodgeTrackingActive()", 1)[1].split("local function suppressSingleVisual(", 1)[0]
+    check(
+        "v5.6.2 PerfService: State require & surv_auto_counter VFX guard",
+        'local State = require("state")' in perf_src
+        and 'Config.get("surv_auto_counter") == true' in dodge_active_block,
+    )
+
+    equip_best_block = gear_src.split("function GearService.equipBestNow()", 1)[1].split("function GearService.unequipAllNow()", 1)[0]
+    presence_block = gear_src.split("local function equipBestPresenceForStat(", 1)[1].split("function GearService.getActivePresenceInfo()", 1)[0]
+    gear_destroy_block = gear_src.split("function GearService.destroy()", 1)[1]
+    check(
+        "v5.6.2 GearService: Presence reset on equipBestNow, functional Aura lookup & destroy reset",
+        "lastPresenceSyncStat = nil" in equip_best_block
+        and "getEquippedFunctionalAura(data, cfgItems)" in presence_block
+        and "getMirroredSkins" not in presence_block
+        and '"Equipment"' in gear_src
+        and "lastEquippedPresence = nil" in gear_destroy_block,
+    )
+
+    rep_block = dodge_src.split("local function getPlayerRep(", 1)[1].split("local function hasNearbyThreatPlayer(", 1)[0]
+    sky_blink_block = dodge_src.split("local function triggerPlayerSkyBlink(", 1)[1].split("local function isFriendlyAttacker(", 1)[0]
+    check(
+        "v5.6.2 DodgeService: isCombatRetreating farm alignment & string Status rep fallback",
+        "State.isCombatRetreating == true" in sky_blink_block
+        and '"villain"' in rep_block
+        and '"hero"' in rep_block
+        and '"innocent"' in rep_block
+        and "return -100" in rep_block
+        and "return 100" in rep_block,
+    )
+
+    inspect_block = radar_src.split("function RadarService.inspectPlayer(", 1)[1].split("function RadarService.getPlayerDetailsText(", 1)[0]
+    check(
+        "v5.6.2 RadarService: detects SPTS_Dumbbell_Weight and SPTS_BT_Weight",
+        'n == "SPTS_Dumbbell_Weight"' in inspect_block
+        and 'n == "SPTS_BT_Weight"' in inspect_block,
+    )
+
+    sync_afk_block = train_src.split("function TrainService.syncOptimalGameSettingsIfNeeded()", 1)[1].split("local function isEmitterActive(", 1)[0]
+    check(
+        "v5.6.2 AFK Settings: idempotent syncOptimalGameSettingsIfNeeded & perf_extreme_afk boot sync",
+        "curSettings[pair[1]] ~= pair[2]" in sync_afk_block
+        and 'Config.get("perf_extreme_afk") == true' in init_src
+        and "State.isSaveLoaded()" in init_src
+        and "TrainService.syncOptimalGameSettingsIfNeeded" in init_src,
+    )
+
+    char_rt_block = cmd_src.split("function TabCommand.formatCharacterRichText()", 1)[1].split("function TabCommand.formatSessionEventRichText()", 1)[0]
+    reset_block = cmd_src.split('Text = "Reset"', 1)[1].split('Text = "Panic"', 1)[0]
+    refresh_block = cmd_src.split("function TabCommand.refresh(", 1)[1]
+    check(
+        "v5.6.2 TabCommand: anchored ROI stat, Goal Bar EffETA & full session counter Reset",
+        "local roiStat = resolveAnchoredRoiStat(activeStat)" in char_rt_block
+        and "pcall(UpgradeService.getTokenRoiInfo, roiStat, okEta and activeEta or nil)" in char_rt_block
+        and "local roiStat = resolveAnchoredRoiStat(activeStat)" in refresh_block
+        and "effSec < (baseSec - 60)" in refresh_block
+        and "(Eff %s)" in refresh_block
+        and "State.hopCount = 0" in reset_block
+        and "State.griefDeaths = 0" in reset_block
+        and "State.proxDodgeCount = 0" in reset_block
+        and "State.uiDodgeCount = 0" in reset_block
+        and "State.mobDodgeCount = 0" in reset_block,
+    )
+
+
 def _check_luau_file_syntax_and_varargs(path: Path, rel: str) -> list[str]:
     cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
     errors: list[str] = []
@@ -2891,6 +2965,7 @@ def main() -> int:
     test_v5_5_runtime_bugfix_and_blitz_contracts()
     test_v5_6_audit_bugfix_and_roi_contracts()
     test_v5_6_1_vararg_and_guard_contracts()
+    test_v5_6_2_full_audit_polish_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

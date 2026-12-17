@@ -135,6 +135,8 @@ function RadarService.inspectPlayer(plr)
             local n = child.Name
             if n == "SPTS_Weight"
                 or n == "SPTS_Dumbell_Weight"
+                or n == "SPTS_Dumbbell_Weight"
+                or n == "SPTS_BT_Weight"
                 or string.sub(n, 1, 12) == "SPTS_InvAcc_"
                 or (string.sub(n, 1, 5) == "SPTS_" and string.sub(n, -5) == "_AURA")
             then

@@ -102,6 +102,19 @@ State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == tr
 Watcher.recordAction("BOOT", "Genesis Hub SPTS v4 initialized")
 Watcher.dumpNow()
 
+task.spawn(function()
+    if Config.get("perf_extreme_afk") ~= true then
+        return
+    end
+    local deadline = os.clock() + 15
+    while State.running and _G.GenesisSessionToken == sessionToken and not State.isSaveLoaded() and os.clock() < deadline do
+        task.wait(0.5)
+    end
+    if State.running and _G.GenesisSessionToken == sessionToken and Config.get("perf_extreme_afk") == true and State.isSaveLoaded() then
+        pcall(TrainService.syncOptimalGameSettingsIfNeeded)
+    end
+end)
+
 local function profileCall(bucket, fn)
     local t0 = os.clock()
     local ok, res = pcall(fn)

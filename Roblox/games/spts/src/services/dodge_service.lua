@@ -202,8 +202,27 @@ local function getPlayerRep(plr)
     end
     local ls = plr:FindFirstChild("leaderstats")
     local st = ls and ls:FindFirstChild("Status")
-    if st and type(st.Value) == "number" then
-        return st.Value
+    if st then
+        if type(st.Value) == "number" then
+            return st.Value
+        end
+        local txt = string.lower(tostring(st.Value or ""))
+        if string.find(txt, "villain", 1, true)
+            or string.find(txt, "criminal", 1, true)
+            or string.find(txt, "lawbreaker", 1, true)
+            or string.find(txt, "devil", 1, true)
+        then
+            return -100
+        end
+        if string.find(txt, "hero", 1, true)
+            or string.find(txt, "guard", 1, true)
+            or string.find(txt, "protect", 1, true)
+        then
+            return 100
+        end
+        if string.find(txt, "innocent", 1, true) then
+            return 0
+        end
     end
     return 0
 end
@@ -293,7 +312,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     local returnDelay = math.clamp(tonumber(Config.get("surv_ui_return_delay")) or 1.8, 0.5, 5.0)
     lastReason = string.format("%s:%s", tostring(attackerName or "Unknown"), tostring(reason or "Attack"))
 
-    local isFarm = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
     local wantHop = (proxAction == "Server Hop")
     if wantHop then

@@ -7,6 +7,7 @@ local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
+local State = require("state")
 local Watcher = require("watcher")
 
 -- --- Constants ---
@@ -62,7 +63,9 @@ end
 
 -- --- VFX & Effects Nuker ---
 local function isDodgeTrackingActive()
-    return Config.get("cb_mob_auto_dodge") == true or Config.get("surv_ui_dodge") == true
+    return Config.get("cb_mob_auto_dodge") == true
+        or Config.get("surv_ui_dodge") == true
+        or Config.get("surv_auto_counter") == true
 end
 
 local function suppressSingleVisual(obj)

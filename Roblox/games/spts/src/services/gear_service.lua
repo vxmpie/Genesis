@@ -205,6 +205,7 @@ function GearService.equipBestNow()
     local ok = State.fireRemote({ "InvRequest", "EquipBestEquipment_Request" })
     if ok then
         lastEquipBestAt = os.clock()
+        lastPresenceSyncStat = nil
         Watcher.recordAction("GEAR", "Equipped best equipment")
     end
     return ok
@@ -482,6 +483,30 @@ function GearService.buyShopItem(itemId)
     return ok
 end
 
+local function getEquippedFunctionalAura(data, cfgItems)
+    if type(data) ~= "table" then
+        return nil
+    end
+    for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
+        local tbl = data[fieldName]
+        if type(tbl) == "table" then
+            if tbl.Aura ~= nil then
+                return tbl.Aura
+            end
+            if cfgItems then
+                for k, v in pairs(tbl) do
+                    local cand = (type(v) == "string" or type(v) == "number") and v or k
+                    local meta = cfgItems[cand]
+                    if type(meta) == "table" and meta.Type == "Aura" then
+                        return cand
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function equipBestPresenceForStat(statCode)
     local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
     if not fullStatName then
@@ -524,9 +549,7 @@ local function equipBestPresenceForStat(statCode)
         return true
     end
 
-    local eqTable = type(data.Equipped) == "table" and data.Equipped or nil
-    local mirrored = State.getMirroredSkins()
-    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     if equippedAura ~= nil and tostring(equippedAura) == tostring(bestUid) then
         return true
     end
@@ -741,6 +764,7 @@ function GearService.destroy()
     lastSeenTrainStat = nil
     trainStatChangedAt = 0
     lastPresenceSyncStat = nil
+    lastEquippedPresence = nil
 end
 
 return GearService
