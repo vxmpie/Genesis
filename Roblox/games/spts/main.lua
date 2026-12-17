@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "679e14a",
-    builtAt = "2026-12-17 22:49",
+    commit = "65afece",
+    builtAt = "2026-12-17 22:59",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "65afece", date = "2026-12-17", message = "fix(spts): v5.6.2 full-audit bugfixes, idempotent AFK sync & Goal Bar EffETA" },
+        { hash = "fb62d68", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle for commit 679e14a" },
         { hash = "679e14a", date = "2026-12-17", message = "fix(spts): fix Luau vararg syntax error, seal Short-Quest guard leaks, and add static Luau syntax gate" },
         { hash = "f1f792b", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.6 audit fixes" },
         { hash = "0880cb3", date = "2026-12-17", message = "fix(spts): resolve 5 v5.5 audit bugs and upgrade Token ROI ETA" },
         { hash = "2f854c0", date = "2026-12-17", message = "chore(spts): rebuild main.lua for 9048352" },
         { hash = "9048352", date = "2026-12-17", message = "fix(spts): resolve 4 runtime bugs, add stealth refresh, and prioritize high-tier Shard Blitz" },
         { hash = "a614e64", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 hotfix" },
-        { hash = "663f27d", date = "2026-12-17", message = "fix(spts): restore ReqMulti BT ladder base and pause stall watchdog during ForceField" },
-        { hash = "e9b1309", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 alignment" },
     },
 }
 end
@@ -10712,6 +10712,19 @@ State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == tr
 Watcher.recordAction("BOOT", "Genesis Hub SPTS v4 initialized")
 Watcher.dumpNow()
 
+task.spawn(function()
+    if Config.get("perf_extreme_afk") ~= true then
+        return
+    end
+    local deadline = os.clock() + 15
+    while State.running and _G.GenesisSessionToken == sessionToken and not State.isSaveLoaded() and os.clock() < deadline do
+        task.wait(0.5)
+    end
+    if State.running and _G.GenesisSessionToken == sessionToken and Config.get("perf_extreme_afk") == true and State.isSaveLoaded() then
+        pcall(TrainService.syncOptimalGameSettingsIfNeeded)
+    end
+end)
+
 local function profileCall(bucket, fn)
     local t0 = os.clock()
     local ok, res = pcall(fn)
@@ -15685,8 +15698,27 @@ local function getPlayerRep(plr)
     end
     local ls = plr:FindFirstChild("leaderstats")
     local st = ls and ls:FindFirstChild("Status")
-    if st and type(st.Value) == "number" then
-        return st.Value
+    if st then
+        if type(st.Value) == "number" then
+            return st.Value
+        end
+        local txt = string.lower(tostring(st.Value or ""))
+        if string.find(txt, "villain", 1, true)
+            or string.find(txt, "criminal", 1, true)
+            or string.find(txt, "lawbreaker", 1, true)
+            or string.find(txt, "devil", 1, true)
+        then
+            return -100
+        end
+        if string.find(txt, "hero", 1, true)
+            or string.find(txt, "guard", 1, true)
+            or string.find(txt, "protect", 1, true)
+        then
+            return 100
+        end
+        if string.find(txt, "innocent", 1, true) then
+            return 0
+        end
     end
     return 0
 end
@@ -15776,7 +15808,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     local returnDelay = math.clamp(tonumber(Config.get("surv_ui_return_delay")) or 1.8, 0.5, 5.0)
     lastReason = string.format("%s:%s", tostring(attackerName or "Unknown"), tostring(reason or "Attack"))
 
-    local isFarm = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+    local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
     local wantHop = (proxAction == "Server Hop")
     if wantHop then
@@ -16602,6 +16634,7 @@ function GearService.equipBestNow()
     local ok = State.fireRemote({ "InvRequest", "EquipBestEquipment_Request" })
     if ok then
         lastEquipBestAt = os.clock()
+        lastPresenceSyncStat = nil
         Watcher.recordAction("GEAR", "Equipped best equipment")
     end
     return ok
@@ -16879,6 +16912,30 @@ function GearService.buyShopItem(itemId)
     return ok
 end
 
+local function getEquippedFunctionalAura(data, cfgItems)
+    if type(data) ~= "table" then
+        return nil
+    end
+    for _, fieldName in ipairs({ "Equipped", "Equipment", "EquippedItems" }) do
+        local tbl = data[fieldName]
+        if type(tbl) == "table" then
+            if tbl.Aura ~= nil then
+                return tbl.Aura
+            end
+            if cfgItems then
+                for k, v in pairs(tbl) do
+                    local cand = (type(v) == "string" or type(v) == "number") and v or k
+                    local meta = cfgItems[cand]
+                    if type(meta) == "table" and meta.Type == "Aura" then
+                        return cand
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function equipBestPresenceForStat(statCode)
     local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
     if not fullStatName then
@@ -16921,9 +16978,7 @@ local function equipBestPresenceForStat(statCode)
         return true
     end
 
-    local eqTable = type(data.Equipped) == "table" and data.Equipped or nil
-    local mirrored = State.getMirroredSkins()
-    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     if equippedAura ~= nil and tostring(equippedAura) == tostring(bestUid) then
         return true
     end
@@ -17138,6 +17193,7 @@ function GearService.destroy()
     lastSeenTrainStat = nil
     trainStatChangedAt = 0
     lastPresenceSyncStat = nil
+    lastEquippedPresence = nil
 end
 
 return GearService
@@ -17939,6 +17995,7 @@ local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
+local State = require("state")
 local Watcher = require("watcher")
 
 -- --- Constants ---
@@ -17994,7 +18051,9 @@ end
 
 -- --- VFX & Effects Nuker ---
 local function isDodgeTrackingActive()
-    return Config.get("cb_mob_auto_dodge") == true or Config.get("surv_ui_dodge") == true
+    return Config.get("cb_mob_auto_dodge") == true
+        or Config.get("surv_ui_dodge") == true
+        or Config.get("surv_auto_counter") == true
 end
 
 local function suppressSingleVisual(obj)
@@ -20004,6 +20063,8 @@ function RadarService.inspectPlayer(plr)
             local n = child.Name
             if n == "SPTS_Weight"
                 or n == "SPTS_Dumbell_Weight"
+                or n == "SPTS_Dumbbell_Weight"
+                or n == "SPTS_BT_Weight"
                 or string.sub(n, 1, 12) == "SPTS_InvAcc_"
                 or (string.sub(n, 1, 5) == "SPTS_" and string.sub(n, -5) == "_AURA")
             then
@@ -23591,26 +23652,47 @@ function TrainService.stepBootAndNotices()
     return false
 end
 
+local OPTIMAL_AFK_SETTINGS = {
+    { "BGMusic", false },
+    { "SFX", false },
+    { "HideTutorial", true },
+    { "ShortXpText", true },
+    { "ToggleFlight", true },
+    { "ToggleWaterRun", true },
+    { "HideRankFx", true },
+    { "HideOtherAuras", true },
+    { "HideActiveSquadFx", true },
+    { "HideStrongSquadFx", true },
+}
+
 function TrainService.applyOptimalGameSettings()
-    local settings = {
-        { "BGMusic", false },
-        { "SFX", false },
-        { "HideTutorial", true },
-        { "ShortXpText", true },
-        { "ToggleFlight", true },
-        { "ToggleWaterRun", true },
-        { "HideRankFx", true },
-        { "HideOtherAuras", true },
-        { "HideActiveSquadFx", true },
-        { "HideStrongSquadFx", true },
-    }
     local sent = 0
-    for _, pair in ipairs(settings) do
+    for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
         if State.fireRemote({ "Setting", pair[1], pair[2] }) then
             sent = sent + 1
         end
     end
     Watcher.recordAction("PERF", string.format("Applied %d SPTS server AFK settings", sent))
+    return sent
+end
+
+function TrainService.syncOptimalGameSettingsIfNeeded()
+    local data = State.getClientData()
+    local curSettings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if not curSettings then
+        return 0
+    end
+    local sent = 0
+    for _, pair in ipairs(OPTIMAL_AFK_SETTINGS) do
+        if curSettings[pair[1]] ~= pair[2] then
+            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+                sent = sent + 1
+            end
+        end
+    end
+    if sent > 0 then
+        Watcher.recordAction("PERF", string.format("Synced %d SPTS server AFK settings", sent))
+    end
     return sent
 end
 
@@ -27324,6 +27406,17 @@ local function formatWalletReadinessLine()
     return upText .. " | " .. packText
 end
 
+local function resolveAnchoredRoiStat(activeStat)
+    local _, _, trainReason, longTerm = State.getRecentTrainStats(20)
+    if (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        and type(longTerm) == "string"
+        and longTerm ~= ""
+    then
+        return longTerm
+    end
+    return activeStat
+end
+
 function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
@@ -27339,8 +27432,9 @@ function TabCommand.formatCharacterRichText()
         or "Time Coins: Syncing..."
     local readinessLine = formatWalletReadinessLine()
     local activeStat = select(1, TrainService.resolveTargetStat())
+    local roiStat = resolveAnchoredRoiStat(activeStat)
     local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, activeStat, okEta and activeEta or nil)
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okEta and activeEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
         '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
@@ -27510,6 +27604,11 @@ local function buildHeroAndControls(ctx, tab)
             State.repKills = 0
             State.counterKills = 0
             State.deaths = 0
+            State.hopCount = 0
+            State.griefDeaths = 0
+            State.proxDodgeCount = 0
+            State.uiDodgeCount = 0
+            State.mobDodgeCount = 0
             ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, TabCommand.formatCharacterRichText())
             ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, TabCommand.formatSessionEventRichText())
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
@@ -27901,6 +28000,15 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
                 local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
                 local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
                 local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
+                local roiStat = resolveAnchoredRoiStat(activeStat)
+                local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
+                if okRoi and type(roiInfo) == "table" then
+                    local effSec = tonumber(roiInfo.effectiveEtaSec)
+                    local baseSec = tonumber(eta.etaSec)
+                    if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                        valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                    end
+                end
                 local metricKey = "train:" .. tostring(eta.stat)
                 local readout = string.format("+%s/hr", State.formatNumber(rateHr))
                 pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
