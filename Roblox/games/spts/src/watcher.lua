@@ -456,7 +456,9 @@ function Watcher.dumpNow()
     local tokenRoi = nil
     local okUs, us = pcall(require, "services/upgrade_service")
     if okUs and type(us) == "table" and type(us.getTokenRoiInfo) == "function" then
-        local okRoi, roiRes = pcall(us.getTokenRoiInfo, State.activeTrainStat, trainingEta)
+        local roiStat = ((State.activeTrainReason == "priority_daily" or State.activeTrainReason == "priority_weekly") and State.longTermTrainStat)
+            or State.activeTrainStat
+        local okRoi, roiRes = pcall(us.getTokenRoiInfo, roiStat, trainingEta)
         if okRoi then
             tokenRoi = roiRes
         end
@@ -494,6 +496,7 @@ function Watcher.dumpNow()
         proxDodgeCount = State.proxDodgeCount,
         uiDodgeCount = State.uiDodgeCount,
         mobDodgeCount = State.mobDodgeCount,
+        hopCount = State.hopCount or 0,
         isDumbbellMobSync = State.isDumbbellMobSync == true,
         combatStance = tostring(State.combatStance or "Idle"),
         fastSkillSpeed = State.hasFastSkillSpeed(),

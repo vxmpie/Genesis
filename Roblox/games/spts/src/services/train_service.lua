@@ -1532,6 +1532,15 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
     return best
 end
 
+function TrainService.syncActiveTrainMetadata(primaryStat, dualStat)
+    local _, reason = TrainService.resolveTargetStat()
+    local longTermStat = nil
+    if reason == "priority_daily" or reason == "priority_weekly" then
+        longTermStat = QuestService.getUnderlyingLongTermStat()
+    end
+    State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
+end
+
 function TrainService.stepDumbbellFallback(isHpRetreat)
     TrainService.unequipTrainingLocks()
     State.isBtDamaging = false
@@ -1571,7 +1580,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
         if safeBt and safeBt.part and (safeDmg <= 0 or bt >= (safeDmg * 10)) then
             ensureInsideArea(safeBt, "BT")
             TrainService.ensureCombatDumbbellNonBlocking()
-            State.setActiveTrainStats("FS", "BT")
+            TrainService.syncActiveTrainMetadata("FS", "BT")
             local desc = "Dumbbell @ " .. safeBt.label
             State.setCurrentZone(desc)
             State.setDoing("Dumbbell FS+BT (" .. safeBt.label .. ")", "Train FS+BT")
@@ -1589,7 +1598,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
             Movement.tpToSkyPerch()
         end
         TrainService.ensureCombatDumbbellNonBlocking()
-        State.setActiveTrainStats("FS", nil)
+        TrainService.syncActiveTrainMetadata("FS", nil)
         State.setCurrentZone("Sky Perch (Dumbbell FS)")
         State.setDoing("Dumbbell FS (Sky Perch)", "Train FS")
         local curHrp = State.getHRP()
@@ -1603,7 +1612,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
         Movement.tpToOutsideSafeZone()
     end
     TrainService.ensureCombatDumbbellNonBlocking()
-    State.setActiveTrainStats("FS", nil)
+    TrainService.syncActiveTrainMetadata("FS", nil)
     State.setCurrentZone("Outside SafeZone (Dumbbell FS)")
     State.setDoing("Dumbbell FS (Outside SafeZone)", "Train FS")
     local hrp = State.getHRP()
@@ -3141,6 +3150,7 @@ function TrainService.stepSurvival()
         auraBackoffUntil = 0
         auraHiddenSince = 0
         lastAuraAt = 0
+        lastInvisAt = 0
         lastInvisRefreshAt = 0
         lastAuraCheckAt = 0
         cachedAuraVisible = false
@@ -3167,6 +3177,8 @@ function TrainService.stepSurvival()
             auraBackoffUntil = 0
             auraHiddenSince = 0
             lastAuraAt = 0
+            lastInvisAt = 0
+            lastInvisRefreshAt = 0
             lastAuraCheckAt = 0
             cachedAuraVisible = false
         end

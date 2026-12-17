@@ -1,5 +1,6 @@
 import json
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -2549,7 +2550,7 @@ def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
         "v5.6 State: hopCount, activeTrainReason, longTermTrainStat, recordHop & TP gain",
         "hopCount = 0" in state_src
         and "function State.recordHop()" in state_src
-        and "function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)" in state_src
+        and "function State.setActiveTrainStats(primaryStat, dualStat, ...)" in state_src
         and 'TP = gain("TP")' in gains_block
         and "State.hopCount = 0" in state_init_block
         and "State.activeTrainReason = nil" in state_init_block
@@ -2596,7 +2597,7 @@ def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
         "v5.6 UpgradeService: Short-Quest Token Guard & Token/Effective ETA ROI",
         "priority_daily" in allowed_block
         and "priority_weekly" in allowed_block
-        and "State.longTermTrainStat" in allowed_block
+        and "local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)" in allowed_block
         and "(ShortQ)->" in allowed_block
         and "tokensRatePerSec = tokensRatePerSec" in roi_block
         and "tokensEtaSec = tokensEtaSec" in roi_block
@@ -2626,6 +2627,234 @@ def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
         and 'Watcher.recordAction(' in milestones_block
         and '"Mode Switch:' in milestones_block,
     )
+
+
+def test_v5_6_1_vararg_and_guard_contracts() -> None:
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    set_active_block = state_src.split("function State.setActiveTrainStats(", 1)[1].split("function State.getRecentTrainStats(", 1)[0]
+    recent_block = state_src.split("function State.getRecentTrainStats(", 1)[1].split("function State.setCurrentZone(", 1)[0]
+    state_init_block = state_src.split("function State.init()", 1)[1].split("function State.destroy()", 1)[0]
+    state_destroy_block = state_src.split("function State.destroy()", 1)[1]
+    check(
+        "v5.6.1 State: vararg setActiveTrainStats & 4-return getRecentTrainStats",
+        "function State.setActiveTrainStats(primaryStat, dualStat, ...)" in state_src
+        and 'local extraCount = select("#", ...)' in set_active_block
+        and "local reason, longTermStat = ..." in set_active_block
+        and "State.lastTrainReason = State.activeTrainReason" in set_active_block
+        and "State.lastLongTermTrainStat = State.longTermTrainStat" in set_active_block
+        and "return State.activeTrainStat, State.activeTrainDualStat, State.activeTrainReason, State.longTermTrainStat" in recent_block
+        and "return State.lastTrainStat, State.lastTrainDualStat, State.lastTrainReason, State.lastLongTermTrainStat" in recent_block
+        and "State.lastTrainReason = nil" in state_init_block
+        and "State.lastLongTermTrainStat = nil" in state_init_block
+        and "State.lastTrainReason = nil" in state_destroy_block
+        and "State.lastLongTermTrainStat = nil" in state_destroy_block,
+    )
+
+    allowed_block = upgrade_src.split("function UpgradeService.getAllowedStats()", 1)[1].split("function UpgradeService.getAutoStatusText()", 1)[0]
+    check(
+        "v5.6.1 UpgradeService: getAllowedStats reads 4-return getRecentTrainStats(20)",
+        "local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)" in allowed_block
+        and "State.activeTrainReason" not in allowed_block
+        and "State.longTermTrainStat" not in allowed_block,
+    )
+
+    sync_block = train_src.split("function TrainService.syncActiveTrainMetadata(", 1)[1].split("function TrainService.stepDumbbellFallback(", 1)[0]
+    db_block = train_src.split("function TrainService.stepDumbbellFallback(", 1)[1].split("local function trainFS()", 1)[0]
+    combat_step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.destroy()", 1)[0]
+    surv_block = train_src.split("function TrainService.stepSurvival()", 1)[1].split("function TrainService.isConcurrentMsJfBlocked()", 1)[0]
+    respawn_block = surv_block.split("if wasDead then", 1)[1].split("else\n        local curChar", 1)[0]
+    charswap_block = surv_block.split("if curChar and curChar ~= lastAuraChar then", 1)[1].split("if isHopping == true", 1)[0]
+    check(
+        "v5.6.1 TrainService & CombatService: syncActiveTrainMetadata wiring & respawn/char-swap invis resets",
+        "TrainService.resolveTargetStat()" in sync_block
+        and "QuestService.getUnderlyingLongTermStat()" in sync_block
+        and "State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)" in sync_block
+        and 'TrainService.syncActiveTrainMetadata("FS", "BT")' in db_block
+        and 'TrainService.syncActiveTrainMetadata("FS", nil)' in db_block
+        and 'TrainService.syncActiveTrainMetadata("FS", nil)' in combat_step_block
+        and 'State.setActiveTrainStats("FS", nil)' not in combat_step_block
+        and "lastInvisAt = 0" in respawn_block
+        and "lastInvisAt = 0" in charswap_block
+        and "lastInvisRefreshAt = 0" in charswap_block,
+    )
+
+    dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
+    check(
+        "v5.6.1 Watcher: exports hopCount & long-term anchored tokenRoi",
+        "hopCount = State.hopCount or 0" in dump_block
+        and "State.longTermTrainStat" in dump_block
+        and "pcall(us.getTokenRoiInfo, roiStat, trainingEta)" in dump_block,
+    )
+
+
+def _check_luau_file_syntax_and_varargs(path: Path, rel: str) -> list[str]:
+    cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+
+    token_re = re.compile(r"\.\.\.|\.\.|\d+(?:\.\d+)?|[A-Za-z_][A-Za-z0-9_]*|[(){}\[\].,:;]|\n")
+    tokens: list[tuple[str, int]] = []
+    line_no = 1
+    for m in token_re.finditer(cleaned):
+        val = m.group(0)
+        if val == "\n":
+            line_no += 1
+        else:
+            tokens.append((val, line_no))
+
+    delim_stack: list[tuple[str, int]] = []
+    delim_pairs = {")": "(", "}": "{", "]": "["}
+    for tok, ln in tokens:
+        if tok in ("(", "{", "["):
+            delim_stack.append((tok, ln))
+        elif tok in delim_pairs:
+            if not delim_stack or delim_stack[-1][0] != delim_pairs[tok]:
+                expected = delim_stack[-1][0] if delim_stack else "none"
+                errors.append(f"{rel}:{ln}: unmatched '{tok}' (open='{expected}')")
+            else:
+                delim_stack.pop()
+    for open_ch, ln in delim_stack:
+        errors.append(f"{rel}:{ln}: unclosed '{open_ch}'")
+
+    block_stack: list[dict] = [{"kind": "chunk", "name": "<chunk>", "vararg": True, "line": 1}]
+    i = 0
+    n = len(tokens)
+    while i < n:
+        tok, ln = tokens[i]
+        prev_tok = tokens[i - 1][0] if i > 0 else ""
+
+        if tok == "function" and prev_tok not in (".", ":"):
+            fname = "<anon>"
+            j = i + 1
+            if j < n and tokens[j][0] != "(":
+                parts = [tokens[j][0]]
+                j += 1
+                while j + 1 < n and tokens[j][0] in (".", ":"):
+                    parts.append(tokens[j][0] + tokens[j + 1][0])
+                    j += 2
+                fname = "".join(parts)
+            is_vararg = False
+            if j < n and tokens[j][0] == "(":
+                pdepth = 1
+                j += 1
+                while j < n and pdepth > 0:
+                    ptok = tokens[j][0]
+                    if ptok == "(":
+                        pdepth += 1
+                    elif ptok == ")":
+                        pdepth -= 1
+                    elif ptok == "..." and pdepth == 1:
+                        is_vararg = True
+                    j += 1
+                i = j
+            else:
+                i += 1
+            block_stack.append({"kind": "function", "name": fname, "vararg": is_vararg, "line": ln})
+            continue
+
+        if tok == "...":
+            enclosing = None
+            for frame in reversed(block_stack):
+                if frame["kind"] in ("function", "chunk"):
+                    enclosing = frame
+                    break
+            if enclosing is not None and not enclosing["vararg"]:
+                errors.append(f"{rel}:{ln}: '...' used outside vararg function '{enclosing['name']}'")
+            i += 1
+            continue
+
+        if tok in ("for", "while") and prev_tok not in (".", ":"):
+            block_stack.append({"kind": tok, "awaiting_do": True, "line": ln})
+            i += 1
+            continue
+
+        if tok == "do" and prev_tok not in (".", ":"):
+            if block_stack and block_stack[-1].get("awaiting_do"):
+                block_stack[-1]["awaiting_do"] = False
+            else:
+                block_stack.append({"kind": "do", "line": ln})
+            i += 1
+            continue
+
+        if tok == "if" and prev_tok not in (".", ":"):
+            block_stack.append({"kind": "if", "line": ln})
+            i += 1
+            continue
+
+        if tok == "repeat" and prev_tok not in (".", ":"):
+            block_stack.append({"kind": "repeat", "line": ln})
+            i += 1
+            continue
+
+        if tok == "until" and prev_tok not in (".", ":"):
+            if len(block_stack) > 1 and block_stack[-1]["kind"] == "repeat":
+                block_stack.pop()
+            else:
+                top_kind = block_stack[-1]["kind"] if block_stack else "none"
+                errors.append(f"{rel}:{ln}: unexpected 'until' (top block='{top_kind}')")
+            i += 1
+            continue
+
+        if tok == "end" and prev_tok not in (".", ":"):
+            if len(block_stack) <= 1:
+                errors.append(f"{rel}:{ln}: unexpected 'end' with no open block")
+            elif block_stack[-1]["kind"] == "repeat":
+                errors.append(f"{rel}:{ln}: 'end' encountered inside 'repeat' block opened at line {block_stack[-1]['line']}")
+            else:
+                block_stack.pop()
+            i += 1
+            continue
+
+        i += 1
+
+    for frame in block_stack[1:]:
+        errors.append(f"{rel}:{frame['line']}: unclosed '{frame['kind']}' block")
+
+    return errors
+
+
+def test_luau_syntax_and_varargs() -> None:
+    targets: list[Path] = []
+    seen: set[Path] = set()
+    candidates = (
+        sorted(SPTS_SRC.rglob("*.lua"))
+        + sorted(UTILS_DIR.glob("*.lua"))
+        + [ROBLOX_DIR / "loader.lua", SPTS_DIR / "main.lua"]
+    )
+    for p in candidates:
+        if p.is_file() and p not in seen:
+            seen.add(p)
+            targets.append(p)
+
+    all_errors: list[str] = []
+    for f in targets:
+        rel = str(f.relative_to(ROBLOX_DIR))
+        all_errors.extend(_check_luau_file_syntax_and_varargs(f, rel))
+
+    check(
+        "Luau Syntax & Varargs: Balanced delimiters/blocks & zero non-vararg '...'",
+        len(all_errors) == 0,
+        "; ".join(all_errors[:5]) if all_errors else f"{len(targets)} files verified",
+    )
+
+    luau_bin = shutil.which("luau-compile") or shutil.which("luau-analyze")
+    main_lua = SPTS_DIR / "main.lua"
+    if luau_bin and main_lua.is_file():
+        res = subprocess.run(
+            [luau_bin, str(main_lua)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        check(
+            f"Luau Compiler Gate ({Path(luau_bin).name}): main.lua compiles cleanly",
+            res.returncode == 0,
+            res.stderr.strip() or res.stdout.strip() or "ok",
+        )
 
 
 def main() -> int:
@@ -2661,7 +2890,9 @@ def main() -> int:
     test_update_1_34_v1570_contracts()
     test_v5_5_runtime_bugfix_and_blitz_contracts()
     test_v5_6_audit_bugfix_and_roi_contracts()
+    test_v5_6_1_vararg_and_guard_contracts()
     test_bundle_builds()
+    test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
         for item in FAILURES:

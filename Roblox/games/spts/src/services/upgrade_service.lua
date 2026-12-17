@@ -90,10 +90,8 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Match Active Training" then
         local seen = {}
         local whitelist = getPriorityWhitelist()
-        local primary, dual = State.getRecentTrainStats(20)
+        local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
-        local trainReason = State.activeTrainReason
-        local longTerm = State.longTermTrainStat
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
             seen[longTerm] = true

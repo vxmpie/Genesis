@@ -37,6 +37,8 @@ local State = {
     activeTrainDualStat = nil,
     activeTrainReason = nil,
     longTermTrainStat = nil,
+    lastTrainReason = nil,
+    lastLongTermTrainStat = nil,
     hopCount = 0,
     currentZone = "None",
     combatTarget = "None",
@@ -1059,15 +1061,17 @@ function State.recordHop()
     return State.hopCount
 end
 
-function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
+function State.setActiveTrainStats(primaryStat, dualStat, ...)
+    local extraCount = select("#", ...)
+    local reason, longTermStat = ...
     State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
-    if select("#", ...) >= 3 then
+    if extraCount >= 1 then
         State.activeTrainReason = (type(reason) == "string" and #reason > 0) and reason or nil
     elseif not State.activeTrainStat then
         State.activeTrainReason = nil
     end
-    if select("#", ...) >= 4 then
+    if extraCount >= 2 then
         State.longTermTrainStat = (type(longTermStat) == "string" and #longTermStat > 0) and longTermStat or nil
     elseif not State.activeTrainStat then
         State.longTermTrainStat = nil
@@ -1075,18 +1079,20 @@ function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
     if State.activeTrainStat then
         State.lastTrainStat = State.activeTrainStat
         State.lastTrainDualStat = State.activeTrainDualStat
+        State.lastTrainReason = State.activeTrainReason
+        State.lastLongTermTrainStat = State.longTermTrainStat
         State.lastTrainStatAt = os.clock()
     end
 end
 
 function State.getRecentTrainStats(graceSec)
     if State.activeTrainStat then
-        return State.activeTrainStat, State.activeTrainDualStat
+        return State.activeTrainStat, State.activeTrainDualStat, State.activeTrainReason, State.longTermTrainStat
     end
     if State.lastTrainStat and (os.clock() - (State.lastTrainStatAt or 0)) <= (tonumber(graceSec) or 20) then
-        return State.lastTrainStat, State.lastTrainDualStat
+        return State.lastTrainStat, State.lastTrainDualStat, State.lastTrainReason, State.lastLongTermTrainStat
     end
-    return nil, nil
+    return nil, nil, nil, nil
 end
 
 function State.setCurrentZone(label)
@@ -1439,6 +1445,8 @@ function State.init()
     State.activeTrainDualStat = nil
     State.activeTrainReason = nil
     State.longTermTrainStat = nil
+    State.lastTrainReason = nil
+    State.lastLongTermTrainStat = nil
     State.hopCount = 0
     State.isDead = false
     State.isKillingIntentActive = false
@@ -1536,6 +1544,8 @@ function State.destroy()
     State.activeTrainDualStat = nil
     State.activeTrainReason = nil
     State.longTermTrainStat = nil
+    State.lastTrainReason = nil
+    State.lastLongTermTrainStat = nil
     State.hopCount = 0
     State.isCombatEngaged = false
     State.isDumbbellMobSync = false

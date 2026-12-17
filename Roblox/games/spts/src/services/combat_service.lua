@@ -2488,7 +2488,7 @@ function CombatService.step()
     if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
         TrainService.ensureCombatDumbbellNonBlocking()
         if State.isDumbbellMobSync == true then
-            State.setActiveTrainStats("FS", nil)
+            TrainService.syncActiveTrainMetadata("FS", nil)
         end
     else
         TrainService.unequipDumbbellIfNeeded(false)
