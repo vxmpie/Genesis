@@ -231,6 +231,96 @@ class TestSptsTelemetry(unittest.TestCase):
         self.assertIn("snapshot", body)
         self.assertIn("instances", body)
 
+    def test_v52_live_diag_schema_and_hourly_rates(self) -> None:
+        now = time.time()
+        fresh_ts = datetime.fromtimestamp(now - 5).strftime("%Y-%m-%d %H:%M:%S")
+        raw_v52 = {
+            "app": "SPTS",
+            "version": "v5.2",
+            "commit": "def5678",
+            "timestamp": fresh_ts,
+            "activeMode": "Train BT",
+            "currentZone": "Iceberg",
+            "rankName": "Cosmic",
+            "stats": {"BT": 1.25e21, "Tokens": 500_000, "MainQuestNo": 42},
+            "rates": {"BT": 4.01e20, "FS": 0},
+            "rateHealth": {
+                "status": "OK",
+                "stat": "BT",
+                "currentRatePerSec": 1.11e17,
+                "peakRatePerSec": 1.20e17,
+                "ratioPct": 92.5,
+                "stalledSec": 0,
+                "reason": "Healthy",
+            },
+            "btLadder": {
+                "overclockState": "GATE-LOCKED",
+                "currentStep": "[BT] Iceberg (x20) + C#3",
+                "nextStep": "[BT] Tornado (x50) + C#3",
+                "hpBtRatio": 0.42,
+                "baselineRatePerSec": 9.5e16,
+                "activeNetRatePerSec": 1.11e17,
+                "text": "Gate locked at Iceberg",
+            },
+            "presenceAura": {
+                "itemName": "Celestial Presence",
+                "itemId": "aura_celestial_01",
+                "primaryBonus": 25,
+                "verified": True,
+                "stat": "BT",
+            },
+            "tokenRoi": {
+                "summaryText": "BT x256 (450K Tok | -12m 30s)",
+                "stat": "BT",
+                "nextPrice": 450_000,
+                "nextMulti": 256,
+                "etaSavedSec": 750,
+                "currentTokens": 500_000,
+                "canAfford": True,
+            },
+        }
+        snap = normalize_spts_snapshot(
+            raw_v52,
+            serial="127.0.0.1:16384",
+            instance_name="MuMu #1",
+            pulled_at=now,
+            now_epoch=now,
+        )
+
+        # Hourly rates must NOT be multiplied by 3600
+        self.assertEqual(snap["rates_formatted"]["BT"], "401.0Qi/hr")
+        self.assertEqual(snap["rates_formatted"]["FS"], "0/hr")
+        # rateHealth.currentRatePerSec (1.11e17/s * 3600 = 3.996e20/hr -> 399.6Qi/hr)
+        self.assertEqual(snap["live_rate_display"], "399.6Qi/hr")
+
+        # BT Overclock v5.2
+        self.assertTrue(snap["bt_ladder"]["active"])
+        self.assertTrue(snap["bt_ladder"]["overclock"])
+        self.assertEqual(snap["bt_ladder"]["overclock_state"], "GATE-LOCKED")
+        self.assertEqual(snap["bt_ladder"]["display"], "GATE-LOCKED | [BT] Iceberg (x20) + C#3")
+
+        # Presence Aura v5.2
+        self.assertTrue(snap["presence_aura"]["active"])
+        self.assertTrue(snap["presence_aura"]["verified"])
+        self.assertEqual(snap["presence_aura"]["display"], "Celestial Presence (+25 BT)")
+
+        # Token ROI v5.2
+        self.assertEqual(snap["token_roi"]["best_stat"], "BT")
+        self.assertTrue(snap["token_roi"]["can_afford"])
+        self.assertEqual(snap["token_roi"]["display"], "BT x256 (450K Tok | -12m 30s)")
+
+        # Fallback when rateHealth.currentRatePerSec is 0 -> falls back to hourly rates_formatted[BT]
+        raw_v52_fallback = dict(raw_v52)
+        raw_v52_fallback["rateHealth"] = {"status": "OK", "stat": "BT", "currentRatePerSec": 0.0}
+        raw_v52_fallback["btLadder"] = {"overclockState": "ACTIVE", "currentStep": "[BT] Tornado (x50) + C#3"}
+        raw_v52_fallback["presenceAura"] = {"itemName": "None", "verified": False}
+        raw_v52_fallback["tokenRoi"] = {"stat": "PP", "nextPrice": 120_000, "etaSavedSec": 90}
+        snap2 = normalize_spts_snapshot(raw_v52_fallback, pulled_at=now, now_epoch=now)
+        self.assertEqual(snap2["live_rate_display"], "401.0Qi/hr")
+        self.assertEqual(snap2["bt_ladder"]["display"], "ACTIVE | [BT] Tornado (x50) + C#3")
+        self.assertEqual(snap2["presence_aura"]["display"], "None")
+        self.assertEqual(snap2["token_roi"]["display"], "PP (120.0K Tok | -1m 30s)")
+
 
 if __name__ == "__main__":
     unittest.main()

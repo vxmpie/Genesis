@@ -175,40 +175,127 @@ def _normalize_bt_ladder(raw_bt: Any) -> dict[str, Any]:
         return {
             "active": False,
             "overclock": False,
+            "overclock_state": "OFF",
             "tier": "",
+            "current_step": "",
+            "next_step": "",
+            "hp_bt_ratio": None,
+            "baseline_rate_per_sec": None,
+            "active_net_rate_per_sec": None,
+            "text": "",
             "display": "Inactive",
         }
-    overclock = bool(raw_bt.get("overclock") or raw_bt.get("isOverclock"))
-    active = bool(raw_bt.get("active") or raw_bt.get("enabled") or overclock)
-    tier = str(
-        raw_bt.get("currentZone")
+    oc_state = str(raw_bt.get("overclockState") or "").strip().upper()
+    current_step = str(
+        raw_bt.get("currentStep")
+        or raw_bt.get("currentZone")
         or raw_bt.get("tier")
         or raw_bt.get("targetLabel")
         or ""
     ).strip()
-    state_label = "Overclock" if overclock else ("Active" if active else "Idle")
-    display = f"{state_label} ({tier})" if tier else state_label
+    next_step = str(raw_bt.get("nextStep") or "").strip()
+    text = str(raw_bt.get("text") or "").strip()
+
+    if oc_state:
+        overclock = oc_state in ("BASELINING", "PROBING", "ACTIVE", "GATE-LOCKED")
+        active = oc_state != "OFF"
+        if current_step:
+            display = f"{oc_state} | {current_step}"
+        elif text:
+            display = f"{oc_state} | {text}"
+        else:
+            display = oc_state
+    else:
+        overclock = bool(raw_bt.get("overclock") or raw_bt.get("isOverclock"))
+        active = bool(raw_bt.get("active") or raw_bt.get("enabled") or overclock)
+        state_label = "Overclock" if overclock else ("Active" if active else "Idle")
+        display = f"{state_label} ({current_step})" if current_step else state_label
+
     return {
         "active": active,
         "overclock": overclock,
-        "tier": tier,
+        "overclock_state": oc_state or ("ACTIVE" if overclock else "OFF"),
+        "tier": current_step,
+        "current_step": current_step,
+        "next_step": next_step,
+        "hp_bt_ratio": _safe_float(raw_bt.get("hpBtRatio"), 0.0) if raw_bt.get("hpBtRatio") is not None else None,
+        "baseline_rate_per_sec": (
+            _safe_float(raw_bt.get("baselineRatePerSec"), 0.0)
+            if raw_bt.get("baselineRatePerSec") is not None
+            else None
+        ),
+        "active_net_rate_per_sec": (
+            _safe_float(raw_bt.get("activeNetRatePerSec"), 0.0)
+            if raw_bt.get("activeNetRatePerSec") is not None
+            else None
+        ),
+        "text": text,
         "display": display,
     }
 
 
 def _normalize_presence_aura(raw_aura: Any) -> dict[str, Any]:
     if not isinstance(raw_aura, dict):
-        return {"active": False, "name": "None", "display": "None"}
-    active = bool(raw_aura.get("active") or raw_aura.get("enabled") or raw_aura.get("name"))
-    name = str(raw_aura.get("name") or raw_aura.get("auraName") or "None").strip()
-    bonus = str(raw_aura.get("bonusText") or raw_aura.get("multText") or "").strip()
-    display = f"{name} ({bonus})" if bonus and name != "None" else name
-    return {"active": active, "name": name, "display": display}
+        return {
+            "active": False,
+            "name": "None",
+            "item_id": None,
+            "stat": "",
+            "primary_bonus": None,
+            "verified": False,
+            "display": "None",
+        }
+    name = str(
+        raw_aura.get("itemName")
+        or raw_aura.get("name")
+        or raw_aura.get("auraName")
+        or "None"
+    ).strip() or "None"
+    stat = str(raw_aura.get("stat") or "").strip()
+    primary_bonus = raw_aura.get("primaryBonus")
+    legacy_bonus = str(raw_aura.get("bonusText") or raw_aura.get("multText") or "").strip()
+    active = bool(raw_aura.get("active") or raw_aura.get("enabled") or name != "None")
+
+    bonus_str = ""
+    if isinstance(primary_bonus, (int, float)) and primary_bonus > 0:
+        bonus_str = format_compact_number(primary_bonus)
+    elif isinstance(primary_bonus, str) and primary_bonus.strip():
+        bonus_str = primary_bonus.strip().lstrip("+")
+
+    if name == "None":
+        display = "None"
+    elif bonus_str and stat:
+        display = f"{name} (+{bonus_str} {stat})"
+    elif bonus_str:
+        display = f"{name} (+{bonus_str})"
+    elif legacy_bonus:
+        display = f"{name} ({legacy_bonus})"
+    else:
+        display = name
+
+    return {
+        "active": active,
+        "name": name,
+        "item_id": raw_aura.get("itemId"),
+        "stat": stat,
+        "primary_bonus": primary_bonus,
+        "verified": bool(raw_aura.get("verified", False)),
+        "display": display,
+    }
 
 
 def _normalize_token_roi(raw_roi: Any) -> dict[str, Any]:
     if not isinstance(raw_roi, dict):
-        return {"best_stat": "", "gain_pct": 0.0, "display": "N/A"}
+        return {
+            "best_stat": "",
+            "gain_pct": 0.0,
+            "next_price": None,
+            "next_multi": None,
+            "eta_saved_sec": None,
+            "current_tokens": None,
+            "can_afford": False,
+            "display": "N/A",
+        }
     best = str(
         raw_roi.get("bestStat")
         or raw_roi.get("recommended")
@@ -216,16 +303,35 @@ def _normalize_token_roi(raw_roi: Any) -> dict[str, Any]:
         or ""
     ).strip()
     gain_pct = _safe_float(raw_roi.get("roiPct") or raw_roi.get("gainPct"), 0.0)
-    cost = raw_roi.get("cost")
-    if best and gain_pct > 0:
+    summary_text = str(raw_roi.get("summaryText") or "").strip()
+    next_price = raw_roi.get("nextPrice")
+    cost = next_price if next_price is not None else raw_roi.get("cost")
+    eta_saved_sec = raw_roi.get("etaSavedSec")
+
+    if summary_text:
+        display = summary_text
+    elif best and gain_pct > 0:
         display = f"{best} (+{gain_pct:.1f}%)"
     elif best and cost is not None:
-        display = f"{best} ({format_compact_number(cost)} Tok)"
+        if eta_saved_sec is not None and _safe_float(eta_saved_sec, -1.0) >= 0:
+            display = f"{best} ({format_compact_number(cost)} Tok | -{format_duration_seconds(eta_saved_sec)})"
+        else:
+            display = f"{best} ({format_compact_number(cost)} Tok)"
     elif best:
         display = best
     else:
         display = "N/A"
-    return {"best_stat": best, "gain_pct": round(gain_pct, 1), "display": display}
+
+    return {
+        "best_stat": best,
+        "gain_pct": round(gain_pct, 1),
+        "next_price": next_price,
+        "next_multi": raw_roi.get("nextMulti"),
+        "eta_saved_sec": eta_saved_sec,
+        "current_tokens": raw_roi.get("currentTokens"),
+        "can_afford": bool(raw_roi.get("canAfford", False)),
+        "display": display,
+    }
 
 
 def normalize_spts_snapshot(
@@ -263,10 +369,15 @@ def normalize_spts_snapshot(
     formatted_rates: dict[str, str] = {}
     for key, val in rates_raw.items():
         if isinstance(val, (int, float)):
-            formatted_rates[str(key)] = _format_rate_display(_safe_float(val))
+            num_hr = _safe_float(val)
+            formatted_rates[str(key)] = f"{format_compact_number(num_hr)}/hr" if num_hr > 0 else "0/hr"
         elif isinstance(val, dict):
-            per_sec = _safe_float(val.get("perSec") or val.get("ratePerSec") or 0.0)
-            formatted_rates[str(key)] = _format_rate_display(per_sec)
+            if "perHour" in val or "ratePerHour" in val:
+                per_hr = _safe_float(val.get("perHour") or val.get("ratePerHour") or 0.0)
+                formatted_rates[str(key)] = f"{format_compact_number(per_hr)}/hr" if per_hr > 0 else "0/hr"
+            else:
+                per_sec = _safe_float(val.get("perSec") or val.get("ratePerSec") or 0.0)
+                formatted_rates[str(key)] = _format_rate_display(per_sec)
 
     rh_cur = _safe_float(rate_health_raw.get("currentRatePerSec"), 0.0)
     rh_peak = _safe_float(rate_health_raw.get("peakRatePerSec"), 0.0)
