@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "165eeb5",
-    builtAt = "2026-12-17 08:44",
+    commit = "a606797",
+    builtAt = "2026-12-17 09:15",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a606797", date = "2026-12-17", message = "perf(spts): fix MS/JF Daily/Weekly token starvation during PP, lock strict active-stat multi savings, tighten dumbbell cadence, add Weekend x2 guard" },
+        { hash = "e3b3168", date = "2026-12-17", message = "refactor(dashboard): remove SPTS-specific telemetry, card, and /spts command to keep dashboard game-agnostic" },
+        { hash = "aad4fc9", date = "2026-12-17", message = "build(spts): rebuild bundle for commit 165eeb5" },
         { hash = "165eeb5", date = "2026-12-17", message = "fix(ui,spts): isolate gold rim overlay, fix header title truncation, skip concurrent MS/JF during Meditate, add milestone webhooks" },
         { hash = "4cf1bbf", date = "2026-12-17", message = "fix(dashboard): align SPTS telemetry normalizer with v5.2 diag schema and hourly rates" },
         { hash = "3cef35f", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle" },
         { hash = "f0038fd", date = "2026-12-17", message = "fix(spts): guard BT overclock probe HP/reqBT and fix presenceAura telemetry" },
         { hash = "9439fdc", date = "2026-12-17", message = "feat(dashboard): add SPTS live telemetry card, ADB poller, /spts command, and Discord alert bridge" },
-        { hash = "6e57789", date = "2026-12-17", message = "chore(spts): rebuild v5.2 bundle for 3106d4d" },
-        { hash = "3106d4d", date = "2026-12-17", message = "feat(spts): add v5.2 Best AFK Farm preset, overclock probe-abort gate, stall watchdog, smart hop grace, and Token ROI" },
-        { hash = "029838a", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (e2ba749)" },
     },
 }
 end
@@ -10226,7 +10226,7 @@ local DEFAULTS = {
     event_min_readiness_pct = 1,
     up_auto_multi = false,
     up_buy_mode = "Match Active Training",
-    up_strict_priority = false,
+    up_strict_priority = true,
     up_priority_1 = "PP",
     up_priority_2 = "BT",
     up_priority_3 = "FS",
@@ -12790,6 +12790,7 @@ local killingIntentActive = false
 local soulTargetModel = nil
 local lastSoulRefreshAt = 0
 local lastIndexClaimAt = 0
+local weekendHuntDeferredLogged = false
 local punchHand = "Left"
 local lastSkillAt = {}
 local v3State = {
@@ -14780,8 +14781,25 @@ function CombatService.step()
         blitzZoneEnteredAt = 0
         zoneArrivedAt = 0
         zoneClearedAt = {}
+        weekendHuntDeferredLogged = false
         return false
     end
+
+    if Config.get("cb_hunt_index_enabled") == true
+        and Config.get("cb_enabled") ~= true
+        and Config.get("tr_enabled") == true
+    then
+        local snap = Registry.getLiveEventsSnapshot and Registry.getLiveEventsSnapshot() or nil
+        if snap and snap.weekendStatus == "Active (x2)" then
+            if not weekendHuntDeferredLogged then
+                weekendHuntDeferredLogged = true
+                Watcher.recordAction("INDEX", "Deferred Hunt Index: Weekend x2 Stats active (protecting training)")
+            end
+            CombatService.cleanupIfIdle()
+            return false
+        end
+    end
+    weekendHuntDeferredLogged = false
 
     if Config.get("cb_hp_retreat_enabled") == true then
         local hpPct = State.getHpPercent()
@@ -19241,6 +19259,9 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         Weekly = QuestService.getWeeklyQuestTargets,
         Special = QuestService.getSpecialQuestTargets,
     }
+    local char = State.getCharacter and State.getCharacter() or nil
+    local concurrentMsJfBlocked = State.activeTrainStat == "PP"
+        or (char ~= nil and char:FindFirstChild("Meditate") ~= nil)
     local skipMsJf = skipConcurrentRemoteMsJf == true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
@@ -19249,9 +19270,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         if getter then
             local targets = getter()
             for _, t in ipairs(targets) do
+                local isDailyOrWeekly = (bucket == "Daily" or bucket == "Weekly")
                 local isSkippedMsJf = skipMsJf
                     and (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
                     and (t.statCode == "MS" or t.statCode == "JF")
+                    and not (concurrentMsJfBlocked and isDailyOrWeekly)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     return t
                 end
@@ -21851,7 +21874,7 @@ function TrainService.ensureCombatDumbbellNonBlocking()
             end
         end
     end
-    if (now - lastDumbbellLiftAt) >= 1.05 then
+    if (now - lastDumbbellLiftAt) >= 0.95 then
         lastDumbbellLiftAt = now
         pcall(tool.Activate, tool)
     end
@@ -21906,7 +21929,7 @@ function TrainService.pulseDumbbellLift()
         tool = char and char:FindFirstChild("Fist Training2")
     end
     local now = os.clock()
-    if tool and (now - lastDumbbellLiftAt) >= 1.05 then
+    if tool and (now - lastDumbbellLiftAt) >= 0.95 then
         lastDumbbellLiftAt = now
         pcall(tool.Activate, tool)
     end
@@ -23968,6 +23991,18 @@ function TrainService.stepSurvival()
 end
 
 -- --- Concurrent MS/JF Tick ---
+function TrainService.isConcurrentMsJfBlocked()
+    if State.activeTrainStat == "PP" then
+        return true
+    end
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    if char and char:FindFirstChild("Meditate") ~= nil then
+        return true
+    end
+    return false
+end
+
 function TrainService.stepConcurrentMsJf()
     if Config.get("tr_concurrent_ms_jf") ~= true then
         return
@@ -23978,11 +24013,11 @@ function TrainService.stepConcurrentMsJf()
     if Movement.isInSafeZone() then
         return
     end
-    local lp = Players.LocalPlayer
-    local char = lp and lp.Character
-    if char and char:FindFirstChild("Meditate") ~= nil then
+    if TrainService.isConcurrentMsJfBlocked() then
         return
     end
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
     local equippedTool = ""
     if char then
         local tool = char:FindFirstChildOfClass("Tool")
@@ -27141,7 +27176,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
             up_auto_multi = true,
             up_buy_mode = "Match Active Training",
-            up_strict_priority = false,
+            up_strict_priority = true,
             gear_auto_best = true,
             gear_auto_best_on_stat_switch = true,
             q_auto_main = true,
