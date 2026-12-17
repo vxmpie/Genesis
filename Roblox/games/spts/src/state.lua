@@ -35,6 +35,9 @@ local State = {
     activeMode = "Idle",
     activeTrainStat = nil,
     activeTrainDualStat = nil,
+    activeTrainReason = nil,
+    longTermTrainStat = nil,
+    hopCount = 0,
     currentZone = "None",
     combatTarget = "None",
     isDead = false,
@@ -1051,9 +1054,24 @@ function State.setDoing(text, mode)
     end
 end
 
-function State.setActiveTrainStats(primaryStat, dualStat)
+function State.recordHop()
+    State.hopCount = (tonumber(State.hopCount) or 0) + 1
+    return State.hopCount
+end
+
+function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
     State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
+    if select("#", ...) >= 3 then
+        State.activeTrainReason = (type(reason) == "string" and #reason > 0) and reason or nil
+    elseif not State.activeTrainStat then
+        State.activeTrainReason = nil
+    end
+    if select("#", ...) >= 4 then
+        State.longTermTrainStat = (type(longTermStat) == "string" and #longTermStat > 0) and longTermStat or nil
+    elseif not State.activeTrainStat then
+        State.longTermTrainStat = nil
+    end
     if State.activeTrainStat then
         State.lastTrainStat = State.activeTrainStat
         State.lastTrainDualStat = State.activeTrainDualStat
@@ -1231,6 +1249,7 @@ function State.getSessionGains()
         PP = gain("PP"),
         MS = gain("MS"),
         JF = gain("JF"),
+        TP = gain("TP"),
         Tokens = gain("Tokens"),
         Shards = gain("Shards"),
         Kills = math.max(0, tonumber(State.mobKills) or 0),
@@ -1418,6 +1437,9 @@ function State.init()
     State.paused = false
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
+    State.activeTrainReason = nil
+    State.longTermTrainStat = nil
+    State.hopCount = 0
     State.isDead = false
     State.isKillingIntentActive = false
     State.isEvading = false
@@ -1512,6 +1534,9 @@ function State.destroy()
     State.running = false
     State.activeTrainStat = nil
     State.activeTrainDualStat = nil
+    State.activeTrainReason = nil
+    State.longTermTrainStat = nil
+    State.hopCount = 0
     State.isCombatEngaged = false
     State.isDumbbellMobSync = false
     State.isCounterAttacking = false

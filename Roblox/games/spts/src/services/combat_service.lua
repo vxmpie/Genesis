@@ -1180,6 +1180,7 @@ function CombatService.selectTargetZone(readOnly)
                 end
             end
             local bestLower = nil
+            local bestLowerId = -1
             local bestLowerVisitedAt = math.huge
             for i = #zones, 1, -1 do
                 local z = zones[i]
@@ -1191,7 +1192,8 @@ function CombatService.selectTargetZone(readOnly)
                         and (clearedAt == nil or (now - clearedAt) >= zoneCd)
                     then
                         local ts = blitzLastVisitedAt[z.id] or 0
-                        if ts < bestLowerVisitedAt then
+                        if z.id > bestLowerId or (z.id == bestLowerId and ts < bestLowerVisitedAt) then
+                            bestLowerId = z.id
                             bestLowerVisitedAt = ts
                             bestLower = z
                         end
@@ -2280,7 +2282,7 @@ function CombatService.step()
                 local bestSweepMobs = nil
                 for i = #zones, 1, -1 do
                     local z = zones[i]
-                    if z.id < zone.id and z.id >= minZone and CombatService.isZoneSafe(z) then
+                    if z.id < zone.id and z.id >= minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, os.clock()) then
                         local zm = getFilteredLiveMonsters(z.id)
                         if #zm > 0 then
                             bestSweep = z

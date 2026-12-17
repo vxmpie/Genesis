@@ -92,7 +92,17 @@ function UpgradeService.getAllowedStats()
         local whitelist = getPriorityWhitelist()
         local primary, dual = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
-        if VALID_STAT_SET[primary] then
+        local trainReason = State.activeTrainReason
+        local longTerm = State.longTermTrainStat
+        local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
+            seen[longTerm] = true
+            table.insert(allowed, longTerm)
+            syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+            if Config.get("up_strict_priority") ~= true then
+                appendPriorityStats(allowed, seen)
+            end
+        elseif VALID_STAT_SET[primary] then
             if whitelist[primary] then
                 seen[primary] = true
                 table.insert(allowed, primary)
@@ -227,8 +237,23 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local nextPrice, nextMulti = UpgradeService.getUpgradeInfo(stat)
     local currentTokens = tonumber(State.getStat("Tokens")) or 0
     local canAfford = (nextPrice > 0) and (currentTokens >= nextPrice)
+    local rates = State.getSessionRates()
+    local tokensRatePerSec = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+    if tokensRatePerSec ~= tokensRatePerSec or tokensRatePerSec == math.huge or tokensRatePerSec < 0 then
+        tokensRatePerSec = 0
+    end
+    local tokensEtaSec = nil
+    if nextPrice > 0 then
+        if canAfford then
+            tokensEtaSec = 0
+        elseif tokensRatePerSec > 0 then
+            tokensEtaSec = math.max(0, (nextPrice - currentTokens) / tokensRatePerSec)
+        end
+    end
+
     local etaSec = (type(activeEta) == "table" and tonumber(activeEta.etaSec)) or nil
     local etaSavedSec = nil
+    local effectiveEtaSec = nil
     if etaSec and etaSec > 0 and etaSec < math.huge and nextPrice > 0 then
         local curMulti = tonumber(State.getMultiplier(stat)) or 0
         local factor = 2
@@ -239,20 +264,32 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         end
         if factor > 1 then
             etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
+            if tokensEtaSec ~= nil then
+                if tokensEtaSec <= 0 then
+                    effectiveEtaSec = etaSec / factor
+                elseif tokensEtaSec < etaSec then
+                    effectiveEtaSec = tokensEtaSec + ((etaSec - tokensEtaSec) / factor)
+                else
+                    effectiveEtaSec = etaSec
+                end
+            end
         end
     end
 
+    local tokTag = canAfford and " [READY]" or (tokensEtaSec and tokensEtaSec > 0 and (" | TokETA " .. State.formatDuration(tokensEtaSec)) or "")
+    local effTag = (effectiveEtaSec and effectiveEtaSec > 0) and (" | EffETA " .. State.formatDuration(effectiveEtaSec)) or ""
     local summaryText
     if nextPrice <= 0 then
         summaryText = string.format("Next %s Multi: MAX", stat)
     elseif etaSavedSec and etaSavedSec > 0 then
         summaryText = string.format(
-            "Next %s x%s (%s Tok) cuts ETA by ~%s%s",
+            "Next %s x%s (%s Tok) cuts ~%s%s%s",
             stat,
             State.formatNumber(nextMulti),
             State.formatNumber(nextPrice),
             State.formatDuration(etaSavedSec),
-            canAfford and " [READY]" or ""
+            effTag,
+            tokTag
         )
     else
         summaryText = string.format(
@@ -260,7 +297,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
             stat,
             State.formatNumber(nextMulti),
             State.formatNumber(nextPrice),
-            canAfford and " [READY]" or ""
+            tokTag
         )
     end
 
@@ -271,6 +308,9 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         currentTokens = currentTokens,
         canAfford = canAfford,
         etaSavedSec = etaSavedSec,
+        tokensRatePerSec = tokensRatePerSec,
+        tokensEtaSec = tokensEtaSec,
+        effectiveEtaSec = effectiveEtaSec,
         summaryText = summaryText,
     }
 end

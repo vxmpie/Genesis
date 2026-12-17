@@ -1533,6 +1533,7 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
 end
 
 function TrainService.stepDumbbellFallback(isHpRetreat)
+    TrainService.unequipTrainingLocks()
     State.isBtDamaging = false
     exitRealFly(true)
     currentDeathTrainActive = false
@@ -1613,6 +1614,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 end
 
 local function trainFS()
+    TrainService.unequipTrainingLocks()
     State.isBtDamaging = false
     exitRealFly(true)
     currentDeathTrainActive = false
@@ -2143,9 +2145,11 @@ function TrainService.stepSafeHpRegenTrain()
     end
 
     if stat == "PP" then
+        State.setActiveTrainStats("PP", nil, "safe_regen", nil)
         trainPP()
         return true, "Safe Train PP"
     elseif stat == "FS" then
+        State.setActiveTrainStats("FS", nil, "safe_regen", nil)
         trainFS()
         return true, "Safe Train FS"
     elseif stat == "BT" then
@@ -2179,9 +2183,11 @@ function TrainService.stepSafeHpRegenTrain()
             end
         end
         if hasSafePp then
+            State.setActiveTrainStats("PP", nil, "safe_regen", nil)
             trainPP()
             return true, "Safe Train PP"
         end
+        State.setActiveTrainStats("FS", nil, "safe_regen", nil)
         trainFS()
         return true, "Safe Train FS"
     elseif stat == "MS" or stat == "JF" then
@@ -2446,6 +2452,7 @@ function TrainService.triggerServerHop(reason, opts)
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
+                State.recordHop()
                 pcall(function()
                     TeleportService:TeleportToPlaceInstance(game.PlaceId, best.id, LocalPlayer)
                 end)
@@ -2463,6 +2470,7 @@ function TrainService.triggerServerHop(reason, opts)
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
+                State.recordHop()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
                 end)
@@ -3133,6 +3141,7 @@ function TrainService.stepSurvival()
         auraBackoffUntil = 0
         auraHiddenSince = 0
         lastAuraAt = 0
+        lastInvisRefreshAt = 0
         lastAuraCheckAt = 0
         cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
@@ -3330,7 +3339,10 @@ function TrainService.stepSurvival()
                 if head.Transparency < 0.5 then
                     lastInvisAt = nowInvis
                     State.fireRemote({ "Skill_Invisible" })
-                elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN then
+                elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN
+                    and State.isEvading ~= true
+                    and State.isCombatRetreating ~= true
+                then
                     local invisPower = tonumber(LocalPlayer:GetAttribute("SPTS_Invisible")) or 0
                     local pp = State.getStat("PP")
                     if invisPower > 0 and pp >= (invisPower * 1.25) then
@@ -3339,7 +3351,7 @@ function TrainService.stepSurvival()
                         if myHrp then
                             for _, plr in ipairs(Players:GetPlayers()) do
                                 if plr ~= LocalPlayer
-                                    and (not State.isFriendCached(plr, true))
+                                    and (not State.isFriendCached(plr, false))
                                     and (not KillLogService.isAllySquadMember(plr))
                                 then
                                     local tChar = plr.Character
@@ -3352,8 +3364,9 @@ function TrainService.stepSurvival()
                             end
                         end
                         if not nearThreat then
+                            local reCloakDelay = 1.6
                             lastInvisRefreshAt = nowInvis
-                            lastInvisAt = nowInvis
+                            lastInvisAt = nowInvis - (INVIS_COOLDOWN - reCloakDelay)
                             State.fireRemote({ "Skill_Invisible" })
                             Watcher.recordAction("SURV", "Refreshed stealth power (PP >= 1.25x SPTS_Invisible)")
                         end
@@ -3515,20 +3528,25 @@ function TrainService.step()
 
     ensureDesiredLegWeight()
 
+    local longTermStat = nil
+    if reason == "priority_daily" or reason == "priority_weekly" then
+        longTermStat = QuestService.getUnderlyingLongTermStat()
+    end
+
     if stat == "FS" then
-        State.setActiveTrainStats("FS", nil)
+        State.setActiveTrainStats("FS", nil, reason, longTermStat)
         trainFS()
     elseif stat == "BT" then
         local dualStat = trainBT()
-        State.setActiveTrainStats("BT", dualStat)
+        State.setActiveTrainStats("BT", dualStat, reason, longTermStat)
     elseif stat == "PP" then
-        State.setActiveTrainStats("PP", nil)
+        State.setActiveTrainStats("PP", nil, reason, longTermStat)
         trainPP()
     elseif stat == "MS" or stat == "JF" then
-        State.setActiveTrainStats(stat, nil)
+        State.setActiveTrainStats(stat, nil, reason, longTermStat)
         trainMSorJF(stat)
     else
-        State.setActiveTrainStats(nil, nil)
+        State.setActiveTrainStats(nil, nil, nil, nil)
     end
 end
 
@@ -3575,7 +3593,8 @@ function TrainService.destroy()
     lastInputPingAt = 0
     lastFlyAttemptAt = 0
     lastFlyExitAt = 0
-    State.setActiveTrainStats(nil, nil)
+    lastInvisRefreshAt = 0
+    State.setActiveTrainStats(nil, nil, nil, nil)
 end
 
 return TrainService

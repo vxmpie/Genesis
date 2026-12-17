@@ -830,6 +830,16 @@ function QuestService.getMainQuestTargets()
     return out
 end
 
+function QuestService.getUnderlyingLongTermStat()
+    local targets = QuestService.getMainQuestTargets()
+    for _, t in ipairs(targets) do
+        if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 then
+            return t.statCode
+        end
+    end
+    return tostring(Config.get("tr_fallback_stat") or "PP")
+end
+
 function QuestService.getSpecialQuestTargets()
     local out = {}
     if Config.get("event_auto_farm_enabled") ~= true then

@@ -2534,6 +2534,100 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
     )
 
 
+def test_v5_6_audit_bugfix_and_roi_contracts() -> None:
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    gains_block = state_src.split("function State.getSessionGains()", 1)[1].split("function State.getSessionRates()", 1)[0]
+    state_init_block = state_src.split("function State.init()", 1)[1].split("function State.destroy()", 1)[0]
+    state_destroy_block = state_src.split("function State.destroy()", 1)[1]
+    check(
+        "v5.6 State: hopCount, activeTrainReason, longTermTrainStat, recordHop & TP gain",
+        "hopCount = 0" in state_src
+        and "function State.recordHop()" in state_src
+        and "function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)" in state_src
+        and 'TP = gain("TP")' in gains_block
+        and "State.hopCount = 0" in state_init_block
+        and "State.activeTrainReason = nil" in state_init_block
+        and "State.longTermTrainStat = nil" in state_init_block
+        and "State.hopCount = 0" in state_destroy_block
+        and "State.activeTrainReason = nil" in state_destroy_block
+        and "State.longTermTrainStat = nil" in state_destroy_block,
+    )
+
+    surv_block = train_src.split("function TrainService.stepSurvival()", 1)[1].split("function TrainService.isConcurrentMsJfBlocked()", 1)[0]
+    hop_block = train_src.split("function TrainService.triggerServerHop(", 1)[1].split("local function checkAdminThreat()", 1)[0]
+    db_block = train_src.split("function TrainService.stepDumbbellFallback(", 1)[1].split("local function trainFS()", 1)[0]
+    fs_block = train_src.split("local function trainFS()", 1)[1].split("local function trainPP(", 1)[0]
+    safe_regen_block = train_src.split("function TrainService.stepSafeHpRegenTrain()", 1)[1].split("local function appendHopHistory(", 1)[0]
+    train_step_block = train_src.split("function TrainService.step()", 1)[1].split("function TrainService.destroy()", 1)[0]
+    train_destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
+    check(
+        "v5.6 TrainService: fail-closed stealth refresh, prompt re-cloak, hopCount, locks & safe_regen sync",
+        "State.isFriendCached(plr, false)" in surv_block
+        and "State.isFriendCached(plr, true)" not in surv_block
+        and "State.isEvading ~= true" in surv_block
+        and "State.isCombatRetreating ~= true" in surv_block
+        and "INVIS_COOLDOWN - reCloakDelay" in surv_block
+        and "lastInvisRefreshAt = 0" in surv_block
+        and "lastInvisRefreshAt = 0" in train_destroy_block
+        and "State.recordHop()" in hop_block
+        and "TrainService.unequipTrainingLocks()" in db_block
+        and "TrainService.unequipTrainingLocks()" in fs_block
+        and 'State.setActiveTrainStats("PP", nil, "safe_regen", nil)' in safe_regen_block
+        and 'State.setActiveTrainStats("FS", nil, "safe_regen", nil)' in safe_regen_block
+        and "QuestService.getUnderlyingLongTermStat()" in train_step_block
+        and "longTermStat" in train_step_block,
+    )
+
+    check(
+        "v5.6 QuestService: exports getUnderlyingLongTermStat without circular require",
+        "function QuestService.getUnderlyingLongTermStat()" in quest_src
+        and "upgrade_service" not in quest_src,
+    )
+
+    allowed_block = upgrade_src.split("function UpgradeService.getAllowedStats()", 1)[1].split("function UpgradeService.getAutoStatusText()", 1)[0]
+    roi_block = upgrade_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
+    check(
+        "v5.6 UpgradeService: Short-Quest Token Guard & Token/Effective ETA ROI",
+        "priority_daily" in allowed_block
+        and "priority_weekly" in allowed_block
+        and "State.longTermTrainStat" in allowed_block
+        and "(ShortQ)->" in allowed_block
+        and "tokensRatePerSec = tokensRatePerSec" in roi_block
+        and "tokensEtaSec = tokensEtaSec" in roi_block
+        and "effectiveEtaSec = effectiveEtaSec" in roi_block
+        and "TokETA " in roi_block
+        and "EffETA " in roi_block,
+    )
+
+    select_zone_block = combat_src.split("function CombatService.selectTargetZone(readOnly)", 1)[1].split("local function isTargetPointClearOfHazards(", 1)[0]
+    combat_step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.destroy()", 1)[0]
+    check(
+        "v5.6 CombatService: Tier 3 highest z.id priority & Multi-Zone Sweep sidestep guard",
+        "z.id > bestLowerId" in select_zone_block
+        and "CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, os.clock())" in combat_step_block,
+    )
+
+    milestones_block = watcher_src.split("local function stepMilestones()", 1)[1].split("function Watcher.stepRateWatchdog()", 1)[0]
+    watchdog_block = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.getHighSignalActionsText(", 1)[0]
+    check(
+        "v5.6 Watcher: pause Watchdog in non-training phases & local-only SPTS Mode Switch",
+        'State.activeMode == "Combat" and State.isDumbbellMobSync ~= true' in watchdog_block
+        and "State.isEvading == true" in watchdog_block
+        and "State.isCombatRetreating == true" in watchdog_block
+        and "State.isQuestTalking == true" in watchdog_block
+        and "State.isRollingPack == true" in watchdog_block
+        and 'notifyMilestone(\n                "SPTS Mode Switch"' not in milestones_block
+        and 'Watcher.recordAction(' in milestones_block
+        and '"Mode Switch:' in milestones_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2566,6 +2660,7 @@ def main() -> int:
     test_spts_v5_4_chrome_and_prox_deadlock_contracts()
     test_update_1_34_v1570_contracts()
     test_v5_5_runtime_bugfix_and_blitz_contracts()
+    test_v5_6_audit_bugfix_and_roi_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

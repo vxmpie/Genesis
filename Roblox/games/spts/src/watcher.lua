@@ -253,9 +253,9 @@ local function stepMilestones()
 
     if curMode ~= "" and curMode ~= "Idle" then
         if milestoneState.lastActiveMode ~= nil and milestoneState.lastActiveMode ~= curMode then
-            notifyMilestone(
-                "SPTS Mode Switch",
-                string.format("%s -> %s", tostring(milestoneState.lastActiveMode), tostring(curMode))
+            Watcher.recordAction(
+                "MILESTONE",
+                string.format("Mode Switch: %s -> %s", tostring(milestoneState.lastActiveMode), tostring(curMode))
             )
         end
         milestoneState.lastActiveMode = curMode
@@ -290,6 +290,26 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
         rateWatchdog.reason = State.paused == true and "Paused" or "Training Off"
+        return
+    end
+
+    local nonTrainReason = nil
+    if State.activeMode == "Combat" and State.isDumbbellMobSync ~= true then
+        nonTrainReason = "Paused (Combat)"
+    elseif State.isEvading == true then
+        nonTrainReason = "Paused (Evading)"
+    elseif State.isCombatRetreating == true then
+        nonTrainReason = "Paused (Combat Retreat)"
+    elseif State.isQuestTalking == true then
+        nonTrainReason = "Paused (Quest Dialogue)"
+    elseif State.isRollingPack == true then
+        nonTrainReason = "Paused (Rolling Pack)"
+    end
+    if nonTrainReason then
+        rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.stalledSec = 0
+        rateWatchdog.status = "OK"
+        rateWatchdog.reason = nonTrainReason
         return
     end
 
