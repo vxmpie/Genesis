@@ -45,6 +45,13 @@ local lastAuraChar = nil
 local lastExitSafeZoneAt = 0
 local lastMsJfAt = 0
 local lastConcurrentMsJfAt = 0
+local concurrentMsJfState = {
+    lastMs = nil,
+    lastJf = nil,
+    zeroStreak = 0,
+    backoffUntil = 0,
+    modeKey = "",
+}
 local lastRespawnFireAt = 0
 local lastThreatAlertAt = 0
 local lastThreatEvadeAt = 0
@@ -3343,11 +3350,52 @@ function TrainService.stepConcurrentMsJf()
     if Movement.isInSafeZone() then
         return
     end
+    local lp = Players.LocalPlayer
+    local char = lp and lp.Character
+    if char and char:FindFirstChild("Meditate") ~= nil then
+        return
+    end
+    local equippedTool = ""
+    if char then
+        local tool = char:FindFirstChildOfClass("Tool")
+        if tool then
+            equippedTool = tool.Name
+        end
+    end
+    local modeKey = tostring(State.activeTrainStat or "") .. "|" .. equippedTool
     local now = os.clock()
+    if modeKey ~= concurrentMsJfState.modeKey then
+        concurrentMsJfState.modeKey = modeKey
+        concurrentMsJfState.zeroStreak = 0
+        concurrentMsJfState.backoffUntil = 0
+        concurrentMsJfState.lastMs = State.getStat("MS")
+        concurrentMsJfState.lastJf = State.getStat("JF")
+    end
+    if now < concurrentMsJfState.backoffUntil then
+        return
+    end
     if (now - lastConcurrentMsJfAt) < REMOTE_MS_JF_COOLDOWN then
         return
     end
     lastConcurrentMsJfAt = now
+    local curMs = State.getStat("MS")
+    local curJf = State.getStat("JF")
+    if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
+        if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
+            concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+            if concurrentMsJfState.zeroStreak >= 5 then
+                concurrentMsJfState.backoffUntil = now + 30
+                concurrentMsJfState.zeroStreak = 0
+                concurrentMsJfState.lastMs = curMs
+                concurrentMsJfState.lastJf = curJf
+                return
+            end
+        else
+            concurrentMsJfState.zeroStreak = 0
+        end
+    end
+    concurrentMsJfState.lastMs = curMs
+    concurrentMsJfState.lastJf = curJf
     verifyPendingLegWeight()
     local bestWeight = ensureDesiredLegWeight()
     State.fireRemote({ "Add_MS_Request" })

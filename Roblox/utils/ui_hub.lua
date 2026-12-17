@@ -342,19 +342,48 @@ local function applyMainFrameRim(Library)
     end
 
     pcall(function()
-        local rim = mainFrame:FindFirstChild("GenesisGoldRim")
-        if not rim then
-            for _, child in ipairs(mainFrame:GetChildren()) do
-                if child:IsA("UIStroke") and child.Name ~= "GenesisShadowStroke" then
-                    rim = child
-                    break
+        elevateIdentity()
+        for _, child in ipairs(mainFrame:GetChildren()) do
+            if child:IsA("UIStroke") then
+                if child.Name == "GenesisShadowStroke" or child.Name == "GenesisGoldRim" then
+                    child:Destroy()
+                else
+                    child.Transparency = 1
                 end
             end
         end
-        if not rim then
+
+        local rimFrame = mainFrame:FindFirstChild("GenesisGoldRimFrame")
+        if not rimFrame or not rimFrame:IsA("Frame") then
+            if rimFrame then
+                rimFrame:Destroy()
+            end
+            rimFrame = Instance.new("Frame")
+            rimFrame.Name = "GenesisGoldRimFrame"
+            rimFrame.Parent = mainFrame
+        end
+        rimFrame.Size = UDim2.fromScale(1, 1)
+        rimFrame.Position = UDim2.fromOffset(0, 0)
+        rimFrame.BackgroundTransparency = 1
+        rimFrame.BorderSizePixel = 0
+        rimFrame.Active = false
+        rimFrame.ZIndex = 999
+
+        local corner = rimFrame:FindFirstChildOfClass("UICorner")
+        if not corner then
+            corner = Instance.new("UICorner")
+            corner.Parent = rimFrame
+        end
+        corner.CornerRadius = UDim.new(0, 10)
+
+        local rim = rimFrame:FindFirstChild("GenesisGoldRim")
+        if not rim or not rim:IsA("UIStroke") then
+            if rim then
+                rim:Destroy()
+            end
             rim = Instance.new("UIStroke")
             rim.Name = "GenesisGoldRim"
-            rim.Parent = mainFrame
+            rim.Parent = rimFrame
         end
         rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
@@ -362,7 +391,10 @@ local function applyMainFrameRim(Library)
         rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 
         local grad = rim:FindFirstChild("GenesisGoldGradient")
-        if not grad then
+        if not grad or not grad:IsA("UIGradient") then
+            if grad then
+                grad:Destroy()
+            end
             grad = Instance.new("UIGradient")
             grad.Name = "GenesisGoldGradient"
             grad.Parent = rim
@@ -373,11 +405,6 @@ local function applyMainFrameRim(Library)
             ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
             ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
         })
-
-        local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
-        if shadow then
-            shadow:Destroy()
-        end
     end)
 end
 
@@ -455,6 +482,11 @@ local function styleGroupbox(groupbox)
     end)
 end
 
+local function stripRichTextTrim(str)
+    local plain = string.gsub(tostring(str or ""), "<[^>]+>", "")
+    return string.match(plain, "^%s*(.-)%s*$") or ""
+end
+
 local function fixWindowHeaderTitle(Library, titleText)
     if type(Library) ~= "table" or not Library.ScreenGui then
         return
@@ -463,34 +495,99 @@ local function fixWindowHeaderTitle(Library, titleText)
     if not mainFrame or not mainFrame:IsA("GuiObject") then
         return
     end
-    local wanted = tostring(titleText or "")
+    local wanted = stripRichTextTrim(titleText or "")
+    if wanted == "" then
+        return
+    end
     pcall(function()
         elevateIdentity()
+        local mainTopY = mainFrame.AbsolutePosition.Y
+        local hasLayout = mainFrame.AbsoluteSize.Y > 0
         for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") and inst.Text == wanted then
-                inst.TextSize = 14
-                inst.TextScaled = false
-                inst.TextTruncate = Enum.TextTruncate.None
-                inst.TextWrapped = false
-                inst.AutomaticSize = Enum.AutomaticSize.X
-                inst.Size = UDim2.new(0, 0, 1, 0)
-                inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
-                local holder = inst.Parent
-                if holder and holder:IsA("GuiObject") then
-                    holder.ClipsDescendants = false
-                    if holder.Parent and holder.Parent:IsA("GuiObject") then
-                        holder.Parent.ClipsDescendants = false
+            if inst:IsA("TextLabel") then
+                local stripped = stripRichTextTrim(inst.Text)
+                local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
+                if inHeader and (inst.Text == wanted or stripped == wanted) then
+                    inst.TextSize = 14
+                    inst.TextScaled = false
+                    inst.TextTruncate = Enum.TextTruncate.None
+                    inst.TextWrapped = false
+                    inst.AutomaticSize = Enum.AutomaticSize.X
+                    inst.Size = UDim2.new(0, 0, 1, 0)
+                    inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+                    for _, child in ipairs(inst:GetChildren()) do
+                        if child:IsA("UISizeConstraint") then
+                            child.MaxSize = Vector2.new(math.huge, math.huge)
+                        end
                     end
+                    local cur = inst.Parent
+                    local depth = 0
+                    while cur and cur ~= mainFrame and depth < 4 do
+                        if cur:IsA("GuiObject") then
+                            cur.ClipsDescendants = false
+                        end
+                        cur = cur.Parent
+                        depth = depth + 1
+                    end
+                    break
                 end
-                break
             end
         end
     end)
 end
 
-local function applyComboWickStyling(Library, Window, floatingToggle)
+local function applyGenesisChrome(Library, titleText, floatingToggle)
+    if type(Library) ~= "table" then
+        return
+    end
+    local resolvedTitle = titleText or Library._genesisTitle or "Genesis Hub"
+    local resolvedFloat = floatingToggle or Library._genesisFloatingToggle
+    Library._genesisTitle = resolvedTitle
+    if resolvedFloat ~= nil then
+        Library._genesisFloatingToggle = resolvedFloat
+    end
     applyMainFrameRim(Library)
-    styleFloatingToggle(floatingToggle)
+    fixWindowHeaderTitle(Library, resolvedTitle)
+    styleFloatingToggle(resolvedFloat)
+end
+
+local function hookLibraryChromeMethods(Library)
+    if type(Library) ~= "table" then
+        return
+    end
+    if type(Library.UpdateColorsUsingRegistry) == "function" and not Library._genesisRegistryHooked then
+        Library._genesisRegistryHooked = true
+        local origRegistry = Library.UpdateColorsUsingRegistry
+        Library.UpdateColorsUsingRegistry = function(self, ...)
+            local res = table.pack(origRegistry(self, ...))
+            applyGenesisChrome(Library)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(Library.SetDPIScale) == "function" and not Library._genesisDpiHooked then
+        Library._genesisDpiHooked = true
+        local origDpi = Library.SetDPIScale
+        Library.SetDPIScale = function(self, ...)
+            local res = table.pack(origDpi(self, ...))
+            applyGenesisChrome(Library)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(Library.Toggle) == "function" and not Library._genesisToggleHooked then
+        Library._genesisToggleHooked = true
+        local origToggle = Library.Toggle
+        Library.Toggle = function(self, ...)
+            local res = table.pack(origToggle(self, ...))
+            if Library.Toggled ~= false then
+                applyGenesisChrome(Library)
+            end
+            return table.unpack(res, 1, res.n)
+        end
+    end
+end
+
+local function applyComboWickStyling(Library, Window, floatingToggle)
+    applyGenesisChrome(Library, Library and Library._genesisTitle, floatingToggle)
 end
 
 local function maskPlayerStrings(str)
@@ -3236,8 +3333,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager.UpdateTheme = function(self, ...)
                     local res = table.pack(origUpdate(self, ...))
                     enforceTypographyLock(Library, false)
-                    applyMainFrameRim(Library)
-                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+                    applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -3247,8 +3343,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager.ApplyTheme = function(self, ...)
                     local res = table.pack(origApply(self, ...))
                     enforceTypographyLock(Library, false)
-                    applyMainFrameRim(Library)
-                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+                    applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -3256,8 +3351,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager:LoadDefault()
             end)
             enforceTypographyLock(Library, false)
-            applyMainFrameRim(Library)
-            fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+            applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
         end)
     end
 
@@ -3266,6 +3360,8 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:LoadAutoloadConfig()
         end)
+        enforceTypographyLock(Library, false)
+        applyGenesisChrome(Library, Library and Library._genesisTitle or opts.title or "GENESIS")
     end
 
     if type(opts.onTabAdded) == "function" then
@@ -3495,16 +3591,26 @@ function UIHub.create(opts)
         })
     end
 
+    local origTitle = opts.title or "Genesis Hub"
+    local origFooter = opts.footer or "Genesis Suite"
+
     Window._genesisLibrary = Library
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
+    Library._genesisTitle = origTitle
+    Library._genesisFloatingToggle = floatingToggle
 
-    applyComboWickStyling(Library, Window, floatingToggle)
+    hookLibraryChromeMethods(Library)
+    applyGenesisChrome(Library, origTitle, floatingToggle)
     enforceTypographyLock(Library, true)
-    fixWindowHeaderTitle(Library, opts.title or "Genesis Hub")
-
-    local origTitle = opts.title or "Genesis Hub"
-    local origFooter = opts.footer or "Genesis Suite"
+    task.defer(function()
+        applyGenesisChrome(Library, origTitle, floatingToggle)
+        enforceTypographyLock(Library, false)
+    end)
+    task.delay(0.3, function()
+        applyGenesisChrome(Library, origTitle, floatingToggle)
+        enforceTypographyLock(Library, false)
+    end)
 
     local hub = {
         isFallback = false,

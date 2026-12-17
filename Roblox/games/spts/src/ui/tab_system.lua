@@ -108,6 +108,7 @@ local function buildWebhookSubTab(ctx, box)
     Theme.addSlider(box, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
     Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
     Theme.addToggle(box, "wh_stall_alert_enabled", "Alert Rate Drop / Stall", "Send Discord alert if active training rate drops or stalls")
+    Theme.addToggle(box, "wh_milestone_alert_enabled", "Alert Major Milestones", "Send Discord alert on training mode switches, quests, ranks, and multiplier upgrades")
     hub:addPairedButtons(box, {
         Text = "Send Test",
         Tooltip = "Send test webhook embed",

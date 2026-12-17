@@ -136,7 +136,9 @@ end
 function WebhookService.stepSummary(fps)
     local curRank = State.getStat("Rank")
     if lastRank ~= nil and curRank ~= lastRank and curRank ~= "Unknown" then
-        WebhookService.notifyRareEvent("SPTS Rank Up", string.format("Rank changed: %s -> %s", tostring(lastRank), tostring(curRank)))
+        if Config.get("wh_rare_drop") == true or Config.get("wh_milestone_alert_enabled") == true then
+            WebhookService.notifyRareEvent("SPTS Rank Up", string.format("Rank changed: %s -> %s", tostring(lastRank), tostring(curRank)), true)
+        end
     end
     lastRank = curRank
 

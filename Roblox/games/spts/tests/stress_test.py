@@ -2301,6 +2301,40 @@ def test_spts_v5_2_contracts() -> None:
     )
 
 
+def test_spts_v5_3_contracts() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    wh_src = (SPTS_SRC / "services" / "webhook_service.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.3 ui_hub: isolated GenesisGoldRimFrame overlay & applyGenesisChrome hooks",
+        'rimFrame.Name = "GenesisGoldRimFrame"' in ui_hub_src
+        and "local function applyGenesisChrome(" in ui_hub_src
+        and "LoadAutoloadConfig()" in ui_hub_src
+        and "UpdateColorsUsingRegistry" in ui_hub_src
+        and "SetDPIScale" in ui_hub_src
+        and "Library._genesisToggleHooked" in ui_hub_src
+        and "stripRichTextTrim(" in ui_hub_src,
+    )
+    check(
+        "v5.3 TrainService: stepConcurrentMsJf skips Meditate & backs off on 5 zero-delta cycles",
+        'char:FindFirstChild("Meditate") ~= nil' in train_src
+        and "concurrentMsJfState" in train_src
+        and "zeroStreak >= 5" in train_src
+        and "backoffUntil = now + 30" in train_src,
+    )
+    check(
+        "v5.3 Webhook Milestones: wh_milestone_alert_enabled config, UI toggle, Watcher & Rank hook",
+        "wh_milestone_alert_enabled = true" in config_src
+        and '"wh_milestone_alert_enabled"' in tab_sys_src
+        and "stepMilestones()" in watcher_src
+        and 'Config.get("wh_milestone_alert_enabled") == true' in wh_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -2328,6 +2362,7 @@ def main() -> int:
     test_upgrade_whitelist_and_quest_concurrent_contracts()
     test_spts_v5_1_contracts()
     test_spts_v5_2_contracts()
+    test_spts_v5_3_contracts()
     test_bundle_builds()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

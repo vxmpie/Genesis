@@ -217,7 +217,73 @@ function Watcher.getRateHealth()
     }
 end
 
+local milestoneState = {
+    initialized = false,
+    lastActiveMode = nil,
+    lastQuestNo = nil,
+    lastMulti = {},
+}
+
+local function notifyMilestone(title, detail)
+    Watcher.recordAction("MILESTONE", detail)
+    if Config.get("wh_enabled") == true
+        and Config.get("wh_milestone_alert_enabled") == true
+        and type(stallAlertHandler) == "function"
+    then
+        pcall(stallAlertHandler, title, detail)
+    end
+end
+
+local function stepMilestones()
+    local curMode = tostring(State.activeMode or "")
+    local curQuest = tonumber(State.getStat("MainQuestNo")) or 0
+    local stats = { "FS", "BT", "PP", "MS", "JF" }
+
+    if not milestoneState.initialized then
+        milestoneState.initialized = true
+        if curMode ~= "" and curMode ~= "Idle" then
+            milestoneState.lastActiveMode = curMode
+        end
+        milestoneState.lastQuestNo = curQuest
+        for _, code in ipairs(stats) do
+            milestoneState.lastMulti[code] = tonumber(State.getMultiplier(code)) or 0
+        end
+        return
+    end
+
+    if curMode ~= "" and curMode ~= "Idle" then
+        if milestoneState.lastActiveMode ~= nil and milestoneState.lastActiveMode ~= curMode then
+            notifyMilestone(
+                "SPTS Mode Switch",
+                string.format("%s -> %s", tostring(milestoneState.lastActiveMode), tostring(curMode))
+            )
+        end
+        milestoneState.lastActiveMode = curMode
+    end
+
+    if milestoneState.lastQuestNo ~= nil and curQuest > milestoneState.lastQuestNo then
+        notifyMilestone(
+            "SPTS Quest Milestone",
+            string.format("Main Quest #%d -> #%d", milestoneState.lastQuestNo, curQuest)
+        )
+    end
+    milestoneState.lastQuestNo = curQuest
+
+    for _, code in ipairs(stats) do
+        local curMult = tonumber(State.getMultiplier(code)) or 0
+        local prevMult = milestoneState.lastMulti[code]
+        if prevMult ~= nil and prevMult > 0 and curMult > prevMult then
+            notifyMilestone(
+                "SPTS Multiplier Upgrade",
+                string.format("%s Multiplier: x%s -> x%s", code, State.formatNumber(prevMult), State.formatNumber(curMult))
+            )
+        end
+        milestoneState.lastMulti[code] = curMult
+    end
+end
+
 function Watcher.stepRateWatchdog()
+    stepMilestones()
     local now = os.clock()
     if Config.get("tr_enabled") ~= true or State.paused == true then
         rateWatchdog.degradedSinceAt = 0

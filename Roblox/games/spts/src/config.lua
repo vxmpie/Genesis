@@ -211,6 +211,7 @@ local DEFAULTS = {
     wh_interval_min = 60,
     wh_rare_drop = true,
     wh_stall_alert_enabled = true,
+    wh_milestone_alert_enabled = true,
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     pause_all = false,
