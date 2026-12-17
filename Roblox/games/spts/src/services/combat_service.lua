@@ -2337,7 +2337,11 @@ function CombatService.step()
             v3State.hazardStallSinceAt = 0
         else
             local curHp = activeMob.humanoid.Health
-            if tracker.stallModel ~= activeMob.model then
+            local myChar = State.getCharacter()
+            if myChar and myChar:FindFirstChildOfClass("ForceField") then
+                tracker.stallLastDmgAt = nowStall
+                v3State.closeInActive = false
+            elseif tracker.stallModel ~= activeMob.model then
                 tracker.stallModel = activeMob.model
                 tracker.stallLastHp = curHp
                 tracker.stallLastDmgAt = nowStall

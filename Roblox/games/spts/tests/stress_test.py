@@ -2427,8 +2427,10 @@ def test_update_1_34_v1570_contracts() -> None:
     pick_db_block = train_src.split("local function pickBestDumbbell()", 1)[1].split("function TrainService.equipBestDumbbellForCombat()", 1)[0]
     train_bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
     check(
-        "Update 1.34 (v1570) TrainService: BT chain uses reqGrowth/giveGrowth & dumbbell tie-breaks by id",
-        "tonumber(ch.reqGrowth) or 2.65" in train_bt_block
+        "Update 1.34 (v1570) TrainService: BT chain uses reqMulti baseReq with reqGrowth/giveGrowth & dumbbell tie-breaks by id",
+        "tonumber(ch.reqMulti) or 0" in train_bt_block
+        and "local baseReq = (reqMulti > 0) and reqMulti" in train_bt_block
+        and "tonumber(ch.reqGrowth) or 2.65" in train_bt_block
         and "tonumber(ch.giveGrowth) or 2" in train_bt_block
         and "reqGrowth ^ math.max(0, vIdx - 1)" in train_bt_block
         and "giveGrowth ^ math.max(0, vIdx - 1)" in train_bt_block
@@ -2436,10 +2438,13 @@ def test_update_1_34_v1570_contracts() -> None:
     )
 
     atk_block = combat_src.split("local function attackMob(", 1)[1].split("local unlocked = Registry.getUnlockedSkills()", 1)[0]
+    step_block = combat_src.split("function CombatService.step(", 1)[1]
     check(
-        "Update 1.34 (v1570) CombatService: attackMob guards active ForceField spawn shield",
+        "Update 1.34 (v1570) CombatService: attackMob guards ForceField & step pauses stall watchdog during ForceField",
         'myChar:FindFirstChildOfClass("ForceField")' in atk_block
-        and "return 0, false" in atk_block,
+        and "return 0, false" in atk_block
+        and 'myChar:FindFirstChildOfClass("ForceField")' in step_block
+        and "tracker.stallLastDmgAt = nowStall" in step_block,
     )
 
     vfx_block = dodge_src.split('elseif evt == "SpecialVFX" then', 1)[1].split("local function bindCharacterHealth(", 1)[0]

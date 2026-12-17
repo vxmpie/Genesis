@@ -1762,8 +1762,9 @@ local function trainBT()
 
         if Config.get("tr_auto_chain") == true and #chains > 0 and findTool("BTWeight") ~= nil then
             for _, ch in ipairs(chains) do
+                local reqMulti = tonumber(ch.reqMulti) or 0
                 local areaStart = tonumber(ch.areaStartBT) or 0
-                local baseReq = (areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0)
+                local baseReq = (reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0))
                 local reqGrowth = tonumber(ch.reqGrowth) or 2.65
                 local chGive = math.max(1, tonumber(ch.give) or 1)
                 local giveGrowth = tonumber(ch.giveGrowth) or 2
