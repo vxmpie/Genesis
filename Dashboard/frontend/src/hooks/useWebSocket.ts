@@ -422,9 +422,6 @@ export function useWebSocket() {
           store.setIsRestartingTunnel(false);
         }
         break;
-      case 'spts_update':
-        store.setSptsStatus(msg.data);
-        break;
       case 'tunnel_restart_result':
         store.setTunnel(msg.tunnel);
         if (msg.ok) {

@@ -30,7 +30,6 @@ import type {
   SessionSummary,
   ShaderCacheInfo,
   ShadowCleanupResult,
-  SptsTelemetryStatus,
   SystemMetrics,
   TimerResolutionInfo,
   TopProcess,
@@ -58,7 +57,6 @@ export interface WsInitMessage {
   pcore_affinity: CoreAffinityInfo;
   shader_cache: ShaderCacheInfo;
   auto_clean_status?: AutoCleanStatus;
-  spts_status?: SptsTelemetryStatus;
   chart_history: ChartHistory;
   alerts_status: AlertsStatus;
   alerts_history: AlertDeliveryEntry[];
@@ -89,7 +87,6 @@ export type WsServerMessage =
   | ({ type: 'alerts_test_result' } & AlertTestResult)
   | ({ type: 'alerts_purge_result' } & AlertsPurgeResult)
   | { type: 'tunnel_status'; data: TunnelStatus }
-  | { type: 'spts_update'; data: SptsTelemetryStatus }
   | ({ type: 'tunnel_restart_result' } & TunnelRestartResult)
   | { type: 'auth_success'; authenticated: true }
   | { type: 'auth_failed'; authenticated: false }
@@ -293,7 +290,6 @@ const KNOWN_WS_TYPES: ReadonlySet<string> = new Set([
   'shader_cache_status',
   'governor_result',
   'rejoin_preset_result',
-  'spts_update',
 ]);
 
 export function isRecord(val: unknown): val is Record<string, unknown> {

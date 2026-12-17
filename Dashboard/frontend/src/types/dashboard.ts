@@ -569,9 +569,7 @@ export type AlertToggleKey =
   | 'notify_on_drift'
   | 'notify_on_tunnel_change'
   | 'notify_on_net_outage'
-  | 'notify_on_auto_clean'
-  | 'notify_on_spts_stall'
-  | 'notify_on_spts_milestone';
+  | 'notify_on_auto_clean';
 
 export interface AlertsStatus {
   discord_webhook_configured: boolean;
@@ -596,8 +594,6 @@ export interface AlertsStatus {
   notify_on_tunnel_change: boolean;
   notify_on_net_outage: boolean;
   notify_on_auto_clean: boolean;
-  notify_on_spts_stall: boolean;
-  notify_on_spts_milestone: boolean;
   queue_size: number;
   delivered_count: number;
   failed_count: number;
@@ -658,8 +654,6 @@ export interface AlertsConfigUpdatePayload {
   notify_on_tunnel_change?: boolean;
   notify_on_net_outage?: boolean;
   notify_on_auto_clean?: boolean;
-  notify_on_spts_stall?: boolean;
-  notify_on_spts_milestone?: boolean;
 }
 
 export type TunnelStatusCode =
@@ -771,8 +765,6 @@ export interface ClientConfig {
     notify_on_tunnel_change: boolean;
     notify_on_net_outage: boolean;
     notify_on_auto_clean: boolean;
-    notify_on_spts_stall: boolean;
-    notify_on_spts_milestone: boolean;
   };
   tunnel: {
     provider: string;
@@ -781,113 +773,6 @@ export interface ClientConfig {
     ngrok_domain: string;
     tailscale_url?: string;
   };
-}
-
-// --- SPTS Live Telemetry ---
-export interface SptsTrainingEta {
-  stat: string;
-  eta_sec: number | null;
-  display: string;
-  quest_no: number | null;
-  summary: string;
-}
-
-export interface SptsBtLadder {
-  active: boolean;
-  overclock: boolean;
-  tier: string;
-  display: string;
-}
-
-export interface SptsPresenceAura {
-  active: boolean;
-  name: string;
-  display: string;
-}
-
-export interface SptsTokenRoi {
-  best_stat: string;
-  gain_pct: number;
-  display: string;
-}
-
-export interface SptsRateHealth {
-  status: 'OK' | 'DEGRADED' | 'STALLED' | string;
-  stat: string;
-  current_rate_per_sec: number;
-  peak_rate_per_sec: number;
-  ratio_pct: number;
-  stalled_sec: number;
-  reason: string;
-}
-
-export interface SptsPerf {
-  fps: number;
-  ram_mb: number;
-  display: string;
-}
-
-export interface SptsUpdateGuard {
-  paused: boolean;
-  place_version: number;
-  info: string;
-}
-
-export interface SptsRecentAction {
-  t: string;
-  tag: string;
-  detail: string;
-}
-
-export interface SptsTelemetrySnapshot {
-  serial: string;
-  instance_name: string;
-  instance_index: number | null;
-  app: string;
-  version: string;
-  commit: string;
-  timestamp: string;
-  pulled_at: string;
-  stale_seconds: number;
-  is_stale: boolean;
-  active_mode: string;
-  doing: string;
-  current_zone: string;
-  rank_name: string;
-  main_quest_no: number;
-  next_quest_summary: string;
-  primary_stat: string;
-  live_rate_display: string;
-  stats: Record<string, unknown>;
-  stats_formatted: Record<string, string>;
-  rates_formatted: Record<string, string>;
-  training_eta: SptsTrainingEta;
-  bt_ladder: SptsBtLadder;
-  presence_aura: SptsPresenceAura;
-  token_roi: SptsTokenRoi;
-  rate_health: SptsRateHealth;
-  hp_pct: number;
-  deaths: number;
-  grief_deaths: number;
-  mob_kills: number;
-  is_dead: boolean;
-  perf: SptsPerf;
-  update_guard: SptsUpdateGuard;
-  recent_actions: SptsRecentAction[];
-}
-
-export interface SptsTelemetryStatus {
-  available: boolean;
-  last_poll_at: string | null;
-  active_serial: string | null;
-  active_instance_name: string | null;
-  active_instance_index: number | null;
-  roblox_running: boolean;
-  stale_seconds: number | null;
-  is_stale: boolean;
-  snapshot: SptsTelemetrySnapshot | null;
-  instances: SptsTelemetrySnapshot[];
-  last_error: string | null;
 }
 
 // --- UI Notifications ---

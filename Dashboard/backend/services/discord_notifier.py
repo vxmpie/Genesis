@@ -31,8 +31,6 @@ EVENT_ICON_SHORTCODES: dict[str, str] = {
     "drift": ":shield:",
     "net_outage": ":white_check_mark:",
     "auto_clean": ":broom:",
-    "spts_stall": ":warning:",
-    "spts_milestone": ":trophy:",
     "test": ":wrench:",
 }
 
@@ -46,8 +44,6 @@ EVENT_TOGGLE_MAP: dict[str, str] = {
     "tunnel_change": "notify_on_tunnel_change",
     "net_outage": "notify_on_net_outage",
     "auto_clean": "notify_on_auto_clean",
-    "spts_stall": "notify_on_spts_stall",
-    "spts_milestone": "notify_on_spts_milestone",
 }
 
 

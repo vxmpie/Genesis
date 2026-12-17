@@ -13,7 +13,6 @@ class TestSilentExecution(unittest.TestCase):
             "discord_bot.py",
             "maintenance.py",
             "mumu_monitor.py",
-            "spts_telemetry.py",
             "telemetry.py",
             "tunnel.py",
         ]

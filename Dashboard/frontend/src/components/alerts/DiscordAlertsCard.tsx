@@ -63,11 +63,6 @@ const CRITICAL_TOGGLES: readonly ToggleMeta[] = [
     label: 'Network Outage',
     desc: 'Watchdog disconnect and recovery reports',
   },
-  {
-    key: 'notify_on_spts_stall',
-    label: 'SPTS Rate Stall / Stale',
-    desc: 'Rate drops to STALLED/DEGRADED or snapshot stale >180s',
-  },
 ];
 
 const OPS_TOGGLES: readonly ToggleMeta[] = [
@@ -95,11 +90,6 @@ const OPS_TOGGLES: readonly ToggleMeta[] = [
     key: 'notify_on_auto_clean',
     label: 'Auto Deep Clean',
     desc: 'Scheduled or threshold cleanup when >=50 MB reclaimed',
-  },
-  {
-    key: 'notify_on_spts_milestone',
-    label: 'SPTS Farm Milestones',
-    desc: 'Stat switch, Main Quest advance, Rank Up, or Update Guard change',
   },
 ];
 
@@ -264,8 +254,6 @@ const DiscordAlertsForm: React.FC<DiscordAlertsCardProps> = ({
       notify_on_tunnel_change: getToggleValue('notify_on_tunnel_change'),
       notify_on_net_outage: getToggleValue('notify_on_net_outage'),
       notify_on_auto_clean: getToggleValue('notify_on_auto_clean'),
-      notify_on_spts_stall: getToggleValue('notify_on_spts_stall'),
-      notify_on_spts_milestone: getToggleValue('notify_on_spts_milestone'),
     };
 
     if (trimmedWebhook) payload.discord_webhook_url = trimmedWebhook;

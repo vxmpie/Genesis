@@ -44,7 +44,6 @@ from backend.services.mumu_monitor import (
     set_instance_username,
     update_game_preset,
 )
-from backend.services.spts_telemetry import get_spts_telemetry_status
 from backend.services.telemetry import (
     flush_dns_cache,
     get_auto_boost_payload,
@@ -82,7 +81,6 @@ READ_ONLY_COMMANDS: frozenset[str] = frozenset(
         "scan_shader_cache",
         "alerts_status",
         "alerts_history",
-        "spts_status",
     }
 )
 
@@ -138,14 +136,13 @@ async def broadcast_event(data: dict) -> None:
 
 
 async def _build_init_payload(is_authed: bool) -> dict:
-    observatory, summary, timer_res, pcore_aff, shader_cache, auto_clean_status, spts_status = await asyncio.gather(
+    observatory, summary, timer_res, pcore_aff, shader_cache, auto_clean_status = await asyncio.gather(
         asyncio.to_thread(get_network_observatory),
         asyncio.to_thread(get_session_summary),
         asyncio.to_thread(get_timer_resolution_status),
         asyncio.to_thread(get_affinity_status),
         asyncio.to_thread(scan_and_flush_shader_cache, True),
         asyncio.to_thread(get_auto_clean_status),
-        asyncio.to_thread(get_spts_telemetry_status),
     )
     return {
         "type": "init",
@@ -163,7 +160,6 @@ async def _build_init_payload(is_authed: bool) -> dict:
         "pcore_affinity": pcore_aff,
         "shader_cache": shader_cache,
         "auto_clean_status": auto_clean_status,
-        "spts_status": spts_status,
         "chart_history": get_chart_history(),
         "alerts_status": notifier.get_status(),
         "alerts_history": notifier.get_history(),
@@ -424,10 +420,6 @@ async def handle_ws_command(ws: WebSocket, data: dict) -> None:
     elif cmd == "vm_disk_refresh":
         vm_data = await asyncio.to_thread(get_vm_disk_status)
         await manager.send_to(ws, {"type": "vm_disk_status", "data": vm_data})
-
-    elif cmd == "spts_status":
-        spts_data = await asyncio.to_thread(get_spts_telemetry_status)
-        await manager.send_to(ws, {"type": "spts_update", "data": spts_data})
 
     elif cmd == "vm_trim_cache":
         port = data.get("port")

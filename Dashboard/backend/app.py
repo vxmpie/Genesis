@@ -21,7 +21,6 @@ from backend.services.mumu_monitor import (
     process_sampler_loop,
     roblox_presence_tracker_loop,
 )
-from backend.services.spts_telemetry import spts_telemetry_loop
 from backend.services.telemetry import (
     chart_sampler_loop,
     cpu_sampler_loop,
@@ -48,7 +47,6 @@ async def lifespan(fastapi_app: FastAPI):
         asyncio.create_task(chart_sampler_loop()),
         asyncio.create_task(mumu_game_watchdog_loop()),
         asyncio.create_task(roblox_presence_tracker_loop()),
-        asyncio.create_task(spts_telemetry_loop()),
         asyncio.create_task(auto_boost_loop()),
         asyncio.create_task(autonomous_standby_loop()),
         asyncio.create_task(maintenance_loop()),

@@ -4,7 +4,6 @@ import { PrecisionTelemetryChart } from './PrecisionTelemetryChart';
 import { OverviewQuickActions } from './OverviewQuickActions';
 import { OverviewInstancesSummary } from './OverviewInstancesSummary';
 import { OverviewIncidentsCard } from './OverviewIncidentsCard';
-import { SptsTelemetryCard } from './SptsTelemetryCard';
 
 interface OverviewViewProps {
   onBoostNow: () => void;
@@ -36,8 +35,6 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           />
         </div>
       </div>
-
-      <SptsTelemetryCard />
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         <div className="lg:col-span-6">
