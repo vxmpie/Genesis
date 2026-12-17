@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "0880cb3",
-    builtAt = "2026-12-17 22:13",
+    commit = "679e14a",
+    builtAt = "2026-12-17 22:49",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "679e14a", date = "2026-12-17", message = "fix(spts): fix Luau vararg syntax error, seal Short-Quest guard leaks, and add static Luau syntax gate" },
+        { hash = "f1f792b", date = "2026-12-17", message = "build(spts): rebuild main.lua for v5.6 audit fixes" },
         { hash = "0880cb3", date = "2026-12-17", message = "fix(spts): resolve 5 v5.5 audit bugs and upgrade Token ROI ETA" },
         { hash = "2f854c0", date = "2026-12-17", message = "chore(spts): rebuild main.lua for 9048352" },
         { hash = "9048352", date = "2026-12-17", message = "fix(spts): resolve 4 runtime bugs, add stealth refresh, and prioritize high-tier Shard Blitz" },
         { hash = "a614e64", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 hotfix" },
         { hash = "663f27d", date = "2026-12-17", message = "fix(spts): restore ReqMulti BT ladder base and pause stall watchdog during ForceField" },
         { hash = "e9b1309", date = "2026-12-17", message = "build(spts): rebuild main.lua for v1570 alignment" },
-        { hash = "c5ae073", date = "2026-12-17", message = "fix(spts): align BT chain growth, dumbbell tie-breaker, spawn shield, HellGate dodge, and token mirror for v1570" },
-        { hash = "11606c4", date = "2026-12-17", message = "build(spts): rebuild main.lua for eec1d3c" },
     },
 }
 end
@@ -15367,7 +15367,7 @@ function CombatService.step()
     if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
         TrainService.ensureCombatDumbbellNonBlocking()
         if State.isDumbbellMobSync == true then
-            State.setActiveTrainStats("FS", nil)
+            TrainService.syncActiveTrainMetadata("FS", nil)
         end
     else
         TrainService.unequipDumbbellIfNeeded(false)
@@ -22428,6 +22428,15 @@ local function pickHighestSafeUnchainedBTArea(areas, bt)
     return best
 end
 
+function TrainService.syncActiveTrainMetadata(primaryStat, dualStat)
+    local _, reason = TrainService.resolveTargetStat()
+    local longTermStat = nil
+    if reason == "priority_daily" or reason == "priority_weekly" then
+        longTermStat = QuestService.getUnderlyingLongTermStat()
+    end
+    State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
+end
+
 function TrainService.stepDumbbellFallback(isHpRetreat)
     TrainService.unequipTrainingLocks()
     State.isBtDamaging = false
@@ -22467,7 +22476,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
         if safeBt and safeBt.part and (safeDmg <= 0 or bt >= (safeDmg * 10)) then
             ensureInsideArea(safeBt, "BT")
             TrainService.ensureCombatDumbbellNonBlocking()
-            State.setActiveTrainStats("FS", "BT")
+            TrainService.syncActiveTrainMetadata("FS", "BT")
             local desc = "Dumbbell @ " .. safeBt.label
             State.setCurrentZone(desc)
             State.setDoing("Dumbbell FS+BT (" .. safeBt.label .. ")", "Train FS+BT")
@@ -22485,7 +22494,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
             Movement.tpToSkyPerch()
         end
         TrainService.ensureCombatDumbbellNonBlocking()
-        State.setActiveTrainStats("FS", nil)
+        TrainService.syncActiveTrainMetadata("FS", nil)
         State.setCurrentZone("Sky Perch (Dumbbell FS)")
         State.setDoing("Dumbbell FS (Sky Perch)", "Train FS")
         local curHrp = State.getHRP()
@@ -22499,7 +22508,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
         Movement.tpToOutsideSafeZone()
     end
     TrainService.ensureCombatDumbbellNonBlocking()
-    State.setActiveTrainStats("FS", nil)
+    TrainService.syncActiveTrainMetadata("FS", nil)
     State.setCurrentZone("Outside SafeZone (Dumbbell FS)")
     State.setDoing("Dumbbell FS (Outside SafeZone)", "Train FS")
     local hrp = State.getHRP()
@@ -24037,6 +24046,7 @@ function TrainService.stepSurvival()
         auraBackoffUntil = 0
         auraHiddenSince = 0
         lastAuraAt = 0
+        lastInvisAt = 0
         lastInvisRefreshAt = 0
         lastAuraCheckAt = 0
         cachedAuraVisible = false
@@ -24063,6 +24073,8 @@ function TrainService.stepSurvival()
             auraBackoffUntil = 0
             auraHiddenSince = 0
             lastAuraAt = 0
+            lastInvisAt = 0
+            lastInvisRefreshAt = 0
             lastAuraCheckAt = 0
             cachedAuraVisible = false
         end
@@ -24590,10 +24602,8 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Match Active Training" then
         local seen = {}
         local whitelist = getPriorityWhitelist()
-        local primary, dual = State.getRecentTrainStats(20)
+        local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
         local syncLabel = "Idle->Priority"
-        local trainReason = State.activeTrainReason
-        local longTerm = State.longTermTrainStat
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
             seen[longTerm] = true
@@ -25145,6 +25155,8 @@ local State = {
     activeTrainDualStat = nil,
     activeTrainReason = nil,
     longTermTrainStat = nil,
+    lastTrainReason = nil,
+    lastLongTermTrainStat = nil,
     hopCount = 0,
     currentZone = "None",
     combatTarget = "None",
@@ -26167,15 +26179,17 @@ function State.recordHop()
     return State.hopCount
 end
 
-function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
+function State.setActiveTrainStats(primaryStat, dualStat, ...)
+    local extraCount = select("#", ...)
+    local reason, longTermStat = ...
     State.activeTrainStat = (type(primaryStat) == "string" and #primaryStat > 0) and primaryStat or nil
     State.activeTrainDualStat = (type(dualStat) == "string" and #dualStat > 0) and dualStat or nil
-    if select("#", ...) >= 3 then
+    if extraCount >= 1 then
         State.activeTrainReason = (type(reason) == "string" and #reason > 0) and reason or nil
     elseif not State.activeTrainStat then
         State.activeTrainReason = nil
     end
-    if select("#", ...) >= 4 then
+    if extraCount >= 2 then
         State.longTermTrainStat = (type(longTermStat) == "string" and #longTermStat > 0) and longTermStat or nil
     elseif not State.activeTrainStat then
         State.longTermTrainStat = nil
@@ -26183,18 +26197,20 @@ function State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
     if State.activeTrainStat then
         State.lastTrainStat = State.activeTrainStat
         State.lastTrainDualStat = State.activeTrainDualStat
+        State.lastTrainReason = State.activeTrainReason
+        State.lastLongTermTrainStat = State.longTermTrainStat
         State.lastTrainStatAt = os.clock()
     end
 end
 
 function State.getRecentTrainStats(graceSec)
     if State.activeTrainStat then
-        return State.activeTrainStat, State.activeTrainDualStat
+        return State.activeTrainStat, State.activeTrainDualStat, State.activeTrainReason, State.longTermTrainStat
     end
     if State.lastTrainStat and (os.clock() - (State.lastTrainStatAt or 0)) <= (tonumber(graceSec) or 20) then
-        return State.lastTrainStat, State.lastTrainDualStat
+        return State.lastTrainStat, State.lastTrainDualStat, State.lastTrainReason, State.lastLongTermTrainStat
     end
-    return nil, nil
+    return nil, nil, nil, nil
 end
 
 function State.setCurrentZone(label)
@@ -26547,6 +26563,8 @@ function State.init()
     State.activeTrainDualStat = nil
     State.activeTrainReason = nil
     State.longTermTrainStat = nil
+    State.lastTrainReason = nil
+    State.lastLongTermTrainStat = nil
     State.hopCount = 0
     State.isDead = false
     State.isKillingIntentActive = false
@@ -26644,6 +26662,8 @@ function State.destroy()
     State.activeTrainDualStat = nil
     State.activeTrainReason = nil
     State.longTermTrainStat = nil
+    State.lastTrainReason = nil
+    State.lastLongTermTrainStat = nil
     State.hopCount = 0
     State.isCombatEngaged = false
     State.isDumbbellMobSync = false
@@ -31377,7 +31397,9 @@ function Watcher.dumpNow()
     local tokenRoi = nil
     local okUs, us = pcall(require, "services/upgrade_service")
     if okUs and type(us) == "table" and type(us.getTokenRoiInfo) == "function" then
-        local okRoi, roiRes = pcall(us.getTokenRoiInfo, State.activeTrainStat, trainingEta)
+        local roiStat = ((State.activeTrainReason == "priority_daily" or State.activeTrainReason == "priority_weekly") and State.longTermTrainStat)
+            or State.activeTrainStat
+        local okRoi, roiRes = pcall(us.getTokenRoiInfo, roiStat, trainingEta)
         if okRoi then
             tokenRoi = roiRes
         end
@@ -31415,6 +31437,7 @@ function Watcher.dumpNow()
         proxDodgeCount = State.proxDodgeCount,
         uiDodgeCount = State.uiDodgeCount,
         mobDodgeCount = State.mobDodgeCount,
+        hopCount = State.hopCount or 0,
         isDumbbellMobSync = State.isDumbbellMobSync == true,
         combatStance = tostring(State.combatStance or "Idle"),
         fastSkillSpeed = State.hasFastSkillSpeed(),
