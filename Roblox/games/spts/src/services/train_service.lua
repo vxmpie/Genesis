@@ -181,6 +181,7 @@ local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket)
         btOverclockState.gatedSteps[gatedKey] = {
             btAtGate = bt,
             btBucket = btBucket,
+            unlockMult = 1.15,
         }
         btOverclockState.probeStepKey = nil
         btOverclockState.state = "GATE-LOCKED"
@@ -259,9 +260,11 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                     btOverclockState.gatedSteps[pKey] = {
                         btAtGate = bt,
                         btBucket = btBucket,
+                        unlockMult = 1.30,
                     }
                     btOverclockState.probeStepKey = nil
                     btOverclockState.state = "GATE-LOCKED"
+                    btOverclockState.activeStepIdx = bestStepIdx
                     clearBtOverclockActiveWindow()
                     Watcher.recordAction(
                         "BT_OVERCLOCK",
@@ -311,14 +314,18 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 sameChainCount = sameChainCount + 1
                 anySameChainHigher = true
                 if baselineReady then
-                    local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
-                    local gated = btOverclockState.gatedSteps[sKey]
-                    if (not gated) or (bt >= gated.btAtGate * 1.15) then
-                        if gated and bt >= gated.btAtGate * 1.15 then
-                            btOverclockState.gatedSteps[sKey] = nil
-                            btOverclockState.probeRetreatAborts[sKey] = nil
+                    local reqBt = tonumber(st.reqBT) or 0
+                    if reqBt <= (bt * 1.45) then
+                        local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
+                        local gated = btOverclockState.gatedSteps[sKey]
+                        local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
+                        if (not gated) or (bt >= gated.btAtGate * unlockMult) then
+                            if gated and bt >= gated.btAtGate * unlockMult then
+                                btOverclockState.gatedSteps[sKey] = nil
+                                btOverclockState.probeRetreatAborts[sKey] = nil
+                            end
+                            candidateIdx = idx
                         end
-                        candidateIdx = idx
                     end
                 end
                 if sameChainCount >= overclockSteps then
@@ -334,12 +341,20 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         local chosenStep = ladder[chosenIdx]
         local chosenKey = string.format("%d:%d", chosenStep.chainIdx, chosenStep.areaIdx)
         if btOverclockState.probeStepKey ~= chosenKey then
-            btOverclockState.probeStepKey = chosenKey
-            btOverclockState.probeStartAt = nowClock
-            btOverclockState.probeStartBT = bt
-            btOverclockState.probeStartHpPct = State.getHpPercent()
-            btOverclockState.state = "PROBING"
-            clearBtOverclockActiveWindow()
+            local hpPct = State.getHpPercent()
+            if hpPct < 92 then
+                chosenIdx = bestStepIdx
+                btOverclockState.probeStepKey = nil
+                btOverclockState.state = "WAITING_HP"
+                clearBtOverclockActiveWindow()
+            else
+                btOverclockState.probeStepKey = chosenKey
+                btOverclockState.probeStartAt = nowClock
+                btOverclockState.probeStartBT = bt
+                btOverclockState.probeStartHpPct = hpPct
+                btOverclockState.state = "PROBING"
+                clearBtOverclockActiveWindow()
+            end
         elseif btOverclockState.state == "PROBING" and (nowClock - btOverclockState.probeStartAt) >= 7.0 then
             local elapsed = math.max(1.0, nowClock - btOverclockState.probeStartAt)
             local deltaBT = bt - btOverclockState.probeStartBT
@@ -349,6 +364,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.gatedSteps[chosenKey] = {
                     btAtGate = bt,
                     btBucket = btBucket,
+                    unlockMult = 1.15,
                 }
                 btOverclockState.probeStepKey = nil
                 btOverclockState.state = "GATE-LOCKED"

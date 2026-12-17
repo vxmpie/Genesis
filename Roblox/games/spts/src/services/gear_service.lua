@@ -22,6 +22,7 @@ local lastEquipBestAt = 0
 local lastSeenTrainStat = nil
 local trainStatChangedAt = 0
 local lastPresenceSyncStat = nil
+local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
 local rareDropCallback = nil
@@ -533,6 +534,13 @@ local function equipBestPresenceForStat(statCode)
     local ok = State.fireRemote({ "InvRequest", "Equip", { UID = bestUid } })
     if ok then
         lastEquipBestAt = os.clock()
+        lastEquippedPresence = {
+            uid = bestUid,
+            name = bestName,
+            primaryBonus = bestPrimary,
+            stat = tostring(statCode),
+            at = lastEquipBestAt,
+        }
         Watcher.recordAction("GEAR", string.format("Presence %s -> %s", tostring(statCode), bestName))
     end
     return ok
@@ -570,11 +578,62 @@ function GearService.getActivePresenceInfo()
 
     local eqTable = type(data) == "table" and type(data.Equipped) == "table" and data.Equipped or nil
     local mirrored = State.getMirroredSkins()
-    local equippedAura = (eqTable and eqTable.Aura) or (type(mirrored) == "table" and mirrored.Aura) or nil
+    local equippedAura = (eqTable and eqTable.Aura) or nil
+    if equippedAura == nil and type(data) == "table" and type(data.EquippedItems) == "table" then
+        if data.EquippedItems.Aura ~= nil then
+            equippedAura = data.EquippedItems.Aura
+        elseif cfgItems then
+            for k, v in pairs(data.EquippedItems) do
+                local cand = (type(v) == "string" or type(v) == "number") and v or k
+                local meta = cfgItems[cand]
+                if type(meta) == "table" and meta.Type == "Aura" then
+                    equippedAura = cand
+                    break
+                end
+            end
+        end
+    end
+    if equippedAura == nil and type(mirrored) == "table" then
+        equippedAura = mirrored.Aura
+    end
+    local charAccAura = nil
+    local char = LocalPlayer and LocalPlayer.Character
+    if char then
+        local acc = char:FindFirstChild("SPTS_InvAcc_Aura")
+        if acc then
+            charAccAura = acc:GetAttribute("UID") or acc:GetAttribute("ItemID") or acc:GetAttribute("ItemId")
+            if charAccAura == nil and acc:IsA("StringValue") then
+                charAccAura = acc.Value
+            end
+            if charAccAura == nil then
+                charAccAura = "SPTS_InvAcc_Aura"
+            end
+        end
+    end
+    if equippedAura == nil then
+        if charAccAura ~= nil and charAccAura ~= "SPTS_InvAcc_Aura" then
+            equippedAura = charAccAura
+        elseif type(lastEquippedPresence) == "table" and lastEquippedPresence.uid ~= nil then
+            equippedAura = lastEquippedPresence.uid
+        elseif charAccAura ~= nil then
+            equippedAura = charAccAura
+        end
+    end
     local eqMeta = (equippedAura ~= nil and cfgItems) and cfgItems[equippedAura] or nil
-    local itemName = (type(eqMeta) == "table" and tostring(eqMeta.Name or equippedAura)) or (equippedAura ~= nil and tostring(equippedAura) or "None")
+    local fallbackName = (type(lastEquippedPresence) == "table" and tostring(lastEquippedPresence.uid) == tostring(equippedAura))
+        and lastEquippedPresence.name
+        or nil
+    local itemName = (type(eqMeta) == "table" and tostring(eqMeta.Name or equippedAura))
+        or (fallbackName and tostring(fallbackName))
+        or (equippedAura ~= nil and tostring(equippedAura) or "None")
     local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
     local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
+    if primaryBonus == 0 and type(lastEquippedPresence) == "table"
+        and tostring(lastEquippedPresence.uid) == tostring(equippedAura)
+        and tostring(lastEquippedPresence.stat) == tostring(activeStat)
+    then
+        primaryBonus = tonumber(lastEquippedPresence.primaryBonus) or 0
+    end
     local verified = false
     if equippedAura ~= nil then
         if bestUid ~= nil then

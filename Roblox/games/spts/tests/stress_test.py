@@ -2114,7 +2114,8 @@ def test_spts_v5_1_contracts() -> None:
         and "probeStartAt" in train_src
         and "probeStartBT" in train_src
         and "probeStepKey" in train_src
-        and "gated.btAtGate * 1.15" in train_src
+        and "gated.btAtGate * unlockMult" in train_src
+        and "unlockMult = 1.15" in train_src
         and "minHyst = ocOn and 15 or 5" in train_src
         and "function TrainService.getBtLadderTelemetry()" in train_src
         and '"tr_bt_chain_overclock"' in tr_ui_src
@@ -2279,6 +2280,24 @@ def test_spts_v5_2_contracts() -> None:
         and '"surv_prox_hop_grace_sec"' in surv_ui_src
         and '"wh_stall_alert_enabled"' in sys_ui_src
         and '"best_afk_farm"' in ui_src,
+    )
+
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    check(
+        "v5.2.1 BT Overclock: >=92% HP probe guard, 1.45x reqBT cap, 1.30x probe-abort unlock",
+        "hpPct < 92" in oc_block
+        and '"WAITING_HP"' in oc_block
+        and "bt * 1.45" in oc_block
+        and "unlockMult = 1.30" in oc_block
+        and "btOverclockState.activeStepIdx = bestStepIdx" in oc_block,
+    )
+
+    check(
+        "v5.2.1 GearService: lastEquippedPresence tracking & Aura/SPTS_InvAcc_Aura telemetry fallback",
+        "local lastEquippedPresence = nil" in gear_src
+        and "lastEquippedPresence = {" in gear_src
+        and "data.EquippedItems" in gear_src
+        and 'char:FindFirstChild("SPTS_InvAcc_Aura")' in gear_src,
     )
 
 
