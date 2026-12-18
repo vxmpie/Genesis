@@ -3388,6 +3388,50 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
     )
 
 
+def test_v5_9_2_ki_remote_saver_and_endgame_preset() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+
+    atk_block = combat_src.split("local function attackMob(", 1)[1].split("function CombatService.getHuntIndexTelemetryText()", 1)[0]
+    summary_block = combat_src.split("function CombatService.getStrategySummary()", 1)[1].split("local function pickBestSafeMob(", 1)[0]
+    best_preset_block = tab_cmd_src.split("best_afk_farm = {", 1)[1].split("},", 1)[0]
+    blitz_preset_block = tab_cmd_src.split("shard_blitz = {", 1)[1].split("},", 1)[0]
+
+    ki_pos = atk_block.find("updateKillingIntent(")
+    sword_pos = atk_block.find("Skill_SwordRain")
+    check(
+        "v5.9.2 CombatService: early updateKillingIntent, kiMeltingClose remote saver, & Stealth-Hidden UI label",
+        ki_pos != -1
+        and sword_pos != -1
+        and ki_pos < sword_pos
+        and "local kiMeltingClose = (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)" in atk_block
+        and "(not kiMeltingClose) and skillsFired < MAX_SKILLS_PER_TICK" in atk_block
+        and "(not kiMeltingClose) and stMob and tryFireSoulAttack(" in atk_block
+        and "if (not kiMeltingClose)" in atk_block
+        and "local sphereHidden = targetZone ~= nil and shouldSuppressSpherePunch(" in summary_block
+        and '"SpherePunch (Stealth-Hidden)"' in summary_block,
+    )
+    check(
+        "v5.9.2 Presets: endgame best_afk_farm & shard_blitz KillingIntent/Stealth without overwriting tr_fallback_stat",
+        "cb_stealth_mode = true" in best_preset_block
+        and "cb_stealth_witness_radius = 450" in best_preset_block
+        and "cb_use_killing_intent = true" in best_preset_block
+        and "cb_blitz_adaptive_yield = true" in best_preset_block
+        and "cb_blitz_prune_low_yield = false" in best_preset_block
+        and "cb_prioritize_mob_over_train = true" in best_preset_block
+        and "cb_hold_dumbbell = true" in best_preset_block
+        and "cb_protect_alive_time = true" in best_preset_block
+        and "cb_avoid_unsafe_neighbor = true" in best_preset_block
+        and "cb_mob_auto_dodge = true" in best_preset_block
+        and "surv_hop_max_players = 6" in best_preset_block
+        and "tr_bt_hp_retreat_pct = 40" in best_preset_block
+        and "tr_bt_hp_return_pct = 85" in best_preset_block
+        and "tr_fallback_stat" not in best_preset_block
+        and "cb_use_killing_intent = true" in blitz_preset_block
+        and "cb_stealth_mode = true" in blitz_preset_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3434,6 +3478,7 @@ def main() -> int:
     test_v5_8_3_self_heal_floor_and_true_death_train_contracts()
     test_v5_9_stealth_combat_and_blitz_prune_contracts()
     test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts()
+    test_v5_9_2_ki_remote_saver_and_endgame_preset()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

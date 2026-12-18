@@ -1970,6 +1970,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local hazardVetoed = false
     local myHrp = State.getHRP()
     local mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 0
+    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
+    local kiMeltingClose = (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
 
@@ -2069,8 +2071,6 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
-
     if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
         local nowSp = os.clock()
@@ -2119,14 +2119,14 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             if projVeto then
                 hazardVetoed = true
             end
-            if skillsFired < MAX_SKILLS_PER_TICK then
+            if (not kiMeltingClose) and skillsFired < MAX_SKILLS_PER_TICK then
                 local soulMob = nextTargetMob()
                 if soulMob and tryFireSoulAttack(soulMob, unlocked, isManual, pp, zone) then
                     skillsFired = skillsFired + 1
                 end
             end
         else
-            if stMob and tryFireSoulAttack(stMob, unlocked, isManual, pp, zone) then
+            if (not kiMeltingClose) and stMob and tryFireSoulAttack(stMob, unlocked, isManual, pp, zone) then
                 skillsFired = skillsFired + 1
             end
             if skillsFired < MAX_SKILLS_PER_TICK then
@@ -2141,7 +2141,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if (not kiMeltingClose)
+        and skillsFired < MAX_SKILLS_PER_TICK
         and (posMode == "FS Orbit (Close)" or posMode == "Melee Dip")
         and (not soulAttacking)
         and (Config.get("cb_use_punch_fallback") == true or posMode == "FS Orbit (Close)")
@@ -2232,6 +2233,7 @@ function CombatService.getStrategySummary()
         targetZone = CombatService.selectTargetZone(true)
     end
     local posMode = resolveEffectiveStance(targetZone, unlocked, mode == "Manual", fs, pp)
+    local sphereHidden = targetZone ~= nil and shouldSuppressSpherePunch(targetZone, unlocked, mode == "Manual", fs, pp)
     local stanceTag = (posMode == "FS Orbit (Close)") and "FS Orbit"
         or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
@@ -2239,7 +2241,11 @@ function CombatService.getStrategySummary()
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
-            table.insert(activeNames, name)
+            if name == "SpherePunch" and sphereHidden == true then
+                table.insert(activeNames, "SpherePunch (Stealth-Hidden)")
+            else
+                table.insert(activeNames, name)
+            end
         end
     end
     if isSkillAllowed("SpecialSkills", unlocked) then
