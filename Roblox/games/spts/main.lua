@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "170c355",
-    builtAt = "2026-12-18 15:32",
+    commit = "c48cf1d",
+    builtAt = "2026-12-18 15:44",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c48cf1d", date = "2026-12-18", message = "fix(spts): persist autoload overclock steps and evaluate step-relative BT duty cycle" },
+        { hash = "cdb5c4a", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.1 incremental BT climber" },
         { hash = "170c355", date = "2026-12-18", message = "feat(spts): v5.8.1 incremental BT chain climber and autoload sync" },
         { hash = "6c8445f", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8" },
         { hash = "4dd3d13", date = "2026-12-18", message = "fix(spts): v5.8 BT overclock minReqBT unlock, steady Token ROI, and periodic/presence guards" },
         { hash = "447dead", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.7.2 periodic pacing and presence guard" },
         { hash = "930e3a5", date = "2026-12-18", message = "fix(spts): v5.7.2 pace periodic quest claims, guard zero-bonus presence aura, and reset blitz snapshot" },
         { hash = "22ee562", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.7.1 blitz yield and rep sync fixes" },
-        { hash = "ded656d", date = "2026-12-18", message = "fix(spts): seal v5.7.1 blitz yield poisoning, undefined now, and rep sync race" },
-        { hash = "02fcaab", date = "2026-12-17", message = "build(spts): rebuild main.lua with adaptive blitz and rep fixes" },
     },
 }
 end
@@ -10399,6 +10399,7 @@ local DEFAULTS = {
     _v58_bt_overclock_migrated = true,
     _v581_climber_migrated = true,
     _v581_autoload_synced = false,
+    _v582_climber_steps_synced = false,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -21330,6 +21331,7 @@ local btOverclockState = {
     provenStepIdx = 0,
     provenStepKey = nil,
     provenRatePerSec = 0,
+    provenStepRates = {},
     provenStableSinceAt = 0,
     lastClimbProbeAt = 0,
 }
@@ -21362,7 +21364,7 @@ local function clearBtOverclockActiveWindow()
     btOverclockState.activeRetreatWindowStartAt = 0
 end
 
-local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket)
+local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx)
     if btOverclockState.state ~= "ACTIVE" or btOverclockState.activeWindowStartAt <= 0 or not btOverclockState.activeStepKey then
         return false
     end
@@ -21380,7 +21382,22 @@ local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket)
     local netRate = (bt - btOverclockState.activeWindowStartBT) / safeElapsed
     btOverclockState.activeNetRatePerSec = netRate
     local baseRate = tonumber(btOverclockState.baselineRatePerSec) or 0
-    if baseRate > 0 and netRate < (baseRate * 1.03) then
+    local floorRate = baseRate
+    local activeIdx = tonumber(btOverclockState.activeStepIdx) or 0
+    local baseIdx = tonumber(btOverclockState.baseStepIdx) or tonumber(bestStepIdx) or 0
+    if type(ladder) == "table" and activeIdx > baseIdx then
+        for idx = baseIdx, activeIdx - 1 do
+            local st = ladder[idx]
+            if st then
+                local prevStepKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
+                local prevRate = tonumber(btOverclockState.provenStepRates and btOverclockState.provenStepRates[prevStepKey]) or 0
+                if prevRate > floorRate then
+                    floorRate = prevRate
+                end
+            end
+        end
+    end
+    if floorRate > 0 and netRate < (floorRate * 1.03) then
         local gatedKey = btOverclockState.activeStepKey
         local gatedLabel = tostring(btOverclockState.activeStepLabel or gatedKey)
         btOverclockState.gatedSteps[gatedKey] = {
@@ -21394,10 +21411,10 @@ local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket)
         Watcher.recordAction(
             "BT_OVERCLOCK",
             string.format(
-                "Step %s duty-cycle gated (net=%s/s < base*1.03=%s/s, retreats=%d), falling back",
+                "Step %s duty-cycle gated (net=%s/s < floor*1.03=%s/s, retreats=%d), falling back",
                 gatedLabel,
                 State.formatNumber(netRate),
-                State.formatNumber(baseRate * 1.03),
+                State.formatNumber(floorRate * 1.03),
                 btOverclockState.activeRetreatCount
             )
         )
@@ -21423,6 +21440,9 @@ local function stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey
             if (not gated) or (bt >= gated.btAtGate * unlockMult) then
                 btOverclockState.provenStepIdx = idx
                 btOverclockState.provenStepKey = sKey
+                btOverclockState.provenRatePerSec = tonumber(btOverclockState.provenStepRates[sKey])
+                    or tonumber(btOverclockState.baselineRatePerSec)
+                    or 0
                 btOverclockState.provenStableSinceAt = nowClock
                 btOverclockState.activeStepIdx = idx
                 btOverclockState.state = "ACTIVE"
@@ -21450,6 +21470,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         btOverclockState.probeStepIdx = 0
         btOverclockState.wasRetreating = false
         clearBtOverclockActiveWindow()
+        btOverclockState.provenStepRates = {}
         resetProvenToBase(0, nil)
         btOverclockState.currentStepLabel = "None"
         btOverclockState.nextStepLabel = "None"
@@ -21472,6 +21493,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         btOverclockState.probeStepKey = nil
         btOverclockState.probeStepIdx = 0
         clearBtOverclockActiveWindow()
+        btOverclockState.provenStepRates = {}
         resetProvenToBase(bestStepIdx, baseKey)
     end
 
@@ -21485,6 +21507,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         btOverclockState.probeStepKey = nil
         btOverclockState.probeStepIdx = 0
         clearBtOverclockActiveWindow()
+        btOverclockState.provenStepRates = {}
         resetProvenToBase(bestStepIdx, baseKey)
     end
     if curBtMulti > 0 then
@@ -21569,7 +21592,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.state = (btOverclockState.provenStepIdx > bestStepIdx) and "ACTIVE" or "BASELINING"
             end
         elseif btOverclockState.state == "ACTIVE" then
-            if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
+            if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx) then
                 stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
             end
         end
@@ -21605,6 +21628,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 local bRate = dBase / (nowClock - btOverclockState.baselineStartAt)
                 btOverclockState.baselineRatePerSec = bRate
                 btOverclockState.provenRatePerSec = bRate
+                btOverclockState.provenStepRates[baseKey] = bRate
             end
         end
     end
@@ -21700,6 +21724,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.provenStepIdx = chosenIdx
                 btOverclockState.provenStepKey = chosenKey
                 btOverclockState.provenRatePerSec = probeRate
+                btOverclockState.provenStepRates[chosenKey] = probeRate
                 btOverclockState.provenStableSinceAt = nowClock
                 btOverclockState.lastClimbProbeAt = nowClock
                 btOverclockState.probeStepKey = nil
@@ -21731,7 +21756,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             btOverclockState.activeStepLabel = formatBtStepLabel(provenStep)
             btOverclockState.activeRetreatCount = 0
             btOverclockState.activeRetreatWindowStartAt = 0
-        elseif evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
+        elseif evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx) then
             chosenIdx = stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
         else
             local stableElapsed = (btOverclockState.provenStableSinceAt > 0) and (nowClock - btOverclockState.provenStableSinceAt) or 0
@@ -24917,6 +24942,7 @@ function TrainService.cleanupIfIdle()
     btOverclockState.activeStepIdx = 0
     btOverclockState.baseStepIdx = 0
     clearBtOverclockActiveWindow()
+    btOverclockState.provenStepRates = {}
     resetProvenToBase(0, nil)
     State.setActiveTrainStats(nil, nil)
 end
@@ -25001,6 +25027,7 @@ function TrainService.destroy()
     btOverclockState.activeStepIdx = 0
     btOverclockState.baseStepIdx = 0
     clearBtOverclockActiveWindow()
+    btOverclockState.provenStepRates = {}
     resetProvenToBase(0, nil)
     proxDodgeUntil = 0
     proxWaitStartedAt = 0
@@ -31328,20 +31355,89 @@ local function attachUniversalTab(hub)
     end
 end
 
+local function patchObsidianAutoloadSteps(hub, targetSteps)
+    local autoloadPath = "GenesisHub/settings/SPTS/autoload.txt"
+    if type(isfile) ~= "function" or type(readfile) ~= "function" or not isfile(autoloadPath) then
+        return
+    end
+    local okName, rawName = pcall(readfile, autoloadPath)
+    local profileName = (okName and type(rawName) == "string") and rawName:match("^%s*(.-)%s*$") or ""
+    if profileName == "" or profileName == "none" then
+        return
+    end
+    local profilePath = "GenesisHub/settings/SPTS/" .. profileName .. ".json"
+    if not isfile(profilePath) then
+        return
+    end
+    local patched = false
+    if type(writefile) == "function" then
+        local okJson, rawJson = pcall(readfile, profilePath)
+        if okJson and type(rawJson) == "string" and #rawJson > 0 then
+            local okDec, decoded = pcall(function()
+                return game:GetService("HttpService"):JSONDecode(rawJson)
+            end)
+            if okDec and type(decoded) == "table" and type(decoded.objects) == "table" then
+                local found = false
+                if type(decoded.objects.tr_bt_chain_overclock_steps) == "table" then
+                    decoded.objects.tr_bt_chain_overclock_steps.value = targetSteps
+                    found = true
+                elseif decoded.objects.tr_bt_chain_overclock_steps ~= nil then
+                    decoded.objects.tr_bt_chain_overclock_steps = targetSteps
+                    found = true
+                else
+                    for _, item in ipairs(decoded.objects) do
+                        if type(item) == "table" and item.idx == "tr_bt_chain_overclock_steps" then
+                            item.value = targetSteps
+                            found = true
+                        end
+                    end
+                end
+                if found then
+                    local okEnc, encoded = pcall(function()
+                        return game:GetService("HttpService"):JSONEncode(decoded)
+                    end)
+                    if okEnc and type(encoded) == "string" then
+                        local okWrite = pcall(writefile, profilePath, encoded)
+                        patched = okWrite == true
+                    end
+                end
+            end
+        end
+    end
+    if (not patched) and hub and hub.SaveManager and type(hub.SaveManager.Save) == "function" then
+        pcall(function()
+            hub.SaveManager:Save(profileName)
+        end)
+    end
+end
+
 local function syncAutoloadMigrations(hub)
-    if Config.get("_v581_autoload_synced") ~= true then
+    if Config.get("_v582_climber_steps_synced") == true then
+        return
+    end
+    task.delay(1.0, function()
+        if not (UI.running and State.running) then
+            return
+        end
+        if Config.get("_v582_climber_steps_synced") == true then
+            return
+        end
         local curSteps = tonumber(Config.get("tr_bt_chain_overclock_steps"))
-        if curSteps == 1 or curSteps == 2 then
+        local optSteps = (hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps)
+            and tonumber(hub.Options.tr_bt_chain_overclock_steps.Value)
+            or nil
+        if curSteps == 1 or curSteps == 2 or optSteps == 1 or optSteps == 2 then
             Config.set("tr_bt_chain_overclock_steps", 4)
-            if hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
+            if hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
                 pcall(function()
                     hub.Options.tr_bt_chain_overclock_steps:SetValue(4)
                 end)
             end
+            patchObsidianAutoloadSteps(hub, 4)
         end
-        Config.set("_v581_autoload_synced", true)
+        Config.set("_v582_climber_steps_synced", true)
         Config.flushIfDirty(true)
-    end
+    end)
 end
 
 local function attachSettingsTab(hub, onUnload)
