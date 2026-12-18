@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e9f522c",
-    builtAt = "2026-12-18 16:20",
+    commit = "1d65a9f",
+    builtAt = "2026-12-18 16:39",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "1d65a9f", date = "2026-12-18", message = "feat(spts): refine v5.9.1 DPS-aware stealth, 3-zone prune floor, and zero-dmg dodge skip" },
+        { hash = "773a05d", date = "2026-12-18", message = "chore(spts): rebuild main.lua for v5.9 stealth combat" },
         { hash = "e9f522c", date = "2026-12-18", message = "feat(spts): add v5.9 stealth combat and low-yield blitz auto-prune" },
         { hash = "2cd7194", date = "2026-12-18", message = "build(spts): bundle v5.8.3 BT self-heal floor and death-train fixes" },
         { hash = "e9bfa11", date = "2026-12-18", message = "fix(spts): v5.8.3 BT self-heal floor, same-chain gate stop, and true death-train promotion" },
         { hash = "0b059de", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.2 autoload sync and step-relative duty cycle" },
         { hash = "c48cf1d", date = "2026-12-18", message = "fix(spts): persist autoload overclock steps and evaluate step-relative BT duty cycle" },
         { hash = "cdb5c4a", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.1 incremental BT climber" },
-        { hash = "170c355", date = "2026-12-18", message = "feat(spts): v5.8.1 incremental BT chain climber and autoload sync" },
-        { hash = "6c8445f", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8" },
     },
 }
 end
@@ -10309,7 +10309,7 @@ local DEFAULTS = {
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = false,
     cb_blitz_adaptive_yield = true,
-    cb_blitz_prune_low_yield = true,
+    cb_blitz_prune_low_yield = false,
     cb_stealth_mode = true,
     cb_stealth_witness_radius = 450,
     cb_train_during_respawn = true,
@@ -14119,13 +14119,14 @@ local function pruneBlitzSafeZones(safeZones)
     if Config.get("cb_blitz_adaptive_yield") ~= true or Config.get("cb_blitz_prune_low_yield") ~= true then
         return safeZones, 0
     end
+    if #safeZones <= 3 then
+        return safeZones, 0
+    end
     local topZoneEma = 0
-    local topZone = nil
     for _, z in ipairs(safeZones) do
         local entry = zoneYield[z.id]
         if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > topZoneEma then
             topZoneEma = entry.emaShardsPerSec
-            topZone = z
         end
     end
     if topZoneEma <= 0 then
@@ -14133,18 +14134,35 @@ local function pruneBlitzSafeZones(safeZones)
     end
     local threshold = topZoneEma * 0.25
     local pruned = {}
+    local dropped = {}
     local prunedCount = 0
     for _, z in ipairs(safeZones) do
         local entry = zoneYield[z.id]
         if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) < threshold then
             prunedCount = prunedCount + 1
+            table.insert(dropped, z)
         else
             table.insert(pruned, z)
         end
     end
-    if #pruned == 0 and topZone ~= nil then
-        table.insert(pruned, topZone)
-        prunedCount = math.max(0, #safeZones - 1)
+    if #pruned < 3 and #dropped > 0 then
+        table.sort(dropped, function(a, b)
+            local ea = zoneYield[a.id]
+            local eb = zoneYield[b.id]
+            local emaA = (ea and ea.emaShardsPerSec) or -1
+            local emaB = (eb and eb.emaShardsPerSec) or -1
+            if emaA ~= emaB then
+                return emaA > emaB
+            end
+            return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+        end)
+        for _, z in ipairs(dropped) do
+            if #pruned >= 3 then
+                break
+            end
+            table.insert(pruned, z)
+            prunedCount = math.max(0, prunedCount - 1)
+        end
     end
     return pruned, prunedCount
 end
@@ -14399,15 +14417,24 @@ local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     if #Players:GetPlayers() <= 1 then
         return false
     end
+    local nearWitness = zone and zone.position and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
+    local dmgMult = State.getDamageMultiplier()
     local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
     local zonePp = tonumber(zone and zone.pp) or 0
+    local zoneHp = tonumber(zone and zone.hp) or 0
+    local _, canSpecialMelt = hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
+    local canQuietOneHit =
+        (isSkillAllowed("SoulAttack", unlocked) and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
+        or (isSkillAllowed("SwordRain", unlocked) and zonePp > 0 and (pp * dmgMult) >= (zonePp * 25))
+        or (isSkillAllowed("SlamHammer", unlocked) and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)
+        or canSpecialMelt
     local hasQuieterSkill =
         (isSkillAllowed("SwordRain", unlocked) and (isManual or (zonePp > 0 and pp > zonePp)))
         or canUseSoulAttackInZone(zone, unlocked, isManual, pp)
         or (isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 1)))
         or (isSkillAllowed("BulletPunch", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5)))
         or hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
-    return hasQuieterSkill
+    return hasQuieterSkill and (nearWitness or canQuietOneHit)
 end
 
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
@@ -14756,7 +14783,10 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
 end
 
 local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, canFireRemote)
-    if Config.get("cb_stealth_mode") == true then
+    if Config.get("cb_stealth_mode") == true
+        and myHrp ~= nil
+        and hasVisualWitness(myHrp.Position, Config.get("cb_stealth_witness_radius"))
+    then
         endKillingIntent()
         return 0
     end
@@ -15818,6 +15848,7 @@ local Workspace = game:GetService("Workspace")
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
+local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local KillLogService = require("services/killlog_service")
@@ -15978,6 +16009,36 @@ local function isNearLiveMob(pos, maxDist)
         end
     end
     return false, nil
+end
+
+local function isZeroDamageMob(mob)
+    local mobPos = getInstancePos(mob)
+    if not mobPos then
+        return false
+    end
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        return false
+    end
+    local bestZone = nil
+    local bestDist = 140
+    for _, z in ipairs(zones) do
+        if z and z.position then
+            local d = (z.position - mobPos).Magnitude
+            if d <= bestDist then
+                bestDist = d
+                bestZone = z
+            end
+        end
+    end
+    if not bestZone then
+        return false
+    end
+    local zoneFs = tonumber(bestZone.fs) or 0
+    if zoneFs <= 0 then
+        return false
+    end
+    return State.getStat("BT") > (zoneFs * 10)
 end
 
 local function readPartVelocity(obj, part, prevPos, dt)
@@ -16323,6 +16384,10 @@ local function hookMob(mob)
         end
         local action = mob:GetAttribute("CurrentAction")
         if type(action) ~= "string" or #action == 0 or IGNORED_MOB_ACTIONS[action] then
+            return
+        end
+        local animNameLower = string.lower(action)
+        if string.find(animNameLower, "punch", 1, true) and isZeroDamageMob(mob) then
             return
         end
         local mobHum = mob:FindFirstChildOfClass("Humanoid")
@@ -28500,7 +28565,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_farm_mobs = true,
             cb_mob_auto_dodge = true,
             cb_stealth_mode = true,
-            cb_blitz_prune_low_yield = true,
+            cb_blitz_prune_low_yield = false,
         },
     },
     bt_death = {
