@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "4dd3d13",
-    builtAt = "2026-12-18 15:21",
+    commit = "170c355",
+    builtAt = "2026-12-18 15:32",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "170c355", date = "2026-12-18", message = "feat(spts): v5.8.1 incremental BT chain climber and autoload sync" },
+        { hash = "6c8445f", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8" },
         { hash = "4dd3d13", date = "2026-12-18", message = "fix(spts): v5.8 BT overclock minReqBT unlock, steady Token ROI, and periodic/presence guards" },
         { hash = "447dead", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.7.2 periodic pacing and presence guard" },
         { hash = "930e3a5", date = "2026-12-18", message = "fix(spts): v5.7.2 pace periodic quest claims, guard zero-bonus presence aura, and reset blitz snapshot" },
         { hash = "22ee562", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.7.1 blitz yield and rep sync fixes" },
         { hash = "ded656d", date = "2026-12-18", message = "fix(spts): seal v5.7.1 blitz yield poisoning, undefined now, and rep sync race" },
         { hash = "02fcaab", date = "2026-12-17", message = "build(spts): rebuild main.lua with adaptive blitz and rep fixes" },
-        { hash = "c760139", date = "2026-12-17", message = "feat(spts): add adaptive shard blitz yield optimizer and fix rep_service parity" },
-        { hash = "1063322", date = "2026-12-17", message = "build(spts): rebuild main.lua with AFK sync and multiplier re-anchor fixes" },
     },
 }
 end
@@ -10218,7 +10218,7 @@ local DEFAULTS = {
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
     tr_bt_chain_overclock = true,
-    tr_bt_chain_overclock_steps = 2,
+    tr_bt_chain_overclock_steps = 4,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
@@ -10397,6 +10397,8 @@ local DEFAULTS = {
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
     _v58_bt_overclock_migrated = true,
+    _v581_climber_migrated = true,
+    _v581_autoload_synced = false,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -10543,9 +10545,18 @@ function Config.load()
     end
     if decoded._v58_bt_overclock_migrated ~= true then
         if tonumber(values.tr_bt_chain_overclock_steps) == 1 then
-            values.tr_bt_chain_overclock_steps = 2
+            values.tr_bt_chain_overclock_steps = 4
         end
         values._v58_bt_overclock_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v581_climber_migrated ~= true then
+        local curSteps = tonumber(values.tr_bt_chain_overclock_steps)
+        if curSteps == 1 or curSteps == 2 then
+            values.tr_bt_chain_overclock_steps = 4
+        end
+        values._v581_climber_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -21296,6 +21307,7 @@ local btOverclockState = {
     probeStartBT = 0,
     probeStartHpPct = 100,
     probeStepKey = nil,
+    probeStepIdx = 0,
     probeRetreatAborts = {},
     baselineRatePerSec = 0,
     baselineStepKey = nil,
@@ -21315,7 +21327,20 @@ local btOverclockState = {
     baseStepIdx = 0,
     lastBtMulti = 0,
     waitReqNeededBT = 0,
+    provenStepIdx = 0,
+    provenStepKey = nil,
+    provenRatePerSec = 0,
+    provenStableSinceAt = 0,
+    lastClimbProbeAt = 0,
 }
+
+local function resetProvenToBase(bestStepIdx, baseKey)
+    btOverclockState.provenStepIdx = bestStepIdx
+    btOverclockState.provenStepKey = baseKey
+    btOverclockState.provenRatePerSec = 0
+    btOverclockState.provenStableSinceAt = 0
+    btOverclockState.lastClimbProbeAt = 0
+end
 
 local function formatBtStepLabel(step)
     if not step or not step.area then
@@ -21387,12 +21412,45 @@ local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket)
     return false
 end
 
+local function stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
+    local curProven = tonumber(btOverclockState.provenStepIdx) or bestStepIdx
+    for idx = curProven - 1, bestStepIdx + 1, -1 do
+        local st = ladder[idx]
+        if st and (st.chainIdx == bestChainIdx or (st.chainIdx == bestChainIdx + 1 and st.areaIdx == 1)) then
+            local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
+            local gated = btOverclockState.gatedSteps[sKey]
+            local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
+            if (not gated) or (bt >= gated.btAtGate * unlockMult) then
+                btOverclockState.provenStepIdx = idx
+                btOverclockState.provenStepKey = sKey
+                btOverclockState.provenStableSinceAt = nowClock
+                btOverclockState.activeStepIdx = idx
+                btOverclockState.state = "ACTIVE"
+                btOverclockState.activeWindowStartAt = nowClock
+                btOverclockState.activeWindowStartBT = bt
+                btOverclockState.activeStepKey = sKey
+                btOverclockState.activeStepLabel = formatBtStepLabel(st)
+                btOverclockState.activeRetreatCount = 0
+                btOverclockState.activeRetreatWindowStartAt = 0
+                return idx
+            end
+        end
+    end
+    resetProvenToBase(bestStepIdx, baseKey)
+    btOverclockState.activeStepIdx = bestStepIdx
+    btOverclockState.state = "GATE-LOCKED"
+    clearBtOverclockActiveWindow()
+    return bestStepIdx
+end
+
 local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btMode, isRetreating)
     if bestStepIdx <= 0 or not ladder[bestStepIdx] then
         btOverclockState.state = "OFF"
         btOverclockState.probeStepKey = nil
+        btOverclockState.probeStepIdx = 0
         btOverclockState.wasRetreating = false
         clearBtOverclockActiveWindow()
+        resetProvenToBase(0, nil)
         btOverclockState.currentStepLabel = "None"
         btOverclockState.nextStepLabel = "None"
         return bestStepIdx
@@ -21401,11 +21459,22 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     local overclockEnabled = (btMode == "Death-Train")
         and (Config.get("tr_bt_chain_overclock") == true)
         and (Config.get("tr_zone_mode") ~= "Manual")
-    local overclockSteps = math.clamp(math.floor(tonumber(Config.get("tr_bt_chain_overclock_steps")) or 2), 0, 3)
+    local overclockSteps = math.clamp(math.floor(tonumber(Config.get("tr_bt_chain_overclock_steps")) or 4), 0, 6)
     local btBucket = math.floor(math.log10(math.max(1, bt)) * 4)
     local baseStep = ladder[bestStepIdx]
     local baseKey = string.format("%d:%d", baseStep.chainIdx, baseStep.areaIdx)
     local nowClock = os.clock()
+
+    if btOverclockState.baseStepIdx ~= bestStepIdx then
+        btOverclockState.baselineStartAt = 0
+        btOverclockState.baselineStepKey = nil
+        btOverclockState.baselineRatePerSec = 0
+        btOverclockState.probeStepKey = nil
+        btOverclockState.probeStepIdx = 0
+        clearBtOverclockActiveWindow()
+        resetProvenToBase(bestStepIdx, baseKey)
+    end
+
     local curBtMulti = tonumber(State.getMultiplier("BT")) or 0
     if curBtMulti > 0 and (btOverclockState.lastBtMulti or 0) > 0 and curBtMulti > btOverclockState.lastBtMulti then
         btOverclockState.gatedSteps = {}
@@ -21414,10 +21483,30 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         btOverclockState.baselineStepKey = nil
         btOverclockState.baselineRatePerSec = 0
         btOverclockState.probeStepKey = nil
+        btOverclockState.probeStepIdx = 0
         clearBtOverclockActiveWindow()
+        resetProvenToBase(bestStepIdx, baseKey)
     end
     if curBtMulti > 0 then
         btOverclockState.lastBtMulti = curBtMulti
+    end
+
+    if (not overclockEnabled) or overclockSteps <= 0 or bestChainIdx <= 0 then
+        btOverclockState.probeStepKey = nil
+        btOverclockState.probeStepIdx = 0
+        clearBtOverclockActiveWindow()
+        resetProvenToBase(bestStepIdx, baseKey)
+        btOverclockState.state = "OFF"
+        btOverclockState.waitReqNeededBT = 0
+        btOverclockState.activeStepIdx = bestStepIdx
+        btOverclockState.baseStepIdx = bestStepIdx
+        btOverclockState.currentStepLabel = formatBtStepLabel(baseStep)
+        btOverclockState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
+        return bestStepIdx
+    end
+
+    if btOverclockState.provenStepIdx < bestStepIdx or not ladder[btOverclockState.provenStepIdx] then
+        resetProvenToBase(bestStepIdx, baseKey)
     end
 
     if isRetreating then
@@ -21456,6 +21545,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                         unlockMult = 1.30,
                     }
                     btOverclockState.probeStepKey = nil
+                    btOverclockState.probeStepIdx = 0
                     btOverclockState.state = "GATE-LOCKED"
                     btOverclockState.activeStepIdx = bestStepIdx
                     clearBtOverclockActiveWindow()
@@ -21470,15 +21560,17 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                     )
                 else
                     btOverclockState.probeStepKey = nil
-                    btOverclockState.state = "BASELINING"
+                    btOverclockState.probeStepIdx = 0
+                    btOverclockState.state = (btOverclockState.provenStepIdx > bestStepIdx) and "ACTIVE" or "BASELINING"
                 end
             else
                 btOverclockState.probeStepKey = nil
-                btOverclockState.state = "BASELINING"
+                btOverclockState.probeStepIdx = 0
+                btOverclockState.state = (btOverclockState.provenStepIdx > bestStepIdx) and "ACTIVE" or "BASELINING"
             end
         elseif btOverclockState.state == "ACTIVE" then
             if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
-                btOverclockState.activeStepIdx = bestStepIdx
+                stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
             end
         end
         btOverclockState.currentStepLabel = formatBtStepLabel(baseStep)
@@ -21488,107 +21580,130 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     if btOverclockState.wasRetreating then
         btOverclockState.wasRetreating = false
         btOverclockState.returnedFromRetreatAt = nowClock
+        if btOverclockState.provenStepIdx == bestStepIdx then
+            btOverclockState.baselineStartAt = nowClock
+            btOverclockState.baselineStartBT = bt
+            btOverclockState.baselineRatePerSec = 0
+            btOverclockState.provenRatePerSec = 0
+        else
+            btOverclockState.provenStableSinceAt = nowClock
+        end
+    end
+
+    local provenIdx = math.max(bestStepIdx, btOverclockState.provenStepIdx)
+    local sinceRetreatReturn = nowClock - (btOverclockState.returnedFromRetreatAt or 0)
+    if provenIdx == bestStepIdx then
+        if btOverclockState.baselineStepKey ~= baseKey or btOverclockState.baselineStartAt <= 0 then
+            btOverclockState.baselineStepKey = baseKey
+            btOverclockState.baselineStartAt = nowClock
+            btOverclockState.baselineStartBT = bt
+            btOverclockState.baselineRatePerSec = 0
+            btOverclockState.provenRatePerSec = 0
+        elseif sinceRetreatReturn >= 4.0 and (nowClock - btOverclockState.baselineStartAt) >= 10.0 then
+            local dBase = bt - btOverclockState.baselineStartBT
+            if dBase > 0 then
+                local bRate = dBase / (nowClock - btOverclockState.baselineStartAt)
+                btOverclockState.baselineRatePerSec = bRate
+                btOverclockState.provenRatePerSec = bRate
+            end
+        end
     end
 
     local baselineElapsed = (btOverclockState.baselineStepKey == baseKey and btOverclockState.baselineStartAt > 0)
         and (nowClock - btOverclockState.baselineStartAt)
         or 0
     local baselineReady = (btOverclockState.baselineStepKey == baseKey)
-        and (baselineElapsed >= 12.0)
+        and (sinceRetreatReturn >= 4.0)
+        and (baselineElapsed >= 10.0)
         and (btOverclockState.baselineRatePerSec > 0)
+        and (btOverclockState.provenRatePerSec > 0)
 
-    local candidateIdx = nil
+    local nextClimbIdx = nil
+    local nextClimbKey = nil
     local anyEligibleHigher = false
     local anyUnlockedHigher = false
     local anyGatedHigher = false
     local nextLockedMinReq = nil
-    if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 then
-        local scannedCount = 0
-        for idx = bestStepIdx + 1, #ladder do
-            local st = ladder[idx]
-            local isSameChainHigher = (st.chainIdx == bestChainIdx)
-            local isNextChainEntry = (st.chainIdx == bestChainIdx + 1)
-                and (st.areaIdx == 1)
-                and ((tonumber(st.give) or 0) > (tonumber(baseStep.give) or 0))
-            if isSameChainHigher or isNextChainEntry then
-                scannedCount = scannedCount + 1
+
+    local scannedCount = 0
+    for idx = bestStepIdx + 1, #ladder do
+        local st = ladder[idx]
+        local isSameChainHigher = (st.chainIdx == bestChainIdx)
+        local isNextChainEntry = (st.chainIdx == bestChainIdx + 1)
+            and (st.areaIdx == 1)
+            and ((tonumber(st.give) or 0) > (tonumber(baseStep.give) or 0))
+        if isSameChainHigher or isNextChainEntry then
+            scannedCount = scannedCount + 1
+            if idx > provenIdx then
                 anyEligibleHigher = true
                 local minReq = tonumber(st.minReqBT) or tonumber(st.reqBT) or 0
-                if bt >= minReq then
+                local unlocked = isSameChainHigher or (bt >= minReq)
+                if unlocked then
                     anyUnlockedHigher = true
-                    if baselineReady then
-                        local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
-                        local gated = btOverclockState.gatedSteps[sKey]
-                        local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
-                        if gated and bt >= gated.btAtGate * unlockMult then
-                            btOverclockState.gatedSteps[sKey] = nil
-                            btOverclockState.probeRetreatAborts[sKey] = nil
-                            gated = nil
-                        end
-                        if gated then
-                            anyGatedHigher = true
-                        else
-                            candidateIdx = idx
-                        end
+                    local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
+                    local gated = btOverclockState.gatedSteps[sKey]
+                    local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
+                    if gated and bt >= gated.btAtGate * unlockMult then
+                        btOverclockState.gatedSteps[sKey] = nil
+                        btOverclockState.probeRetreatAborts[sKey] = nil
+                        gated = nil
+                    end
+                    if gated then
+                        anyGatedHigher = true
+                    elseif not nextClimbIdx then
+                        nextClimbIdx = idx
+                        nextClimbKey = sKey
                     end
                 else
                     if (not nextLockedMinReq) or minReq < nextLockedMinReq then
                         nextLockedMinReq = minReq
                     end
                 end
-                if scannedCount >= overclockSteps then
-                    break
-                end
+            end
+            if scannedCount >= overclockSteps then
+                break
             end
         end
     end
 
-    local chosenIdx = bestStepIdx
-    if candidateIdx and ladder[candidateIdx] then
+    local chosenIdx = provenIdx
+    if btOverclockState.state == "PROBING" and btOverclockState.probeStepKey and btOverclockState.probeStepIdx > provenIdx and ladder[btOverclockState.probeStepIdx] then
         btOverclockState.waitReqNeededBT = 0
-        chosenIdx = candidateIdx
+        chosenIdx = btOverclockState.probeStepIdx
         local chosenStep = ladder[chosenIdx]
-        local chosenKey = string.format("%d:%d", chosenStep.chainIdx, chosenStep.areaIdx)
-        if btOverclockState.probeStepKey ~= chosenKey then
-            local hpPct = State.getHpPercent()
-            if hpPct < 92 then
-                chosenIdx = bestStepIdx
-                btOverclockState.probeStepKey = nil
-                btOverclockState.state = "WAITING_HP"
-                clearBtOverclockActiveWindow()
-            else
-                btOverclockState.probeStepKey = chosenKey
-                btOverclockState.probeStartAt = nowClock
-                btOverclockState.probeStartBT = bt
-                btOverclockState.probeStartHpPct = hpPct
-                btOverclockState.state = "PROBING"
-                clearBtOverclockActiveWindow()
-            end
-        elseif btOverclockState.state == "PROBING" and (nowClock - btOverclockState.probeStartAt) >= 7.0 then
+        local chosenKey = btOverclockState.probeStepKey
+        if (nowClock - btOverclockState.probeStartAt) >= 7.0 then
             local elapsed = math.max(1.0, nowClock - btOverclockState.probeStartAt)
             local deltaBT = bt - btOverclockState.probeStartBT
             local probeRate = deltaBT / elapsed
-            local baseRate = (btOverclockState.baselineStepKey == baseKey) and btOverclockState.baselineRatePerSec or 0
-            if deltaBT <= 0 or (baseRate > 0 and probeRate < baseRate) then
+            local provenRate = tonumber(btOverclockState.provenRatePerSec) or 0
+            if deltaBT <= 0 or (provenRate > 0 and probeRate < (provenRate * 1.03)) then
                 btOverclockState.gatedSteps[chosenKey] = {
                     btAtGate = bt,
                     btBucket = btBucket,
                     unlockMult = 1.15,
                 }
                 btOverclockState.probeStepKey = nil
-                btOverclockState.state = "GATE-LOCKED"
+                btOverclockState.probeStepIdx = 0
+                btOverclockState.lastClimbProbeAt = nowClock
                 clearBtOverclockActiveWindow()
-                chosenIdx = bestStepIdx
+                chosenIdx = provenIdx
+                btOverclockState.state = (provenIdx > bestStepIdx) and "ACTIVE" or "GATE-LOCKED"
+                local reasonStr = (deltaBT <= 0)
+                    and string.format("server-gated (dBT=%s)", State.formatNumber(deltaBT))
+                    or string.format("slower than proven (%s/s < %s/s)", State.formatNumber(probeRate), State.formatNumber(provenRate * 1.03))
                 Watcher.recordAction(
                     "BT_OVERCLOCK",
-                    string.format(
-                        "Step %s + Chain #%d server-gated (dBT=%s), falling back",
-                        tostring(chosenStep.area and chosenStep.area.label or chosenStep.areaIdx),
-                        chosenStep.chainIdx,
-                        State.formatNumber(deltaBT)
-                    )
+                    string.format("Step %s %s, falling back", formatBtStepLabel(chosenStep), reasonStr)
                 )
             else
+                btOverclockState.provenStepIdx = chosenIdx
+                btOverclockState.provenStepKey = chosenKey
+                btOverclockState.provenRatePerSec = probeRate
+                btOverclockState.provenStableSinceAt = nowClock
+                btOverclockState.lastClimbProbeAt = nowClock
+                btOverclockState.probeStepKey = nil
+                btOverclockState.probeStepIdx = 0
                 btOverclockState.state = "ACTIVE"
                 btOverclockState.activeWindowStartAt = nowClock
                 btOverclockState.activeWindowStartBT = bt
@@ -21597,29 +21712,69 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.activeNetRatePerSec = probeRate
                 btOverclockState.activeRetreatCount = 0
                 btOverclockState.activeRetreatWindowStartAt = 0
+                Watcher.recordAction(
+                    "BT_OVERCLOCK",
+                    string.format("Climbed +1 to %s (%s/s >= %s/s)", formatBtStepLabel(chosenStep), State.formatNumber(probeRate), State.formatNumber(provenRate * 1.03))
+                )
             end
-        elseif btOverclockState.state == "ACTIVE" then
-            if btOverclockState.activeStepKey ~= chosenKey or btOverclockState.activeWindowStartAt <= 0 then
-                btOverclockState.activeWindowStartAt = nowClock
-                btOverclockState.activeWindowStartBT = bt
-                btOverclockState.activeStepKey = chosenKey
-                btOverclockState.activeStepLabel = formatBtStepLabel(chosenStep)
-                btOverclockState.activeRetreatCount = 0
-                btOverclockState.activeRetreatWindowStartAt = 0
-            elseif evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
-                chosenIdx = bestStepIdx
+        end
+    elseif provenIdx > bestStepIdx then
+        btOverclockState.waitReqNeededBT = 0
+        chosenIdx = provenIdx
+        local provenStep = ladder[provenIdx]
+        local provenKey = string.format("%d:%d", provenStep.chainIdx, provenStep.areaIdx)
+        btOverclockState.state = "ACTIVE"
+        if btOverclockState.activeStepKey ~= provenKey or btOverclockState.activeWindowStartAt <= 0 then
+            btOverclockState.activeWindowStartAt = nowClock
+            btOverclockState.activeWindowStartBT = bt
+            btOverclockState.activeStepKey = provenKey
+            btOverclockState.activeStepLabel = formatBtStepLabel(provenStep)
+            btOverclockState.activeRetreatCount = 0
+            btOverclockState.activeRetreatWindowStartAt = 0
+        elseif evaluateBtOverclockDutyCycle(nowClock, bt, btBucket) then
+            chosenIdx = stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
+        else
+            local stableElapsed = (btOverclockState.provenStableSinceAt > 0) and (nowClock - btOverclockState.provenStableSinceAt) or 0
+            local hpPct = State.getHpPercent()
+            if nextClimbIdx and ladder[nextClimbIdx] and btOverclockState.activeRetreatCount == 0 and stableElapsed >= 12.0 and hpPct >= 92 then
+                chosenIdx = nextClimbIdx
+                btOverclockState.probeStepIdx = nextClimbIdx
+                btOverclockState.probeStepKey = nextClimbKey
+                btOverclockState.probeStartAt = nowClock
+                btOverclockState.probeStartBT = bt
+                btOverclockState.probeStartHpPct = hpPct
+                btOverclockState.state = "PROBING"
+                clearBtOverclockActiveWindow()
             end
         end
     else
         btOverclockState.probeStepKey = nil
+        btOverclockState.probeStepIdx = 0
         clearBtOverclockActiveWindow()
-        if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 and anyEligibleHigher then
+        if nextClimbIdx and ladder[nextClimbIdx] then
+            btOverclockState.waitReqNeededBT = 0
+            if baselineReady then
+                local hpPct = State.getHpPercent()
+                if hpPct < 92 then
+                    chosenIdx = bestStepIdx
+                    btOverclockState.state = "WAITING_HP"
+                else
+                    chosenIdx = nextClimbIdx
+                    btOverclockState.probeStepIdx = nextClimbIdx
+                    btOverclockState.probeStepKey = nextClimbKey
+                    btOverclockState.probeStartAt = nowClock
+                    btOverclockState.probeStartBT = bt
+                    btOverclockState.probeStartHpPct = hpPct
+                    btOverclockState.state = "PROBING"
+                end
+            else
+                chosenIdx = bestStepIdx
+                btOverclockState.state = "BASELINING"
+            end
+        elseif anyEligibleHigher then
             if not anyUnlockedHigher then
                 btOverclockState.state = "WAIT-REQ"
                 btOverclockState.waitReqNeededBT = nextLockedMinReq or 0
-            elseif not baselineReady then
-                btOverclockState.state = "BASELINING"
-                btOverclockState.waitReqNeededBT = 0
             elseif anyGatedHigher then
                 btOverclockState.state = "GATE-LOCKED"
                 btOverclockState.waitReqNeededBT = 0
@@ -21630,21 +21785,6 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         else
             btOverclockState.state = "OFF"
             btOverclockState.waitReqNeededBT = 0
-        end
-    end
-
-    if chosenIdx == bestStepIdx then
-        local sinceRetreatReturn = nowClock - (btOverclockState.returnedFromRetreatAt or 0)
-        if btOverclockState.baselineStepKey ~= baseKey or btOverclockState.baselineStartAt <= 0 then
-            btOverclockState.baselineStepKey = baseKey
-            btOverclockState.baselineStartAt = nowClock
-            btOverclockState.baselineStartBT = bt
-            btOverclockState.baselineRatePerSec = 0
-        elseif sinceRetreatReturn >= 4.0 and (nowClock - btOverclockState.baselineStartAt) >= 3.0 then
-            local dBase = bt - btOverclockState.baselineStartBT
-            if dBase > 0 then
-                btOverclockState.baselineRatePerSec = dBase / (nowClock - btOverclockState.baselineStartAt)
-            end
         end
     end
 
@@ -23059,7 +23199,7 @@ local function trainBT()
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
                 local ocOn = (btMode == "Death-Train")
                     and (Config.get("tr_bt_chain_overclock") == true)
-                    and ((tonumber(Config.get("tr_bt_chain_overclock_steps")) or 2) > 0)
+                    and ((tonumber(Config.get("tr_bt_chain_overclock_steps")) or 4) > 0)
                 local minHyst = ocOn and 15 or 5
                 local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
                 if not btRetreatActive and hpPct <= retreatPct then
@@ -24771,6 +24911,13 @@ function TrainService.cleanupIfIdle()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
+    btOverclockState.state = "OFF"
+    btOverclockState.probeStepKey = nil
+    btOverclockState.probeStepIdx = 0
+    btOverclockState.activeStepIdx = 0
+    btOverclockState.baseStepIdx = 0
+    clearBtOverclockActiveWindow()
+    resetProvenToBase(0, nil)
     State.setActiveTrainStats(nil, nil)
 end
 
@@ -24848,6 +24995,13 @@ function TrainService.destroy()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
+    btOverclockState.state = "OFF"
+    btOverclockState.probeStepKey = nil
+    btOverclockState.probeStepIdx = 0
+    btOverclockState.activeStepIdx = 0
+    btOverclockState.baseStepIdx = 0
+    clearBtOverclockActiveWindow()
+    resetProvenToBase(0, nil)
     proxDodgeUntil = 0
     proxWaitStartedAt = 0
     proxLoopCount = 0
@@ -28021,7 +28175,7 @@ local PRESET_PATCHES = {
             tr_fallback_stat = "PP",
             tr_bt_mode = "Death-Train",
             tr_bt_chain_overclock = true,
-            tr_bt_chain_overclock_steps = 2,
+            tr_bt_chain_overclock_steps = 4,
             tr_auto_chain = true,
             tr_bt_hp_retreat = true,
             tr_bt_hp_retreat_pct = 35,
@@ -30083,8 +30237,8 @@ local function buildBtLadderSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, probe up to 1-2 higher same-chain BT pools with 7s live gain verification and safe step-down")
-    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 3, 0, " step")
+    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, incrementally climb +1 BT area step at a time with 7s live gain verification and safe step-down")
+    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")
     ctx.btLadderStatusLabel = box:AddLabel({
         Text = "BT Ladder: Idle",
         DoesWrap = true,
@@ -31174,6 +31328,22 @@ local function attachUniversalTab(hub)
     end
 end
 
+local function syncAutoloadMigrations(hub)
+    if Config.get("_v581_autoload_synced") ~= true then
+        local curSteps = tonumber(Config.get("tr_bt_chain_overclock_steps"))
+        if curSteps == 1 or curSteps == 2 then
+            Config.set("tr_bt_chain_overclock_steps", 4)
+            if hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
+                pcall(function()
+                    hub.Options.tr_bt_chain_overclock_steps:SetValue(4)
+                end)
+            end
+        end
+        Config.set("_v581_autoload_synced", true)
+        Config.flushIfDirty(true)
+    end
+end
+
 local function attachSettingsTab(hub, onUnload)
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
@@ -31343,6 +31513,7 @@ function UI.init(onUnload)
 
         splash:setStep(5, "Attaching Settings & SaveManager...")
         attachSettingsTab(hub, onUnload)
+        syncAutoloadMigrations(hub)
     end)
     splash:finish()
     if not okTabs then
