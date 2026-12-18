@@ -447,20 +447,89 @@ local function attachUniversalTab(hub)
     end
 end
 
+local function patchObsidianAutoloadSteps(hub, targetSteps)
+    local autoloadPath = "GenesisHub/settings/SPTS/autoload.txt"
+    if type(isfile) ~= "function" or type(readfile) ~= "function" or not isfile(autoloadPath) then
+        return
+    end
+    local okName, rawName = pcall(readfile, autoloadPath)
+    local profileName = (okName and type(rawName) == "string") and rawName:match("^%s*(.-)%s*$") or ""
+    if profileName == "" or profileName == "none" then
+        return
+    end
+    local profilePath = "GenesisHub/settings/SPTS/" .. profileName .. ".json"
+    if not isfile(profilePath) then
+        return
+    end
+    local patched = false
+    if type(writefile) == "function" then
+        local okJson, rawJson = pcall(readfile, profilePath)
+        if okJson and type(rawJson) == "string" and #rawJson > 0 then
+            local okDec, decoded = pcall(function()
+                return game:GetService("HttpService"):JSONDecode(rawJson)
+            end)
+            if okDec and type(decoded) == "table" and type(decoded.objects) == "table" then
+                local found = false
+                if type(decoded.objects.tr_bt_chain_overclock_steps) == "table" then
+                    decoded.objects.tr_bt_chain_overclock_steps.value = targetSteps
+                    found = true
+                elseif decoded.objects.tr_bt_chain_overclock_steps ~= nil then
+                    decoded.objects.tr_bt_chain_overclock_steps = targetSteps
+                    found = true
+                else
+                    for _, item in ipairs(decoded.objects) do
+                        if type(item) == "table" and item.idx == "tr_bt_chain_overclock_steps" then
+                            item.value = targetSteps
+                            found = true
+                        end
+                    end
+                end
+                if found then
+                    local okEnc, encoded = pcall(function()
+                        return game:GetService("HttpService"):JSONEncode(decoded)
+                    end)
+                    if okEnc and type(encoded) == "string" then
+                        local okWrite = pcall(writefile, profilePath, encoded)
+                        patched = okWrite == true
+                    end
+                end
+            end
+        end
+    end
+    if (not patched) and hub and hub.SaveManager and type(hub.SaveManager.Save) == "function" then
+        pcall(function()
+            hub.SaveManager:Save(profileName)
+        end)
+    end
+end
+
 local function syncAutoloadMigrations(hub)
-    if Config.get("_v581_autoload_synced") ~= true then
+    if Config.get("_v582_climber_steps_synced") == true then
+        return
+    end
+    task.delay(1.0, function()
+        if not (UI.running and State.running) then
+            return
+        end
+        if Config.get("_v582_climber_steps_synced") == true then
+            return
+        end
         local curSteps = tonumber(Config.get("tr_bt_chain_overclock_steps"))
-        if curSteps == 1 or curSteps == 2 then
+        local optSteps = (hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps)
+            and tonumber(hub.Options.tr_bt_chain_overclock_steps.Value)
+            or nil
+        if curSteps == 1 or curSteps == 2 or optSteps == 1 or optSteps == 2 then
             Config.set("tr_bt_chain_overclock_steps", 4)
-            if hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
+            if hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
                 pcall(function()
                     hub.Options.tr_bt_chain_overclock_steps:SetValue(4)
                 end)
             end
+            patchObsidianAutoloadSteps(hub, 4)
         end
-        Config.set("_v581_autoload_synced", true)
+        Config.set("_v582_climber_steps_synced", true)
         Config.flushIfDirty(true)
-    end
+    end)
 end
 
 local function attachSettingsTab(hub, onUnload)

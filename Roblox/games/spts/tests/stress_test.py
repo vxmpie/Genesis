@@ -2174,7 +2174,7 @@ def test_spts_v5_1_contracts() -> None:
         and "activeWindowStartAt" in train_src
         and "activeWindowStartBT" in train_src
         and "windowElapsed < 60.0" in train_src
-        and "baseRate * 1.03" in train_src
+        and ("floorRate * 1.03" in train_src or "baseRate * 1.03" in train_src)
         and "btOverclockState.activeRetreatCount >= 2" in train_src,
     )
 
@@ -3210,15 +3210,53 @@ def test_v5_8_1_incremental_bt_climber_and_autoload_sync() -> None:
     )
 
     check(
-        "v5.8.1 Config, UI & Autoload Sync: default 4, slider 0..6, _v581_climber_migrated, & _v581_autoload_synced post-SaveManager",
+        "v5.8.1 Config, UI & Autoload Sync: default 4, slider 0..6, _v581_climber_migrated, & _v582_climber_steps_synced post-SaveManager",
         "tr_bt_chain_overclock_steps = 4" in cfg_src
         and "_v581_climber_migrated = true" in cfg_src
         and "_v581_autoload_synced = false" in cfg_src
         and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")' in tr_ui_src
         and "tr_bt_chain_overclock_steps = 4" in cmd_ui_src
         and "syncAutoloadMigrations(hub)" in ui_src
-        and 'Config.get("_v581_autoload_synced") ~= true' in ui_src
+        and 'Config.get("_v582_climber_steps_synced")' in ui_src
         and "hub.Options.tr_bt_chain_overclock_steps:SetValue(4)" in ui_src,
+    )
+
+
+def test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.8.2 Autoload Profile Sync: _v582_climber_steps_synced, deferred post-autoload sync, and SaveManager JSON/Save persistence",
+        "_v582_climber_steps_synced = false" in cfg_src
+        and "task.delay(1.0, function()" in ui_src
+        and "UI.running and State.running" in ui_src
+        and 'Config.get("_v582_climber_steps_synced") == true' in ui_src
+        and "GenesisHub/settings/SPTS/autoload.txt" in ui_src
+        and "patchObsidianAutoloadSteps(hub, 4)" in ui_src
+        and "hub.SaveManager:Save(profileName)" in ui_src
+        and 'Config.set("_v582_climber_steps_synced", true)' in ui_src,
+    )
+
+    duty_block = train_src.split("local function evaluateBtOverclockDutyCycle(", 1)[1].split("local function stepDownProvenFromGate(", 1)[0]
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
+    check(
+        "v5.8.2 Step-Relative Duty Cycle & Multi-Step Climb: provenStepRates, floorRate < netRate, ACTIVE -> PROBING climb, BT_OVERCLOCK logs",
+        "provenStepRates = {}" in train_src
+        and "btOverclockState.provenStepRates = {}" in destroy_block
+        and "btOverclockState.provenStepRates[baseKey] = bRate" in oc_block
+        and "btOverclockState.provenStepRates[chosenKey] = probeRate" in oc_block
+        and "local floorRate = baseRate" in duty_block
+        and "btOverclockState.provenStepRates[prevStepKey]" in duty_block
+        and "floorRate > 0 and netRate < (floorRate * 1.03)" in duty_block
+        and "elseif provenIdx > bestStepIdx then" in oc_block
+        and 'btOverclockState.state = "PROBING"' in oc_block
+        and 'Watcher.recordAction(\n                    "BT_OVERCLOCK"' in oc_block
+        and "server-gated (dBT=%s)" in oc_block
+        and "slower than proven (%s/s < %s/s)" in oc_block
+        and "Climbed +1 to %s (%s/s >= %s/s)" in oc_block,
     )
 
 
@@ -3264,6 +3302,7 @@ def main() -> int:
     test_v5_7_2_periodic_pacing_and_presence_guard_contracts()
     test_v5_8_bt_overclock_unlock_and_steady_token_roi()
     test_v5_8_1_incremental_bt_climber_and_autoload_sync()
+    test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

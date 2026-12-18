@@ -202,6 +202,7 @@ local DEFAULTS = {
     _v58_bt_overclock_migrated = true,
     _v581_climber_migrated = true,
     _v581_autoload_synced = false,
+    _v582_climber_steps_synced = false,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
