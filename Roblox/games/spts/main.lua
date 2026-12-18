@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "86e3237",
-    builtAt = "2026-12-18 23:05",
+    commit = "e45d720",
+    builtAt = "2026-12-18 23:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e45d720", date = "2026-12-18", message = "feat(spts): v6.1 Phase 2 regression fixes, single-source config, and 6-tab UI overhaul" },
+        { hash = "5948741", date = "2026-12-18", message = "build(spts): rebuild main.lua for v6.0 phase 1" },
         { hash = "86e3237", date = "2026-12-18", message = "refactor(spts): v6.0 phase 1 cleanup, deduplication, and bug sweep" },
         { hash = "6d87923", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.4 Death-Train and SpecialNpc fixes" },
         { hash = "122ba6a", date = "2026-12-18", message = "fix(spts): direct minReqBT Death-Train selection and SpecialNpc dialog pacing" },
         { hash = "9e7a2c3", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle (v5.9.3)" },
         { hash = "027de9a", date = "2026-12-18", message = "feat(spts): add safe auto-accept for Special Quests, fix FromStart telemetry, and allow friends/squad in best_afk_farm" },
         { hash = "3891690", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.2" },
-        { hash = "20b131b", date = "2026-12-18", message = "feat(spts): apply v5.9.2 KI remote saver, Stealth-Hidden label, and endgame preset" },
-        { hash = "f4101f0", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.1 stealth and dodge refinements" },
     },
 }
 end
@@ -3303,7 +3303,8 @@ function UIHub.attachSettingsTab(window, opts)
     opts = opts or {}
     local Library = opts.library or (window and window._genesisLibrary)
     local ThemeManager = opts.themeManager or (window and window._genesisThemeManager)
-    local SaveManager = opts.saveManager or (window and window._genesisSaveManager)
+    local disableSaveManager = opts.disableSaveManager == true
+    local SaveManager = (not disableSaveManager) and (opts.saveManager or (window and window._genesisSaveManager)) or nil
     local folder = opts.folder or "GenesisHub"
     local subFolder = opts.subFolder
 
@@ -3434,7 +3435,7 @@ function UIHub.attachSettingsTab(window, opts)
         })
     end
 
-    if SaveManager and Library then
+    if (not disableSaveManager) and SaveManager and Library then
         pcall(function()
             elevateIdentity()
             SaveManager:SetLibrary(Library)
@@ -3504,7 +3505,7 @@ function UIHub.attachSettingsTab(window, opts)
         end)
     end
 
-    if SaveManager then
+    if (not disableSaveManager) and SaveManager then
         pcall(function()
             elevateIdentity()
             SaveManager:LoadAutoloadConfig()
@@ -3654,6 +3655,12 @@ local function makeFallbackHub(fallbackGui, Library)
             return false
         end,
         showConfirmDialog = function(_, _, _, _, onConfirm)
+            if type(onConfirm) == "function" then
+                onConfirm()
+            end
+            return false
+        end,
+        confirmAction = function(_, _, _, onConfirm)
             if type(onConfirm) == "function" then
                 onConfirm()
             end
@@ -3942,6 +3949,10 @@ function UIHub.create(opts)
 
     function hub:showConfirmDialog(id, title, description, onConfirm, icon)
         return showWindowConfirmDialog(self.Window, id, title, description, onConfirm, icon)
+    end
+
+    function hub:confirmAction(title, description, onConfirm, icon)
+        return showWindowConfirmDialog(self.Window, "ConfirmAction", title, description, onConfirm, icon)
     end
 
     function hub:setKeybindMenuVisible(visible)
@@ -16761,7 +16772,6 @@ local lastPresenceSyncStat = nil
 local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
-local rareDropCallback = nil
 
 local FULL_STAT_NAMES = {
     FS = "FistStrength",
@@ -16878,10 +16888,6 @@ local function hideClaimPopupIfEnabled()
             end)
         end
     end
-end
-
-function GearService.setRareDropCallback(fn)
-    rareDropCallback = fn
 end
 
 -- --- Pack Ownership Intelligence ---
@@ -17328,6 +17334,7 @@ function GearService.getActivePresenceInfo()
         or (fallbackName and tostring(fallbackName))
         or (equippedAura ~= nil and tostring(equippedAura) or "None")
     local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
+    local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
     local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
     if primaryBonus == 0 and type(lastEquippedPresence) == "table"
         and tostring(lastEquippedPresence.uid) == tostring(equippedAura)
@@ -17361,9 +17368,6 @@ function GearService.stepAuto()
 
     local curInvCount = countInventoryItems()
     if lastInvCount >= 0 and curInvCount > lastInvCount then
-        if type(rareDropCallback) == "function" then
-            pcall(rareDropCallback, curInvCount - lastInvCount)
-        end
         if Config.get("gear_auto_best") == true and (now - lastEquipBestAt) >= 3.0 then
             GearService.equipBestNow()
         end
@@ -17437,7 +17441,6 @@ function GearService.stepAuto()
 end
 
 function GearService.destroy()
-    rareDropCallback = nil
     needShardNpcProximity = false
     isAutoRolling = false
     rollBackoffUntil = 0
@@ -21619,7 +21622,7 @@ local btDutyState = {
     gatedSteps = {},
     baseStepIdx = 0,
     lastBtMulti = 0,
-    waitReqNeededBT = 0,
+    nextStepMinReqBT = 0,
 }
 
 local function formatBtStepLabel(step)
@@ -21650,8 +21653,14 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.currentStepLabel = "None"
         btDutyState.nextStepLabel = "None"
         btDutyState.selfHealStepLabel = "None"
-        btDutyState.waitReqNeededBT = 0
+        btDutyState.nextStepMinReqBT = 0
         return bestStepIdx
+    end
+
+    local function setNextStepNeed(chosenIdx)
+        local nextStep = ladder[chosenIdx + 1]
+        local nextMinReq = nextStep and (tonumber(nextStep.minReqBT) or tonumber(nextStep.reqBT) or 0) or 0
+        btDutyState.nextStepMinReqBT = (nextMinReq > 0 and bt < nextMinReq) and nextMinReq or 0
     end
 
     local nowClock = os.clock()
@@ -21674,11 +21683,11 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
     if btMode ~= "Death-Train" then
         btDutyState.state = "SAFE"
         btDutyState.wasRetreating = false
-        btDutyState.waitReqNeededBT = 0
         clearBtDutyActiveWindow()
         btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
         btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
         btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
+        setNextStepNeed(bestStepIdx)
         return bestStepIdx
     end
 
@@ -21757,19 +21766,18 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
             end
         end
         btDutyState.state = "DUTY-STEPDOWN"
-        btDutyState.waitReqNeededBT = 0
         btDutyState.currentStepLabel = formatBtStepLabel(downStep)
         btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
         btDutyState.selfHealStepLabel = formatBtStepLabel(downStep)
+        setNextStepNeed(downIdx)
         return downIdx
     end
 
-    local minReq = tonumber(baseStep.minReqBT) or tonumber(baseStep.reqBT) or 0
-    btDutyState.state = (bestStepIdx == 1 and minReq > 0 and bt < minReq) and "WAIT-REQ" or "DIRECT"
-    btDutyState.waitReqNeededBT = (btDutyState.state == "WAIT-REQ") and minReq or 0
+    btDutyState.state = "DIRECT"
     btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
     btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
     btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
+    setNextStepNeed(bestStepIdx)
     return bestStepIdx
 end
 local wasDead = false
@@ -22424,13 +22432,15 @@ function TrainService.getBtLadderTelemetry()
     local ratio = effMaxHp / bt
     local activeNetRate = tonumber(btDutyState.activeNetRatePerSec) or 0
     local modeStateStr = tostring(btDutyState.state or "OFF")
-    if modeStateStr == "WAIT-REQ" and (tonumber(btDutyState.waitReqNeededBT) or 0) > 0 then
-        modeStateStr = string.format("WAIT-REQ (%s)", State.formatNumber(btDutyState.waitReqNeededBT))
+    local nextStepStr = tostring(btDutyState.nextStepLabel or "None")
+    local nextNeed = tonumber(btDutyState.nextStepMinReqBT) or 0
+    if nextStepStr ~= "None" and nextNeed > 0 then
+        nextStepStr = string.format("%s (Need %s)", nextStepStr, State.formatNumber(nextNeed))
     end
     local text = string.format(
         "BT Ladder: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
         tostring(btDutyState.currentStepLabel or "None"),
-        tostring(btDutyState.nextStepLabel or "None"),
+        nextStepStr,
         modeStateStr,
         ratio
     )
@@ -22658,6 +22668,8 @@ function TrainService.resolveTargetStat()
             end
         end
         return lowestStat, "balanced"
+    elseif mode == "Main Quest Only" then
+        return resolveMainQuestStat()
     elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
         if mode == "Quest Priority Auto" or Config.get("q_follow_priority_in_train") == true then
             local target = QuestService.getNextPrioritizedTarget()
@@ -27080,18 +27092,22 @@ local function buildMobBlitzSubTab(ctx, box)
     })
     Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
 
-    hub:addSectionHeader(box, "SWEEP & PRIORITY")
-    Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-    Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-    local sweepTog = Theme.addToggle(box, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
-    local sweepDep = hub:addDependencyBox(box)
-    Theme.addSlider(sweepDep, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
-    Theme.bindDependency(hub, sweepDep, { { sweepTog or "cb_multi_zone_sweep", true } })
+    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
 
-    Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
-    Theme.addToggle(box, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
-    Theme.addToggle(box, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    local blitzDep = hub:addDependencyBox(box)
+    Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
+    Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
+
+    local autoSafeDep = hub:addDependencyBox(box)
+    Theme.addToggle(autoSafeDep, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
+    Theme.bindDependency(hub, autoSafeDep, { { zModeDd or "cb_zone_mode", "Auto Best Safe" } })
+
+    hub:addSectionHeader(box, "PRIORITY & FLOW")
+    Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
     Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
+    Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
 end
 
 local function buildHuntIndexSubTab(ctx, box)
@@ -27240,7 +27256,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
-    Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP")
+    Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
@@ -27434,7 +27450,9 @@ function TabCommand.resolveDecisionTrace()
         return "Proximity Dodge (SafeZone)"
     end
     if State.isDumbbellMobSync == true then
-        return "Dumbbell FS+Mobs > " .. (string.find(doing, "Blitz", 1, true) and "Blitz" or "Combat")
+        return string.find(doing, "Blitz", 1, true)
+            and "Auto-Sync: FS Dumbbell + Shard Blitz"
+            or "Auto-Sync: FS Dumbbell + Mob Farm"
     end
     if mode == "Combat" then
         if Config.get("cb_hunt_index_enabled") == true then
@@ -27462,6 +27480,17 @@ function TabCommand.resolveDecisionTrace()
         return "Idle (No Active Loops)"
     end
     return "Standby / Routing"
+end
+
+local function resolveAnchoredRoiStat(activeStat)
+    local _, _, trainReason, longTerm = State.getRecentTrainStats(20)
+    if (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        and type(longTerm) == "string"
+        and longTerm ~= ""
+    then
+        return longTerm
+    end
+    return activeStat
 end
 
 function TabCommand.getLiveGoalSnapshot()
@@ -27759,17 +27788,6 @@ local function formatWalletReadinessLine()
     return upText .. " | " .. packText
 end
 
-local function resolveAnchoredRoiStat(activeStat)
-    local _, _, trainReason, longTerm = State.getRecentTrainStats(20)
-    if (trainReason == "priority_daily" or trainReason == "priority_weekly")
-        and type(longTerm) == "string"
-        and longTerm ~= ""
-    then
-        return longTerm
-    end
-    return activeStat
-end
-
 function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
@@ -27794,7 +27812,7 @@ function TabCommand.formatCharacterRichText()
     local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#94A3B8"><b>POWER</b></font>\n<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\n\n<font color="#94A3B8"><b>ECONOMY &amp; ROI</b></font>\nTokens: %s | Shards: %s\n%s\n%s\n%s\n\n<font color="#94A3B8"><b>BOOSTS</b></font>\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -28003,15 +28021,6 @@ local function buildHeroAndControls(ctx, tab)
     end
 
     hub:addPairedButtons(ctrlBox, {
-        Text = "Override",
-        Tooltip = "Override Update Pause and resume automation",
-        Func = function()
-            State.setUpdateGuardPaused(false, nil)
-            State.setPaused(Config.get("pause_all") == true)
-            Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
-            hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
-        end,
-    }, {
         Text = "Refresh",
         Tooltip = "Refresh Discovery: re-scan live SPTS modules and Workspace",
         Func = function()
@@ -28023,6 +28032,15 @@ local function buildHeroAndControls(ctx, tab)
                 end
             end
             hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
+        end,
+    }, {
+        Text = "AFK Screen",
+        Tooltip = "Toggle OLED AFK Command Screen overlay",
+        Func = function()
+            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                local nextVis = not ctx.afkOverlay:isVisible()
+                ctx.afkOverlay:setVisible(nextVis)
+            end
         end,
     })
 end
@@ -28724,10 +28742,12 @@ local function buildMultipliersSubTab(ctx, box)
         end,
     })
 
+    hub:addSectionHeader(box, "MANUAL UPGRADES")
     ctx.upgradeBtns = {}
-    for _, code in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
-        ctx.upgradeBtns[code] = box:AddButton({
+    local function makeUpgradeBtnSpec(code)
+        return {
             Text = UpgradeService.getButtonLabel(code),
+            Tooltip = "Upgrade " .. code .. " multiplier using Tokens",
             Func = function()
                 local price = UpgradeService.getUpgradeInfo(code)
                 local ok = UpgradeService.upgradeStat(code)
@@ -28738,15 +28758,18 @@ local function buildMultipliersSubTab(ctx, box)
                     ok and "check" or "alert-triangle"
                 )
             end,
-        })
+        }
     end
-    box:AddButton({
-        Text = "Upgrade Enabled Now",
+    ctx.upgradeBtns.FS, ctx.upgradeBtns.BT = hub:addPairedButtons(box, makeUpgradeBtnSpec("FS"), makeUpgradeBtnSpec("BT"))
+    ctx.upgradeBtns.PP, ctx.upgradeBtns.MS = hub:addPairedButtons(box, makeUpgradeBtnSpec("PP"), makeUpgradeBtnSpec("MS"))
+    ctx.upgradeBtns.JF = select(1, hub:addPairedButtons(box, makeUpgradeBtnSpec("JF"), {
+        Text = "Buy All",
+        Tooltip = "Purchase all affordable enabled multiplier upgrades now",
         Func = function()
             local n = UpgradeService.upgradeAllAffordable()
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
         end,
-    })
+    }))
 end
 
 local function buildGearSkinsSubTab(ctx, box)
@@ -28776,6 +28799,12 @@ local function buildGearSkinsSubTab(ctx, box)
     })
 
     hub:addSectionHeader(box, "SKIN SLOTS")
+    local showSkinsTog = box:AddToggle("gear_show_skins_ui", {
+        Text = "Show Skin Slot Manager",
+        Default = false,
+        Tooltip = "Expand or collapse Skin Slot Manager controls",
+    })
+    local skinDep = hub:addDependencyBox(box)
 
     local skinLookup = {}
     local function buildSkinOpts()
@@ -28796,7 +28825,7 @@ local function buildGearSkinsSubTab(ctx, box)
     end
     local skinOpts = buildSkinOpts()
     local selectedSkinOpt = skinOpts[1]
-    local skinDd = box:AddDropdown("gear_skin_select_dd", {
+    local skinDd = skinDep:AddDropdown("gear_skin_select_dd", {
         Values = skinOpts,
         Default = skinOpts[1],
         Text = "Select Skin Item",
@@ -28804,7 +28833,7 @@ local function buildGearSkinsSubTab(ctx, box)
             selectedSkinOpt = tostring(val)
         end,
     })
-    hub:addPairedButtons(box, {
+    hub:addPairedButtons(skinDep, {
         Text = "Equip Skin",
         Tooltip = "Equip selected skin item",
         Func = function()
@@ -28825,7 +28854,7 @@ local function buildGearSkinsSubTab(ctx, box)
             end
         end,
     })
-    hub:addPairedButtons(box, {
+    hub:addPairedButtons(skinDep, {
         Text = "Save Set",
         Tooltip = "Save current skin preset",
         Func = function()
@@ -28842,7 +28871,7 @@ local function buildGearSkinsSubTab(ctx, box)
             end)
         end,
     })
-    box:AddButton({
+    skinDep:AddButton({
         Text = "Refresh Skins List",
         Func = function()
             local fresh = buildSkinOpts()
@@ -28853,7 +28882,7 @@ local function buildGearSkinsSubTab(ctx, box)
             end
         end,
     })
-    box:AddButton({
+    skinDep:AddButton({
         Text = "Unequip All Skins",
         Risky = true,
         Func = function()
@@ -28861,6 +28890,7 @@ local function buildGearSkinsSubTab(ctx, box)
             hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
         end,
     })
+    Theme.bindDependency(hub, skinDep, { { showSkinsTog or "gear_show_skins_ui", true } })
     if type(ctx.dynamicRefreshers) == "table" then
         table.insert(ctx.dynamicRefreshers, function()
             local fresh = buildSkinOpts()
@@ -29131,13 +29161,6 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
-    box:AddButton({
-        Text = "Apply AFK Game Settings",
-        Func = function()
-            local sent = TrainService.applyOptimalGameSettings()
-            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
-        end,
-    })
 end
 
 local function buildEvadeCounterSubTab(ctx, box)
@@ -29181,7 +29204,7 @@ local function buildEvadeCounterSubTab(ctx, box)
     Theme.bindDependency(hub, counterDep, { { counterTog or "surv_auto_counter", true } })
 end
 
-local function buildProximityHopSubTab(ctx, box)
+local function buildProximitySubTab(ctx, box)
     local hub = ctx.hub
     for _, proxProf in ipairs({
         { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
@@ -29208,8 +29231,10 @@ local function buildProximityHopSubTab(ctx, box)
         end
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
     end
+end
 
-    hub:addSectionHeader(box, "SERVER HOP")
+local function buildServerHopBox(ctx, box)
+    local hub = ctx.hub
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     Theme.addSlider(box, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
     box:AddSlider("surv_hop_max_players", {
@@ -29618,7 +29643,12 @@ function TabSurvival.build(ctx)
         buildEvadeCounterSubTab(ctx, evadeBox)
     end)
     Theme.safeSection(hub, Watcher, "Survival/Prox", function()
-        buildProximityHopSubTab(ctx, proxBox)
+        buildProximitySubTab(ctx, proxBox)
+    end)
+
+    local hopBox = hub:addLeftGroupbox(tab, "Server Hop & Crowd Guard", "server")
+    Theme.safeSection(hub, Watcher, "Survival/ServerHop", function()
+        buildServerHopBox(ctx, hopBox)
     end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")
@@ -29762,6 +29792,14 @@ local function buildPerfAfkBox(ctx, tab)
             end
         end,
     })
+    perfBox:AddButton({
+        Text = "Apply AFK Game Settings",
+        Tooltip = "Apply optimal SPTS server-side AFK and FX settings",
+        Func = function()
+            local sent = TrainService.applyOptimalGameSettings()
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+        end,
+    })
 end
 
 local function buildDiagnosticsSubTab(ctx, box)
@@ -29868,7 +29906,7 @@ function TabSystem.build(ctx)
         buildPerfAfkBox(ctx, tab)
     end)
 
-    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Debug", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")
 
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)
@@ -29941,16 +29979,19 @@ local function buildPilotSubTab(ctx, box)
     local hub = ctx.hub
     hub:addSectionHeader(box, "AUTOMATION")
     Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
+    local savedMode = tostring(Config.get("tr_mode") or "Quest Priority Auto")
+    if savedMode == "Main Quest Auto" then
+        savedMode = (Config.get("q_follow_priority_in_train") == false) and "Main Quest Only" or "Quest Priority Auto"
+    end
     local modeDd = box:AddDropdown("tr_mode", {
-        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
-        Default = Config.get("tr_mode"),
+        Values = { "Quest Priority Auto", "Main Quest Only", "Single Stat", "Smart Balanced", "Target Queue" },
+        Default = savedMode,
         Text = "Training Mode",
-        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
+        Tooltip = "Quest Priority Auto follows Daily > Main > Weekly > Special; Main Quest Only follows Sath Main Quest; Single Stat uses Single Stat Target",
         Callback = function(val)
             Config.set("tr_mode", tostring(val))
         end,
     })
-    Theme.addToggle(box, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
     ctx.trainEtaLabel = Theme.enableRichText(box:AddLabel({
         Text = TabTraining.formatQuestEtaLine(),
         DoesWrap = true,
@@ -29998,7 +30039,7 @@ end
 
 local function buildBtLadderSubTab(ctx, box)
     local hub = ctx.hub
-    box:AddDropdown("tr_bt_mode", {
+    local btModeDd = box:AddDropdown("tr_bt_mode", {
         Values = { "Safe AFK", "Death-Train" },
         Default = Config.get("tr_bt_mode"),
         Text = "BT Training Mode",
@@ -30006,7 +30047,9 @@ local function buildBtLadderSubTab(ctx, box)
             Config.set("tr_bt_mode", tostring(val))
         end,
     })
-    Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    local btSafeDep = hub:addDependencyBox(box)
+    Theme.addSlider(btSafeDep, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    Theme.bindDependency(hub, btSafeDep, { { btModeDd or "tr_bt_mode", "Safe AFK" } })
     ctx.btLadderStatusLabel = box:AddLabel({
         Text = "BT Ladder: Idle",
         DoesWrap = true,
@@ -30022,6 +30065,7 @@ end
 
 local function buildDualAuxSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "FS DUMBBELL + MOBS")
     Theme.addToggle(box, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
     box:AddDropdown("tr_dumbbell_fallback_spot", {
         Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
@@ -30032,6 +30076,7 @@ local function buildDualAuxSubTab(ctx, box)
             Config.set("tr_dumbbell_fallback_spot", tostring(val))
         end,
     })
+    hub:addSectionHeader(box, "BT DUAL-TRAIN")
     Theme.addToggle(box, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
         if val then
             Theme.syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
@@ -30044,6 +30089,7 @@ local function buildDualAuxSubTab(ctx, box)
             TrainService.unequipChainIfNeeded()
         end
     end)
+    hub:addSectionHeader(box, "CONCURRENT MS / JF")
     Theme.addToggle(box, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     box:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
@@ -30866,7 +30912,7 @@ local function registerQuickCommands(hub, ctx)
         return 0
     end
     local cmds = {
-        { id = "mode_best_afk", title = "Mode: Best AFK Farm", subtitle = "Optimal endgame AFK farm, stealth, overclock & ROI", category = "Mode", keywords = "best afk farm preset optimal endgame", run = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
+        { id = "mode_best_afk", title = "Mode: Best AFK Farm", subtitle = "Optimal endgame AFK farm, stealth, Death-Train & ROI", category = "Mode", keywords = "best afk farm preset optimal endgame", run = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "mode_quest", title = "Mode: Quest Pilot", subtitle = "Auto-route training to main quest priority", category = "Mode", keywords = "quest pilot auto train", run = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "mode_blitz", title = "Mode: Shard Blitz", subtitle = "Sweep all safe mob zones with dumbbell", category = "Mode", keywords = "shard blitz mob combat", run = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "mode_bt", title = "Mode: BT Death-Train", subtitle = "High-risk BT chain ladder training", category = "Mode", keywords = "bt death train body toughness", run = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
@@ -31011,7 +31057,8 @@ local function attachSettingsTab(hub, onUnload)
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
-        description = "Themes, SaveManager Profiles, Autoload, Keybinds & Diagnostics",
+        disableSaveManager = true,
+        description = "Themes, SPTS Auto-Save Config, Keybinds & Server",
         onUnload = onUnload,
         onBeforeTeleport = function()
             Config.flushIfDirty(true)
@@ -31029,6 +31076,39 @@ local function attachSettingsTab(hub, onUnload)
                 end,
             })
         end)
+    end
+
+    if settingsTab then
+        local cfgBox = hub:addLeftGroupbox(settingsTab, "SPTS Config (Auto-Save)", "save")
+        if cfgBox then
+            cfgBox:AddLabel({
+                Text = "Settings auto-save directly to GenesisHub/settings/spts.json (Single Source of Truth).",
+                DoesWrap = true,
+            })
+            hub:addPairedButtons(cfgBox, {
+                Text = "Save Now",
+                Tooltip = "Write current SPTS settings to GenesisHub/settings/spts.json",
+                Func = function()
+                    local ok = Config.save()
+                    hub:notify("SPTS Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
+                end,
+            }, {
+                Text = "Reset Defaults",
+                Tooltip = "Reset all SPTS gameplay settings to default values",
+                Risky = true,
+                Func = function()
+                    hub:confirmAction(
+                        "Reset SPTS Config",
+                        "Reset all SPTS gameplay settings to defaults?",
+                        function()
+                            Config.reset()
+                            hub:notify("SPTS Config", "Reset to defaults (reload hub to refresh UI)", 4, "refresh-cw")
+                        end,
+                        "alert-triangle"
+                    )
+                end,
+            })
+        end
     end
 end
 
