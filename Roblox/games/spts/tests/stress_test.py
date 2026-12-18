@@ -3293,6 +3293,64 @@ def test_v5_8_3_self_heal_floor_and_true_death_train_contracts() -> None:
     )
 
 
+def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
+    config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    tab_combat_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+
+    check(
+        "v5.9 Config & Non-Circular KillLog Require",
+        "cb_stealth_mode = true" in config_src
+        and "cb_stealth_witness_radius = 450" in config_src
+        and "cb_blitz_prune_low_yield = true" in config_src
+        and 'require("services/killlog_service")' in combat_src
+        and "combat_service" not in killlog_src,
+    )
+
+    ki_block = combat_src.split("local function updateKillingIntent(", 1)[1].split("local function attackMob(", 1)[0]
+    proj_block = combat_src.split("local function tryFireFSProjectiles(", 1)[1].split("local function pickBestClusterPos(", 1)[0]
+    atk_block = combat_src.split("local function attackMob(", 1)[1].split("function CombatService.getHuntIndexTelemetryText()", 1)[0]
+    stance_block = combat_src.split("local function resolveEffectiveStance(", 1)[1].split("local function positionNearTarget(", 1)[0]
+    switch_block = combat_src.split("local function markZoneSwitched(", 1)[1].split("-- --- Event-Driven Respawn Tracker ---", 1)[0]
+    select_block = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
+    step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    summary_block = combat_src.split("function CombatService.getStrategySummary()", 1)[1].split("local function pickBestSafeMob(", 1)[0]
+
+    check(
+        "v5.9 Stealth Combat: KillingIntent/SpherePunch suppression, ground FS Orbit, witness sidestep, & jitter",
+        'Config.get("cb_stealth_mode") == true' in ki_block
+        and "endKillingIntent()" in ki_block
+        and "shouldSuppressSpherePunch(" in combat_src
+        and "#Players:GetPlayers() <= 1" in combat_src
+        and "local suppressSphere = shouldSuppressSpherePunch(" in proj_block
+        and "local suppressSphere = shouldSuppressSpherePunch(" in atk_block
+        and "and (zoneFs <= 0 or bt > zoneFs * 10)" in stance_block
+        and 'return "FS Orbit (Close)"' in stance_block
+        and "local function hasVisualWitness(" in combat_src
+        and "KillLogService.isAllySquadMember(plr)" in combat_src
+        and "hasVisualWitness(zone.position, witnessRadius)" in step_block
+        and "CombatService.sidestepCurrentZone(45)" in step_block
+        and "0.25 + (math.random() * 0.40)" in switch_block
+        and "[Stealth]" in summary_block,
+    )
+
+    check(
+        "v5.9 Adaptive Yield Auto-Prune & UI/Command Preset Wiring",
+        "local function pruneBlitzSafeZones(" in combat_src
+        and "(entry.samples or 0) >= 3" in combat_src
+        and "local threshold = topZoneEma * 0.25" in combat_src
+        and "pruneBlitzSafeZones(safeZones)" in select_block
+        and "lastBlitzPrunedCount" in summary_block
+        and '"cb_blitz_prune_low_yield"' in tab_combat_src
+        and '"cb_stealth_mode"' in tab_combat_src
+        and '"cb_stealth_witness_radius"' in tab_combat_src
+        and "cb_stealth_mode = true" in tab_cmd_src
+        and "cb_blitz_prune_low_yield = true" in tab_cmd_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3337,6 +3395,7 @@ def main() -> int:
     test_v5_8_1_incremental_bt_climber_and_autoload_sync()
     test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle()
     test_v5_8_3_self_heal_floor_and_true_death_train_contracts()
+    test_v5_9_stealth_combat_and_blitz_prune_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

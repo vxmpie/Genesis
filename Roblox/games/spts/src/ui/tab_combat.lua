@@ -68,6 +68,7 @@ local function buildMobBlitzSubTab(ctx, box)
 
     Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
     Theme.addToggle(box, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
+    Theme.addToggle(box, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
     Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
 end
 
@@ -236,6 +237,10 @@ local function buildSafetySubTab(ctx, box)
     Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
     Theme.addToggle(box, "cb_avoid_unsafe_neighbor", "Avoid Unsafe Neighbor Aggro", "Dynamically prevents targeting or splashing stronger unsafe neighboring zones; adapts automatically as your stats grow")
+    local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Low-VFX / Ground)", "Suppress KillingIntent and Void Ball around players, prefer ground-level FS Orbit, and sidestep visual witnesses")
+    local stealthDep = hub:addDependencyBox(box)
+    Theme.addSlider(stealthDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
+    Theme.bindDependency(hub, stealthDep, { { stealthTog or "cb_stealth_mode", true } })
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
     hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {
