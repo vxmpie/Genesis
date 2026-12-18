@@ -21,7 +21,7 @@ local DEFAULTS = {
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
     tr_bt_chain_overclock = true,
-    tr_bt_chain_overclock_steps = 1,
+    tr_bt_chain_overclock_steps = 2,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
@@ -199,6 +199,7 @@ local DEFAULTS = {
     pack_auto_advance = false,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
+    _v58_bt_overclock_migrated = true,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -340,6 +341,14 @@ function Config.load()
             end
         end
         values._prox_profiles_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v58_bt_overclock_migrated ~= true then
+        if tonumber(values.tr_bt_chain_overclock_steps) == 1 then
+            values.tr_bt_chain_overclock_steps = 2
+        end
+        values._v58_bt_overclock_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

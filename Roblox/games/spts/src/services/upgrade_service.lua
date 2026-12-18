@@ -235,8 +235,14 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local nextPrice, nextMulti = UpgradeService.getUpgradeInfo(stat)
     local currentTokens = tonumber(State.getStat("Tokens")) or 0
     local canAfford = (nextPrice > 0) and (currentTokens >= nextPrice)
-    local rates = State.getSessionRates()
-    local tokensRatePerSec = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+    local steadyRate = (type(State.getSteadyTokenRatePerSec) == "function")
+        and (tonumber(State.getSteadyTokenRatePerSec()) or 0)
+        or 0
+    local tokensRatePerSec = steadyRate
+    if tokensRatePerSec <= 0 then
+        local rates = State.getSessionRates()
+        tokensRatePerSec = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+    end
     if tokensRatePerSec ~= tokensRatePerSec or tokensRatePerSec == math.huge or tokensRatePerSec < 0 then
         tokensRatePerSec = 0
     end

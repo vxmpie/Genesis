@@ -92,6 +92,11 @@ local rollingSamples = {}
 local lastRollingSampleAt = 0
 local ROLLING_WINDOW_SEC = 45
 local ROLLING_MIN_SPAN_SEC = 3
+local steadyTokenEvents = {}
+local lastSteadyTokenVal = nil
+local steadyTokenWindowStartAt = 0
+local STEADY_TOKEN_WINDOW_SEC = 300
+local STEADY_TOKEN_BURST_CAP = 500
 local timeCoinState = {
     coins = 0,
     perCoin = 3600,
@@ -1160,10 +1165,28 @@ end
 function State.resetRollingSamples()
     rollingSamples = {}
     lastRollingSampleAt = 0
+    steadyTokenEvents = {}
+    lastSteadyTokenVal = nil
+    steadyTokenWindowStartAt = 0
 end
 
 function State.sampleRollingStats(force)
     local now = os.clock()
+    local curTokens = tonumber(State.getStat("Tokens")) or 0
+    if lastSteadyTokenVal == nil then
+        lastSteadyTokenVal = curTokens
+        steadyTokenWindowStartAt = now
+    else
+        local dTok = curTokens - lastSteadyTokenVal
+        lastSteadyTokenVal = curTokens
+        if dTok > 0 and dTok <= STEADY_TOKEN_BURST_CAP then
+            table.insert(steadyTokenEvents, { t = now, d = dTok })
+        end
+    end
+    local tokCutoff = now - STEADY_TOKEN_WINDOW_SEC
+    while #steadyTokenEvents > 0 and steadyTokenEvents[1].t < tokCutoff do
+        table.remove(steadyTokenEvents, 1)
+    end
     if (not force) and (now - lastRollingSampleAt) < 1.5 then
         return
     end
@@ -1207,6 +1230,30 @@ function State.getRollingRatePerSec(statCode)
         return perHour / 3600
     end
     return 0
+end
+
+function State.getSteadyTokenRatePerSec()
+    if #steadyTokenEvents == 0 or steadyTokenWindowStartAt <= 0 then
+        return 0
+    end
+    local now = os.clock()
+    local tokCutoff = now - STEADY_TOKEN_WINDOW_SEC
+    while #steadyTokenEvents > 0 and steadyTokenEvents[1].t < tokCutoff do
+        table.remove(steadyTokenEvents, 1)
+    end
+    if #steadyTokenEvents == 0 then
+        return 0
+    end
+    local sum = 0
+    for _, ev in ipairs(steadyTokenEvents) do
+        sum = sum + (tonumber(ev.d) or 0)
+    end
+    local span = math.min(STEADY_TOKEN_WINDOW_SEC, math.max(1, now - steadyTokenWindowStartAt))
+    local rate = sum / span
+    if rate ~= rate or rate == math.huge or rate < 0 then
+        return 0
+    end
+    return rate
 end
 
 function State.getTimeCoinInfo()

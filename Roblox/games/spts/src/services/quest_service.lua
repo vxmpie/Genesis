@@ -36,7 +36,7 @@ local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
 local periodicClaimAttemptAt = {}
-local claimingPeriodic = {}
+local isClaimingPeriodic = false
 local lastSpecialNpcTalkAt = 0
 local lastSpecialClaimAt = 0
 
@@ -707,7 +707,7 @@ local function findPeriodicReq(info, dataKey, qKey)
 end
 
 local function claimPeriodic(remoteTag, dataKey)
-    if claimingPeriodic[dataKey] then
+    if isClaimingPeriodic then
         return 0
     end
     local data = State.getClientData()
@@ -735,11 +735,14 @@ local function claimPeriodic(remoteTag, dataKey)
     if #readyKeys == 0 then
         return 0
     end
-    claimingPeriodic[dataKey] = true
+    isClaimingPeriodic = true
     task.spawn(function()
         local claimed = 0
         local ok, err = pcall(function()
             for idx, qKey in ipairs(readyKeys) do
+                if not State.running then
+                    break
+                end
                 local cdKey = remoteTag .. ":" .. tostring(qKey)
                 if State.fireRemote({ remoteTag, qKey, "Claim" }) then
                     periodicClaimAttemptAt[cdKey] = os.clock() + 15.0
@@ -753,7 +756,7 @@ local function claimPeriodic(remoteTag, dataKey)
                 Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
             end
         end)
-        claimingPeriodic[dataKey] = false
+        isClaimingPeriodic = false
         if not ok then
             Watcher.recordAction("QUEST", "claimPeriodic err: " .. tostring(err))
         end
@@ -1313,7 +1316,7 @@ function QuestService.destroy()
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}
-    claimingPeriodic = {}
+    isClaimingPeriodic = false
     lastSpecialNpcTalkAt = 0
     lastSpecialClaimAt = 0
 end

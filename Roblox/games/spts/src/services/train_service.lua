@@ -145,6 +145,8 @@ local btOverclockState = {
     gatedSteps = {},
     activeStepIdx = 0,
     baseStepIdx = 0,
+    lastBtMulti = 0,
+    waitReqNeededBT = 0,
 }
 
 local function formatBtStepLabel(step)
@@ -231,11 +233,24 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     local overclockEnabled = (btMode == "Death-Train")
         and (Config.get("tr_bt_chain_overclock") == true)
         and (Config.get("tr_zone_mode") ~= "Manual")
-    local overclockSteps = math.clamp(math.floor(tonumber(Config.get("tr_bt_chain_overclock_steps")) or 1), 0, 2)
+    local overclockSteps = math.clamp(math.floor(tonumber(Config.get("tr_bt_chain_overclock_steps")) or 2), 0, 3)
     local btBucket = math.floor(math.log10(math.max(1, bt)) * 4)
     local baseStep = ladder[bestStepIdx]
     local baseKey = string.format("%d:%d", baseStep.chainIdx, baseStep.areaIdx)
     local nowClock = os.clock()
+    local curBtMulti = tonumber(State.getMultiplier("BT")) or 0
+    if curBtMulti > 0 and (btOverclockState.lastBtMulti or 0) > 0 and curBtMulti > btOverclockState.lastBtMulti then
+        btOverclockState.gatedSteps = {}
+        btOverclockState.probeRetreatAborts = {}
+        btOverclockState.baselineStartAt = 0
+        btOverclockState.baselineStepKey = nil
+        btOverclockState.baselineRatePerSec = 0
+        btOverclockState.probeStepKey = nil
+        clearBtOverclockActiveWindow()
+    end
+    if curBtMulti > 0 then
+        btOverclockState.lastBtMulti = curBtMulti
+    end
 
     if isRetreating then
         if not btOverclockState.wasRetreating then
@@ -315,30 +330,45 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
         and (btOverclockState.baselineRatePerSec > 0)
 
     local candidateIdx = nil
-    local anySameChainHigher = false
+    local anyEligibleHigher = false
+    local anyUnlockedHigher = false
+    local anyGatedHigher = false
+    local nextLockedMinReq = nil
     if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 then
-        local sameChainCount = 0
+        local scannedCount = 0
         for idx = bestStepIdx + 1, #ladder do
             local st = ladder[idx]
-            if st.chainIdx == bestChainIdx then
-                sameChainCount = sameChainCount + 1
-                anySameChainHigher = true
-                if baselineReady then
-                    local reqBt = tonumber(st.reqBT) or 0
-                    if reqBt <= (bt * 1.45) then
+            local isSameChainHigher = (st.chainIdx == bestChainIdx)
+            local isNextChainEntry = (st.chainIdx == bestChainIdx + 1)
+                and (st.areaIdx == 1)
+                and ((tonumber(st.give) or 0) > (tonumber(baseStep.give) or 0))
+            if isSameChainHigher or isNextChainEntry then
+                scannedCount = scannedCount + 1
+                anyEligibleHigher = true
+                local minReq = tonumber(st.minReqBT) or tonumber(st.reqBT) or 0
+                if bt >= minReq then
+                    anyUnlockedHigher = true
+                    if baselineReady then
                         local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
                         local gated = btOverclockState.gatedSteps[sKey]
                         local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
-                        if (not gated) or (bt >= gated.btAtGate * unlockMult) then
-                            if gated and bt >= gated.btAtGate * unlockMult then
-                                btOverclockState.gatedSteps[sKey] = nil
-                                btOverclockState.probeRetreatAborts[sKey] = nil
-                            end
+                        if gated and bt >= gated.btAtGate * unlockMult then
+                            btOverclockState.gatedSteps[sKey] = nil
+                            btOverclockState.probeRetreatAborts[sKey] = nil
+                            gated = nil
+                        end
+                        if gated then
+                            anyGatedHigher = true
+                        else
                             candidateIdx = idx
                         end
                     end
+                else
+                    if (not nextLockedMinReq) or minReq < nextLockedMinReq then
+                        nextLockedMinReq = minReq
+                    end
                 end
-                if sameChainCount >= overclockSteps then
+                if scannedCount >= overclockSteps then
                     break
                 end
             end
@@ -347,6 +377,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
 
     local chosenIdx = bestStepIdx
     if candidateIdx and ladder[candidateIdx] then
+        btOverclockState.waitReqNeededBT = 0
         chosenIdx = candidateIdx
         local chosenStep = ladder[chosenIdx]
         local chosenKey = string.format("%d:%d", chosenStep.chainIdx, chosenStep.areaIdx)
@@ -414,16 +445,29 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     else
         btOverclockState.probeStepKey = nil
         clearBtOverclockActiveWindow()
-        if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 and anySameChainHigher then
-            btOverclockState.state = baselineReady and "GATE-LOCKED" or "BASELINING"
+        if overclockEnabled and overclockSteps > 0 and bestChainIdx > 0 and anyEligibleHigher then
+            if not anyUnlockedHigher then
+                btOverclockState.state = "WAIT-REQ"
+                btOverclockState.waitReqNeededBT = nextLockedMinReq or 0
+            elseif not baselineReady then
+                btOverclockState.state = "BASELINING"
+                btOverclockState.waitReqNeededBT = 0
+            elseif anyGatedHigher then
+                btOverclockState.state = "GATE-LOCKED"
+                btOverclockState.waitReqNeededBT = 0
+            else
+                btOverclockState.state = "BASELINING"
+                btOverclockState.waitReqNeededBT = 0
+            end
         else
             btOverclockState.state = "OFF"
+            btOverclockState.waitReqNeededBT = 0
         end
     end
 
     if chosenIdx == bestStepIdx then
         local sinceRetreatReturn = nowClock - (btOverclockState.returnedFromRetreatAt or 0)
-        if btOverclockState.baselineStepKey ~= baseKey then
+        if btOverclockState.baselineStepKey ~= baseKey or btOverclockState.baselineStartAt <= 0 then
             btOverclockState.baselineStepKey = baseKey
             btOverclockState.baselineStartAt = nowClock
             btOverclockState.baselineStartBT = bt
@@ -1094,11 +1138,15 @@ function TrainService.getBtLadderTelemetry()
     local ratio = effMaxHp / bt
     local baseRate = tonumber(btOverclockState.baselineRatePerSec) or 0
     local activeNetRate = tonumber(btOverclockState.activeNetRatePerSec) or 0
+    local ocStateStr = tostring(btOverclockState.state or "OFF")
+    if ocStateStr == "WAIT-REQ" and (tonumber(btOverclockState.waitReqNeededBT) or 0) > 0 then
+        ocStateStr = string.format("WAIT-REQ (%s)", State.formatNumber(btOverclockState.waitReqNeededBT))
+    end
     local text = string.format(
         "BT Ladder: %s | Next: %s | Overclock: %s | HP/BT: %.2fx",
         tostring(btOverclockState.currentStepLabel or "None"),
         tostring(btOverclockState.nextStepLabel or "None"),
-        tostring(btOverclockState.state or "OFF"),
+        ocStateStr,
         ratio
     )
     return {
@@ -1781,15 +1829,20 @@ local function trainBT()
                 local reqMulti = tonumber(ch.reqMulti) or 0
                 local areaStart = tonumber(ch.areaStartBT) or 0
                 local baseReq = (reqMulti > 0) and reqMulti or ((areaStart > 0) and areaStart or (tonumber(ch.reqStat) or 0))
+                local minBaseReq = (areaStart > 0) and areaStart or baseReq
                 local reqGrowth = tonumber(ch.reqGrowth) or 2.65
                 local chGive = math.max(1, tonumber(ch.give) or 1)
                 local giveGrowth = tonumber(ch.giveGrowth) or 2
                 for vIdx, area in ipairs(verifiedAreas) do
+                    local minReqBT = minBaseReq * (reqGrowth ^ math.max(0, vIdx - 1))
+                    local safeReqBT = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
                     table.insert(ladder, {
                         chainIdx = ch.id,
                         areaIdx = vIdx,
                         area = area,
-                        reqBT = baseReq * (reqGrowth ^ math.max(0, vIdx - 1)),
+                        minReqBT = minReqBT,
+                        safeReqBT = safeReqBT,
+                        reqBT = safeReqBT,
                         give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
                         isDeath = false,
                     })
@@ -1838,7 +1891,7 @@ local function trainBT()
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
                 local ocOn = (btMode == "Death-Train")
                     and (Config.get("tr_bt_chain_overclock") == true)
-                    and ((tonumber(Config.get("tr_bt_chain_overclock_steps")) or 1) > 0)
+                    and ((tonumber(Config.get("tr_bt_chain_overclock_steps")) or 2) > 0)
                 local minHyst = ocOn and 15 or 5
                 local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
                 if not btRetreatActive and hpPct <= retreatPct then

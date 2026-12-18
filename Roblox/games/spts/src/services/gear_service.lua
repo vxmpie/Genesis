@@ -639,7 +639,9 @@ function GearService.getActivePresenceInfo()
         primaryBonus = tonumber(lastEquippedPresence.primaryBonus) or 0
     end
     local verified = false
-    if equippedAura ~= nil then
+    if bestPrimary <= 0 then
+        verified = (equippedAura ~= nil)
+    elseif equippedAura ~= nil then
         if bestUid ~= nil then
             verified = (tostring(equippedAura) == tostring(bestUid))
         else

@@ -2110,7 +2110,7 @@ def test_spts_v5_1_contracts() -> None:
     check(
         "v5.1 BT Chain Overclock: config, 7s probe, 15% re-test gate, hysteresis, & telemetry",
         "tr_bt_chain_overclock = true" in cfg_src
-        and "tr_bt_chain_overclock_steps = 1" in cfg_src
+        and "tr_bt_chain_overclock_steps = 2" in cfg_src
         and "resolveBtOverclockStep(" in train_src
         and "probeStartAt" in train_src
         and "probeStartBT" in train_src
@@ -2285,10 +2285,10 @@ def test_spts_v5_2_contracts() -> None:
 
     oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
     check(
-        "v5.2.1 BT Overclock: >=92% HP probe guard, 1.45x reqBT cap, 1.30x probe-abort unlock",
+        "v5.2.1 BT Overclock: >=92% HP probe guard, minReqBT unlock gate, 1.30x probe-abort unlock",
         "hpPct < 92" in oc_block
         and '"WAITING_HP"' in oc_block
-        and "bt * 1.45" in oc_block
+        and "minReqBT" in oc_block
         and "unlockMult = 1.30" in oc_block
         and "btOverclockState.activeStepIdx = bestStepIdx" in oc_block,
     )
@@ -2934,13 +2934,13 @@ def test_v5_7_2_periodic_pacing_and_presence_guard_contracts() -> None:
     claim_block = quest_src.split("local function claimPeriodic(", 1)[1].split("\nend\n", 1)[0]
     quest_destroy_block = quest_src.split("function QuestService.destroy()", 1)[1].split("\nend", 1)[0]
     check(
-        "v5.7.2 QuestService claimPeriodic Pacing: per-bag claimingPeriodic guard + async task.spawn + 0.45s task.wait",
-        "local claimingPeriodic = {}" in quest_src
-        and "claimingPeriodic[dataKey]" in claim_block
+        "v5.7.2 QuestService claimPeriodic Pacing: single isClaimingPeriodic guard + async task.spawn + 0.45s task.wait",
+        "local isClaimingPeriodic = false" in quest_src
+        and "isClaimingPeriodic" in claim_block
         and "task.spawn(" in claim_block
         and "task.wait(0.45)" in claim_block
         and "pcall(" in claim_block
-        and "claimingPeriodic = {}" in quest_destroy_block,
+        and "isClaimingPeriodic = false" in quest_destroy_block,
     )
 
     presence_block = gear_src.split("local function equipBestPresenceForStat(", 1)[1].split("\nend\n", 1)[0]
@@ -2953,6 +2953,69 @@ def test_v5_7_2_periodic_pacing_and_presence_guard_contracts() -> None:
     check(
         "v5.7.2 CombatService resetTransientState: calls resetBlitzYieldSnapshot()",
         "resetBlitzYieldSnapshot()" in reset_block,
+    )
+
+
+def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+
+    train_bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    tele_block = train_src.split("function TrainService.getBtLadderTelemetry()", 1)[1].split("\nend\n", 1)[0]
+    check(
+        "v5.8 BT Overclock: minReqBT/safeReqBT ladder, 0..3 steps, next-chain entry, WAIT-REQ vs GATE-LOCKED, BT multi reset",
+        "minReqBT =" in train_bt_block
+        and "safeReqBT =" in train_bt_block
+        and "reqBT = safeReqBT" in train_bt_block
+        and "bt * 1.45" not in oc_block
+        and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 2), 0, 3)" in oc_block
+        and "st.chainIdx == bestChainIdx + 1" in oc_block
+        and "st.areaIdx == 1" in oc_block
+        and "bt >= minReq" in oc_block
+        and '"WAIT-REQ"' in oc_block
+        and '"GATE-LOCKED"' in oc_block
+        and "WAIT-REQ (%s)" in tele_block
+        and "lastBtMulti" in oc_block
+        and "btOverclockState.gatedSteps = {}" in oc_block,
+    )
+
+    check(
+        "v5.8 Config & UI: default tr_bt_chain_overclock_steps = 2, _v58_bt_overclock_migrated, slider 0..3",
+        "tr_bt_chain_overclock_steps = 2" in cfg_src
+        and "_v58_bt_overclock_migrated" in cfg_src
+        and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 3, 0, " step")' in tr_ui_src
+        and "tr_bt_chain_overclock_steps = 2" in cmd_ui_src,
+    )
+
+    roi_block = up_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
+    check(
+        "v5.8 Steady Token ROI: State.getSteadyTokenRatePerSec() filters >500 burst deltas & UpgradeService prefers it",
+        "function State.getSteadyTokenRatePerSec()" in state_src
+        and "STEADY_TOKEN_BURST_CAP = 500" in state_src
+        and "STEADY_TOKEN_WINDOW_SEC = 300" in state_src
+        and "State.getSteadyTokenRatePerSec" in roi_block,
+    )
+
+    claim_block = quest_src.split("local function claimPeriodic(", 1)[1].split("\nend\n", 1)[0]
+    check(
+        "v5.8 QuestService claimPeriodic: single isClaimingPeriodic lock & State.running loop guard",
+        "local isClaimingPeriodic = false" in quest_src
+        and "claimingPeriodic" not in quest_src
+        and "if not State.running then" in claim_block,
+    )
+
+    presence_info_block = gear_src.split("function GearService.getActivePresenceInfo()", 1)[1].split("\nend\n", 1)[0]
+    check(
+        "v5.8 GearService getActivePresenceInfo: bestPrimary <= 0 verifies equippedAura ~= nil",
+        "if bestPrimary <= 0 then" in presence_info_block
+        and "verified = (equippedAura ~= nil)" in presence_info_block,
     )
 
 
@@ -3161,6 +3224,7 @@ def main() -> int:
     test_v5_7_adaptive_blitz_and_rep_contracts()
     test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts()
     test_v5_7_2_periodic_pacing_and_presence_guard_contracts()
+    test_v5_8_bt_overclock_unlock_and_steady_token_roi()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
