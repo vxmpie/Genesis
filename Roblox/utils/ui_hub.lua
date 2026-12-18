@@ -3380,6 +3380,7 @@ function UIHub.attachSettingsTab(window, opts)
             Values = { "Off", "This Game", "All Games" },
             Default = readAutoStartMode(),
             Multi = false,
+            Tooltip = "Keep Off if using Executor Auto-Execute (e.g. Delta autoexec) to prevent double-boot on server hop",
             Callback = function(val)
                 if type(val) == "string" then
                     writeAutoStartMode(val)

@@ -108,15 +108,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         return false
     end
     local myMaxHp = State.getEffectiveMaxHp()
-    local theirChar = attackerPlr.Character
-    local theirHum = theirChar and theirChar:FindFirstChildOfClass("Humanoid")
-    local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
-    local theirMaxHp = 0
-    if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") and tonumber(theirMaxHpVal.Value) and tonumber(theirMaxHpVal.Value) > 0 then
-        theirMaxHp = tonumber(theirMaxHpVal.Value)
-    elseif theirHum and theirHum.MaxHealth > 0 then
-        theirMaxHp = theirHum.MaxHealth
-    end
+    local theirMaxHp = State.getPlayerRealMaxHp(attackerPlr)
     if theirMaxHp <= 0 then
         return false
     end
@@ -221,41 +213,6 @@ end
 -- --- Dodge Triggers ---
 function DodgeService.setCounterHandler(fn)
     counterHandler = fn
-end
-
-local function getPlayerRep(plr)
-    if not plr then
-        return 0
-    end
-    local attr = plr:GetAttribute("Reputation")
-    if type(attr) == "number" then
-        return attr
-    end
-    local ls = plr:FindFirstChild("leaderstats")
-    local st = ls and ls:FindFirstChild("Status")
-    if st then
-        if type(st.Value) == "number" then
-            return st.Value
-        end
-        local txt = string.lower(tostring(st.Value or ""))
-        if string.find(txt, "villain", 1, true)
-            or string.find(txt, "criminal", 1, true)
-            or string.find(txt, "lawbreaker", 1, true)
-            or string.find(txt, "devil", 1, true)
-        then
-            return -100
-        end
-        if string.find(txt, "hero", 1, true)
-            or string.find(txt, "guard", 1, true)
-            or string.find(txt, "protect", 1, true)
-        then
-            return 100
-        end
-        if string.find(txt, "innocent", 1, true) then
-            return 0
-        end
-    end
-    return 0
 end
 
 local function hasNearbyThreatPlayer(centerPos, radius)
@@ -393,7 +350,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
         return false
     end
     local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
-    local skipCounterForGoodRep = protectGoodRep and (getPlayerRep(attackerPlr) >= 0)
+    local skipCounterForGoodRep = protectGoodRep and (State.getPlayerReputation(attackerPlr) >= 0)
     if not skipCounterForGoodRep and Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
         local okC, countered = pcall(counterHandler, attackerPlr, reason)
         if okC and countered == true then

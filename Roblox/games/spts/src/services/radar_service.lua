@@ -118,13 +118,7 @@ function RadarService.inspectPlayer(plr)
     local hp = hum and hum.Health or 0
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
-    local maxHpVal = hum and hum:FindFirstChild("MaxHP", true)
-    local maxHp = 0
-    if maxHpVal and maxHpVal:IsA("ValueBase") and tonumber(maxHpVal.Value) and tonumber(maxHpVal.Value) > 0 then
-        maxHp = tonumber(maxHpVal.Value)
-    elseif hum and hum.MaxHealth > 0 then
-        maxHp = hum.MaxHealth
-    end
+    local maxHp = State.getPlayerRealMaxHp(hum)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false

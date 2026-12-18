@@ -290,8 +290,8 @@ def test_spts_contracts() -> None:
         and "bt >= (dmg * 10)" in train_src,
     )
     check(
-        "Contract: RepService reads Reputation attr, enforces DmgVillains/DmgHeroes/DmgInnocents, SafeZoneShield/ForceField, Player PvP remotes",
-        'GetAttribute("Reputation")' in rep_src
+        "Contract: RepService reads Reputation attr (via State), enforces DmgVillains/DmgHeroes/DmgInnocents, SafeZoneShield/ForceField, Player PvP remotes",
+        "RepService.getPlayerReputation = State.getPlayerReputation" in rep_src
         and '"DmgVillains"' in rep_src
         and '"DmgHeroes"' in rep_src
         and '"DmgInnocents"' in rep_src
@@ -1245,7 +1245,6 @@ def test_phase3_contracts() -> None:
         and 'q_priority_2 = "Main"' in cfg_src
         and 'q_priority_3 = "Weekly"' in cfg_src
         and 'q_priority_4 = "Special"' in cfg_src
-        and "q_follow_priority_in_train = true" in cfg_src
         and "event_auto_farm_enabled = false" in cfg_src
         and "event_auto_claim_enabled = true" in cfg_src
         and "event_min_readiness_pct = 1" in cfg_src
@@ -1411,9 +1410,9 @@ def test_crowd_and_prox_hop_contracts() -> None:
 
     prox_fn = train_src.split("local function checkProximityThreat()")[1].split("function TrainService.stepBootAndNotices()")[0]
     check(
-        "Proximity Threat: smart-only uses MaxHP ValueBase + getEffectiveMaxHp; Server Hop uses lower-server hop + SafeZone fallback",
+        "Proximity Threat: smart-only uses State.getPlayerRealMaxHp + getEffectiveMaxHp; Server Hop uses lower-server hop + SafeZone fallback",
         "State.getEffectiveMaxHp()" in prox_fn
-        and 'theirHum:FindFirstChild("MaxHP", true)' in prox_fn
+        and "State.getPlayerRealMaxHp(char)" in prox_fn
         and "theirHum.MaxHealth" not in prox_fn
         and 'Witness Hop (" .. plr.Name .. ")"' in prox_fn
         and "isCrowdHop = true" in prox_fn
@@ -2438,10 +2437,8 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
 
     attack_plr_block = rep_src.split("local function attackPlayer(", 1)[1].split("local function endCounter(", 1)[0]
     check(
-        "v5.5 RepService: getPlayerRealMaxHp ValueBase helper & ForceField early return",
-        "local function getPlayerRealMaxHp(hum)" in rep_src
-        and 'hum:FindFirstChild("MaxHP", true)' in rep_src
-        and "getPlayerRealMaxHp(hum)" in rep_src
+        "v5.5 RepService: State.getPlayerRealMaxHp ValueBase helper & ForceField early return",
+        "State.getPlayerRealMaxHp(hum)" in rep_src
         and "formatTargetHp(" in rep_src
         and "if hasForceField then\n        return\n    end" in attack_plr_block,
     )
@@ -2639,11 +2636,13 @@ def test_v5_6_2_full_audit_polish_contracts() -> None:
         and "lastEquippedPresence = nil" in gear_destroy_block,
     )
 
-    rep_block = dodge_src.split("local function getPlayerRep(", 1)[1].split("local function hasNearbyThreatPlayer(", 1)[0]
+    state_src_v562 = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    rep_block = state_src_v562.split("function State.getPlayerReputation(", 1)[1].split("function State.getEffectiveMaxHp(", 1)[0]
     sky_blink_block = dodge_src.split("local function triggerPlayerSkyBlink(", 1)[1].split("local function isFriendlyAttacker(", 1)[0]
     check(
-        "v5.6.2 DodgeService: isCombatRetreating farm alignment & string Status rep fallback",
+        "v5.6.2 DodgeService: isCombatRetreating farm alignment & State.getPlayerReputation fallback",
         "State.isCombatRetreating == true" in sky_blink_block
+        and "State.getPlayerReputation(attackerPlr)" in dodge_src
         and '"villain"' in rep_block
         and '"hero"' in rep_block
         and '"innocent"' in rep_block
@@ -3428,12 +3427,117 @@ def test_v6_1_regressions_single_source_config_and_ui_overhaul() -> None:
         and '"gear_show_skins_ui"' in prog_ui_src
         and '{ showSkinsTog or "gear_show_skins_ui", true }' in prog_ui_src
         and 'hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")' in sys_ui_src
-        and '"Apply AFK Game Settings"' in sys_ui_src,
+        and '"AFK Settings"' in sys_ui_src,
+    )
+
+
+def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
+    univ_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "v6.2 Universal Compact Mode & Settings Tooltip: compactForGameHub + skipTimerResetPulse wired cleanly",
+        "compactForGameHub" in univ_src
+        and "skipTimerResetPulse" in univ_src
+        and "compactForGameHub = true" in ui_src
+        and "skipTimerResetPulse = true" in ui_src
+        and "Delta autoexec" in ui_hub_src,
+    )
+
+    check(
+        "v6.2 Settings & System Dedup + Live Reset Sync: perf_auto_save in ui.lua, Force GC in tab_system, live Reset Defaults sync",
+        'Theme.addToggle(cfgBox, "perf_auto_save"' in ui_src
+        and "Config.getAll()" in ui_src
+        and "dash_tr_enabled" in ui_src
+        and "State.setPaused(false)" in ui_src
+        and "Attaching Settings & SPTS Config..." in ui_src
+        and '"perf_auto_save"' not in sys_ui_src
+        and '"Wake 3D"' not in sys_ui_src
+        and '"Save JSON"' not in sys_ui_src
+        and '"Auto: SPTS"' not in sys_ui_src
+        and '"Auto: All"' not in sys_ui_src
+        and '"Force GC"' in sys_ui_src
+        and '"SPTS v6.2' in sys_ui_src,
+    )
+
+    check(
+        "v6.2 Service Deduplication & Version Labels: State.getPlayerRealMaxHp/getPlayerReputation & v6.2 labels",
+        "function State.getPlayerRealMaxHp(plrOrHum)" in state_src
+        and "function State.getPlayerReputation(plr)" in state_src
+        and "State.getPlayerRealMaxHp(" in dodge_src
+        and "State.getPlayerReputation(" in dodge_src
+        and 'FindFirstChild("MaxHP", true)' not in dodge_src
+        and "State.getPlayerRealMaxHp(" in radar_src
+        and 'FindFirstChild("MaxHP", true)' not in radar_src
+        and "State.getPlayerRealMaxHp(" in rep_src
+        and "RepService.getPlayerReputation = State.getPlayerReputation" in rep_src
+        and 'FindFirstChild("MaxHP", true)' not in rep_src
+        and "State.getPlayerRealMaxHp(" in train_src
+        and 'FindFirstChild("MaxHP", true)' not in train_src
+        and "q_follow_priority_in_train" not in cfg_src
+        and "q_follow_priority_in_train" not in cmd_ui_src
+        and "q_follow_priority_in_train" not in train_src
+        and '"version": "v6.2"' in build_src
+        and "Genesis Hub SPTS v6.2 initialized" in init_src
+        and 'or "v6.2"' in watcher_src,
+    )
+
+    perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
+    perf_destroy_block = perf_src.split("function PerfService.destroy()", 1)[1]
+    check(
+        "v6.2 Endgame Feature #1: PerfService 60s Auto-GC under perf_extreme_afk",
+        "lastGcStepAt" in perf_fast_block
+        and "60.0" in perf_fast_block
+        and 'pcall(collectgarbage, "step", 200)' in perf_fast_block
+        and "lastGcStepAt = 0" in perf_destroy_block,
+    )
+
+    witness_block = combat_src.split("local function hasVisualWitness(", 1)[1].split("local function pruneBlitzSafeZones(", 1)[0]
+    strat_block = combat_src.split("function CombatService.getStrategySummary()", 1)[1].split("local function pickBestSafeMob(", 1)[0]
+    check(
+        "v6.2 Endgame Feature #2 & Witness Parity: getNextLockedZoneReadiness + Strategy/Watcher + Farm allowlist in hasVisualWitness",
+        "function CombatService.getNextLockedZoneReadiness()" in combat_src
+        and "CombatService.getNextLockedZoneReadiness()" in strat_block
+        and "nextZoneReadiness = nextZoneReadiness" in watcher_src
+        and 'Config.get("surv_prox_farm_allow_friends") == true' in witness_block
+        and 'Config.get("surv_prox_farm_allow_squad") == true' in witness_block,
+    )
+
+    check(
+        "v6.2 Endgame Feature #3 & UX Polish: Pack Planner, Next Unowned, collapsed Priority #1-#5, & compact Upgrade labels",
+        "function GearService.getPackPlannerSummary()" in gear_src
+        and "ctx.packPlannerLabel" in prog_ui_src
+        and '"Next Unowned"' in prog_ui_src
+        and '"up_show_prio_ui"' in prog_ui_src
+        and '{ showPrioTog or "up_show_prio_ui", true }' in prog_ui_src
+        and '"Fallback Stat (Quest Modes)"' in tr_ui_src
+        and "Used by Hover Above and Auto Smart when hovering" in cb_ui_src
+        and '"%s x%s (%s)"' in up_src
+        and '"%s -> x%s (%s)"' not in up_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.2 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -3480,6 +3584,7 @@ def main() -> int:
     test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts()
     test_v6_0_cleanup_dedup_and_bug_sweep()
     test_v6_1_regressions_single_source_config_and_ui_overhaul()
+    test_v6_2_final_polish_dedup_and_endgame_suite()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

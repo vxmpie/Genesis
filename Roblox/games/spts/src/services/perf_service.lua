@@ -41,6 +41,7 @@ local privacyApplied = false
 local vfxNukeApplied = false
 local hideDropVfxApplied = false
 local lowHpActive = false
+local lastGcStepAt = 0
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -577,6 +578,13 @@ function PerfService.stepFast()
     elseif lowHpActive then
         suppressLowHealthGui(false)
     end
+    if Config.get("perf_extreme_afk") == true then
+        local now = os.clock()
+        if (now - lastGcStepAt) >= 60.0 then
+            lastGcStepAt = now
+            pcall(collectgarbage, "step", 200)
+        end
+    end
 end
 
 function PerfService.getStats()
@@ -631,6 +639,7 @@ function PerfService.destroy()
     vfxNukeApplied = false
     hideDropVfxApplied = false
     potatoApplied = false
+    lastGcStepAt = 0
 end
 
 return PerfService

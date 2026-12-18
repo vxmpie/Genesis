@@ -64,24 +64,8 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_streamer_privacy", "Streamer Privacy Mode", "Hide overhead name tag and PlayerList while recording", function(val)
         PerfService.applyStreamerPrivacy(val)
     end)
-    Theme.addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
     hub:addPairedButtons(perfBox, {
-        Text = "Wake 3D",
-        Tooltip = "Restore 3D viewport rendering and close OLED AFK screen",
-        Func = function()
-            Config.set("perf_3d_disabled", false)
-            PerfService.set3dRenderDisabled(false)
-            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
-                ctx.afkOverlay:setVisible(false)
-            end
-            local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
-            if tog and type(tog.SetValue) == "function" then
-                pcall(tog.SetValue, tog, false)
-            end
-            hub:notify("Render", "3D Rendering restored", 2, "check")
-        end,
-    }, {
         Text = "AFK Screen",
         Tooltip = "Toggle OLED AFK Command Screen overlay manually",
         Func = function()
@@ -90,9 +74,8 @@ local function buildPerfAfkBox(ctx, tab)
                 ctx.afkOverlay:setVisible(nextVis)
             end
         end,
-    })
-    perfBox:AddButton({
-        Text = "Apply AFK Game Settings",
+    }, {
+        Text = "AFK Settings",
         Tooltip = "Apply optimal SPTS server-side AFK and FX settings",
         Func = function()
             local sent = TrainService.applyOptimalGameSettings()
@@ -152,7 +135,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v5 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.2 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -160,37 +143,16 @@ local function buildDiagnosticsSubTab(ctx, box)
             hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Save JSON",
-        Tooltip = "Save GenesisHub/settings/spts.json now",
+        Text = "Force GC",
+        Tooltip = "Run Lua garbage collection now and report freed memory",
         Func = function()
-            local ok = Config.save()
-            hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
-        end,
-    })
-
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
-
-    ctx.autoStartLabel = Theme.enableRichText(box:AddLabel({
-        Text = TabSystem.formatAutoStartRichText(),
-        DoesWrap = true,
-    }))
-    hub:addPairedButtons(box, {
-        Text = "Auto: SPTS",
-        Tooltip = "Set autostart.json to SPTS (This Game)",
-        Func = function()
-            local ok = State.setAutoStart("This Game")
-            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
-            hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Auto: All",
-        Tooltip = "Set autostart.json to All Games",
-        Func = function()
-            local ok = State.setAutoStart("All Games")
-            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
-            hub:notify("Auto-Start", ok and "Set autostart.json to All Games" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
+            local okBefore, beforeKb = pcall(collectgarbage, "count")
+            pcall(collectgarbage, "collect")
+            local okAfter, afterKb = pcall(collectgarbage, "count")
+            local freedMb = (okBefore and okAfter and type(beforeKb) == "number" and type(afterKb) == "number")
+                and math.max(0, (beforeKb - afterKb) / 1024)
+                or 0
+            hub:notify("Memory", string.format("GC complete (freed %.2f MB)", freedMb), 3, "cpu")
         end,
     })
 end

@@ -443,11 +443,20 @@ function Watcher.dumpNow()
         end
     end
     local blitzYield = nil
+    local nextZoneReadiness = nil
     local okCs, cs = pcall(require, "services/combat_service")
-    if okCs and type(cs) == "table" and type(cs.getBlitzYieldSummary) == "function" then
-        local okBy, byRes = pcall(cs.getBlitzYieldSummary)
-        if okBy then
-            blitzYield = byRes
+    if okCs and type(cs) == "table" then
+        if type(cs.getBlitzYieldSummary) == "function" then
+            local okBy, byRes = pcall(cs.getBlitzYieldSummary)
+            if okBy then
+                blitzYield = byRes
+            end
+        end
+        if type(cs.getNextLockedZoneReadiness) == "function" then
+            local okNz, nzRes = pcall(cs.getNextLockedZoneReadiness)
+            if okNz then
+                nextZoneReadiness = nzRes
+            end
         end
     end
 
@@ -456,7 +465,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -504,6 +513,7 @@ function Watcher.dumpNow()
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
         blitzYield = blitzYield,
+        nextZoneReadiness = nextZoneReadiness,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
@@ -818,7 +828,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

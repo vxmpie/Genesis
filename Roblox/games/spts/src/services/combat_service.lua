@@ -1173,12 +1173,14 @@ local function hasVisualWitness(originPos, radius)
     if r <= 0 then
         return false, nil
     end
+    local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
+    local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
     local nearestPlr = nil
     local nearestDist = r
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer
-            and not State.isFriendCached(plr, true)
-            and not KillLogService.isAllySquadMember(plr)
+            and not (allowFriends and State.isFriendCached(plr, true))
+            and not (allowSquad and KillLogService.isAllySquadMember(plr))
         then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -2175,6 +2177,78 @@ function CombatService.getHuntIndexTelemetryText()
     )
 end
 
+function CombatService.getNextLockedZoneReadiness()
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        return "Monster Zones Loading..."
+    end
+    local highestSafeId = 0
+    for _, z in ipairs(zones) do
+        if CombatService.isZoneSafe(z) and (tonumber(z.id) or 0) > highestSafeId then
+            highestSafeId = tonumber(z.id) or 0
+        end
+    end
+    local nextZone = nil
+    for _, z in ipairs(zones) do
+        local zid = tonumber(z.id) or 0
+        if zid > highestSafeId and not CombatService.isZoneSafe(z) then
+            if not nextZone or zid < (tonumber(nextZone.id) or math.huge) then
+                nextZone = z
+            end
+        end
+    end
+    if not nextZone then
+        return "All Monster Zones Safe!"
+    end
+
+    local fs = tonumber(State.getStat("FS")) or 0
+    local bt = tonumber(State.getStat("BT")) or 0
+    local pp = tonumber(State.getStat("PP")) or 0
+    local zoneFs = tonumber(nextZone.fs) or 0
+    local zoneBt = tonumber(nextZone.bt) or 0
+    local zonePp = tonumber(nextZone.pp) or 0
+    local protectAlive = Config.get("cb_protect_alive_time") ~= false
+    local reqHits = protectAlive and 20 or 12
+    local reqStrong = protectAlive and 4 or 3
+
+    local tankPct = 100
+    if zoneFs > 0 then
+        local mobDmg
+        if bt > zoneFs * 10 then
+            mobDmg = 0
+        elseif bt >= zoneFs and bt >= 1000 then
+            mobDmg = (zoneFs * zoneFs) / math.max(bt, 1)
+        else
+            mobDmg = zoneFs
+        end
+        if mobDmg > 0 then
+            local myMaxHp = State.getEffectiveMaxHp()
+            local hitsToDie = myMaxHp / mobDmg
+            local rh = tonumber(nextZone.rh)
+            if not rh or rh < 1 then
+                rh = 5
+            end
+            local strongestHitsToDie = hitsToDie / (rh * 1.2)
+            local ratio = math.min(hitsToDie / reqHits, strongestHitsToDie / reqStrong)
+            tankPct = math.clamp(math.floor(ratio * 100), 0, 100)
+        end
+    end
+
+    local ppPct = (zonePp > 0) and math.clamp(math.floor((pp / (zonePp * 10)) * 100), 0, 100) or 0
+    local fsPct = (zoneBt > 0) and math.clamp(math.floor((fs / zoneBt) * 100), 0, 100) or 0
+    local dpsPct = math.max(ppPct, fsPct)
+
+    local needHint = "(Almost Ready)"
+    if tankPct < 100 and dpsPct < 100 then
+        needHint = "(Need BT + DPS)"
+    elseif tankPct < 100 then
+        needHint = "(Need BT)"
+    elseif dpsPct < 100 then
+        needHint = "(Need PP/FS)"
+    end
+    return string.format("Next Locked (Zone %d): Tank %d%% | DPS %d%% %s", tonumber(nextZone.id) or 0, tankPct, dpsPct, needHint)
+end
+
 function CombatService.getStrategySummary()
     local unlocked = Registry.getUnlockedSkills() or {}
     local fs = tonumber(State.getStat("FS")) or 0
@@ -2256,6 +2330,7 @@ function CombatService.getStrategySummary()
             summary = summary .. string.format("\n<b>Blitz Yield:</b> %d low-yield zone(s) pruned", lastBlitzPrunedCount)
         end
     end
+    summary = summary .. "\n<b>Readiness:</b> " .. CombatService.getNextLockedZoneReadiness()
     return summary
 end
 

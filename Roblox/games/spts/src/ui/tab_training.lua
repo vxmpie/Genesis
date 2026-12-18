@@ -39,7 +39,7 @@ local function buildPilotSubTab(ctx, box)
     Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
     local savedMode = tostring(Config.get("tr_mode") or "Quest Priority Auto")
     if savedMode == "Main Quest Auto" then
-        savedMode = (Config.get("q_follow_priority_in_train") == false) and "Main Quest Only" or "Quest Priority Auto"
+        savedMode = "Quest Priority Auto"
     end
     local modeDd = box:AddDropdown("tr_mode", {
         Values = { "Quest Priority Auto", "Main Quest Only", "Single Stat", "Smart Balanced", "Target Queue" },
@@ -58,7 +58,8 @@ local function buildPilotSubTab(ctx, box)
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },
         Default = Config.get("tr_fallback_stat"),
-        Text = "Fallback Stat After Quests",
+        Text = "Fallback Stat (Quest Modes)",
+        Tooltip = "Used by Quest Priority Auto and Main Quest Only once active quest goals are met",
         Callback = function(val)
             Config.set("tr_fallback_stat", tostring(val))
         end,

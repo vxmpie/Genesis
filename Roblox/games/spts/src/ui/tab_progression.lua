@@ -319,10 +319,16 @@ local function buildMultipliersSubTab(ctx, box)
     })
     Theme.bindDependency(hub, cheapestDep, { { buyModeDd or "up_buy_mode", "Cheapest First" } })
 
+    local showPrioTog = box:AddToggle("up_show_prio_ui", {
+        Text = "Show Priority Order (#1-#5)",
+        Default = false,
+        Tooltip = "Expand or collapse custom multiplier priority order (#1-#5)",
+    })
+    local prioDep = hub:addDependencyBox(box)
     local prioChoices = { "PP", "BT", "FS", "MS", "JF", "None" }
     for idx = 1, 5 do
         local key = "up_priority_" .. tostring(idx)
-        box:AddDropdown(key, {
+        prioDep:AddDropdown(key, {
             Values = prioChoices,
             Default = Config.get(key),
             Text = "Priority #" .. tostring(idx),
@@ -331,6 +337,7 @@ local function buildMultipliersSubTab(ctx, box)
             end,
         })
     end
+    Theme.bindDependency(hub, prioDep, { { showPrioTog or "up_show_prio_ui", true } })
 
     box:AddInput("up_token_reserve", {
         Default = tostring(Config.get("up_token_reserve") or 0),
@@ -505,6 +512,13 @@ end
 
 local function buildPacksShopSubTab(ctx, box)
     local hub = ctx.hub
+    local okPlan, initPlanTxt = pcall(function()
+        return select(1, GearService.getPackPlannerSummary())
+    end)
+    ctx.packPlannerLabel = Theme.enableRichText(box:AddLabel({
+        Text = (okPlan and type(initPlanTxt) == "string") and initPlanTxt or "<b>Pack Planner:</b> Loading...",
+        DoesWrap = true,
+    }))
     local packOpts = {}
     for _, p in ipairs(Registry.getPacks()) do
         table.insert(packOpts, p.label)
@@ -543,13 +557,34 @@ local function buildPacksShopSubTab(ctx, box)
             Config.set("pack_shard_reserve", tonumber(val) or 0)
         end,
     })
-    box:AddButton({
-        Text = "Roll Selected Pack Now",
+    hub:addPairedButtons(box, {
+        Text = "Roll Pack",
+        Tooltip = "Roll the currently selected Shard Collector pack now",
         Func = function()
             local id = tonumber(Config.get("pack_id")) or 1
             local cnt = tonumber(Config.get("pack_roll_count")) or 1
             GearService.rollPack(id, cnt)
             hub:notify("Shard Pack", string.format("Rolled Pack #%d x%d", id, cnt), 2, "sparkles")
+        end,
+    }, {
+        Text = "Next Unowned",
+        Tooltip = "Select the lowest incomplete Shard Pack automatically",
+        Func = function()
+            local summaryTxt, nextId = GearService.getPackPlannerSummary()
+            if type(summaryTxt) == "string" and ctx.packPlannerLabel then
+                ctx.setLabelIfChanged("packPlanner", ctx.packPlannerLabel, summaryTxt)
+            end
+            if not nextId then
+                hub:notify("Shard Pack", "All Shard Packs are 100% owned!", 3, "check")
+                return
+            end
+            Config.set("pack_id", nextId)
+            local targetOpt = Theme.findOptionByPattern(ctx.packOpts, nextId, "^#(%d+)")
+            local dd = hub.Options and hub.Options.pack_select_dd
+            if dd and targetOpt and type(dd.SetValue) == "function" then
+                pcall(dd.SetValue, dd, targetOpt)
+            end
+            hub:notify("Shard Pack", string.format("Selected Pack #%d", nextId), 2, "sparkles")
         end,
     })
 
@@ -704,6 +739,14 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                         pcall(btn.SetText, btn, txt)
                     end
                 end
+            end
+        end
+        if ctx.packPlannerLabel and Theme.isLabelVisible(ctx.packPlannerLabel) then
+            local okP, planTxt = pcall(function()
+                return select(1, GearService.getPackPlannerSummary())
+            end)
+            if okP and type(planTxt) == "string" then
+                ctx.setLabelIfChanged("packPlanner", ctx.packPlannerLabel, planTxt)
             end
         end
         if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then

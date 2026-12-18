@@ -16,19 +16,6 @@ local STALL_BLACKLIST_SEC = 4.5
 local BLACKLIST_DURATION_SEC = 120.0
 local MAX_SKILLS_PER_TICK = 3
 
-local STATUS_REP_FALLBACK = {
-    innocent = 0,
-    protector = 10,
-    guardian = 100,
-    superhero = 1000,
-    hero = 100,
-    lawbreaker = -10,
-    criminal = -100,
-    supervillain = -1000,
-    devilish = -5000,
-    villain = -100,
-}
-
 -- --- Module ---
 local RepService = {}
 
@@ -105,32 +92,7 @@ local function endKillingIntent()
 end
 
 -- --- Alignment & Target Safety ---
-function RepService.getPlayerReputation(plr)
-    if not plr then
-        return 0
-    end
-    local okAttr, attr = pcall(function()
-        return plr:GetAttribute("Reputation")
-    end)
-    if okAttr and type(attr) == "number" then
-        return attr
-    end
-    local ls = plr:FindFirstChild("leaderstats")
-    local st = ls and ls:FindFirstChild("Status")
-    if st then
-        local txt = string.lower(tostring(st.Value or ""))
-        if STATUS_REP_FALLBACK[txt] ~= nil then
-            return STATUS_REP_FALLBACK[txt]
-        end
-        if string.find(txt, "villain", 1, true) or string.find(txt, "criminal", 1, true) or string.find(txt, "lawbreaker", 1, true) or string.find(txt, "devil", 1, true) then
-            return -100
-        end
-        if string.find(txt, "hero", 1, true) or string.find(txt, "guard", 1, true) or string.find(txt, "protect", 1, true) then
-            return 100
-        end
-    end
-    return 0
-end
+RepService.getPlayerReputation = State.getPlayerReputation
 
 local function isProtectedTarget(plr)
     local char = plr and plr.Character
@@ -152,36 +114,22 @@ local function isProtectedTarget(plr)
     return false
 end
 
-local function getPlayerRealMaxHp(hum)
-    if not hum then
-        return 100
-    end
-    local maxHpVal = hum:FindFirstChild("MaxHP", true)
-    if maxHpVal and maxHpVal:IsA("ValueBase") then
-        local v = tonumber(maxHpVal.Value)
-        if v and v > 0 then
-            return v
-        end
-    end
-    local raw = tonumber(hum.MaxHealth)
-    if raw and raw > 0 then
-        return raw
-    end
-    return 100
-end
-
 local function formatTargetHp(hum)
     local hp = hum and tonumber(hum.Health) or 0
     local humMax = (hum and tonumber(hum.MaxHealth) and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local pct = math.clamp(math.floor((hp / humMax) * 100 + 0.5), 0, 100)
-    return string.format("%d%% / %s", pct, State.formatNumber(getPlayerRealMaxHp(hum)))
+    local realMax = State.getPlayerRealMaxHp(hum)
+    return string.format("%d%% / %s", pct, State.formatNumber(realMax > 0 and realMax or 100))
 end
 
 local function isSafeToEngage(hum, unlocked)
     if Config.get("rep_safe_only") ~= true then
         return true
     end
-    local maxHp = getPlayerRealMaxHp(hum)
+    local maxHp = State.getPlayerRealMaxHp(hum)
+    if maxHp <= 0 then
+        maxHp = 100
+    end
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
     local mult = State.getDamageMultiplier()
     local myFS = State.getStat("FS") * mult
@@ -381,7 +329,8 @@ local function selectBestTarget(unlocked)
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
                     if hum and hrp and isSafeToEngage(hum, unlocked) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-                        local score = getPlayerRealMaxHp(hum) + (dist * 0.25)
+                        local realMax = State.getPlayerRealMaxHp(hum)
+                local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
                         local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
                         if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
                             bestIsRevenge = isRev

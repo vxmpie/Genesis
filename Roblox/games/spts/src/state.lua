@@ -371,19 +371,93 @@ function State.getHpPercent()
     return math.clamp(pct, 0, 100)
 end
 
+local STATUS_REP_FALLBACK = {
+    innocent = 0,
+    protector = 10,
+    guardian = 100,
+    superhero = 1000,
+    hero = 100,
+    lawbreaker = -10,
+    criminal = -100,
+    supervillain = -1000,
+    devilish = -5000,
+    villain = -100,
+}
+
+function State.getPlayerRealMaxHp(plrOrHum)
+    if typeof(plrOrHum) ~= "Instance" then
+        return 0
+    end
+    local hum = nil
+    if plrOrHum:IsA("Humanoid") then
+        hum = plrOrHum
+    elseif plrOrHum:IsA("Player") then
+        local char = plrOrHum.Character
+        hum = char and char:FindFirstChildOfClass("Humanoid")
+    elseif plrOrHum:IsA("Model") then
+        hum = plrOrHum:FindFirstChildOfClass("Humanoid")
+    end
+    if not hum then
+        return 0
+    end
+    local maxHpVal = hum:FindFirstChild("MaxHP", true)
+    if maxHpVal and maxHpVal:IsA("ValueBase") then
+        local v = tonumber(maxHpVal.Value)
+        if v and v > 0 then
+            return v
+        end
+    end
+    local raw = tonumber(hum.MaxHealth)
+    if raw and raw > 0 then
+        return raw
+    end
+    return 0
+end
+
+function State.getPlayerReputation(plr)
+    if not plr then
+        return 0
+    end
+    local okAttr, attr = pcall(function()
+        return plr:GetAttribute("Reputation")
+    end)
+    if okAttr and type(attr) == "number" then
+        return attr
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    local st = ls and ls:FindFirstChild("Status")
+    if st then
+        if type(st.Value) == "number" then
+            return st.Value
+        end
+        local txt = string.lower(tostring(st.Value or ""))
+        if STATUS_REP_FALLBACK[txt] ~= nil then
+            return STATUS_REP_FALLBACK[txt]
+        end
+        if string.find(txt, "villain", 1, true)
+            or string.find(txt, "criminal", 1, true)
+            or string.find(txt, "lawbreaker", 1, true)
+            or string.find(txt, "devil", 1, true)
+        then
+            return -100
+        end
+        if string.find(txt, "hero", 1, true)
+            or string.find(txt, "guard", 1, true)
+            or string.find(txt, "protect", 1, true)
+        then
+            return 100
+        end
+        if string.find(txt, "innocent", 1, true) then
+            return 0
+        end
+    end
+    return 0
+end
+
 function State.getEffectiveMaxHp()
-    local hum = State.getHumanoid()
-    if hum then
-        local maxHpVal = hum:FindFirstChild("MaxHP", true)
-        if maxHpVal and maxHpVal:IsA("ValueBase") then
-            local v = tonumber(maxHpVal.Value)
-            if v and v > 0 then
-                return v
-            end
-        end
-        if hum.MaxHealth and hum.MaxHealth > 0 then
-            return hum.MaxHealth
-        end
+    local realMax = State.getPlayerRealMaxHp(State.getHumanoid())
+    if realMax > 0 then
+        return realMax
     end
     return State.getStat("BT") * 10
 end

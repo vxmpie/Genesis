@@ -1185,21 +1185,18 @@ function TrainService.resolveTargetStat()
     elseif mode == "Main Quest Only" then
         return resolveMainQuestStat()
     elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
-        if mode == "Quest Priority Auto" or Config.get("q_follow_priority_in_train") == true then
-            local target = QuestService.getNextPrioritizedTarget()
-            if target then
-                if target.statCode then
-                    return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
-                elseif target.kind == "extra" then
-                    return nil, "quest_mob"
-                end
+        local target = QuestService.getNextPrioritizedTarget()
+        if target then
+            if target.statCode then
+                return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
+            elseif target.kind == "extra" then
+                return nil, "quest_mob"
             end
-            if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
-                return nil, "quest_ready"
-            end
-            return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
         end
-        return resolveMainQuestStat()
+        if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
+            return nil, "quest_ready"
+        end
+        return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
     elseif mode == "Target Queue" then
         local queue = {
             { stat = "FS", key = "tr_target_fs" },
@@ -2343,15 +2340,7 @@ local function checkProximityThreat()
                 local isThreat = true
                 if prof.smartOnly then
                     if not isHostile then
-                        local theirHum = char:FindFirstChildOfClass("Humanoid")
-                        local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
-                        local theirMaxHp = 0
-                        if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") then
-                            local parsed = tonumber(theirMaxHpVal.Value)
-                            if parsed and parsed > 0 then
-                                theirMaxHp = parsed
-                            end
-                        end
+                        local theirMaxHp = State.getPlayerRealMaxHp(char)
                         if theirMaxHp <= 0 or myMaxHp <= 0 then
                             isThreat = true
                         else

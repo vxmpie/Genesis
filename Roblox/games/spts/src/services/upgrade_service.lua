@@ -77,7 +77,7 @@ end
 function UpgradeService.getButtonLabel(statCode)
     local price, nextMulti = UpgradeService.getUpgradeInfo(statCode)
     if price > 0 and nextMulti > 0 then
-        return string.format("%s -> x%s (%s)", statCode, State.formatNumber(nextMulti), State.formatNumber(price))
+        return string.format("%s x%s (%s)", statCode, State.formatNumber(nextMulti), State.formatNumber(price))
     elseif price > 0 then
         return string.format("%s (%s)", statCode, State.formatNumber(price))
     end

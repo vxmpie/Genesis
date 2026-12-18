@@ -135,7 +135,7 @@ local function isIntentionalTeleportWindow()
     return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
 end
 
-local function performAntiAfkPulse(nudgeCamera)
+local function performAntiAfkPulse(nudgeCamera, skipTimerResetPulse)
     pcall(function()
         VirtualUser:CaptureController()
         local cam = Workspace.CurrentCamera
@@ -149,6 +149,9 @@ local function performAntiAfkPulse(nudgeCamera)
             cam.CFrame = origCf
         end
     end)
+    if skipTimerResetPulse == true then
+        return
+    end
     if VirtualInputManager then
         pcall(function()
             VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
@@ -1175,51 +1178,57 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
         end,
     })
 
-    inspBox:AddInput("u_update_guard_webhook", {
-        Text = "Global Update Webhook URL",
-        Default = tostring(cfg.globalWebhookUrl or ""),
-        Numeric = false,
-        Finished = true,
-        Placeholder = "https://discord.com/api/webhooks/...",
-        Callback = function(val)
-            if Dumper.setGuardSettings then
-                Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
-            end
-        end,
-    })
+    local compactHub = type(opts) == "table" and opts.compactForGameHub == true
+
+    if not compactHub then
+        inspBox:AddInput("u_update_guard_webhook", {
+            Text = "Global Update Webhook URL",
+            Default = tostring(cfg.globalWebhookUrl or ""),
+            Numeric = false,
+            Finished = true,
+            Placeholder = "https://discord.com/api/webhooks/...",
+            Callback = function(val)
+                if Dumper.setGuardSettings then
+                    Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
+                end
+            end,
+        })
+    end
 
     guardStatusLabel = inspBox:AddLabel({
         Text = armedText(cfg.enabled ~= false, cfg.autoPause ~= false),
         DoesWrap = true,
     })
 
-    inspBox:AddButton({
-        Text = "Test Update Alert",
-        Func = function()
-            local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
-            local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
-                and latestCfg.globalWebhookUrl
-                or resolveFallbackWebhook(opts)
-            local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
-                gameName = "Place_" .. tostring(game.PlaceId),
-                placeId = game.PlaceId,
-                placeVersion = placeVer,
-                updatedIso = "",
-            }
-            local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
-                prevVersion = math.max(0, placeVer - 1),
-                remotesAdded = 0,
-                remotesRemoved = 0,
-                modulesAdded = 0,
-                modulesRemoved = 0,
-                modulesChanged = 0,
-                scriptsAdded = 0,
-                scriptsRemoved = 0,
-                scriptsChanged = 0,
-            }, "Test Alert (No Dump)")
-            hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
-        end,
-    })
+    if not compactHub then
+        inspBox:AddButton({
+            Text = "Test Update Alert",
+            Func = function()
+                local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+                local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
+                    and latestCfg.globalWebhookUrl
+                    or resolveFallbackWebhook(opts)
+                local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
+                    gameName = "Place_" .. tostring(game.PlaceId),
+                    placeId = game.PlaceId,
+                    placeVersion = placeVer,
+                    updatedIso = "",
+                }
+                local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
+                    prevVersion = math.max(0, placeVer - 1),
+                    remotesAdded = 0,
+                    remotesRemoved = 0,
+                    modulesAdded = 0,
+                    modulesRemoved = 0,
+                    modulesChanged = 0,
+                    scriptsAdded = 0,
+                    scriptsRemoved = 0,
+                    scriptsChanged = 0,
+                }, "Test Alert (No Dump)")
+                hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
+            end,
+        })
+    end
 
     if type(opts) == "table" and type(opts.onOverrideUpdatePause) == "function" then
         inspBox:AddButton({
@@ -2437,13 +2446,15 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Clipboard", ok and ("Copied GameId: " .. tostring(game.GameId)) or "Clipboard unavailable", 2, "copy")
             end,
         })
-        inspBox:AddButton({
-            Text = "Copy JobId",
-            Func = function()
-                local ok = copyText(game.JobId)
-                hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            inspBox:AddButton({
+                Text = "Copy JobId",
+                Func = function()
+                    local ok = copyText(game.JobId)
+                    hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
+                end,
+            })
+        end
         inspBox:AddButton({
             Text = "Export Console Logs",
             Func = function()
@@ -2927,14 +2938,16 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        perfTab:AddToggle("u_render3d", {
-            Text = "Turn Off 3D (AFK Blackscreen)",
-            Default = false,
-            Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
-            Callback = function(val)
-                applyRender3d(val == true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            perfTab:AddToggle("u_render3d", {
+                Text = "Turn Off 3D (AFK Blackscreen)",
+                Default = false,
+                Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
+                Callback = function(val)
+                    applyRender3d(val == true)
+                end,
+            })
+        end
         perfTab:AddToggle("u_fullbright", {
             Text = "Fullbright & No-Fog",
             Default = false,
@@ -2967,18 +2980,20 @@ function UniversalTab.attach(hub, opts)
                 pro.esp.setEnabled(val == true)
             end,
         })
-        hub:addDropdown(perfTab, "u_fps_cap", {
-            Text = "FPS Cap",
-            Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
-            Default = "60",
-            Multi = false,
-            Callback = function(val)
-                if type(val) == "string" then
-                    state.fpsCap = val
-                    applyFpsCap()
-                end
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            hub:addDropdown(perfTab, "u_fps_cap", {
+                Text = "FPS Cap",
+                Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
+                Default = "60",
+                Multi = false,
+                Callback = function(val)
+                    if type(val) == "string" then
+                        state.fpsCap = val
+                        applyFpsCap()
+                    end
+                end,
+            })
+        end
         pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
     end
 
@@ -3039,25 +3054,27 @@ function UniversalTab.attach(hub, opts)
                 applyUnlockZoom(val == true)
             end,
         })
-        local specNames = getOtherPlayerNames()
-        spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
-            Text = "Spectate Player",
-            Values = specNames,
-            Default = nil,
-            Multi = false,
-            Searchable = true,
-            Callback = function(val)
-                if type(val) == "string" and #val > 0 then
-                    spectatePlayer(val)
-                end
-            end,
-        })
-        camTab:AddButton({
-            Text = "Refresh Players",
-            Func = function()
-                refreshPlayerLists(true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            local specNames = getOtherPlayerNames()
+            spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
+                Text = "Spectate Player",
+                Values = specNames,
+                Default = nil,
+                Multi = false,
+                Searchable = true,
+                Callback = function(val)
+                    if type(val) == "string" and #val > 0 then
+                        spectatePlayer(val)
+                    end
+                end,
+            })
+            camTab:AddButton({
+                Text = "Refresh Players",
+                Func = function()
+                    refreshPlayerLists(true)
+                end,
+            })
+        end
         camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
@@ -3082,38 +3099,40 @@ function UniversalTab.attach(hub, opts)
     local protectTab = socialTabbox and socialTabbox:AddTab("Protect")
 
     if serverTab then
-        local playerNames = getOtherPlayerNames()
-        state.tpTarget = playerNames[1]
-        tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
-            Text = "Player TP",
-            Values = playerNames,
-            Default = playerNames[1],
-            Multi = false,
-            Searchable = true,
-            Callback = function(val)
-                state.tpTarget = val
-            end,
-        })
-        serverTab:AddButton({
-            Text = "Teleport to Player",
-            Func = function()
-                local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
-                local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
-                local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                if targetRoot and myRoot then
-                    myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
-                    hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
-                else
-                    hub:notify("Players", "Target player not found", 2, "alert-triangle")
-                end
-            end,
-        })
-        serverTab:AddButton({
-            Text = "Refresh Players",
-            Func = function()
-                refreshPlayerLists(true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            local playerNames = getOtherPlayerNames()
+            state.tpTarget = playerNames[1]
+            tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
+                Text = "Player TP",
+                Values = playerNames,
+                Default = playerNames[1],
+                Multi = false,
+                Searchable = true,
+                Callback = function(val)
+                    state.tpTarget = val
+                end,
+            })
+            serverTab:AddButton({
+                Text = "Teleport to Player",
+                Func = function()
+                    local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
+                    local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+                    local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    if targetRoot and myRoot then
+                        myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
+                        hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
+                    else
+                        hub:notify("Players", "Target player not found", 2, "alert-triangle")
+                    end
+                end,
+            })
+            serverTab:AddButton({
+                Text = "Refresh Players",
+                Func = function()
+                    refreshPlayerLists(true)
+                end,
+            })
+        end
 
         if type(serverTab.AddDivider) == "function" then
             serverTab:AddDivider("Server Telemetry")
@@ -3158,31 +3177,35 @@ function UniversalTab.attach(hub, opts)
                 end)
             end,
         })
-        attachSmartHop(hub, serverTab, state)
+        if opts.compactForGameHub ~= true then
+            attachSmartHop(hub, serverTab, state)
+        end
     end
 
     if protectTab then
-        protectTab:AddToggle("u_staff_detect", {
-            Text = "Staff / Mod Detector",
-            Default = false,
-            Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
-            Callback = function(val)
-                state.staffDetect = val == true
-                scanAllStaff(true)
-            end,
-        })
-        protectTab:AddToggle("u_staff_autoleave", {
-            Text = "Auto-Leave on Staff",
-            Default = false,
-            Risky = true,
-            Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
-            Callback = function(val)
-                state.staffAutoLeave = val == true
-                if state.staffAutoLeave and state.staffDetect then
+        if opts.compactForGameHub ~= true then
+            protectTab:AddToggle("u_staff_detect", {
+                Text = "Staff / Mod Detector",
+                Default = false,
+                Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
+                Callback = function(val)
+                    state.staffDetect = val == true
                     scanAllStaff(true)
-                end
-            end,
-        })
+                end,
+            })
+            protectTab:AddToggle("u_staff_autoleave", {
+                Text = "Auto-Leave on Staff",
+                Default = false,
+                Risky = true,
+                Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
+                Callback = function(val)
+                    state.staffAutoLeave = val == true
+                    if state.staffAutoLeave and state.staffDetect then
+                        scanAllStaff(true)
+                    end
+                end,
+            })
+        end
         protectTab:AddToggle("u_auto_rejoin", {
             Text = "Auto-Rejoin on Disconnect",
             Default = false,
@@ -3191,30 +3214,32 @@ function UniversalTab.attach(hub, opts)
                 state.autoRejoin = val == true
             end,
         })
-        staffStatusLabel = enableRichText(protectTab:AddLabel({
-            Text = formatStaffStatusText(),
-            DoesWrap = true,
-        }))
+        if opts.compactForGameHub ~= true then
+            staffStatusLabel = enableRichText(protectTab:AddLabel({
+                Text = formatStaffStatusText(),
+                DoesWrap = true,
+            }))
 
-        if type(protectTab.AddDivider) == "function" then
-            protectTab:AddDivider("Streamer / Privacy")
+            if type(protectTab.AddDivider) == "function" then
+                protectTab:AddDivider("Streamer / Privacy")
+            end
+            protectTab:AddToggle("u_streamer_mode", {
+                Text = "Streamer / Privacy Mode",
+                Default = false,
+                Tooltip = "Mask username, JobId, and sensitive telemetry fields",
+                Callback = function(val)
+                    state.streamerMode = val == true
+                    if type(hub.setPrivacyMode) == "function" then
+                        hub:setPrivacyMode(state.streamerMode)
+                    end
+                    if infoLabel and type(infoLabel.SetText) == "function" then
+                        local nextInfo = formatGameInfoText()
+                        lastInfoText = nextInfo
+                        pcall(infoLabel.SetText, infoLabel, nextInfo)
+                    end
+                end,
+            })
         end
-        protectTab:AddToggle("u_streamer_mode", {
-            Text = "Streamer / Privacy Mode",
-            Default = false,
-            Tooltip = "Mask username, JobId, and sensitive telemetry fields",
-            Callback = function(val)
-                state.streamerMode = val == true
-                if type(hub.setPrivacyMode) == "function" then
-                    hub:setPrivacyMode(state.streamerMode)
-                end
-                if infoLabel and type(infoLabel.SetText) == "function" then
-                    local nextInfo = formatGameInfoText()
-                    lastInfoText = nextInfo
-                    pcall(infoLabel.SetText, infoLabel, nextInfo)
-                end
-            end,
-        })
         protectTab:AddToggle("u_panic_hide", {
             Text = "Panic Hide UI",
             Default = false,
@@ -3244,7 +3269,7 @@ function UniversalTab.attach(hub, opts)
                     return
                 end
                 _G.GenesisAntiAfkHandled = now
-                performAntiAfkPulse(false)
+                performAntiAfkPulse(false, opts.skipTimerResetPulse == true)
             end
         end)
         table.insert(connections, pro.antiAfkConn)
@@ -3262,7 +3287,7 @@ function UniversalTab.attach(hub, opts)
                 end
                 if state.antiAfk then
                     _G.GenesisAntiAfkHandled = os.clock()
-                    performAntiAfkPulse(true)
+                    performAntiAfkPulse(true, opts.skipTimerResetPulse == true)
                 end
             end
         end)

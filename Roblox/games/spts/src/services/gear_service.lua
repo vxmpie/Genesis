@@ -195,6 +195,60 @@ function GearService.isPackOwned(packId)
     return ownedCount >= #packItems, ownedCount, #packItems
 end
 
+function GearService.getPackPlannerSummary()
+    local packs = Registry.getPacks()
+    local totalPacks = type(packs) == "table" and #packs or 0
+    local shards = tonumber(State.getStat("Shards")) or 0
+    if totalPacks == 0 then
+        return string.format('<font color="#94A3B8"><b>Pack Planner:</b> Loading... | Shards: %s</font>', State.formatNumber(shards)), nil
+    end
+
+    local completedCount = 0
+    local nextIncompletePackId = nil
+    local incompleteLines = {}
+    for _, p in ipairs(packs) do
+        local isDone, ownedCnt, totalCnt = GearService.isPackOwned(p.id)
+        if isDone then
+            completedCount = completedCount + 1
+        else
+            if nextIncompletePackId == nil then
+                nextIncompletePackId = p.id
+            end
+            if #incompleteLines < 4 then
+                local missing = math.max(0, (tonumber(totalCnt) or 0) - (tonumber(ownedCnt) or 0))
+                table.insert(
+                    incompleteLines,
+                    string.format(
+                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | %s/roll)</font>',
+                        tonumber(p.id) or 0,
+                        tonumber(ownedCnt) or 0,
+                        tonumber(totalCnt) or 0,
+                        missing,
+                        State.formatNumber(tonumber(p.price) or 0)
+                    )
+                )
+            end
+        end
+    end
+
+    if nextIncompletePackId == nil then
+        return string.format(
+            '<font color="#4ADE80"><b>All Shard Packs 100%% Owned!</b></font> (%d/%d | Shards: %s)',
+            completedCount,
+            totalPacks,
+            State.formatNumber(shards)
+        ), nil
+    end
+
+    local header = string.format(
+        '<font color="#F5B82E"><b>Pack Planner:</b> %d/%d Packs 100%%</font> | Shards: %s',
+        completedCount,
+        totalPacks,
+        State.formatNumber(shards)
+    )
+    return header .. "\n" .. table.concat(incompleteLines, "\n"), nextIncompletePackId
+end
+
 -- --- Equipment Controls ---
 function GearService.equipBestNow()
     local ok = State.fireRemote({ "InvRequest", "EquipBestEquipment_Request" })

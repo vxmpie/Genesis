@@ -199,7 +199,7 @@ local function buildStanceSkillsSubTab(ctx, box)
             Config.set("cb_position_mode", tostring(val))
         end,
     })
-    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
+    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs", nil, "Used by Hover Above and Auto Smart when hovering")
     hub:addSectionHeader(box, "SKILL ROTATION")
     local skillModeDd = box:AddDropdown("cb_skill_mode", {
         Values = { "Auto Smart", "Manual" },

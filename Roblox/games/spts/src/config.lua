@@ -160,7 +160,6 @@ local DEFAULTS = {
     q_priority_2 = "Main",
     q_priority_3 = "Weekly",
     q_priority_4 = "Special",
-    q_follow_priority_in_train = true,
     event_auto_farm_enabled = false,
     event_auto_accept_enabled = true,
     event_auto_claim_enabled = true,

@@ -306,6 +306,8 @@ local function attachUniversalTab(hub)
             dumper = UniversalDumper,
             buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
             onTiming = Watcher.recordTiming,
+            compactForGameHub = true,
+            skipTimerResetPulse = true,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
                     Watcher.recordAction(
@@ -394,6 +396,7 @@ local function attachSettingsTab(hub, onUnload)
                 Text = "Settings auto-save directly to GenesisHub/settings/spts.json (Single Source of Truth).",
                 DoesWrap = true,
             })
+            Theme.addToggle(cfgBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
             hub:addPairedButtons(cfgBox, {
                 Text = "Save Now",
                 Tooltip = "Write current SPTS settings to GenesisHub/settings/spts.json",
@@ -411,7 +414,32 @@ local function attachSettingsTab(hub, onUnload)
                         "Reset all SPTS gameplay settings to defaults?",
                         function()
                             Config.reset()
-                            hub:notify("SPTS Config", "Reset to defaults (reload hub to refresh UI)", 4, "refresh-cw")
+                            local defaults = Config.getAll()
+                            for k, v in pairs(defaults) do
+                                if type(v) == "boolean" then
+                                    local tog = hub.Toggles and hub.Toggles[k]
+                                    if tog and type(tog.SetValue) == "function" then
+                                        pcall(tog.SetValue, tog, v)
+                                    end
+                                elseif type(v) == "number" or type(v) == "string" or type(v) == "table" then
+                                    local opt = hub.Options and hub.Options[k]
+                                    if opt and type(opt.SetValue) == "function" then
+                                        pcall(opt.SetValue, opt, v)
+                                    end
+                                end
+                            end
+                            if hub.Toggles then
+                                local dashTr = hub.Toggles.dash_tr_enabled
+                                if dashTr and type(dashTr.SetValue) == "function" then
+                                    pcall(dashTr.SetValue, dashTr, defaults.tr_enabled == true)
+                                end
+                                local dashCb = hub.Toggles.dash_cb_enabled
+                                if dashCb and type(dashCb.SetValue) == "function" then
+                                    pcall(dashCb.SetValue, dashCb, defaults.cb_enabled == true)
+                                end
+                            end
+                            State.setPaused(false)
+                            hub:notify("SPTS Config", "Reset to defaults & synced UI live", 3, "refresh-cw")
                         end,
                         "alert-triangle"
                     )
@@ -563,7 +591,7 @@ function UI.init(onUnload)
         splash:setStep(4, "Loading Universal Core...")
         attachUniversalTab(hub)
 
-        splash:setStep(5, "Attaching Settings & SaveManager...")
+        splash:setStep(5, "Attaching Settings & SPTS Config...")
         attachSettingsTab(hub, onUnload)
     end)
     splash:finish()
