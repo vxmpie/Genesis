@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v6.3",
-    commit = "2861107",
-    builtAt = "2026-12-19 00:29",
+    version = "v6.3.1",
+    commit = "5ae50de",
+    builtAt = "2026-12-19 00:53",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "5ae50de", date = "2026-12-19", message = "fix(spts): ship v6.3.1 root-cause lock across 10 audit bugs" },
+        { hash = "77e2b25", date = "2026-12-19", message = "chore(spts): rebuild SPTS v6.3 main.lua bundle (2861107)" },
         { hash = "2861107", date = "2026-12-19", message = "feat(spts): ship v6.3 Final Lock dynamic discovery, 2-ring defense, bugfixes, and 24/7 endgame upgrades" },
         { hash = "e51f870", date = "2026-12-18", message = "chore(spts): rebuild SPTS v6.2 Phase 3 bundle (b3d063d)" },
         { hash = "b3d063d", date = "2026-12-18", message = "feat(spts): v6.2 Phase 3 final polish, cross-tab dedup, and endgame suite" },
         { hash = "80df860", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle for v6.1 Phase 2 (e45d720)" },
         { hash = "e45d720", date = "2026-12-18", message = "feat(spts): v6.1 Phase 2 regression fixes, single-source config, and 6-tab UI overhaul" },
         { hash = "5948741", date = "2026-12-18", message = "build(spts): rebuild main.lua for v6.0 phase 1" },
-        { hash = "86e3237", date = "2026-12-18", message = "refactor(spts): v6.0 phase 1 cleanup, deduplication, and bug sweep" },
-        { hash = "6d87923", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.4 Death-Train and SpecialNpc fixes" },
     },
 }
 end
@@ -2623,10 +2623,9 @@ local function buildAfkOverlay(hub, opts)
     end
 
     table.insert(conns, wakeBtn.MouseButton1Click:Connect(function()
+        ctrl:setVisible(false)
         if type(opts.onWake) == "function" then
             pcall(opts.onWake)
-        else
-            ctrl:setVisible(false)
         end
     end))
     table.insert(conns, pauseBtn.MouseButton1Click:Connect(function()
@@ -10745,7 +10744,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.3 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.3.1 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -11857,7 +11856,17 @@ function Registry.getLegWeights()
                                 local hasJf = string.find(low, "jf", 1, true) ~= nil or string.find(low, "jump", 1, true) ~= nil
                                 local hasReq = string.find(low, "req", 1, true) ~= nil or string.find(low, "need", 1, true) ~= nil
                                 if (hasMs or hasJf or hasReq) and not isMassOnlyWeightLabel(low) then
-                                    local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
+                                    local stripped = string.gsub(sub.Text, "[%d%.]+%s*[A-Za-z]*%s*[Ll][Bb][Ss]?", "")
+                                    stripped = string.gsub(stripped, "[%d%.]+%s*[A-Za-z]*%s*[Kk][Gg][Ss]?", "")
+                                    stripped = string.gsub(stripped, "[%d%.]+%s*[A-Za-z]*%s*[Tt][Oo][Nn][Ss]?", "")
+                                    local token = string.match(stripped, "[Rr][Ee][Qq][^%d]*([%d%.]+[A-Za-z]*)")
+                                        or string.match(stripped, "[Nn][Ee][Ee][Dd][^%d]*([%d%.]+[A-Za-z]*)")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Mm][Ss]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Jj][Ff]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Ss][Pp][Ee][Ee][Dd]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Jj][Uu][Mm][Pp]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)")
+                                    local parsed = State.parseShorthand(token or "")
                                     if parsed > 0 then
                                         if hasMs and not hasJf then
                                             if parsed > parsedMS then
@@ -15378,12 +15387,12 @@ function CombatService.getNextLockedZoneReadiness()
     local reqBT = 0
     local tankPct = 100
     if zoneFs > 0 then
-        reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
-        if bt > zoneFs * 10 or reqBT <= 0 then
-            tankPct = 100
+        if minHits <= hpBtRatio then
+            reqBT = (zoneFs * minHits) / hpBtRatio
         else
-            tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
+            reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
         end
+        tankPct = (bt > zoneFs * 10 or reqBT <= 0) and 100 or math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
     elseif zoneBt > 0 then
         reqBT = zoneBt * 0.4
         tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
@@ -16810,11 +16819,24 @@ local function handleRemoteClientEvent(...)
             return
         end
 
+        local subLow = string.lower(subTag)
+        if subLow == "end" or subLow == "stop" or subLow == "clear"
+            or subLow == "remove" or subLow == "despawn" or subLow == "cleanup"
+            or string.find(subLow, "despawn", 1, true) ~= nil
+            or string.find(subLow, "cleanup", 1, true) ~= nil
+        then
+            return
+        end
+
+        local monstersFolder = Workspace:FindFirstChild("Monsters")
         local genericAttacker = nil
         local genericTargetsMe = false
         for i = 3, 6 do
             local v = args[i]
             if typeof(v) == "Instance" then
+                if monstersFolder and (v == monstersFolder or v:IsDescendantOf(monstersFolder)) then
+                    return
+                end
                 if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
                     genericTargetsMe = true
                 elseif not genericAttacker then
@@ -17113,6 +17135,7 @@ local lastPresenceSyncStat = nil
 local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
+local isRollInFlight = false
 
 local FULL_STAT_NAMES = {
     FS = "FistStrength",
@@ -17516,88 +17539,100 @@ local function getPackPrice(packId)
 end
 
 function GearService.rollPack(packId, count, opts)
-    local idNum = tonumber(packId) or 1
-    local mult = tonumber(count) or 1
-    if mult ~= 1 and mult ~= 3 and mult ~= 9 then
-        mult = 1
+    if isRollInFlight then
+        return false
     end
-    local meta = resolveCraftMeta(idNum)
-    local payload = {
-        craftID = tostring(idNum),
-        Type = meta.packType or "",
-    }
-    if mult == 3 or mult == 9 then
-        payload.MultipleRoll = mult
-    end
+    isRollInFlight = true
+    local okRoll, rollRes = pcall(function()
+        local idNum = tonumber(packId) or 1
+        local mult = tonumber(count) or 1
+        if mult ~= 1 and mult ~= 3 and mult ~= 9 then
+            mult = 1
+        end
+        local meta = resolveCraftMeta(idNum)
+        local payload = {
+            craftID = tostring(idNum),
+            Type = meta.packType or "",
+        }
+        if mult == 3 or mult == 9 then
+            payload.MultipleRoll = mult
+        end
 
-    local beforeShards = State.getStat("Shards")
-    local packPrice = getPackPrice(idNum)
-    local totalCost = packPrice * mult
-    local npcPos = findShardCollectorPosition()
-    local hrp = State.getHRP()
-    local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
-    local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
-    local isForceRoll = type(opts) == "table" and opts.force == true
-    local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
+        local beforeShards = State.getStat("Shards")
+        local packPrice = getPackPrice(idNum)
+        local totalCost = packPrice * mult
+        local npcPos = findShardCollectorPosition()
+        local hrp = State.getHRP()
+        local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
+        local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
+        local isForceRoll = type(opts) == "table" and opts.force == true
+        local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
 
-    local function fireNearNpc()
-        if not npcPos or not hrp then
-            return State.getStat("Shards")
+        local function fireNearNpc()
+            if not npcPos or not hrp then
+                return State.getStat("Shards")
+            end
+            State.isRollingPack = true
+            local after = State.getStat("Shards")
+            local ok, err = pcall(function()
+                local prevCf = hrp.CFrame
+                Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
+                task.wait(0.2)
+                State.fireRemote({ "Craft_Request", payload })
+                task.wait(0.45)
+                after = State.getStat("Shards")
+                Movement.tpTo(prevCf, { skyPlatform = true })
+            end)
+            State.isRollingPack = false
+            if not ok then
+                Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
+            end
+            return after
         end
-        State.isRollingPack = true
-        local after = State.getStat("Shards")
-        local ok, err = pcall(function()
-            local prevCf = hrp.CFrame
-            Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
-            task.wait(0.2)
-            State.fireRemote({ "Craft_Request", payload })
-            task.wait(0.45)
-            after = State.getStat("Shards")
-            Movement.tpTo(prevCf, { skyPlatform = true })
-        end)
-        State.isRollingPack = false
-        if not ok then
-            Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
-        end
-        return after
-    end
 
-    local afterShards = beforeShards
-    if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
-        if deferNpcTp then
-            return false
-        end
-        afterShards = fireNearNpc()
-    else
-        local ok = State.fireRemote({ "Craft_Request", payload })
-        if not ok then
-            return false
-        end
-        task.wait(0.55)
-        afterShards = State.getStat("Shards")
-        if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+        local afterShards = beforeShards
+        if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
+            if deferNpcTp then
+                return false
+            end
             afterShards = fireNearNpc()
-            if afterShards < beforeShards then
-                needShardNpcProximity = true
+        else
+            local ok = State.fireRemote({ "Craft_Request", payload })
+            if not ok then
+                return false
+            end
+            task.wait(0.55)
+            afterShards = State.getStat("Shards")
+            if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+                afterShards = fireNearNpc()
+                if afterShards < beforeShards then
+                    needShardNpcProximity = true
+                end
             end
         end
+
+        lastRollAt = os.clock()
+        lastHiddenRollAt = os.clock()
+        task.delay(0.25, hideClaimPopupIfEnabled)
+        task.delay(1.75, hideClaimPopupIfEnabled)
+
+        local delta = beforeShards - afterShards
+        if delta > 0 then
+            rollBackoffUntil = 0
+            Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
+            return true
+        end
+
+        rollBackoffUntil = os.clock() + 6.0
+        Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
+        return false
+    end)
+    isRollInFlight = false
+    if not okRoll then
+        Watcher.recordAction("GEAR", "rollPack error: " .. tostring(rollRes))
+        return false
     end
-
-    lastRollAt = os.clock()
-    lastHiddenRollAt = os.clock()
-    task.delay(0.25, hideClaimPopupIfEnabled)
-    task.delay(1.75, hideClaimPopupIfEnabled)
-
-    local delta = beforeShards - afterShards
-    if delta > 0 then
-        rollBackoffUntil = 0
-        Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
-        return true
-    end
-
-    rollBackoffUntil = os.clock() + 6.0
-    Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
-    return false
+    return rollRes == true
 end
 
 function GearService.buyShopItem(itemId)
@@ -17806,33 +17841,39 @@ function GearService.stepAuto()
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantStop = Config.get("pack_stop_when_owned") == true
         local wantAdvance = Config.get("pack_auto_advance") == true
-        if (wantStop or wantAdvance) and GearService.isPackOwned(packId) then
-            if wantAdvance then
-                local nextUnowned = nil
-                local packs = Registry.getPacks()
-                for _, p in ipairs(packs) do
-                    if p.id > packId and not GearService.isPackOwned(p.id) then
-                        nextUnowned = p.id
-                        break
-                    end
-                end
-                if not nextUnowned then
+        if wantStop or wantAdvance then
+            local data = State.getClientData()
+            local itemCfg = Registry.getItemConfig()
+            local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+            local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+            if GearService.isPackOwned(packId, ownedGroups) then
+                if wantAdvance then
+                    local nextUnowned = nil
+                    local packs = Registry.getPacks()
                     for _, p in ipairs(packs) do
-                        if not GearService.isPackOwned(p.id) then
+                        if p.id > packId and not GearService.isPackOwned(p.id, ownedGroups) then
                             nextUnowned = p.id
                             break
                         end
                     end
-                end
-                if nextUnowned then
-                    packId = nextUnowned
-                    Config.set("pack_id", packId)
-                    Watcher.recordAction("PACK", "Advanced auto-roll to Pack #" .. tostring(packId))
+                    if not nextUnowned then
+                        for _, p in ipairs(packs) do
+                            if not GearService.isPackOwned(p.id, ownedGroups) then
+                                nextUnowned = p.id
+                                break
+                            end
+                        end
+                    end
+                    if nextUnowned then
+                        packId = nextUnowned
+                        Config.set("pack_id", packId)
+                        Watcher.recordAction("PACK", "Advanced auto-roll to Pack #" .. tostring(packId))
+                    else
+                        return
+                    end
                 else
                     return
                 end
-            else
-                return
             end
         end
 
@@ -17854,6 +17895,7 @@ end
 function GearService.destroy()
     needShardNpcProximity = false
     isAutoRolling = false
+    isRollInFlight = false
     rollBackoffUntil = 0
     lastSeenTrainStat = nil
     trainStatChangedAt = 0
@@ -18749,6 +18791,9 @@ function PerfService.setUniversalController(ctrl)
     if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, "15")
     end
+    if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
+        pcall(universalCtrl.setHidePlayers, true)
+    end
 end
 
 function PerfService.setToggleSync(fn)
@@ -19224,7 +19269,7 @@ function PerfService.applyExtremeAfk(enabled)
             pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
         end
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
-            pcall(universalCtrl.setHidePlayers, universalCtrl, true)
+            pcall(universalCtrl.setHidePlayers, true)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode enabled")
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
@@ -19232,7 +19277,7 @@ function PerfService.applyExtremeAfk(enabled)
         restoreLighting()
         suppressLowHealthGui(shouldSuppressLowHealth())
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
-            pcall(universalCtrl.setHidePlayers, universalCtrl, false)
+            pcall(universalCtrl.setHidePlayers, false)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode disabled")
     end
@@ -20245,7 +20290,7 @@ function QuestService.getSpecialQuestTargets()
                 if g.met ~= true then
                     table.insert(out, {
                         questType = "Special",
-                        kind = "stat",
+                        kind = (type(g.statCode) == "string" and #g.statCode > 0) and "stat" or "extra",
                         name = tostring(q.name or q.id),
                         statCode = g.statCode,
                         current = g.current,
@@ -28055,6 +28100,21 @@ function TabCommand.getLiveGoalSnapshot()
         snap.readout = snap.rateText
         snap.metricKey = "train:" .. tostring(eta.stat)
         snap.barColor = "gold"
+    elseif okEta and type(eta) == "table" then
+        local cur = tonumber(eta.current) or 0
+        local req = tonumber(eta.req) or 0
+        local statKey = tostring(activeStat or "FS")
+        local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+        local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+        snap.goalLabel = tostring(eta.questLabel or eta.questType or "Quest")
+        snap.progressPct = (req > 0) and math.clamp((cur / req) * 100, 0, 100) or 0
+        snap.etaText = tostring(eta.etaText or "Extra Goal")
+        snap.valText = tostring(eta.etaText or "Extra Goal")
+        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+        snap.sampleVal = rateHr
+        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.barColor = "gold"
+        snap.metricKey = "quest_extra:" .. snap.goalLabel
     else
         local statKey = tostring(activeStat or "FS")
         local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
@@ -29173,40 +29233,36 @@ local function buildLiveEventsSubTab(ctx, box)
         return opts, specialList
     end
 
-    local modeOpts, specialList = buildSpecialModeOpts()
-    if #modeOpts > 0 then
-        local modeDd = box:AddDropdown("special_skill_mode_dd", {
-            Values = modeOpts,
-            Default = modeOpts[1],
-            Text = "Special Skill Mode",
-            Callback = function(val)
-                local item = modeLookup[tostring(val)]
-                if item then
-                    State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
-                end
-            end,
-        })
-        if type(ctx.dynamicRefreshers) == "table" then
-            table.insert(ctx.dynamicRefreshers, function()
-                local fresh = buildSpecialModeOpts()
-                if #fresh > 0 then
-                    local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
-                    if dd and type(dd.SetValues) == "function" then
-                        pcall(dd.SetValues, dd, fresh)
-                    end
-                end
-            end)
-        end
-    elseif type(specialList) == "table" and #specialList > 0 then
-        box:AddLabel({
-            Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
-            DoesWrap = true,
-        })
-    else
-        box:AddLabel({
-            Text = "Special Skill Mode: No Special Skills unlocked yet",
-            DoesWrap = true,
-        })
+    local NO_SPECIAL_MODES_OPT = "(No Special Skills Unlocked)"
+    local modeOpts = buildSpecialModeOpts()
+    if #modeOpts == 0 then
+        modeOpts = { NO_SPECIAL_MODES_OPT }
+    end
+    local modeDd = box:AddDropdown("special_skill_mode_dd", {
+        Values = modeOpts,
+        Default = modeOpts[1],
+        Text = "Special Skill Mode",
+        Callback = function(val)
+            if tostring(val) == NO_SPECIAL_MODES_OPT then
+                return
+            end
+            local item = modeLookup[tostring(val)]
+            if item then
+                State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+            end
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildSpecialModeOpts()
+            if #fresh == 0 then
+                fresh = { NO_SPECIAL_MODES_OPT }
+            end
+            local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+            end
+        end)
     end
 end
 
@@ -29742,6 +29798,7 @@ local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local KillLogService = require("services/killlog_service")
+local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
 local TrainService = require("services/train_service")
 local Theme = require("ui/theme")
@@ -30204,6 +30261,18 @@ local function buildQuickTravelSubTab(ctx, box)
             table.insert(opts, lbl)
             tpLookup[lbl] = { kind = "npc", npc = npc }
         end
+        pcall(function()
+            local snap = Registry.getLiveEventsSnapshot()
+            for _, n in ipairs(type(snap) == "table" and snap.npcs or {}) do
+                if type(n) == "table" and type(n.key) == "string" and #n.key > 0 then
+                    local lbl = "[Event NPC] " .. tostring(n.name or n.key)
+                    if not tpLookup[lbl] then
+                        table.insert(opts, lbl)
+                        tpLookup[lbl] = { kind = "event_npc", npcKey = n.key }
+                    end
+                end
+            end
+        end)
         return opts
     end
 
@@ -30259,6 +30328,8 @@ local function buildQuickTravelSubTab(ctx, box)
                     Movement.tpTo(CFrame.new(entry.part.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
                 elseif entry and entry.kind == "npc" then
                     Movement.tpTo(CFrame.new(entry.npc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+                elseif entry and entry.kind == "event_npc" then
+                    QuestService.tpToSpecialNpc(entry.npcKey)
                 end
             end
             hub:notify("Travel", "Teleported to " .. selectedTp, 2, "compass")
@@ -30469,7 +30540,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v6.3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.3.1 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -31361,6 +31432,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 -- --- Module ---
 local UI = {
     hub = nil,
+    ctx = nil,
     universalCtrl = nil,
     tabChangedUnsub = nil,
     running = false,
@@ -31490,9 +31562,13 @@ local function setupAfkOverlay(hub)
     if type(hub.createAfkOverlay) ~= "function" then
         return nil
     end
-    return hub:createAfkOverlay({
+    local ov
+    ov = hub:createAfkOverlay({
         title = "GENESIS HUB",
         onWake = function()
+            if ov then
+                ov:setVisible(false)
+            end
             Config.set("perf_3d_disabled", false)
             PerfService.set3dRenderDisabled(false)
             local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
@@ -31506,6 +31582,10 @@ local function setupAfkOverlay(hub)
             hub:notify("Genesis", nextVal and "Paused all loops" or "Resumed automation", 2, nextVal and "pause" or "play")
         end,
     })
+    if ov and Config.get("perf_3d_disabled") == true then
+        ov:setVisible(true)
+    end
+    return ov
 end
 
 local function updateAfkOverlay(ctx, perf)
@@ -31733,7 +31813,7 @@ local function syncUiToConfig(hub, ctx, cfgTable)
         elseif k == "up_multi_stats" or k == "cb_manual_skills" then
             local opt = hub.Options and hub.Options[k]
             if opt and type(opt.SetValue) == "function" then
-                pcall(opt.SetValue, opt, Theme.multiMapToArray(v))
+                pcall(opt.SetValue, opt, Theme.cleanMultiMap(v))
             end
         elseif k == "tr_manual_zone_fs" or k == "tr_manual_zone_bt" or k == "tr_manual_zone_pp" then
             local opt = hub.Options and hub.Options[k]
@@ -31997,6 +32077,7 @@ function UI.init(onUnload)
             pcall(lbl.SetText, lbl, txt)
         end,
     }
+    UI.ctx = ctx
 
     local function safeBuildTab(tabName, fn)
         if type(hub.ensureIdentity) == "function" then
@@ -32041,6 +32122,15 @@ end
 
 function UI.destroy()
     UI.running = false
+    if UI.ctx and type(UI.ctx.radarConns) == "table" then
+        for _, c in ipairs(UI.ctx.radarConns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        UI.ctx.radarConns = nil
+    end
+    UI.ctx = nil
     if type(UI.tabChangedUnsub) == "function" then
         pcall(UI.tabChangedUnsub)
     end
@@ -32538,7 +32628,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -32901,7 +32991,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
