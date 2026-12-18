@@ -2178,12 +2178,12 @@ def test_spts_v5_1_contracts() -> None:
         and "btOverclockState.activeRetreatCount >= 2" in train_src,
     )
 
-    retreat_ladder_block = train_src.split("local ocRetreatActive =", 1)[1].split("ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)", 1)[0]
+    retreat_ladder_block = train_src.split("local floorIdx = (bestStepIdx > 0 and #ladder > 0)", 1)[1].split("ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)", 1)[0]
     check(
-        "v5.1.1 BT Overclock retreat ladder indices (T1=best, T2=best-1, T3=best-2/safe)",
-        "ladder[bestStepIdx]" in retreat_ladder_block
-        and "ladder[bestStepIdx - 1]" in retreat_ladder_block
-        and "ladder[bestStepIdx - 2]" in retreat_ladder_block,
+        "v5.1.1 BT Overclock retreat ladder indices (T1=floor, T2=floor-1, T3=floor-2/safe)",
+        "ladder[floorIdx]" in retreat_ladder_block
+        and "ladder[floorIdx - 1]" in retreat_ladder_block
+        and "ladder[floorIdx - 2]" in retreat_ladder_block,
     )
 
     check(
@@ -2225,14 +2225,12 @@ def test_spts_v5_2_contracts() -> None:
     )
 
     check(
-        "v5.2 BT Overclock: probe-abort gating (120s window / 15% HP drop) & 4s post-retreat baseline guard",
+        "v5.2 BT Overclock: probe-abort gating & 4s post-retreat baseline guard",
         "probeRetreatAborts" in train_src
-        and "probeAbortCount" in train_src
-        and "probeAbortWindowStartAt" in train_src
         and "probeStartHpPct" in train_src
         and "returnedFromRetreatAt" in train_src
         and "sinceRetreatReturn >= 4.0" in train_src
-        and "probe-aborted by low HP, gating" in train_src,
+        and ("probe-aborted by low HP, gating" in train_src or "probe-aborted, gating" in train_src),
     )
 
     check(
@@ -2289,7 +2287,7 @@ def test_spts_v5_2_contracts() -> None:
         "hpPct < 92" in oc_block
         and '"WAITING_HP"' in oc_block
         and "minReqBT" in oc_block
-        and "unlockMult = 1.30" in oc_block
+        and ("unlockMult = 1.30" in oc_block or "unlockMult = (hpPct <= emergPct) and 1.30 or 1.15" in oc_block)
         and "btOverclockState.activeStepIdx = bestStepIdx" in oc_block,
     )
 
@@ -3260,6 +3258,41 @@ def test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle() -> None:
     )
 
 
+def test_v5_8_3_self_heal_floor_and_true_death_train_contracts() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    tel_block = train_src.split("function TrainService.getBtLadderTelemetry()", 1)[1].split("local function pickBestLegWeight()", 1)[0]
+    destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
+
+    check(
+        "v5.8.3 Self-Heal Floor: selfHealStepIdx promotion >=92% HP, floorIdx retreat anchor, & selfHealStep telemetry",
+        "selfHealStepIdx = 0" in train_src
+        and "btOverclockState.selfHealStepIdx = bestStepIdx or 0" in train_src
+        and "btOverclockState.selfHealStepIdx = 0" in destroy_block
+        and "provenIdx > curFloor and btOverclockState.activeRetreatCount == 0 and stableElapsed >= 10.0 and hpPct >= 92" in oc_block
+        and '"Self-heal floor promoted to " .. formatBtStepLabel(ladder[provenIdx])' in oc_block
+        and "local floorIdx = (bestStepIdx > 0 and #ladder > 0)" in bt_block
+        and "elseif btDeepRetreat or (hpPct <= deepPct and floorIdx <= bestStepIdx) then" in bt_block
+        and "btOverclockState.selfHealStepIdx = math.max(bestStepIdx, floorIdx - 1)" in bt_block
+        and "selfHealStep = btOverclockState.selfHealStepLabel or \"None\"" in tel_block,
+    )
+
+    check(
+        "v5.8.3 Same-Chain Gate Stop & True Death-Train Probe-Abort: sameChainBlocked & dBT/probeRate/emergPct",
+        "local sameChainBlocked = false" in oc_block
+        and "if (isSameChainHigher and not sameChainBlocked) or isNextChainEntry then" in oc_block
+        and "if isSameChainHigher then\n                            sameChainBlocked = true" in oc_block
+        and "local deltaBT = bt - (btOverclockState.probeStartBT or bt)" in oc_block
+        and "local probeRate = deltaBT / probeElapsed" in oc_block
+        and 'local emergPct = tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15' in oc_block
+        and "if deltaBT <= 0 or probeRate < (provenRate * 1.05) or hpPct <= emergPct then" in oc_block
+        and "Step %s probe-aborted, gating (dBT=%s, rate=%s/s, dHP=%.1f%%, hp=%.1f%%)" in oc_block
+        and "Death-Train promoted %s (%s/s, dHP=%.1f%%) -> healing at floor" in oc_block
+        and "fastHpDrop" not in oc_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3303,6 +3336,7 @@ def main() -> int:
     test_v5_8_bt_overclock_unlock_and_steady_token_roi()
     test_v5_8_1_incremental_bt_climber_and_autoload_sync()
     test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle()
+    test_v5_8_3_self_heal_floor_and_true_death_train_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
