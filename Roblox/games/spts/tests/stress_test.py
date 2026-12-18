@@ -2178,7 +2178,7 @@ def test_spts_v5_1_contracts() -> None:
         and "btOverclockState.activeRetreatCount >= 2" in train_src,
     )
 
-    retreat_ladder_block = train_src.split("local floorIdx = (bestStepIdx > 0 and #ladder > 0)", 1)[1].split("ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)", 1)[0]
+    retreat_ladder_block = train_src.split("local floorIdx = (activeTargetIdx > 0 and #ladder > 0)", 1)[1].split("ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)", 1)[0]
     check(
         "v5.1.1 BT Overclock retreat ladder indices (T1=floor, T2=floor-1, T3=floor-2/safe)",
         "ladder[floorIdx]" in retreat_ladder_block
@@ -2971,12 +2971,12 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
         "v5.8 BT Overclock: minReqBT/safeReqBT ladder, 0..6 steps, next-chain entry, WAIT-REQ vs GATE-LOCKED, BT multi reset",
         "minReqBT =" in train_bt_block
         and "safeReqBT =" in train_bt_block
-        and "reqBT = safeReqBT" in train_bt_block
+        and 'reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT' in train_bt_block
         and "bt * 1.45" not in oc_block
         and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 4), 0, 6)" in oc_block
         and "st.chainIdx == bestChainIdx + 1" in oc_block
         and "st.areaIdx == 1" in oc_block
-        and "isSameChainHigher or (bt >= minReq)" in oc_block
+        and "local unlocked = (bt >= minReq)" in oc_block
         and '"WAIT-REQ"' in oc_block
         and '"GATE-LOCKED"' in oc_block
         and "WAIT-REQ (%s)" in tele_block
@@ -3200,7 +3200,7 @@ def test_v5_8_1_incremental_bt_climber_and_autoload_sync() -> None:
         and "lastClimbProbeAt = 0" in train_src
         and "if idx > provenIdx then" in oc_block
         and "elseif not nextClimbIdx then" in oc_block
-        and "local unlocked = isSameChainHigher or (bt >= minReq)" in oc_block
+        and "local unlocked = (bt >= minReq)" in oc_block
         and "stableElapsed >= 12.0" in oc_block
         and "provenRate * 1.03" in oc_block
         and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 4), 0, 6)" in oc_block
@@ -3272,8 +3272,8 @@ def test_v5_8_3_self_heal_floor_and_true_death_train_contracts() -> None:
         and "btOverclockState.selfHealStepIdx = 0" in destroy_block
         and "provenIdx > curFloor and btOverclockState.activeRetreatCount == 0 and stableElapsed >= 10.0 and hpPct >= 92" in oc_block
         and '"Self-heal floor promoted to " .. formatBtStepLabel(ladder[provenIdx])' in oc_block
-        and "local floorIdx = (bestStepIdx > 0 and #ladder > 0)" in bt_block
-        and "elseif btDeepRetreat or (hpPct <= deepPct and floorIdx <= bestStepIdx) then" in bt_block
+        and "local floorIdx = (activeTargetIdx > 0 and #ladder > 0)" in bt_block
+        and "elseif btDeepRetreat or (hpPct <= deepPct and (tonumber(btOverclockState.lastTrainedStepIdx) or 0) <= math.max(1, floorIdx - 1)) then" in bt_block
         and "btOverclockState.selfHealStepIdx = math.max(bestStepIdx, floorIdx - 1)" in bt_block
         and "selfHealStep = btOverclockState.selfHealStepLabel or \"None\"" in tel_block,
     )
@@ -3476,6 +3476,36 @@ def test_v5_9_3_special_quest_auto_accept_contracts() -> None:
     )
 
 
+def test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+
+    bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    talk_block = quest_src.split("local function runSpecialNpcTalkSequence(", 1)[1].split("function QuestService.acceptSpecialQuestNow()", 1)[0]
+    targets_block = quest_src.split("function QuestService.getSpecialQuestTargets()", 1)[1].split("local function findPrioritizedTarget(", 1)[0]
+
+    check(
+        "v5.9.4 Direct minReqBT Death-Train & HP Retreat: reqBT=(Death-Train)minReqBT, strict bt>=minReq, -1/-2/-3 step-down",
+        'reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT' in bt_block
+        and "local unlocked = (bt >= minReq)" in oc_block
+        and "isSameChainHigher or (bt >= minReq)" not in oc_block
+        and "ladder[floorIdx - 3]" in bt_block
+        and "ladder[floorIdx - 2]" in bt_block
+        and "ladder[floorIdx - 1]" in bt_block,
+    )
+    check(
+        "v5.9.4 SpecialNpc Dialog Pacing & Started Quest Targets: no 0.06s spam, 20s deadline, q.started bypasses empty activeEvents",
+        "task.wait(0.06)" not in talk_block
+        and "rawFrame.Visible = false" not in talk_block
+        and "os.clock() + 20.0" in talk_block
+        and "task.wait(0.26)" in talk_block
+        and "advanceSpecialNpcDialogPage" in talk_block
+        and "isSpecialQuestStateSatisfied" in talk_block
+        and "q.started == true or hasActiveEvent" in targets_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3524,6 +3554,7 @@ def main() -> int:
     test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts()
     test_v5_9_2_ki_remote_saver_and_endgame_preset()
     test_v5_9_3_special_quest_auto_accept_contracts()
+    test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

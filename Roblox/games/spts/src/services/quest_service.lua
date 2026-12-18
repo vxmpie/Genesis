@@ -885,13 +885,14 @@ function QuestService.getSpecialQuestTargets()
         return out
     end
     local snap = Registry.getLiveEventsSnapshot()
-    if type(snap) ~= "table" or #(snap.activeEvents or {}) == 0 then
+    if type(snap) ~= "table" then
         return out
     end
+    local hasActiveEvent = #(snap.activeEvents or {}) > 0
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
         local readyPct = (q.started == true) and (q.readinessPct or 0) or (q.statReadinessPct or q.readinessPct or 0)
-        if q.done ~= true and readyPct >= minReady then
+        if q.done ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
             for _, g in ipairs(q.goals or {}) do
                 if g.met ~= true then
                     table.insert(out, {
@@ -1075,7 +1076,80 @@ local function getSpecialNpcMsgFrame()
     return nil
 end
 
-local function runSpecialNpcTalkSequence(npcKey, talkDistance)
+local function isSpecialQuestStateSatisfied(questId, expectClaim)
+    if not questId then
+        return false
+    end
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sq = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or nil
+    local qEntry = sq and type(sq[questId]) == "table" and sq[questId] or nil
+    if not qEntry then
+        return false
+    end
+    if expectClaim == true then
+        return qEntry.Done == true
+    end
+    return (tonumber(qEntry.No) or 0) > 0
+end
+
+local function advanceSpecialNpcDialogPage(frame, btn)
+    local msgLbl = frame and frame:FindFirstChild("MsgTxt")
+    local beforeText = (msgLbl and msgLbl:IsA("TextLabel")) and tostring(msgLbl.Text or "") or nil
+    local function didAdvance()
+        local live = getSpecialNpcMsgFrame()
+        if not live then
+            return true
+        end
+        if beforeText ~= nil and msgLbl and msgLbl:IsA("TextLabel") and tostring(msgLbl.Text or "") ~= beforeText then
+            return true
+        end
+        return false
+    end
+    if btn and btn:IsA("GuiButton") then
+        fireSignalConnections(btn.Activated, didAdvance)
+        if didAdvance() then
+            return true
+        end
+        task.wait(0.08)
+        if didAdvance() then
+            return true
+        end
+        fireSignalConnections(btn.MouseButton1Click, didAdvance)
+        if didAdvance() then
+            return true
+        end
+        fireSignalConnections(btn.MouseButton2Click, didAdvance)
+        if didAdvance() then
+            return true
+        end
+        if type(firesignal) == "function" then
+            pcall(firesignal, btn.Activated)
+            pcall(firesignal, btn.MouseButton1Click)
+            task.wait(0.06)
+            if didAdvance() then
+                return true
+            end
+        end
+    end
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+            task.wait(0.04)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+        end)
+        task.wait(0.06)
+        if didAdvance() then
+            return true
+        end
+        if btn and btn:IsA("GuiButton") then
+            clickGuiButton(btn)
+        end
+    end
+    return didAdvance()
+end
+
+local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectClaim)
     local rem = getSpecialNpcRemote()
     if not rem then
         return false, "SpecialNpcRemote not found"
@@ -1099,39 +1173,45 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance)
         rem:FireServer({ "Talk", tostring(npcKey) })
         State.remoteCount = State.remoteCount + 1
 
+        local talkDeadline = os.clock() + 20.0
         local frame = nil
-        local waitDeadline = os.clock() + 1.35
-        while os.clock() < waitDeadline do
+        local waitDeadline = os.clock() + 3.5
+        while os.clock() < waitDeadline and os.clock() < talkDeadline do
             frame = getSpecialNpcMsgFrame()
-            if frame then
+            if frame or isSpecialQuestStateSatisfied(questId, expectClaim) then
                 break
             end
-            task.wait(0.05)
+            task.wait(0.10)
         end
         if frame then
-            local btn = frame:FindFirstChild("Btn")
+            task.wait(0.15)
             local pageCount = 0
-            while frame and frame.Visible == true and pageCount < 24 do
-                pageCount = pageCount + 1
-                if btn and btn:IsA("GuiButton") then
-                    clickGuiButton(btn)
-                else
+            while os.clock() < talkDeadline and pageCount < 24 do
+                frame = getSpecialNpcMsgFrame()
+                if (not frame) or isSpecialQuestStateSatisfied(questId, expectClaim) then
                     break
                 end
-                task.wait(0.06)
-                frame = getSpecialNpcMsgFrame()
+                pageCount = pageCount + 1
+                local btn = frame:FindFirstChild("Btn")
+                advanceSpecialNpcDialogPage(frame, btn)
+                task.wait(0.26)
             end
         end
-        if getSpecialNpcMsgFrame() or not frame then
+        if getSpecialNpcMsgFrame() ~= nil or (not frame and not isSpecialQuestStateSatisfied(questId, expectClaim)) then
             rem:FireServer({ "TalkEnd", tostring(npcKey) })
             State.remoteCount = State.remoteCount + 1
-            local sg = getQuestScreenGui()
-            local rawFrame = sg and sg:FindFirstChild("SpecialNpcMsgFrame") or nil
-            if rawFrame and rawFrame:IsA("GuiObject") then
-                rawFrame.Visible = false
-            end
         end
-        task.wait(0.35)
+        if questId then
+            local repDeadline = os.clock() + 1.5
+            while os.clock() < repDeadline do
+                if isSpecialQuestStateSatisfied(questId, expectClaim) then
+                    break
+                end
+                task.wait(0.10)
+            end
+        else
+            task.wait(0.35)
+        end
         if prevCf and (not isSurvivalBusy()) then
             Movement.tpTo(prevCf, { skyPlatform = false })
         end
@@ -1182,7 +1262,7 @@ function QuestService.acceptSpecialQuestNow()
     end
 
     isAcceptingSpecial = true
-    local okTalk, talkErr = runSpecialNpcTalkSequence(targetNpc.key, targetNpc.talkDistance)
+    local okTalk, talkErr = runSpecialNpcTalkSequence(targetNpc.key, targetNpc.talkDistance, targetQuest.id, false)
     isAcceptingSpecial = false
     if not okTalk then
         local untilAt = os.clock() + 30.0
@@ -1216,11 +1296,13 @@ function QuestService.claimSpecialQuestNow()
     lastSpecialClaimAt = now
     local snap = Registry.getLiveEventsSnapshot()
     local readyNpc = nil
+    local readyQuestId = nil
     for _, q in ipairs(snap.quests or {}) do
         if q.started == true and q.done ~= true and q.allMet == true then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id then
                     readyNpc = npc
+                    readyQuestId = q.id
                     break
                 end
             end
@@ -1232,7 +1314,7 @@ function QuestService.claimSpecialQuestNow()
     if not readyNpc then
         return false
     end
-    local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance)
+    local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance, readyQuestId, true)
     if okTalk then
         Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
         return true
