@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v6.3.1",
-    commit = "5ae50de",
-    builtAt = "2026-12-19 00:53",
+    version = "v6.4",
+    commit = "df6ac96",
+    builtAt = "2026-12-19 01:30",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "df6ac96", date = "2026-12-19", message = "feat(spts): ship v6.4 Apex Edition (dual-layer SaveManager, Hyper-Blitz, Zone-Push, Watchdog, Smart ROI, Ping-Weighted Hop)" },
+        { hash = "8ba0d5a", date = "2026-12-19", message = "chore(spts): rebuild main.lua bundle for v6.3.1 (5ae50de)" },
         { hash = "5ae50de", date = "2026-12-19", message = "fix(spts): ship v6.3.1 root-cause lock across 10 audit bugs" },
         { hash = "77e2b25", date = "2026-12-19", message = "chore(spts): rebuild SPTS v6.3 main.lua bundle (2861107)" },
         { hash = "2861107", date = "2026-12-19", message = "feat(spts): ship v6.3 Final Lock dynamic discovery, 2-ring defense, bugfixes, and 24/7 endgame upgrades" },
         { hash = "e51f870", date = "2026-12-18", message = "chore(spts): rebuild SPTS v6.2 Phase 3 bundle (b3d063d)" },
         { hash = "b3d063d", date = "2026-12-18", message = "feat(spts): v6.2 Phase 3 final polish, cross-tab dedup, and endgame suite" },
         { hash = "80df860", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle for v6.1 Phase 2 (e45d720)" },
-        { hash = "e45d720", date = "2026-12-18", message = "feat(spts): v6.1 Phase 2 regression fixes, single-source config, and 6-tab UI overhaul" },
-        { hash = "5948741", date = "2026-12-18", message = "build(spts): rebuild main.lua for v6.0 phase 1" },
     },
 }
 end
@@ -3440,7 +3440,23 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "GenesisAutoStart" })
+            local mergedIgnore = {}
+            local seenIgnore = {}
+            local function addIgnore(idx)
+                if type(idx) == "string" and #idx > 0 and not seenIgnore[idx] then
+                    seenIgnore[idx] = true
+                    table.insert(mergedIgnore, idx)
+                end
+            end
+            for _, idx in ipairs({ "MenuKeybind", "UIScale", "GenesisAutoStart" }) do
+                addIgnore(idx)
+            end
+            if type(opts.saveIgnoreIndexes) == "table" then
+                for _, idx in ipairs(opts.saveIgnoreIndexes) do
+                    addIgnore(idx)
+                end
+            end
+            SaveManager:SetIgnoreIndexes(mergedIgnore)
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -3505,10 +3521,10 @@ function UIHub.attachSettingsTab(window, opts)
         end)
     end
 
-    if (not disableSaveManager) and SaveManager then
+    if (not disableSaveManager) and SaveManager and (opts.loadAutoload ~= false) then
         pcall(function()
             elevateIdentity()
-            SaveManager:LoadAutoloadConfig()
+            pcall(SaveManager.LoadAutoloadConfig, SaveManager)
         end)
         enforceTypographyLock(Library, false)
         applyGenesisChrome(Library, Library and Library._genesisTitle or opts.title or "GENESIS")
@@ -10296,6 +10312,8 @@ local DEFAULTS = {
     tr_target_pp = "1B",
     tr_target_ms = "1M",
     tr_target_jf = "1M",
+    tr_auto_push_next_zone = false,
+    tr_zone_push_min_pct = 80,
 
     -- --- Respawn & Anti-PvP ---
     surv_auto_skip_intro = true,
@@ -10361,7 +10379,7 @@ local DEFAULTS = {
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = false,
     cb_blitz_adaptive_yield = true,
-    cb_blitz_prune_low_yield = false,
+    cb_blitz_prune_low_yield = true,
     cb_stealth_mode = true,
     cb_stealth_witness_radius = 450,
     cb_stealth_witness_sidestep = true,
@@ -10461,6 +10479,7 @@ local DEFAULTS = {
     perf_auto_save = true,
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
+    wh_auto_recover = true,
     pause_all = false,
     ui_mini_hud = true,
 }
@@ -10728,6 +10747,24 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
 end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
+TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
+Watcher.setRecoveryHandlers({
+    onSoftHeal = function()
+        Registry.refresh()
+        Movement.invalidateBoundsCache()
+        CombatService.cleanupIfIdle()
+        TrainService.unequipTrainingLocks()
+        TrainService.unequipDumbbellIfNeeded(true)
+        TrainService.unequipChainIfNeeded()
+        TrainService.resetWeightSessionCap()
+    end,
+    onServerHop = function(reason)
+        TrainService.triggerServerHop(reason, {
+            isCrowdHop = false,
+            fallbackMode = "Any Low-Pop",
+        })
+    end,
+})
 
 UI.init(unload)
 
@@ -10744,7 +10781,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.3.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.4 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -10850,10 +10887,8 @@ task.spawn(function()
         local tickDelay = 0.35
         if State.isCombatEngaged == true and CombatService.hasLiveTarget() then
             tickDelay = 0.05
-        elseif engaged and State.hasFastSkillSpeed() then
-            tickDelay = 0.08
-        elseif engaged then
-            tickDelay = 0.12
+        elseif State.activeMode == "Combat" or engaged then
+            tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08
         end
         task.wait(tickDelay)
     end
@@ -13432,6 +13467,7 @@ local function recordBlitzZoneYield(zoneId, now)
         entry = {
             samples = 0,
             emaShardsPerSec = 0,
+            emaClearSec = 0,
             totalShards = 0,
             totalSec = 0,
         }
@@ -13439,8 +13475,10 @@ local function recordBlitzZoneYield(zoneId, now)
     end
     if entry.samples == 0 then
         entry.emaShardsPerSec = instRate
+        entry.emaClearSec = dt
     else
         entry.emaShardsPerSec = (0.35 * instRate) + (0.65 * entry.emaShardsPerSec)
+        entry.emaClearSec = (0.35 * dt) + (0.65 * (entry.emaClearSec or dt))
     end
     entry.samples = entry.samples + 1
     entry.totalShards = entry.totalShards + dShards
@@ -13514,10 +13552,35 @@ local function canSwitchZone()
     return (os.clock() - lastZoneSwitchAt) >= (cd + zoneSwitchJitter)
 end
 
+local function hasNonAllyPlayerInServer()
+    local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
+    local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and not (allowFriends and State.isFriendCached(plr, false))
+            and not (allowSquad and KillLogService.isAllySquadMember(plr))
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function maintainCombatDumbbell()
+    if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
+        TrainService.ensureCombatDumbbellNonBlocking()
+        if State.isDumbbellMobSync == true then
+            TrainService.syncActiveTrainMetadata("FS", nil)
+        end
+    else
+        TrainService.unequipDumbbellIfNeeded(false)
+    end
+end
+
 local function markZoneSwitched(newZoneId)
     lastZoneSwitchAt = os.clock()
     if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
-        zoneSwitchJitter = (Config.get("cb_stealth_mode") == true)
+        zoneSwitchJitter = (Config.get("cb_stealth_mode") == true and hasNonAllyPlayerInServer())
             and (0.25 + (math.random() * 0.40))
             or 0
     else
@@ -13803,37 +13866,25 @@ local function hookTrackedMob(mob)
         return
     end
     local function recordRespawnInterval(zid, tNow)
-        if not zid or currentZoneId ~= zid then
+        if not zid then
             return
         end
-        local lastDeath = tracker.lastDeathAt[zid]
-        if not lastDeath then
+        local refClearedAt = blitzZoneClearedAt[zid] or zoneClearedAt[zid] or tracker.lastDeathAt[zid]
+        if not refClearedAt then
             return
         end
-        local elapsed = tNow - lastDeath
-        if elapsed < 1.5 or elapsed > 10.0 then
-            return
-        end
-        local hrp = State.getHRP()
-        if not hrp then
-            return
-        end
-        local zonePos = nil
-        for _, z in ipairs(Registry.getMonsterZones()) do
-            if z.id == zid then
-                zonePos = z.position
-                break
-            end
-        end
-        if zonePos and (hrp.Position - zonePos).Magnitude <= 140 then
-            tracker.respawnIntervals[zid] = math.clamp(elapsed, 2.0, 9.0)
+        local elapsed = tNow - refClearedAt
+        if elapsed >= 2.0 and elapsed <= 15.0 then
+            local prev = tracker.respawnIntervals[zid]
+            local updated = prev and (0.4 * elapsed + 0.6 * prev) or elapsed
+            tracker.respawnIntervals[zid] = math.clamp(updated, 2.0, 12.0)
         end
     end
     local now = os.clock()
     local zoneId = resolveMobZoneId(mob)
     if zoneId then
-        blitzZoneClearedAt[zoneId] = nil
         recordRespawnInterval(zoneId, now)
+        blitzZoneClearedAt[zoneId] = nil
     end
     local conns = {}
     table.insert(conns, mob.AncestryChanged:Connect(function(_, parent)
@@ -13861,8 +13912,8 @@ local function hookTrackedMob(mob)
                 if hrp and mob.Parent and tracker.mobConns[mob] then
                     zoneId = resolveMobZoneId(mob)
                     if zoneId then
-                        blitzZoneClearedAt[zoneId] = nil
                         recordRespawnInterval(zoneId, os.clock())
+                        blitzZoneClearedAt[zoneId] = nil
                     end
                 end
             end
@@ -14368,19 +14419,45 @@ local function pruneBlitzSafeZones(safeZones)
     if Config.get("cb_blitz_adaptive_yield") ~= true or Config.get("cb_blitz_prune_low_yield") ~= true then
         return safeZones, 0
     end
-    if #safeZones <= 3 then
+    if #safeZones <= 2 then
         return safeZones, 0
     end
     local topZoneEma = 0
+    local topZoneId = nil
+    local sampled = {}
     for _, z in ipairs(safeZones) do
         local entry = zoneYield[z.id]
-        if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > topZoneEma then
-            topZoneEma = entry.emaShardsPerSec
+        if entry and (entry.samples or 0) >= 3 then
+            table.insert(sampled, { zone = z, entry = entry })
+            if (entry.emaShardsPerSec or 0) > topZoneEma then
+                topZoneEma = entry.emaShardsPerSec
+                topZoneId = z.id
+            end
         end
     end
     if topZoneEma <= 0 then
         return safeZones, 0
     end
+    table.sort(sampled, function(a, b)
+        local emaA = a.entry.emaShardsPerSec or 0
+        local emaB = b.entry.emaShardsPerSec or 0
+        if emaA ~= emaB then
+            return emaA > emaB
+        end
+        return (tonumber(a.zone.id) or 0) > (tonumber(b.zone.id) or 0)
+    end)
+    local topZoneRespawnCd = (topZoneId and tracker.respawnIntervals[topZoneId]) or BLITZ_RESPAWN_COOLDOWN
+    local cycleDur = 0
+    local neededCount = 0
+    for _, item in ipairs(sampled) do
+        cycleDur = cycleDur + (item.entry.emaClearSec or 2.0) + 0.6
+        neededCount = neededCount + 1
+        if cycleDur >= topZoneRespawnCd then
+            break
+        end
+    end
+    local minKeep = math.clamp(neededCount, 2, 3)
+
     local threshold = topZoneEma * 0.25
     local pruned = {}
     local dropped = {}
@@ -14394,7 +14471,7 @@ local function pruneBlitzSafeZones(safeZones)
             table.insert(pruned, z)
         end
     end
-    if #pruned < 3 and #dropped > 0 then
+    if #pruned < minKeep and #dropped > 0 then
         table.sort(dropped, function(a, b)
             local ea = zoneYield[a.id]
             local eb = zoneYield[b.id]
@@ -14406,7 +14483,7 @@ local function pruneBlitzSafeZones(safeZones)
             return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
         end)
         for _, z in ipairs(dropped) do
-            if #pruned >= 3 then
+            if #pruned >= minKeep then
                 break
             end
             table.insert(pruned, z)
@@ -15342,10 +15419,10 @@ function CombatService.getHuntIndexTelemetryText()
     )
 end
 
-function CombatService.getNextLockedZoneReadiness()
+function CombatService.getNextLockedZoneInfo()
     local zones = Registry.getMonsterZones()
     if type(zones) ~= "table" or #zones == 0 then
-        return "Monster Zones Loading..."
+        return nil
     end
     local highestSafeId = 0
     for _, z in ipairs(zones) do
@@ -15363,7 +15440,7 @@ function CombatService.getNextLockedZoneReadiness()
         end
     end
     if not nextZone then
-        return "All Monster Zones Safe!"
+        return nil
     end
 
     local fs = tonumber(State.getStat("FS")) or 0
@@ -15429,7 +15506,34 @@ function CombatService.getNextLockedZoneReadiness()
     elseif dpsPct < 100 then
         needHint = "(Need " .. dpsStat .. ")"
     end
-    return string.format("Next Locked (Zone %d): %s | %s %s", tonumber(nextZone.id) or 0, tankPart, dpsPart, needHint)
+    local zoneId = tonumber(nextZone.id) or 0
+    local summaryStr = string.format("Next Locked (Zone %d): %s | %s %s", zoneId, tankPart, dpsPart, needHint)
+    return {
+        zone = nextZone,
+        zoneId = zoneId,
+        tankPct = tankPct,
+        dpsPct = dpsPct,
+        minPct = math.min(tankPct, dpsPct),
+        bt = bt,
+        reqBT = reqBT,
+        dpsStat = dpsStat,
+        dpsCur = dpsCur,
+        dpsReq = dpsReq,
+        needStat = (tankPct < 100 and "BT" or (dpsPct < 100 and dpsStat or nil)),
+        summary = summaryStr,
+    }
+end
+
+function CombatService.getNextLockedZoneReadiness()
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        return "Monster Zones Loading..."
+    end
+    local info = CombatService.getNextLockedZoneInfo()
+    if not info then
+        return "All Monster Zones Safe!"
+    end
+    return info.summary
 end
 
 function CombatService.getStrategySummary()
@@ -15923,6 +16027,7 @@ function CombatService.step()
         end
         local isZoneConfirmedCooling = (zoneClearedAt[zone.id] ~= nil) and ((now - zoneClearedAt[zone.id]) < respawnCd)
         if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
+            maintainCombatDumbbell()
             if distToZone > 140 then
                 positionNearTarget(zone.position, nil, stance)
                 v3State.emptyConfirmSinceAt = 0
@@ -15989,6 +16094,7 @@ function CombatService.step()
                 return true
             end
         end
+        maintainCombatDumbbell()
         positionNearTarget(zone.position, nil, stance)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Waiting for respawn")
@@ -16008,14 +16114,7 @@ function CombatService.step()
     State.combatStance = stance
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
-    if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
-        TrainService.ensureCombatDumbbellNonBlocking()
-        if State.isDumbbellMobSync == true then
-            TrainService.syncActiveTrainMetadata("FS", nil)
-        end
-    else
-        TrainService.unequipDumbbellIfNeeded(false)
-    end
+    maintainCombatDumbbell()
 
     local liveMobs = mobs or getActiveZoneLiveMonsters(zone)
     local clusterPos = pickBestClusterPos(liveMobs, 30)
@@ -22028,6 +22127,10 @@ local evadeState = {
     reason = nil,
     killLogUntil = 0,
 }
+local zonePushState = {
+    provider = nil,
+    activeInfo = nil,
+}
 local farmZoneSidestepHandler = nil
 
 local function resetBtRetreatState()
@@ -23086,8 +23189,34 @@ local function resolveMainQuestStat()
     return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
 end
 
+function TrainService.setZonePushProvider(fn)
+    zonePushState.provider = type(fn) == "function" and fn or nil
+end
+
+function TrainService.getActiveZonePushInfo()
+    return zonePushState.activeInfo
+end
+
 function TrainService.resolveTargetStat()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
+    if Config.get("tr_auto_push_next_zone") == true
+        and (mode == "Quest Priority Auto" or mode == "Main Quest Only" or mode == "Main Quest Auto")
+        and type(zonePushState.provider) == "function"
+    then
+        local okInfo, info = pcall(zonePushState.provider)
+        local minPct = tonumber(Config.get("tr_zone_push_min_pct")) or 80
+        if okInfo and type(info) == "table" and info.needStat ~= nil and (tonumber(info.minPct) or 0) >= minPct then
+            zonePushState.activeInfo = {
+                zoneId = info.zoneId,
+                stat = info.needStat,
+                pct = (info.needStat == "BT") and (tonumber(info.tankPct) or 0) or (tonumber(info.dpsPct) or 0),
+                tankPct = info.tankPct,
+                dpsPct = info.dpsPct,
+            }
+            return info.needStat, "zone_push"
+        end
+    end
+    zonePushState.activeInfo = nil
     if mode == "Single Stat" then
         return tostring(Config.get("tr_stat") or "FS"), "single"
     elseif mode == "Smart Balanced" then
@@ -24108,11 +24237,18 @@ function TrainService.triggerServerHop(reason, opts)
                 end
             end
 
+            local function serverScore(s)
+                local p = math.min(tonumber(s.ping) or 600, 600)
+                local pen = (p > 250) and 400 or 0
+                return (s.playing * 100) + (p * 0.5) + pen
+            end
             table.sort(candidates, function(a, b)
-                if a.playing ~= b.playing then
-                    return a.playing < b.playing
+                local sa = serverScore(a)
+                local sb = serverScore(b)
+                if sa ~= sb then
+                    return sa < sb
                 end
-                return a.ping < b.ping
+                return a.playing < b.playing
             end)
 
             local selectedList = {}
@@ -25308,6 +25444,8 @@ function TrainService.destroy()
     notifier = nil
     toggleSyncFn = nil
     farmZoneSidestepHandler = nil
+    zonePushState.provider = nil
+    zonePushState.activeInfo = nil
     if btFlyManaged then exitRealFly() end
     State.isBtDamaging = false
     currentDeathTrainActive = false
@@ -25373,7 +25511,7 @@ local function parseNumeric(val)
 end
 
 local function isOrderedBuyMode(buyMode)
-    return buyMode == "Priority Order" or buyMode == "Match Active Training"
+    return buyMode == "Priority Order" or buyMode == "Match Active Training" or buyMode == "Smart ROI (Min ETA)"
 end
 
 local function appendPriorityStats(allowed, seen)
@@ -25467,6 +25605,41 @@ function UpgradeService.getAllowedStats()
         end
         return allowed, buyMode, syncLabel
     end
+    if buyMode == "Smart ROI (Min ETA)" then
+        local seen = {}
+        local primary, _, trainReason, longTerm = State.getRecentTrainStats(20)
+        local syncLabel = "ROI"
+        if trainReason == "zone_push" and VALID_STAT_SET[primary] then
+            seen[primary] = true
+            table.insert(allowed, primary)
+            syncLabel = "ZonePush->" .. primary
+        end
+        local scored = {}
+        for idx, pKey in ipairs(PRIORITY_KEYS) do
+            local code = tostring(Config.get(pKey) or "None")
+            if VALID_STAT_SET[code] and not seen[code] then
+                seen[code] = true
+                local price, nextMulti = UpgradeService.getUpgradeInfo(code)
+                if price > 0 then
+                    local curMulti = tonumber(State.getMultiplier(code)) or 0
+                    local factor = (curMulti > 0 and nextMulti > curMulti) and (nextMulti / curMulti) or 2
+                    local activeBoost = (code == primary or code == longTerm) and 2.0 or 1.0
+                    local roiScore = ((factor - 1) * activeBoost) / math.max(price, 1)
+                    table.insert(scored, { code = code, score = roiScore, order = idx })
+                end
+            end
+        end
+        table.sort(scored, function(a, b)
+            if a.score ~= b.score then
+                return a.score > b.score
+            end
+            return a.order < b.order
+        end)
+        for _, item in ipairs(scored) do
+            table.insert(allowed, item.code)
+        end
+        return allowed, buyMode, syncLabel
+    end
     if buyMode == "Priority Order" then
         appendPriorityStats(allowed, {})
         return allowed, buyMode, nil
@@ -25496,6 +25669,7 @@ function UpgradeService.getAutoStatusText()
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
     local strict = Config.get("up_strict_priority") == true
     local isSyncMode = buyMode == "Match Active Training"
+    local isRoiMode = buyMode == "Smart ROI (Min ETA)"
     local isOrdered = isOrderedBuyMode(buyMode)
 
     local prefix
@@ -25509,6 +25683,10 @@ function UpgradeService.getAutoStatusText()
         else
             modeTag = string.format("Sync: %s -> Priority", syncText)
         end
+        prefix = string.format("Auto-Buy [%s]:", modeTag)
+    elseif isRoiMode then
+        local roiTag = syncLabel and syncLabel ~= "ROI" and ("Smart ROI: " .. syncLabel) or "Smart ROI"
+        local modeTag = strict and (roiTag .. " | Strict") or (roiTag .. " | Flexible")
         prefix = string.format("Auto-Buy [%s]:", modeTag)
     else
         local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
@@ -27964,6 +28142,12 @@ function TabCommand.resolveDecisionTrace()
         return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
     end
     if string.sub(mode, 1, 5) == "Train" then
+        if State.activeTrainReason == "zone_push" then
+            local zp = TrainService.getActiveZonePushInfo()
+            if type(zp) == "table" then
+                return string.format("Zone-Push > Zone %s (%s %d%%)", tostring(zp.zoneId), tostring(zp.stat), tonumber(zp.pct) or 0)
+            end
+        end
         local trMode = tostring(Config.get("tr_mode") or "Manual")
         local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
         if string.find(trMode, "Quest", 1, true) then
@@ -28593,7 +28777,7 @@ local PRESET_PATCHES = {
             cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
             cb_blitz_adaptive_yield = true,
-            cb_blitz_prune_low_yield = false,
+            cb_blitz_prune_low_yield = true,
             cb_prioritize_mob_over_train = true,
             cb_hold_dumbbell = true,
             cb_protect_alive_time = true,
@@ -28645,6 +28829,7 @@ local PRESET_PATCHES = {
             perf_vfx_nuke = true,
             perf_hide_drop_vfx = true,
             perf_auto_save = true,
+            wh_auto_recover = true,
         },
     },
     quest_pilot = {
@@ -28678,7 +28863,7 @@ local PRESET_PATCHES = {
             cb_stealth_mode = true,
             cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
-            cb_blitz_prune_low_yield = false,
+            cb_blitz_prune_low_yield = true,
         },
     },
     bt_death = {
@@ -29282,7 +29467,7 @@ local function buildMultipliersSubTab(ctx, box)
     })
     Theme.addToggle(box, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     local buyModeDd = box:AddDropdown("up_buy_mode", {
-        Values = { "Match Active Training", "Priority Order", "Cheapest First" },
+        Values = { "Match Active Training", "Smart ROI (Min ETA)", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
         Text = "Auto-Buy Mode",
         Callback = function(val)
@@ -30496,6 +30681,8 @@ local function buildDiagnosticsSubTab(ctx, box)
         DoesWrap = true,
     }))
 
+    Theme.addToggle(box, "wh_auto_recover", "Self-Healing Stall Watchdog", "Auto Soft-Heal on 5m stall, then escalate to Low-Pop Server Hop if still stalled 3m later")
+
     hub:addPairedButtons(box, {
         Text = "Self-Test",
         Tooltip = "Run live SPTS diagnostics self-test",
@@ -30540,7 +30727,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v6.3.1 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.4 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -30652,6 +30839,10 @@ local function buildPilotSubTab(ctx, box)
         Text = TabTraining.formatQuestEtaLine(),
         DoesWrap = true,
     }))
+    local zpTog = Theme.addToggle(box, "tr_auto_push_next_zone", "Auto-Push Next Monster Zone", "Temporarily train the missing BT/PP/FS stat when Next Locked Zone reaches readiness threshold, then auto-resume farming")
+    local zpDep = hub:addDependencyBox(box)
+    Theme.addSlider(zpDep, "tr_zone_push_min_pct", "Zone-Push Min Readiness", 50, 99, 0, "%")
+    Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true } })
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },
@@ -31871,16 +32062,57 @@ local function syncUiToConfig(hub, ctx, cfgTable)
 end
 
 local function attachSettingsTab(hub, ctx, onUnload)
+    local saveIgnoreIndexes = {}
+    local seenIgnore = {}
+    local function addIgnore(idx)
+        if type(idx) == "string" and #idx > 0 and not seenIgnore[idx] then
+            seenIgnore[idx] = true
+            table.insert(saveIgnoreIndexes, idx)
+        end
+    end
+    for k in pairs(Config.getAll()) do
+        addIgnore(k)
+    end
+    for _, proxyKey in ipairs({
+        "dash_tr_enabled",
+        "dash_cb_enabled",
+        "cb_manual_zone_dd",
+        "tr_manual_weight_dd",
+        "tr_manual_db_dd",
+        "tr_manual_chain_dd",
+        "pack_select_dd",
+        "pack_roll_count_dd",
+        "radar_player_dd",
+        "quick_tp_dd",
+        "event_npc_dd",
+        "shop_item_dd",
+        "gear_skin_select_dd",
+        "special_skill_mode_dd",
+        "u_wp_name",
+        "u_wp_select",
+        "u_job_id",
+        "u_remote_spy",
+    }) do
+        addIgnore(proxyKey)
+    end
+
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
-        disableSaveManager = true,
+        disableSaveManager = false,
+        loadAutoload = true,
+        saveIgnoreIndexes = saveIgnoreIndexes,
         description = "Themes, SPTS Auto-Save Config, Keybinds & Server",
         onUnload = onUnload,
         onBeforeTeleport = function()
             Config.flushIfDirty(true)
         end,
     })
+
+    if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
+        pcall(UI.universalCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+    end
+    PerfService.setUniversalController(UI.universalCtrl)
 
     if settingsTab and settingsTab._menuGroup then
         pcall(function()
@@ -31899,7 +32131,7 @@ local function attachSettingsTab(hub, ctx, onUnload)
         local cfgBox = hub:addLeftGroupbox(settingsTab, "SPTS Config (Auto-Save)", "save")
         if cfgBox then
             cfgBox:AddLabel({
-                Text = "Settings auto-save directly to GenesisHub/settings/spts.json (Single Source of Truth).",
+                Text = "Gameplay settings auto-save to spts.json. Use Configuration (SaveManager) for Universal, Keybind & UI profiles.",
                 DoesWrap = true,
             })
             Theme.addToggle(cfgBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
@@ -32196,6 +32428,7 @@ local recentActions = {}
 local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
+local recoveryHandlers = nil
 local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
@@ -32204,6 +32437,8 @@ local rateWatchdog = {
     lastSampleAt = 0,
     degradedSinceAt = 0,
     lastAlertAt = 0,
+    softHealAttemptedAt = 0,
+    lastHopRecoveryAt = 0,
     status = "OK",
     currentRatePerSec = 0,
     ratioPct = 100,
@@ -32322,6 +32557,10 @@ end
 
 function Watcher.setPerfMetaProvider(fn)
     perfMetaProvider = fn
+end
+
+function Watcher.setRecoveryHandlers(handlers)
+    recoveryHandlers = type(handlers) == "table" and handlers or nil
 end
 
 function Watcher.getPerfSnapshot()
@@ -32462,6 +32701,7 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.peakWindow = {}
         rateWatchdog.lastSampleAt = 0
         rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
         rateWatchdog.currentRatePerSec = 0
@@ -32520,12 +32760,34 @@ function Watcher.stepRateWatchdog()
                     string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
                 )
             end
+            if Config.get("wh_auto_recover") == true
+                and (rateWatchdog.status == "STALLED" or (rateWatchdog.status == "DEGRADED" and curRate <= 0))
+            then
+                if rateWatchdog.softHealAttemptedAt == 0 or (now - rateWatchdog.softHealAttemptedAt) >= 300 then
+                    rateWatchdog.softHealAttemptedAt = now
+                    Watcher.recordAction("WATCHDOG", "Stage-1 Soft-Heal triggered for " .. tostring(activeStat))
+                    if recoveryHandlers and type(recoveryHandlers.onSoftHeal) == "function" then
+                        task.spawn(recoveryHandlers.onSoftHeal)
+                    end
+                elseif rateWatchdog.softHealAttemptedAt > 0
+                    and (now - rateWatchdog.softHealAttemptedAt) >= 180
+                    and (now - rateWatchdog.lastHopRecoveryAt) >= 900
+                then
+                    rateWatchdog.lastHopRecoveryAt = now
+                    rateWatchdog.softHealAttemptedAt = 0
+                    Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
+                    if recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
+                        task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
+                    end
+                end
+            end
         else
             rateWatchdog.status = "OK"
             rateWatchdog.reason = string.format("Monitoring drop (%.1f%% for %ds/%ds)", rateWatchdog.ratioPct, rateWatchdog.stalledSec, minStallSec)
         end
     else
         rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
         rateWatchdog.reason = "Healthy"
@@ -32628,7 +32890,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -32991,7 +33253,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -33026,8 +33288,11 @@ function Watcher.destroy()
     end
     highSignalActions = {}
     perfMetaProvider = nil
+    recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
     rateWatchdog.degradedSinceAt = 0
+    rateWatchdog.softHealAttemptedAt = 0
+    rateWatchdog.lastHopRecoveryAt = 0
 end
 
 return Watcher
