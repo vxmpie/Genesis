@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "122ba6a",
-    builtAt = "2026-12-18 22:07",
+    commit = "86e3237",
+    builtAt = "2026-12-18 23:05",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "86e3237", date = "2026-12-18", message = "refactor(spts): v6.0 phase 1 cleanup, deduplication, and bug sweep" },
+        { hash = "6d87923", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.4 Death-Train and SpecialNpc fixes" },
         { hash = "122ba6a", date = "2026-12-18", message = "fix(spts): direct minReqBT Death-Train selection and SpecialNpc dialog pacing" },
         { hash = "9e7a2c3", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle (v5.9.3)" },
         { hash = "027de9a", date = "2026-12-18", message = "feat(spts): add safe auto-accept for Special Quests, fix FromStart telemetry, and allow friends/squad in best_afk_farm" },
         { hash = "3891690", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.2" },
         { hash = "20b131b", date = "2026-12-18", message = "feat(spts): apply v5.9.2 KI remote saver, Stealth-Hidden label, and endgame preset" },
         { hash = "f4101f0", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.1 stealth and dodge refinements" },
-        { hash = "1d65a9f", date = "2026-12-18", message = "feat(spts): refine v5.9.1 DPS-aware stealth, 3-zone prune floor, and zero-dmg dodge skip" },
-        { hash = "773a05d", date = "2026-12-18", message = "chore(spts): rebuild main.lua for v5.9 stealth combat" },
     },
 }
 end
@@ -10211,14 +10211,11 @@ local DEFAULTS = {
     tr_stat = "FS",
     tr_fallback_stat = "PP",
     tr_zone_mode = "Auto Best",
-    tr_manual_zone = "",
     tr_manual_zone_fs = "",
     tr_manual_zone_bt = "",
     tr_manual_zone_pp = "",
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
-    tr_bt_chain_overclock = true,
-    tr_bt_chain_overclock_steps = 4,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
@@ -10253,10 +10250,6 @@ local DEFAULTS = {
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
     surv_evade_dest = "SafeZone",
-    surv_prox_dodge = false,
-    surv_prox_smart_only = true,
-    surv_prox_radius = 120,
-    surv_prox_action = "SafeZone",
     surv_prox_train_enabled = true,
     surv_prox_train_radius = 140,
     surv_prox_train_action = "SafeZone",
@@ -10337,7 +10330,6 @@ local DEFAULTS = {
     cb_mob_auto_dodge = true,
     cb_protect_alive_time = true,
     cb_avoid_unsafe_neighbor = true,
-    cb_bring_mobs = false,
     cb_hold_dumbbell = false,
 
     -- --- Auto Reputation / PvP Hunter ---
@@ -10400,24 +10392,14 @@ local DEFAULTS = {
     pack_auto_advance = false,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
-    _v58_bt_overclock_migrated = true,
-    _v581_climber_migrated = true,
-    _v581_autoload_synced = false,
-    _v582_climber_steps_synced = false,
 
-    -- --- Performance & Webhook ---
+    -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
     perf_hide_drop_vfx = false,
     perf_extreme_afk = false,
     perf_3d_disabled = false,
     perf_streamer_privacy = false,
     perf_auto_save = true,
-    wh_enabled = false,
-    wh_url = "",
-    wh_interval_min = 60,
-    wh_rare_drop = true,
-    wh_stall_alert_enabled = true,
-    wh_milestone_alert_enabled = true,
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     pause_all = false,
@@ -10509,9 +10491,6 @@ function Config.load()
         if values.surv_evade_dest == "High Sky" then
             values.surv_evade_dest = "SafeZone"
         end
-        if values.surv_prox_action == "High Sky" then
-            values.surv_prox_action = "SafeZone"
-        end
         if values.tr_dumbbell_fallback_spot == "High Sky (Safe)" then
             values.tr_dumbbell_fallback_spot = "Sky Perch (In-Bounds)"
         end
@@ -10545,23 +10524,6 @@ function Config.load()
             end
         end
         values._prox_profiles_migrated = true
-        dirty = true
-        lastChangeAt = os.clock()
-    end
-    if decoded._v58_bt_overclock_migrated ~= true then
-        if tonumber(values.tr_bt_chain_overclock_steps) == 1 then
-            values.tr_bt_chain_overclock_steps = 4
-        end
-        values._v58_bt_overclock_migrated = true
-        dirty = true
-        lastChangeAt = os.clock()
-    end
-    if decoded._v581_climber_migrated ~= true then
-        local curSteps = tonumber(values.tr_bt_chain_overclock_steps)
-        if curSteps == 1 or curSteps == 2 then
-            values.tr_bt_chain_overclock_steps = 4
-        end
-        values._v581_climber_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -10654,7 +10616,6 @@ local RadarService = require("services/radar_service")
 local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
-local WebhookService = require("services/webhook_service")
 local UI = require("ui")
 
 -- --- Teardown ---
@@ -10675,7 +10636,6 @@ local function unload()
     KillLogService.destroy()
     RadarService.destroy()
     PerfService.destroy()
-    WebhookService.destroy()
     Watcher.destroy()
     Movement.cleanup()
     UI.destroy()
@@ -10709,16 +10669,6 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
 end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
-Watcher.setStallAlertHandler(function(title, detail)
-    WebhookService.notifyRareEvent(title, detail, true)
-end)
-
-GearService.setRareDropCallback(function(addedCount)
-    WebhookService.notifyRareEvent(
-        "SPTS New Equipment Drop",
-        string.format("Inventory gained +%d new item(s).", tonumber(addedCount) or 1)
-    )
-end)
 
 UI.init(unload)
 
@@ -10767,9 +10717,6 @@ task.spawn(function()
             profileCall("upgrade_auto", UpgradeService.stepAuto)
             profileCall("gear_auto", GearService.stepAuto)
             profileCall("killlog_step", KillLogService.step)
-            profileCall("webhook_summary", function()
-                WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
-            end)
         end
         profileCall("rolling_stats", function()
             State.sampleRollingStats(false)
@@ -10793,7 +10740,7 @@ task.spawn(function()
                 CombatService.resetTransientState()
             elseif State.isQuestTalking == true then
                 CombatService.resetTransientState()
-                State.setDoing("Quest: Talking to Sath", "Quest")
+                State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
             elseif State.isRollingPack == true then
                 CombatService.resetTransientState()
                 State.setDoing("Gear: Rolling Pack", "Gear")
@@ -11024,16 +10971,10 @@ function Movement.hoverAbove(pos, height)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
 end
 
-function Movement.undergroundBelow(pos, _depth)
-    return Movement.hoverAbove(pos, 26)
-end
-
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
     return Movement.tpTo(CFrame.new(SKY_PERCH_POS), { skyPlatform = true })
 end
-
-Movement.tpToHighSky = Movement.tpToSkyPerch
 
 function Movement.isAtSkyPerch(tol)
     local hrp = State.getHRP()
@@ -12997,7 +12938,6 @@ local zoneClearedAt = {}
 local sidesteppedZones = {}
 local lastBlitzPrunedCount = 0
 local toggleSyncFn = nil
-local lastSimRadiusAt = 0
 local soulAttacking = false
 local killingIntentActive = false
 local soulTargetModel = nil
@@ -14576,18 +14516,6 @@ local function getBulletAimPos(mob)
     return basePos
 end
 
-local function canUseFSProjectileInZone(zone, unlocked, isManual, fs)
-    if type(zone) ~= "table" or type(unlocked) ~= "table" then
-        return false
-    end
-    local hasProj = isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked)
-    if not hasProj then
-        return false
-    end
-    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
-    return isManual or (zoneBt > 0 and fs >= zoneBt * 0.5)
-end
-
 local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     if not (mob and mob.hrp and mob.hrp.Parent) then
         return false
@@ -14713,28 +14641,6 @@ local function pickBestClusterPos(mobs, radius)
         end
     end
     return nil
-end
-
-local function bringZoneMobs(zone, mobs)
-    if Config.get("cb_bring_mobs") ~= true or type(mobs) ~= "table" or #mobs == 0 then
-        return nil
-    end
-    if type(sethiddenproperty) == "function" and LocalPlayer and (os.clock() - lastSimRadiusAt) >= 2.0 then
-        lastSimRadiusAt = os.clock()
-        pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", math.huge)
-    end
-    local clusterPos = Vector3.new(zone.position.X, zone.position.Y, zone.position.Z)
-    for _, m in ipairs(mobs) do
-        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
-            pcall(function()
-                m.hrp.CanCollide = false
-                m.hrp.AssemblyLinearVelocity = Vector3.zero
-                m.hrp.AssemblyAngularVelocity = Vector3.zero
-                m.hrp.CFrame = CFrame.new(clusterPos)
-            end)
-        end
-    end
-    return clusterPos
 end
 
 local function pickClusterMob(liveMobs, clusterPos, fallbackMob)
@@ -14900,7 +14806,6 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     local targetPart = mob.hrp
     local spherePos = clusterPos or aoEPart.Position
-    local bringActive = Config.get("cb_bring_mobs") == true
     local favorFS = (not isManual) and ((fs >= pp * 1.25) or (fs > 0 and pp <= 0))
 
     local skillsFired = 0
@@ -14913,7 +14818,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
 
     if (not suppressSphere)
-        and (bringActive or clusterPos ~= nil)
+        and (clusterPos ~= nil)
         and allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
@@ -15733,12 +15638,7 @@ function CombatService.step()
     end
 
     local liveMobs = mobs or getActiveZoneLiveMonsters(zone)
-    local clusterPos = nil
-    if Config.get("cb_bring_mobs") == true then
-        clusterPos = bringZoneMobs(zone, liveMobs)
-    else
-        clusterPos = pickBestClusterPos(liveMobs, 30)
-    end
+    local clusterPos = pickBestClusterPos(liveMobs, 30)
     local aimPos = activeMob.hrp.Position
     local _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
     local liveHp = (activeMob.humanoid and activeMob.humanoid.Health) or activeMob.health or 0
@@ -17055,32 +16955,7 @@ function GearService.unequipAllNow()
     return ok
 end
 
-function GearService.equipItem(uid)
-    if not uid then
-        return false
-    end
-    local ok = State.fireRemote({ "InvRequest", "Equip", { UID = uid } })
-    if ok then
-        Watcher.recordAction("GEAR", "Equipped item UID " .. tostring(uid))
-    end
-    return ok
-end
-
 -- --- Skin Slots (Update 1.24) ---
-local function isSkinEntry(entry, meta)
-    local t = string.lower(tostring((type(meta) == "table" and (meta.Type or meta.Category)) or (type(entry) == "table" and entry.Type) or ""))
-    if string.find(t, "skin", 1, true) then
-        return true
-    end
-    if type(meta) == "table" and (meta.IsSkin == true or meta.SkinSlot ~= nil) then
-        return true
-    end
-    if type(entry) == "table" and (entry.IsSkin == true or entry.SkinSlot ~= nil or entry.SlotName ~= nil) then
-        return true
-    end
-    return false
-end
-
 function GearService.getEquippableSkinItems()
     local data = State.getClientData()
     if type(data) ~= "table" then
@@ -17343,19 +17218,11 @@ local function getEquippedFunctionalAura(data, cfgItems)
     return nil
 end
 
-local function equipBestPresenceForStat(statCode)
+local function findBestPresenceAuraForStat(statCode, items, cfgItems)
     local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
-    if not fullStatName then
-        return nil
+    if not fullStatName or type(items) ~= "table" or type(cfgItems) ~= "table" then
+        return nil, -1, ""
     end
-    local data = State.getClientData()
-    local itemCfg = Registry.getItemConfig()
-    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
-    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-    if not items or not cfgItems or next(cfgItems) == nil then
-        return nil
-    end
-
     local bestUid = nil
     local bestPrimary = -1
     local bestTotal = -1
@@ -17380,6 +17247,22 @@ local function equipBestPresenceForStat(statCode)
             end
         end
     end
+    return bestUid, bestPrimary, bestName
+end
+
+local function equipBestPresenceForStat(statCode)
+    if not FULL_STAT_NAMES[tostring(statCode or "")] then
+        return nil
+    end
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if not items or not cfgItems or next(cfgItems) == nil then
+        return nil
+    end
+
+    local bestUid, bestPrimary, bestName = findBestPresenceAuraForStat(statCode, items, cfgItems)
 
     if not bestUid or bestPrimary <= 0 then
         return true
@@ -17411,29 +17294,7 @@ function GearService.getActivePresenceInfo()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
     local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
     local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
-    local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
-    local bestUid = nil
-    local bestPrimary = -1
-    local bestTotal = -1
-    if fullStatName and items and cfgItems then
-        for itemId, rawQty in pairs(items) do
-            local qty = type(rawQty) == "number" and rawQty
-                or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
-            if qty > 0 then
-                local meta = cfgItems[itemId]
-                if type(meta) == "table" and meta.Type == "Aura" then
-                    local st = type(meta.Stat) == "table" and meta.Stat or {}
-                    local pBonus = tonumber(st[fullStatName]) or tonumber(st[activeStat]) or 0
-                    local tBonus = (tonumber(st.FistStrength) or 0) + (tonumber(st.BodyToughness) or 0) + (tonumber(st.PsychicPower) or 0)
-                    if pBonus > bestPrimary or (pBonus == bestPrimary and tBonus > bestTotal) then
-                        bestPrimary = pBonus
-                        bestTotal = tBonus
-                        bestUid = itemId
-                    end
-                end
-            end
-        end
-    end
+    local bestUid, bestPrimary = findBestPresenceAuraForStat(activeStat, items, cfgItems)
 
     local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     local charAccAura = nil
@@ -17651,10 +17512,6 @@ local lastAutoRefreshAt = 0
 local lastRelCheckAt = 0
 
 -- --- Helpers ---
-local function sanitizeRichText(text)
-    return tostring(text or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-end
-
 local function formatDefeatCause(row)
     local cause = tostring(row.X or "Unknown")
     local label = NON_PLAYER_CAUSE_LABELS[cause] or cause
@@ -18277,7 +18134,7 @@ function KillLogService.getSummaryText()
         end
         local worstPart = ""
         if dStats.maxAliveLostMin > 0 and #dStats.worstCause > 0 then
-            worstPart = " | Worst: " .. sanitizeRichText(dStats.worstCause)
+            worstPart = " | Worst: " .. State.escapeRichText(dStats.worstCause)
         end
         table.insert(lines, string.format(
             '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d%s</font>',
@@ -19061,14 +18918,6 @@ local lastSpecialClaimAt = 0
 local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 
-local function escapeRichTextLocal(str)
-    local s = tostring(str or "")
-    s = string.gsub(s, "&", "&amp;")
-    s = string.gsub(s, "<", "&lt;")
-    s = string.gsub(s, ">", "&gt;")
-    return s
-end
-
 local function isSurvivalBusy()
     return State.isDead == true
         or State.isEvading == true
@@ -19169,7 +19018,7 @@ function QuestService.getDetailedMainQuestText()
             local tag = r.met and "[DONE]" or "[IN PROGRESS]"
             table.insert(lines, string.format(
                 "%s: %s / %s (%d%%) %s",
-                escapeRichTextLocal(name),
+                State.escapeRichText(name),
                 State.formatNumber(r.current),
                 State.formatNumber(r.req),
                 pct,
@@ -19183,22 +19032,32 @@ function QuestService.getDetailedMainQuestText()
     return table.concat(lines, "\n")
 end
 
+function QuestService.getSpecialQuestStatus(q)
+    if type(q) ~= "table" then
+        return "[Locked]", "Unavailable"
+    end
+    if q.done == true then
+        return "[DONE]", "Completed"
+    end
+    if q.started ~= true then
+        return "[Not Accepted]", "Not Accepted"
+    end
+    if q.allMet == true then
+        return "[READY]", "Ready to Claim"
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    local pct = tonumber(q.readinessPct) or 0
+    local detail = (pct >= minReady) and "Active - Eligible to Farm" or "Active - Need More Power"
+    return "[Active]", detail
+end
+
 function QuestService.getSpecialQuestText()
     local snap = Registry.getLiveEventsSnapshot()
     local quests = type(snap) == "table" and snap.quests or nil
     local lines = {}
     if type(quests) == "table" and #quests > 0 then
         for _, q in ipairs(quests) do
-            local status
-            if q.done == true then
-                status = "[DONE]"
-            elseif q.started ~= true then
-                status = "[Not Accepted]"
-            elseif q.allMet == true then
-                status = "[READY]"
-            else
-                status = "[Active]"
-            end
+            local status = QuestService.getSpecialQuestStatus(q)
             local pct = tonumber(q.readinessPct) or 0
             table.insert(lines, string.format("%s: %.1f%% %s", tostring(q.name or q.id), pct, status))
         end
@@ -19549,6 +19408,7 @@ function QuestService.claimMainNow(force)
     local lastAdvErr = nil
 
     State.isQuestTalking = true
+    State.questTalkTarget = "Sath"
     local okRun, runErr = pcall(function()
         Movement.setNoclip(false)
         Movement.hideSkyPad()
@@ -19644,6 +19504,7 @@ function QuestService.claimMainNow(force)
         end
     end)
     State.isQuestTalking = false
+    State.questTalkTarget = nil
 
     if not okRun then
         Watcher.recordAction("QUEST_ERR", tostring(runErr))
@@ -20057,34 +19918,6 @@ function QuestService.tpToSpecialNpc(npcKey)
     return true
 end
 
-function QuestService.talkToSpecialNpc(npcKey)
-    local now = os.clock()
-    if (now - lastSpecialNpcTalkAt) < 3.0 then
-        return false, "throttled"
-    end
-    local rem = getSpecialNpcRemote()
-    if not rem then
-        return false, "SpecialNpcRemote not found"
-    end
-    local _, part = Registry.findSpecialNpcModel(npcKey)
-    if part then
-        local hrp = State.getHRP()
-        if not hrp or (hrp.Position - part.Position).Magnitude > 16 then
-            Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, 4)), { skyPlatform = false })
-            task.wait(0.20)
-        end
-    end
-    lastSpecialNpcTalkAt = os.clock()
-    local ok = pcall(function()
-        rem:FireServer({ "Talk", tostring(npcKey) })
-    end)
-    if ok then
-        State.remoteCount = State.remoteCount + 1
-        Watcher.recordAction("EVENT_NPC", "Talked to " .. tostring(npcKey))
-    end
-    return ok
-end
-
 local function getSpecialNpcMsgFrame()
     local sg = getQuestScreenGui()
     local frame = sg and sg:FindFirstChild("SpecialNpcMsgFrame") or nil
@@ -20181,6 +20014,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
     local talkDist = tonumber(talkDistance) or 7.5
     local safeDist = math.max(3, math.min(talkDist - 1.5, 8))
     State.isQuestTalking = true
+    State.questTalkTarget = tostring(npcKey)
     local okSeq, seqErr = pcall(function()
         local curHrp = State.getHRP()
         if not curHrp or (curHrp.Position - part.Position).Magnitude > safeDist then
@@ -20235,6 +20069,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         end
     end)
     State.isQuestTalking = false
+    State.questTalkTarget = nil
     if not okSeq then
         return false, tostring(seqErr)
     end
@@ -21768,53 +21603,24 @@ local function resetBtRetreatState()
     btTier2EntryHpPct = 100
 end
 
-local btOverclockState = {
+local btDutyState = {
     state = "OFF",
     currentStepLabel = "None",
     nextStepLabel = "None",
-    probeStartAt = 0,
-    probeStartBT = 0,
-    probeStartHpPct = 100,
-    probeStepKey = nil,
-    probeStepIdx = 0,
-    probeRetreatAborts = {},
-    baselineRatePerSec = 0,
-    baselineStepKey = nil,
-    baselineStartAt = 0,
-    baselineStartBT = 0,
-    returnedFromRetreatAt = 0,
+    selfHealStepLabel = "None",
     activeWindowStartAt = 0,
     activeWindowStartBT = 0,
     activeStepKey = nil,
-    activeStepLabel = "None",
     activeNetRatePerSec = 0,
-    activeRetreatCount = 0,
-    activeRetreatWindowStartAt = 0,
+    retreatCount = 0,
+    retreatWindowStartAt = 0,
     wasRetreating = false,
+    stepRates = {},
     gatedSteps = {},
-    activeStepIdx = 0,
     baseStepIdx = 0,
     lastBtMulti = 0,
     waitReqNeededBT = 0,
-    provenStepIdx = 0,
-    provenStepKey = nil,
-    provenRatePerSec = 0,
-    provenStepRates = {},
-    provenStableSinceAt = 0,
-    lastClimbProbeAt = 0,
-    selfHealStepIdx = 0,
-    selfHealStepLabel = "None",
-    lastTrainedStepIdx = 0,
 }
-
-local function resetProvenToBase(bestStepIdx, baseKey)
-    btOverclockState.provenStepIdx = bestStepIdx
-    btOverclockState.provenStepKey = baseKey
-    btOverclockState.provenRatePerSec = 0
-    btOverclockState.provenStableSinceAt = 0
-    btOverclockState.lastClimbProbeAt = 0
-    btOverclockState.selfHealStepIdx = bestStepIdx or 0
-end
 
 local function formatBtStepLabel(step)
     if not step or not step.area then
@@ -21827,607 +21633,144 @@ local function formatBtStepLabel(step)
     return areaLbl
 end
 
-local function clearBtOverclockActiveWindow()
-    btOverclockState.activeWindowStartAt = 0
-    btOverclockState.activeWindowStartBT = 0
-    btOverclockState.activeStepKey = nil
-    btOverclockState.activeStepLabel = "None"
-    btOverclockState.activeRetreatCount = 0
-    btOverclockState.activeRetreatWindowStartAt = 0
+local function clearBtDutyActiveWindow()
+    btDutyState.activeWindowStartAt = 0
+    btDutyState.activeWindowStartBT = 0
+    btDutyState.activeStepKey = nil
+    btDutyState.activeNetRatePerSec = 0
+    btDutyState.retreatCount = 0
+    btDutyState.retreatWindowStartAt = 0
 end
 
-local function evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx)
-    if btOverclockState.state ~= "ACTIVE" or btOverclockState.activeWindowStartAt <= 0 or not btOverclockState.activeStepKey then
-        return false
-    end
-    local windowElapsed = math.max(0, nowClock - btOverclockState.activeWindowStartAt)
-    if windowElapsed >= 1.0 then
-        btOverclockState.activeNetRatePerSec = (bt - btOverclockState.activeWindowStartBT) / windowElapsed
-    end
-    local retreatBurst = (btOverclockState.activeRetreatCount >= 2)
-        and (btOverclockState.activeRetreatWindowStartAt > 0)
-        and ((nowClock - btOverclockState.activeRetreatWindowStartAt) <= 120.0)
-    if windowElapsed < 60.0 and not retreatBurst then
-        return false
-    end
-    local safeElapsed = math.max(1.0, windowElapsed)
-    local netRate = (bt - btOverclockState.activeWindowStartBT) / safeElapsed
-    btOverclockState.activeNetRatePerSec = netRate
-    local baseRate = tonumber(btOverclockState.baselineRatePerSec) or 0
-    local floorRate = baseRate
-    local activeIdx = tonumber(btOverclockState.activeStepIdx) or 0
-    local baseIdx = tonumber(btOverclockState.baseStepIdx) or tonumber(bestStepIdx) or 0
-    if type(ladder) == "table" and activeIdx > baseIdx then
-        for idx = baseIdx, activeIdx - 1 do
-            local st = ladder[idx]
-            if st then
-                local prevStepKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
-                local prevRate = tonumber(btOverclockState.provenStepRates and btOverclockState.provenStepRates[prevStepKey]) or 0
-                if prevRate > floorRate then
-                    floorRate = prevRate
-                end
-            end
-        end
-    end
-    if floorRate > 0 and netRate < (floorRate * 1.03) then
-        local gatedKey = btOverclockState.activeStepKey
-        local gatedLabel = tostring(btOverclockState.activeStepLabel or gatedKey)
-        btOverclockState.gatedSteps[gatedKey] = {
-            btAtGate = bt,
-            btBucket = btBucket,
-            unlockMult = 1.15,
-        }
-        btOverclockState.probeStepKey = nil
-        btOverclockState.state = "GATE-LOCKED"
-        clearBtOverclockActiveWindow()
-        Watcher.recordAction(
-            "BT_OVERCLOCK",
-            string.format(
-                "Step %s duty-cycle gated (net=%s/s < floor*1.03=%s/s, retreats=%d), falling back",
-                gatedLabel,
-                State.formatNumber(netRate),
-                State.formatNumber(floorRate * 1.03),
-                btOverclockState.activeRetreatCount
-            )
-        )
-        return true
-    end
-    if windowElapsed >= 60.0 then
-        btOverclockState.activeWindowStartAt = nowClock
-        btOverclockState.activeWindowStartBT = bt
-        btOverclockState.activeRetreatCount = 0
-        btOverclockState.activeRetreatWindowStartAt = 0
-    end
-    return false
-end
-
-local function stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
-    local curProven = tonumber(btOverclockState.provenStepIdx) or bestStepIdx
-    for idx = curProven - 1, bestStepIdx + 1, -1 do
-        local st = ladder[idx]
-        if st and (st.chainIdx == bestChainIdx or (st.chainIdx == bestChainIdx + 1 and st.areaIdx == 1)) then
-            local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
-            local gated = btOverclockState.gatedSteps[sKey]
-            local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
-            if (not gated) or (bt >= gated.btAtGate * unlockMult) then
-                btOverclockState.provenStepIdx = idx
-                btOverclockState.provenStepKey = sKey
-                btOverclockState.provenRatePerSec = tonumber(btOverclockState.provenStepRates[sKey])
-                    or tonumber(btOverclockState.baselineRatePerSec)
-                    or 0
-                btOverclockState.provenStableSinceAt = nowClock
-                btOverclockState.activeStepIdx = idx
-                btOverclockState.state = "ACTIVE"
-                btOverclockState.activeWindowStartAt = nowClock
-                btOverclockState.activeWindowStartBT = bt
-                btOverclockState.activeStepKey = sKey
-                btOverclockState.activeStepLabel = formatBtStepLabel(st)
-                btOverclockState.activeRetreatCount = 0
-                btOverclockState.activeRetreatWindowStartAt = 0
-                return idx
-            end
-        end
-    end
-    resetProvenToBase(bestStepIdx, baseKey)
-    btOverclockState.activeStepIdx = bestStepIdx
-    btOverclockState.state = "GATE-LOCKED"
-    clearBtOverclockActiveWindow()
-    return bestStepIdx
-end
-
-local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btMode, isRetreating)
-    if bestStepIdx <= 0 or not ladder[bestStepIdx] then
-        btOverclockState.state = "OFF"
-        btOverclockState.probeStepKey = nil
-        btOverclockState.probeStepIdx = 0
-        btOverclockState.wasRetreating = false
-        clearBtOverclockActiveWindow()
-        btOverclockState.provenStepRates = {}
-        resetProvenToBase(0, nil)
-        btOverclockState.currentStepLabel = "None"
-        btOverclockState.nextStepLabel = "None"
+local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreating)
+    if type(ladder) ~= "table" or #ladder == 0 or bestStepIdx <= 0 or not ladder[bestStepIdx] then
+        btDutyState.state = "OFF"
+        btDutyState.wasRetreating = false
+        clearBtDutyActiveWindow()
+        btDutyState.currentStepLabel = "None"
+        btDutyState.nextStepLabel = "None"
+        btDutyState.selfHealStepLabel = "None"
+        btDutyState.waitReqNeededBT = 0
         return bestStepIdx
     end
 
-    local overclockEnabled = (btMode == "Death-Train")
-        and (Config.get("tr_bt_chain_overclock") == true)
-        and (Config.get("tr_zone_mode") ~= "Manual")
-    local overclockSteps = math.clamp(math.floor(tonumber(Config.get("tr_bt_chain_overclock_steps")) or 4), 0, 6)
-    local btBucket = math.floor(math.log10(math.max(1, bt)) * 4)
+    local nowClock = os.clock()
     local baseStep = ladder[bestStepIdx]
     local baseKey = string.format("%d:%d", baseStep.chainIdx, baseStep.areaIdx)
-    local nowClock = os.clock()
-
-    if btOverclockState.baseStepIdx ~= bestStepIdx then
-        btOverclockState.baselineStartAt = 0
-        btOverclockState.baselineStepKey = nil
-        btOverclockState.baselineRatePerSec = 0
-        if btOverclockState.state == "ACTIVE"
-            and btOverclockState.provenStepIdx >= bestStepIdx
-            and ladder[btOverclockState.provenStepIdx] ~= nil then
-            btOverclockState.selfHealStepIdx = math.max(tonumber(btOverclockState.selfHealStepIdx) or 0, bestStepIdx)
-            btOverclockState.baseStepIdx = bestStepIdx
-        else
-            btOverclockState.probeStepKey = nil
-            btOverclockState.probeStepIdx = 0
-            clearBtOverclockActiveWindow()
-            btOverclockState.provenStepRates = {}
-            resetProvenToBase(bestStepIdx, baseKey)
-        end
-    end
 
     local curBtMulti = tonumber(State.getMultiplier("BT")) or 0
-    if curBtMulti > 0 and (btOverclockState.lastBtMulti or 0) > 0 and curBtMulti > btOverclockState.lastBtMulti then
-        btOverclockState.gatedSteps = {}
-        btOverclockState.probeRetreatAborts = {}
-        btOverclockState.baselineStartAt = 0
-        btOverclockState.baselineStepKey = nil
-        btOverclockState.baselineRatePerSec = 0
-        btOverclockState.probeStepKey = nil
-        btOverclockState.probeStepIdx = 0
-        clearBtOverclockActiveWindow()
-        btOverclockState.provenStepRates = {}
-        resetProvenToBase(bestStepIdx, baseKey)
+    if btDutyState.baseStepIdx ~= bestStepIdx or (curBtMulti > 0 and btDutyState.lastBtMulti > 0 and curBtMulti > btDutyState.lastBtMulti) then
+        if curBtMulti > 0 and btDutyState.lastBtMulti > 0 and curBtMulti > btDutyState.lastBtMulti then
+            btDutyState.gatedSteps = {}
+            btDutyState.stepRates = {}
+        end
+        clearBtDutyActiveWindow()
+        btDutyState.baseStepIdx = bestStepIdx
     end
     if curBtMulti > 0 then
-        btOverclockState.lastBtMulti = curBtMulti
+        btDutyState.lastBtMulti = curBtMulti
     end
 
-    if (not overclockEnabled) or overclockSteps <= 0 or bestChainIdx <= 0 then
-        btOverclockState.probeStepKey = nil
-        btOverclockState.probeStepIdx = 0
-        clearBtOverclockActiveWindow()
-        resetProvenToBase(bestStepIdx, baseKey)
-        btOverclockState.state = "OFF"
-        btOverclockState.waitReqNeededBT = 0
-        btOverclockState.activeStepIdx = bestStepIdx
-        btOverclockState.baseStepIdx = bestStepIdx
-        btOverclockState.currentStepLabel = formatBtStepLabel(baseStep)
-        btOverclockState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
+    if btMode ~= "Death-Train" then
+        btDutyState.state = "SAFE"
+        btDutyState.wasRetreating = false
+        btDutyState.waitReqNeededBT = 0
+        clearBtDutyActiveWindow()
+        btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
+        btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
+        btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
         return bestStepIdx
-    end
-
-    if btOverclockState.provenStepIdx < bestStepIdx or not ladder[btOverclockState.provenStepIdx] then
-        resetProvenToBase(bestStepIdx, baseKey)
     end
 
     if isRetreating then
-        if not btOverclockState.wasRetreating then
-            btOverclockState.wasRetreating = true
-            if btOverclockState.state == "ACTIVE" or btOverclockState.activeStepKey == baseKey then
-                if btOverclockState.activeRetreatWindowStartAt == 0 or (nowClock - btOverclockState.activeRetreatWindowStartAt) > 120.0 then
-                    btOverclockState.activeRetreatWindowStartAt = nowClock
-                    btOverclockState.activeRetreatCount = 1
-                else
-                    btOverclockState.activeRetreatCount = btOverclockState.activeRetreatCount + 1
-                end
-            end
-        end
-        if btOverclockState.state == "PROBING" then
-            local pKey = btOverclockState.probeStepKey
-            if pKey then
-                local probeElapsed = math.max(1.0, nowClock - (btOverclockState.probeStartAt or nowClock))
-                local deltaBT = bt - (btOverclockState.probeStartBT or bt)
-                local probeRate = deltaBT / probeElapsed
-                local hpPct = State.getHpPercent()
-                local hpDrop = (btOverclockState.probeStartHpPct or 100) - hpPct
-                local emergPct = tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15
-                local provenRate = tonumber(btOverclockState.provenRatePerSec) or 0
-                if deltaBT <= 0 or probeRate < (provenRate * 1.05) or hpPct <= emergPct then
-                    local gatedLabel = formatBtStepLabel(ladder[btOverclockState.probeStepIdx])
-                    if gatedLabel == "None" then
-                        gatedLabel = tostring(btOverclockState.currentStepLabel or pKey)
-                    end
-                    btOverclockState.gatedSteps[pKey] = {
-                        btAtGate = bt,
-                        btBucket = btBucket,
-                        unlockMult = (hpPct <= emergPct) and 1.30 or 1.15,
-                    }
-                    btOverclockState.probeStepKey = nil
-                    btOverclockState.probeStepIdx = 0
-                    clearBtOverclockActiveWindow()
-                    btOverclockState.state = (btOverclockState.provenStepIdx > bestStepIdx) and "ACTIVE" or "GATE-LOCKED"
-                    btOverclockState.activeStepIdx = btOverclockState.provenStepIdx
-                    Watcher.recordAction(
-                        "BT_OVERCLOCK",
-                        string.format(
-                            "Step %s probe-aborted, gating (dBT=%s, rate=%s/s, dHP=%.1f%%, hp=%.1f%%)",
-                            gatedLabel,
-                            State.formatNumber(deltaBT),
-                            State.formatNumber(probeRate),
-                            hpDrop,
-                            hpPct
-                        )
-                    )
-                else
-                    local promotedIdx = btOverclockState.probeStepIdx
-                    local promotedLabel = formatBtStepLabel(ladder[promotedIdx])
-                    btOverclockState.provenStepIdx = promotedIdx
-                    btOverclockState.provenStepKey = pKey
-                    btOverclockState.provenRatePerSec = probeRate
-                    btOverclockState.provenStepRates[pKey] = probeRate
-                    btOverclockState.provenStableSinceAt = nowClock
-                    btOverclockState.state = "ACTIVE"
-                    btOverclockState.activeStepIdx = promotedIdx
-                    btOverclockState.activeStepKey = pKey
-                    btOverclockState.activeStepLabel = promotedLabel
-                    btOverclockState.activeWindowStartAt = btOverclockState.probeStartAt
-                    btOverclockState.activeWindowStartBT = btOverclockState.probeStartBT
-                    btOverclockState.activeRetreatCount = 1
-                    btOverclockState.activeRetreatWindowStartAt = nowClock
-                    btOverclockState.probeStepKey = nil
-                    btOverclockState.probeStepIdx = 0
-                    Watcher.recordAction(
-                        "BT_OVERCLOCK",
-                        string.format(
-                            "Death-Train promoted %s (%s/s, dHP=%.1f%%) -> healing at floor",
-                            promotedLabel,
-                            State.formatNumber(probeRate),
-                            hpDrop
-                        )
-                    )
-                end
+        if not btDutyState.wasRetreating then
+            btDutyState.wasRetreating = true
+            if btDutyState.retreatWindowStartAt == 0 or (nowClock - btDutyState.retreatWindowStartAt) > 120.0 then
+                btDutyState.retreatWindowStartAt = nowClock
+                btDutyState.retreatCount = 1
             else
-                btOverclockState.probeStepKey = nil
-                btOverclockState.probeStepIdx = 0
-                btOverclockState.state = (btOverclockState.provenStepIdx > bestStepIdx) and "ACTIVE" or "BASELINING"
-            end
-        elseif btOverclockState.state == "ACTIVE" then
-            if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx) then
-                stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
-            end
-        elseif btOverclockState.activeStepKey == baseKey and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
-            local retreatBurst = (btOverclockState.activeRetreatCount >= 2)
-                and (btOverclockState.activeRetreatWindowStartAt > 0)
-                and ((nowClock - btOverclockState.activeRetreatWindowStartAt) <= 120.0)
-            local winElapsed = (btOverclockState.activeWindowStartAt > 0) and (nowClock - btOverclockState.activeWindowStartAt) or 0
-            if retreatBurst and winElapsed >= 10.0 then
-                local netRate = (bt - btOverclockState.activeWindowStartBT) / math.max(1.0, winElapsed)
-                local prevStep = ladder[bestStepIdx - 1]
-                local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
-                local prevRate = tonumber(btOverclockState.provenStepRates and btOverclockState.provenStepRates[prevKey]) or 0
-                if netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03)) then
-                    btOverclockState.gatedSteps[baseKey] = {
-                        btAtGate = bt,
-                        btBucket = btBucket,
-                        unlockMult = 1.15,
-                    }
-                    clearBtOverclockActiveWindow()
-                    Watcher.recordAction(
-                        "BT_OVERCLOCK",
-                        string.format(
-                            "Step %s duty-cycle gated (net=%s/s, retreats=%d), stepping down -1 to %s",
-                            formatBtStepLabel(baseStep),
-                            State.formatNumber(netRate),
-                            btOverclockState.activeRetreatCount,
-                            formatBtStepLabel(prevStep)
-                        )
-                    )
-                end
-            end
-        end
-        local baseGated = btOverclockState.gatedSteps[baseKey]
-        if baseGated and bt >= baseGated.btAtGate * (tonumber(baseGated.unlockMult) or 1.15) then
-            btOverclockState.gatedSteps[baseKey] = nil
-            baseGated = nil
-        end
-        if baseGated and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
-            local downIdx = bestStepIdx - 1
-            btOverclockState.selfHealStepIdx = downIdx
-            btOverclockState.selfHealStepLabel = formatBtStepLabel(ladder[downIdx])
-            btOverclockState.currentStepLabel = formatBtStepLabel(ladder[downIdx])
-            btOverclockState.nextStepLabel = formatBtStepLabel(baseStep)
-            btOverclockState.state = "GATE-LOCKED"
-            return downIdx
-        end
-        local floorIdx = math.clamp(math.max(bestStepIdx, tonumber(btOverclockState.selfHealStepIdx) or bestStepIdx), 1, #ladder)
-        btOverclockState.selfHealStepIdx = floorIdx
-        btOverclockState.selfHealStepLabel = formatBtStepLabel(ladder[floorIdx])
-        btOverclockState.currentStepLabel = formatBtStepLabel(baseStep)
-        btOverclockState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
-        return bestStepIdx
-    end
-    if btOverclockState.wasRetreating then
-        btOverclockState.wasRetreating = false
-        btOverclockState.returnedFromRetreatAt = nowClock
-        if btOverclockState.provenStepIdx == bestStepIdx then
-            btOverclockState.baselineStartAt = nowClock
-            btOverclockState.baselineStartBT = bt
-            btOverclockState.baselineRatePerSec = 0
-            btOverclockState.provenRatePerSec = 0
-        else
-            btOverclockState.provenStableSinceAt = nowClock
-        end
-    end
-
-    local provenIdx = math.max(bestStepIdx, btOverclockState.provenStepIdx)
-    local sinceRetreatReturn = nowClock - (btOverclockState.returnedFromRetreatAt or 0)
-    if provenIdx == bestStepIdx then
-        if btOverclockState.baselineStepKey ~= baseKey or btOverclockState.baselineStartAt <= 0 then
-            btOverclockState.baselineStepKey = baseKey
-            btOverclockState.baselineStartAt = nowClock
-            btOverclockState.baselineStartBT = bt
-            btOverclockState.baselineRatePerSec = 0
-            btOverclockState.provenRatePerSec = 0
-        elseif sinceRetreatReturn >= 4.0 and (nowClock - btOverclockState.baselineStartAt) >= 10.0 then
-            local dBase = bt - btOverclockState.baselineStartBT
-            if dBase > 0 then
-                local bRate = dBase / (nowClock - btOverclockState.baselineStartAt)
-                btOverclockState.baselineRatePerSec = bRate
-                btOverclockState.provenRatePerSec = bRate
-                btOverclockState.provenStepRates[baseKey] = bRate
-            end
-        end
-    end
-
-    local baselineElapsed = (btOverclockState.baselineStepKey == baseKey and btOverclockState.baselineStartAt > 0)
-        and (nowClock - btOverclockState.baselineStartAt)
-        or 0
-    local baselineReady = (btOverclockState.baselineStepKey == baseKey)
-        and (sinceRetreatReturn >= 4.0)
-        and (baselineElapsed >= 10.0)
-        and (btOverclockState.baselineRatePerSec > 0)
-        and (btOverclockState.provenRatePerSec > 0)
-
-    local nextClimbIdx = nil
-    local nextClimbKey = nil
-    local anyEligibleHigher = false
-    local anyUnlockedHigher = false
-    local anyGatedHigher = false
-    local nextLockedMinReq = nil
-
-    local sameChainBlocked = false
-    local scannedCount = 0
-    for idx = bestStepIdx + 1, #ladder do
-        local st = ladder[idx]
-        local isSameChainHigher = (st.chainIdx == bestChainIdx)
-        local isNextChainEntry = (st.chainIdx == bestChainIdx + 1)
-            and (st.areaIdx == 1)
-            and ((tonumber(st.give) or 0) > (tonumber(baseStep.give) or 0))
-        if (isSameChainHigher and not sameChainBlocked) or isNextChainEntry then
-            scannedCount = scannedCount + 1
-            if idx > provenIdx then
-                anyEligibleHigher = true
-                local minReq = tonumber(st.minReqBT) or tonumber(st.reqBT) or 0
-                local unlocked = (bt >= minReq)
-                if unlocked then
-                    anyUnlockedHigher = true
-                    local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
-                    local gated = btOverclockState.gatedSteps[sKey]
-                    local unlockMult = (gated and tonumber(gated.unlockMult)) or 1.15
-                    if gated and bt >= gated.btAtGate * unlockMult then
-                        btOverclockState.gatedSteps[sKey] = nil
-                        btOverclockState.probeRetreatAborts[sKey] = nil
-                        gated = nil
-                    end
-                    if gated then
-                        anyGatedHigher = true
-                        if isSameChainHigher then
-                            sameChainBlocked = true
-                        end
-                    elseif not nextClimbIdx then
-                        nextClimbIdx = idx
-                        nextClimbKey = sKey
-                    end
-                else
-                    if (not nextLockedMinReq) or minReq < nextLockedMinReq then
-                        nextLockedMinReq = minReq
-                    end
-                end
-            end
-            if scannedCount >= overclockSteps then
-                break
-            end
-        end
-    end
-
-    local chosenIdx = provenIdx
-    if btOverclockState.state == "PROBING" and btOverclockState.probeStepKey and btOverclockState.probeStepIdx > provenIdx and ladder[btOverclockState.probeStepIdx] then
-        btOverclockState.waitReqNeededBT = 0
-        chosenIdx = btOverclockState.probeStepIdx
-        local chosenStep = ladder[chosenIdx]
-        local chosenKey = btOverclockState.probeStepKey
-        if (nowClock - btOverclockState.probeStartAt) >= 7.0 then
-            local elapsed = math.max(1.0, nowClock - btOverclockState.probeStartAt)
-            local deltaBT = bt - btOverclockState.probeStartBT
-            local probeRate = deltaBT / elapsed
-            local provenRate = tonumber(btOverclockState.provenRatePerSec) or 0
-            if deltaBT <= 0 or (provenRate > 0 and probeRate < (provenRate * 1.03)) then
-                btOverclockState.gatedSteps[chosenKey] = {
-                    btAtGate = bt,
-                    btBucket = btBucket,
-                    unlockMult = 1.15,
-                }
-                btOverclockState.probeStepKey = nil
-                btOverclockState.probeStepIdx = 0
-                btOverclockState.lastClimbProbeAt = nowClock
-                clearBtOverclockActiveWindow()
-                chosenIdx = provenIdx
-                btOverclockState.state = (provenIdx > bestStepIdx) and "ACTIVE" or "GATE-LOCKED"
-                local reasonStr = (deltaBT <= 0)
-                    and string.format("server-gated (dBT=%s)", State.formatNumber(deltaBT))
-                    or string.format("slower than proven (%s/s < %s/s)", State.formatNumber(probeRate), State.formatNumber(provenRate * 1.03))
-                Watcher.recordAction(
-                    "BT_OVERCLOCK",
-                    string.format("Step %s %s, falling back", formatBtStepLabel(chosenStep), reasonStr)
-                )
-            else
-                btOverclockState.provenStepIdx = chosenIdx
-                btOverclockState.provenStepKey = chosenKey
-                btOverclockState.provenRatePerSec = probeRate
-                btOverclockState.provenStepRates[chosenKey] = probeRate
-                btOverclockState.provenStableSinceAt = nowClock
-                btOverclockState.lastClimbProbeAt = nowClock
-                btOverclockState.probeStepKey = nil
-                btOverclockState.probeStepIdx = 0
-                btOverclockState.state = "ACTIVE"
-                btOverclockState.activeWindowStartAt = nowClock
-                btOverclockState.activeWindowStartBT = bt
-                btOverclockState.activeStepKey = chosenKey
-                btOverclockState.activeStepLabel = formatBtStepLabel(chosenStep)
-                btOverclockState.activeNetRatePerSec = probeRate
-                btOverclockState.activeRetreatCount = 0
-                btOverclockState.activeRetreatWindowStartAt = 0
-                Watcher.recordAction(
-                    "BT_OVERCLOCK",
-                    string.format("Climbed +1 to %s (%s/s >= %s/s)", formatBtStepLabel(chosenStep), State.formatNumber(probeRate), State.formatNumber(provenRate * 1.03))
-                )
-            end
-        end
-    elseif provenIdx > bestStepIdx then
-        btOverclockState.waitReqNeededBT = 0
-        chosenIdx = provenIdx
-        local provenStep = ladder[provenIdx]
-        local provenKey = string.format("%d:%d", provenStep.chainIdx, provenStep.areaIdx)
-        btOverclockState.state = "ACTIVE"
-        if btOverclockState.activeStepKey ~= provenKey or btOverclockState.activeWindowStartAt <= 0 then
-            btOverclockState.activeWindowStartAt = nowClock
-            btOverclockState.activeWindowStartBT = bt
-            btOverclockState.activeStepKey = provenKey
-            btOverclockState.activeStepLabel = formatBtStepLabel(provenStep)
-            btOverclockState.activeRetreatCount = 0
-            btOverclockState.activeRetreatWindowStartAt = 0
-        elseif evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx) then
-            chosenIdx = stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
-        else
-            local stableElapsed = (btOverclockState.provenStableSinceAt > 0) and (nowClock - btOverclockState.provenStableSinceAt) or 0
-            local hpPct = State.getHpPercent()
-            local curFloor = tonumber(btOverclockState.selfHealStepIdx) or bestStepIdx
-            if provenIdx > curFloor and btOverclockState.activeRetreatCount == 0 and stableElapsed >= 10.0 and hpPct >= 92 then
-                btOverclockState.selfHealStepIdx = provenIdx
-                Watcher.recordAction(
-                    "BT_OVERCLOCK",
-                    "Self-heal floor promoted to " .. formatBtStepLabel(ladder[provenIdx])
-                )
-            end
-            if nextClimbIdx and ladder[nextClimbIdx] and btOverclockState.activeRetreatCount == 0 and stableElapsed >= 12.0 and hpPct >= 92 then
-                chosenIdx = nextClimbIdx
-                btOverclockState.probeStepIdx = nextClimbIdx
-                btOverclockState.probeStepKey = nextClimbKey
-                btOverclockState.probeStartAt = nowClock
-                btOverclockState.probeStartBT = bt
-                btOverclockState.probeStartHpPct = hpPct
-                btOverclockState.state = "PROBING"
-                clearBtOverclockActiveWindow()
+                btDutyState.retreatCount = btDutyState.retreatCount + 1
             end
         end
     else
-        btOverclockState.probeStepKey = nil
-        btOverclockState.probeStepIdx = 0
-        local baseGated = btOverclockState.gatedSteps[baseKey]
-        if baseGated and bt >= baseGated.btAtGate * (tonumber(baseGated.unlockMult) or 1.15) then
-            btOverclockState.gatedSteps[baseKey] = nil
-            baseGated = nil
-        end
-        if baseGated and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
-            clearBtOverclockActiveWindow()
-            chosenIdx = bestStepIdx - 1
-            local prevStep = ladder[chosenIdx]
-            local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
-            if btOverclockState.baselineStepKey == prevKey and btOverclockState.baselineStartAt > 0 and (nowClock - btOverclockState.baselineStartAt) >= 10.0 then
-                local dPrev = bt - (btOverclockState.baselineStartBT or bt)
-                if dPrev > 0 then
-                    btOverclockState.provenStepRates[prevKey] = dPrev / (nowClock - btOverclockState.baselineStartAt)
-                end
-            elseif btOverclockState.baselineStepKey ~= prevKey or btOverclockState.baselineStartAt <= 0 then
-                btOverclockState.baselineStepKey = prevKey
-                btOverclockState.baselineStartAt = nowClock
-                btOverclockState.baselineStartBT = bt
-            end
-            btOverclockState.state = "GATE-LOCKED"
-            btOverclockState.waitReqNeededBT = 0
-            btOverclockState.selfHealStepIdx = chosenIdx
-            btOverclockState.selfHealStepLabel = formatBtStepLabel(prevStep)
-            btOverclockState.lastTrainedStepIdx = chosenIdx
-            btOverclockState.activeStepIdx = chosenIdx
-            btOverclockState.baseStepIdx = bestStepIdx
-            btOverclockState.currentStepLabel = formatBtStepLabel(prevStep)
-            btOverclockState.nextStepLabel = formatBtStepLabel(baseStep)
-            return chosenIdx
-        end
-        if nextClimbIdx and ladder[nextClimbIdx] then
-            clearBtOverclockActiveWindow()
-            btOverclockState.waitReqNeededBT = 0
-            if baselineReady then
-                local hpPct = State.getHpPercent()
-                if hpPct < 92 then
-                    chosenIdx = bestStepIdx
-                    btOverclockState.state = "WAITING_HP"
-                else
-                    chosenIdx = nextClimbIdx
-                    btOverclockState.probeStepIdx = nextClimbIdx
-                    btOverclockState.probeStepKey = nextClimbKey
-                    btOverclockState.probeStartAt = nowClock
-                    btOverclockState.probeStartBT = bt
-                    btOverclockState.probeStartHpPct = hpPct
-                    btOverclockState.state = "PROBING"
-                end
-            else
-                chosenIdx = bestStepIdx
-                btOverclockState.state = "BASELINING"
-            end
-        elseif anyEligibleHigher then
-            if btOverclockState.activeStepKey ~= baseKey or btOverclockState.activeWindowStartAt <= 0 then
-                btOverclockState.activeWindowStartAt = nowClock
-                btOverclockState.activeWindowStartBT = bt
-                btOverclockState.activeStepKey = baseKey
-                btOverclockState.activeStepLabel = formatBtStepLabel(baseStep)
-                btOverclockState.activeRetreatCount = 0
-                btOverclockState.activeRetreatWindowStartAt = 0
-            end
-            if not anyUnlockedHigher then
-                btOverclockState.state = "WAIT-REQ"
-                btOverclockState.waitReqNeededBT = nextLockedMinReq or 0
-            elseif anyGatedHigher then
-                btOverclockState.state = "GATE-LOCKED"
-                btOverclockState.waitReqNeededBT = 0
-            else
-                btOverclockState.state = "BASELINING"
-                btOverclockState.waitReqNeededBT = 0
-            end
+        btDutyState.wasRetreating = false
+    end
+
+    local baseGated = btDutyState.gatedSteps[baseKey]
+    if baseGated and bt >= baseGated.btAtGate * (tonumber(baseGated.unlockMult) or 1.15) then
+        btDutyState.gatedSteps[baseKey] = nil
+        baseGated = nil
+    end
+
+    if (not baseGated) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+        if btDutyState.activeStepKey ~= baseKey or btDutyState.activeWindowStartAt <= 0 then
+            btDutyState.activeStepKey = baseKey
+            btDutyState.activeWindowStartAt = nowClock
+            btDutyState.activeWindowStartBT = bt
+            btDutyState.retreatCount = 0
+            btDutyState.retreatWindowStartAt = 0
         else
-            if btOverclockState.activeStepKey ~= baseKey or btOverclockState.activeWindowStartAt <= 0 then
-                btOverclockState.activeWindowStartAt = nowClock
-                btOverclockState.activeWindowStartBT = bt
-                btOverclockState.activeStepKey = baseKey
-                btOverclockState.activeStepLabel = formatBtStepLabel(baseStep)
-                btOverclockState.activeRetreatCount = 0
-                btOverclockState.activeRetreatWindowStartAt = 0
+            local elapsed = nowClock - btDutyState.activeWindowStartAt
+            local retreatBurst = (btDutyState.retreatCount >= 2)
+                and (btDutyState.retreatWindowStartAt > 0)
+                and ((nowClock - btDutyState.retreatWindowStartAt) <= 120.0)
+            if elapsed >= 60.0 or (retreatBurst and elapsed >= 10.0) then
+                local netRate = (bt - btDutyState.activeWindowStartBT) / math.max(1.0, elapsed)
+                btDutyState.activeNetRatePerSec = netRate
+                local prevStep = ladder[bestStepIdx - 1]
+                local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
+                local prevRate = tonumber(btDutyState.stepRates[prevKey]) or 0
+                if retreatBurst and (netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03))) then
+                    btDutyState.gatedSteps[baseKey] = { btAtGate = bt, unlockMult = 1.15 }
+                    baseGated = btDutyState.gatedSteps[baseKey]
+                    clearBtDutyActiveWindow()
+                    Watcher.recordAction("BT_DUTY", string.format("Step %s duty-gated (net=%s/s, retreats=%d), stepping -1 to %s", formatBtStepLabel(baseStep), State.formatNumber(netRate), btDutyState.retreatCount, formatBtStepLabel(prevStep)))
+                else
+                    btDutyState.stepRates[baseKey] = math.max(0, netRate)
+                    btDutyState.activeWindowStartAt = nowClock
+                    btDutyState.activeWindowStartBT = bt
+                    btDutyState.retreatCount = 0
+                    btDutyState.retreatWindowStartAt = 0
+                end
+            elseif elapsed >= 10.0 then
+                local curRate = (bt - btDutyState.activeWindowStartBT) / elapsed
+                btDutyState.activeNetRatePerSec = curRate
+                if curRate > 0 then
+                    btDutyState.stepRates[baseKey] = curRate
+                end
             end
-            btOverclockState.state = "OFF"
-            btOverclockState.waitReqNeededBT = 0
         end
     end
 
-    local floorIdx = math.clamp(math.max(bestStepIdx, tonumber(btOverclockState.selfHealStepIdx) or bestStepIdx), 1, #ladder)
-    btOverclockState.selfHealStepIdx = floorIdx
-    btOverclockState.selfHealStepLabel = formatBtStepLabel(ladder[floorIdx])
-    btOverclockState.lastTrainedStepIdx = chosenIdx
-    btOverclockState.activeStepIdx = chosenIdx
-    btOverclockState.baseStepIdx = bestStepIdx
-    btOverclockState.currentStepLabel = formatBtStepLabel(ladder[chosenIdx])
-    btOverclockState.nextStepLabel = formatBtStepLabel(ladder[chosenIdx + 1])
-    return chosenIdx
+    if baseGated and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+        local downIdx = bestStepIdx - 1
+        local downStep = ladder[downIdx]
+        local downKey = string.format("%d:%d", downStep.chainIdx, downStep.areaIdx)
+        if btDutyState.activeStepKey ~= downKey or btDutyState.activeWindowStartAt <= 0 then
+            btDutyState.activeStepKey = downKey
+            btDutyState.activeWindowStartAt = nowClock
+            btDutyState.activeWindowStartBT = bt
+        elseif (nowClock - btDutyState.activeWindowStartAt) >= 10.0 then
+            local dDown = bt - btDutyState.activeWindowStartBT
+            if dDown > 0 then
+                btDutyState.stepRates[downKey] = dDown / (nowClock - btDutyState.activeWindowStartAt)
+            end
+        end
+        btDutyState.state = "DUTY-STEPDOWN"
+        btDutyState.waitReqNeededBT = 0
+        btDutyState.currentStepLabel = formatBtStepLabel(downStep)
+        btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
+        btDutyState.selfHealStepLabel = formatBtStepLabel(downStep)
+        return downIdx
+    end
+
+    local minReq = tonumber(baseStep.minReqBT) or tonumber(baseStep.reqBT) or 0
+    btDutyState.state = (bestStepIdx == 1 and minReq > 0 and bt < minReq) and "WAIT-REQ" or "DIRECT"
+    btDutyState.waitReqNeededBT = (btDutyState.state == "WAIT-REQ") and minReq or 0
+    btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
+    btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
+    btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
+    return bestStepIdx
 end
 local wasDead = false
 local warnConn = nil
@@ -23079,25 +22422,23 @@ function TrainService.getBtLadderTelemetry()
     local bt = math.max(1, tonumber(State.getStat("BT")) or 0)
     local effMaxHp = tonumber(State.getEffectiveMaxHp()) or 0
     local ratio = effMaxHp / bt
-    local baseRate = tonumber(btOverclockState.baselineRatePerSec) or 0
-    local activeNetRate = tonumber(btOverclockState.activeNetRatePerSec) or 0
-    local ocStateStr = tostring(btOverclockState.state or "OFF")
-    if ocStateStr == "WAIT-REQ" and (tonumber(btOverclockState.waitReqNeededBT) or 0) > 0 then
-        ocStateStr = string.format("WAIT-REQ (%s)", State.formatNumber(btOverclockState.waitReqNeededBT))
+    local activeNetRate = tonumber(btDutyState.activeNetRatePerSec) or 0
+    local modeStateStr = tostring(btDutyState.state or "OFF")
+    if modeStateStr == "WAIT-REQ" and (tonumber(btDutyState.waitReqNeededBT) or 0) > 0 then
+        modeStateStr = string.format("WAIT-REQ (%s)", State.formatNumber(btDutyState.waitReqNeededBT))
     end
     local text = string.format(
-        "BT Ladder: %s | Next: %s | Overclock: %s | HP/BT: %.2fx",
-        tostring(btOverclockState.currentStepLabel or "None"),
-        tostring(btOverclockState.nextStepLabel or "None"),
-        ocStateStr,
+        "BT Ladder: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
+        tostring(btDutyState.currentStepLabel or "None"),
+        tostring(btDutyState.nextStepLabel or "None"),
+        modeStateStr,
         ratio
     )
     return {
-        currentStep = btOverclockState.currentStepLabel or "None",
-        nextStep = btOverclockState.nextStepLabel or "None",
-        selfHealStep = btOverclockState.selfHealStepLabel or "None",
-        overclockState = btOverclockState.state or "OFF",
-        baselineRatePerSec = baseRate,
+        currentStep = btDutyState.currentStepLabel or "None",
+        nextStep = btDutyState.nextStepLabel or "None",
+        selfHealStep = btDutyState.selfHealStepLabel or "None",
+        overclockState = btDutyState.state or "OFF",
         activeNetRatePerSec = activeNetRate,
         hpBtRatio = ratio,
         text = text,
@@ -23169,17 +22510,6 @@ local function pickBestDumbbell()
         end
     end
     return best
-end
-
-function TrainService.equipBestDumbbellForCombat()
-    if findTool("Fist Training2") == nil then
-        return false
-    end
-    local db = pickBestDumbbell()
-    if db then
-        return TrainService.applyDumbbellNow(db.id)
-    end
-    return TrainService.equipToolNow("Fist Training2")
 end
 
 function TrainService.ensureCombatDumbbellNonBlocking()
@@ -23363,30 +22693,6 @@ function TrainService.resolveTargetStat()
     return "FS", "default"
 end
 
--- --- Next Zone & Rank ETA ---
-function TrainService.getNextZoneETA(statKey)
-    local s = statKey or select(1, TrainService.resolveTargetStat()) or "PP"
-    if s ~= "FS" and s ~= "BT" and s ~= "PP" then
-        return string.format("Next %s Zone: N/A (Remote/Gym)", tostring(s))
-    end
-    local curVal = State.getStat(s)
-    local rates = State.getSessionRates()
-    local areas = Registry.getTrainingAreas(s)
-    local nextArea = nil
-    for _, area in ipairs(areas) do
-        if area.verified == true and area.reqStat > curVal then
-            if (not nextArea) or (area.reqStat < nextArea.reqStat) then
-                nextArea = area
-            end
-        end
-    end
-    if not nextArea then
-        return string.format("Next %s Zone: Max Unlocked", s)
-    end
-    local eta = State.computeETA(curVal, nextArea.reqStat, rates[s])
-    return string.format("Next %s: %s (%s) | ETA: %s", s, nextArea.name or nextArea.label, State.formatNumber(nextArea.reqStat), eta)
-end
-
 function TrainService.getNextRankETA()
     local nextRank = State.getNextRankReqs()
     if not nextRank then
@@ -23417,9 +22723,6 @@ end
 local function findManualArea(statKey)
     local perStatKey = "tr_manual_zone_" .. string.lower(statKey)
     local manualName = tostring(Config.get(perStatKey) or "")
-    if #manualName == 0 then
-        manualName = tostring(Config.get("tr_manual_zone") or "")
-    end
     if #manualName == 0 then
         return nil
     end
@@ -23469,41 +22772,6 @@ local function ensureInsideArea(area, statKey)
         end
     end
     return ok
-end
-
-function TrainService.warpToTrainingArea(statKey, label)
-    for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
-        if (area.label == label or area.name == label) and area.part then
-            local cf, useSky = Registry.computeSafeStandCFrame(area.part, statKey)
-            if cf then
-                Movement.tpTo(cf, { skyPlatform = useSky })
-                State.setCurrentZone(area.label)
-                return true
-            end
-        end
-    end
-    return false
-end
-
-local function pickLowestUnchainedBTArea(areas)
-    local candidates = {}
-    for _, area in ipairs(areas) do
-        if area.verified == true and area.part then
-            table.insert(candidates, area)
-        end
-    end
-    if #candidates == 0 then
-        return nil
-    end
-    table.sort(candidates, function(a, b)
-        local ga = tonumber(a.give) or 0
-        local gb = tonumber(b.give) or 0
-        if ga ~= gb then
-            return ga < gb
-        end
-        return (tonumber(a.reqStat) or 0) < (tonumber(b.reqStat) or 0)
-    end)
-    return candidates[1]
 end
 
 local function pickHighestSafeUnchainedBTArea(areas, bt)
@@ -23833,10 +23101,7 @@ local function trainBT()
             else
                 local hpPct = (hum.Health / hum.MaxHealth) * 100
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
-                local ocOn = (btMode == "Death-Train")
-                    and (Config.get("tr_bt_chain_overclock") == true)
-                    and ((tonumber(Config.get("tr_bt_chain_overclock_steps")) or 4) > 0)
-                local minHyst = ocOn and 15 or 5
+                local minHyst = (btMode == "Death-Train") and 10 or 5
                 local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
                 if not btRetreatActive and hpPct <= retreatPct then
                     btRetreatActive = true
@@ -23850,7 +23115,7 @@ local function trainBT()
 
         local activeTargetIdx = bestStepIdx
         if #ladder > 0 and bestStepIdx > 0 then
-            local chosenIdx = resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btMode, btRetreatActive)
+            local chosenIdx = resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, btRetreatActive)
             activeTargetIdx = chosenIdx
             if not btRetreatActive and chosenIdx ~= bestStepIdx and ladder[chosenIdx] then
                 local chosenStep = ladder[chosenIdx]
@@ -23922,62 +23187,47 @@ local function trainBT()
                     State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
                 end
             end
-            local floorIdx = (activeTargetIdx > 0 and #ladder > 0)
-                and math.clamp(math.max(activeTargetIdx, tonumber(btOverclockState.selfHealStepIdx) or activeTargetIdx), 1, #ladder)
-                or 0
+            local floorIdx = activeTargetIdx
             if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
                 local emergStep = (floorIdx > 3) and ladder[floorIdx - 3] or nil
                 local emergDmg = (emergStep and emergStep.area) and (tonumber(emergStep.area.damage) or 0) or 0
                 if emergStep and emergStep.area and (not emergStep.isDeath) and (emergDmg <= 0 or bt >= (emergDmg * 10)) then
                     applyLadderStep(emergStep, true)
-                    btOverclockState.currentStepLabel = formatBtStepLabel(emergStep)
+                    btDutyState.currentStepLabel = formatBtStepLabel(emergStep)
                     State.setDoing(
                         string.format("BT Tier-3 Step-Down (%s + Chain #%s)", emergStep.area.label, tostring(emergStep.chainIdx)),
                         "Train BT"
                     )
                 else
-                    btOverclockState.currentStepLabel = "Safe Regen"
+                    btDutyState.currentStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-3 Base Regen")
                 end
-            elseif btDeepRetreat or (hpPct <= deepPct and (tonumber(btOverclockState.lastTrainedStepIdx) or 0) <= math.max(1, floorIdx - 1)) then
+            elseif btDeepRetreat or hpPct <= deepPct then
                 btDeepRetreat = true
-                local deepStep
-                if floorIdx > bestStepIdx then
-                    btOverclockState.selfHealStepIdx = math.max(bestStepIdx, floorIdx - 1)
-                    btOverclockState.selfHealStepLabel = formatBtStepLabel(ladder[btOverclockState.selfHealStepIdx])
-                    deepStep = (floorIdx > 1) and ladder[floorIdx - 1] or nil
-                else
-                    deepStep = (floorIdx > 2) and ladder[floorIdx - 2] or nil
-                end
+                local deepStep = (floorIdx > 2) and ladder[floorIdx - 2] or nil
                 if deepStep and deepStep.area then
                     applyLadderStep(deepStep, true)
-                    btOverclockState.currentStepLabel = formatBtStepLabel(deepStep)
+                    btDutyState.currentStepLabel = formatBtStepLabel(deepStep)
                     State.setDoing(
                         string.format("BT Tier-2 Step-Down (%s + Chain #%s)", deepStep.area.label, tostring(deepStep.chainIdx)),
                         "Train BT"
                     )
                 else
-                    btOverclockState.currentStepLabel = "Safe Regen"
+                    btDutyState.currentStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
             else
-                local retreatStep
-                local retreatedFromAboveFloor = (tonumber(btOverclockState.lastTrainedStepIdx) or 0) > floorIdx
-                if floorIdx > 0 and (retreatedFromAboveFloor or (floorIdx > bestStepIdx and (tonumber(btOverclockState.lastTrainedStepIdx) or 0) == 0)) then
-                    retreatStep = ladder[floorIdx]
-                else
-                    retreatStep = (floorIdx > 1) and ladder[floorIdx - 1] or nil
-                end
+                local retreatStep = (floorIdx > 1) and ladder[floorIdx - 1] or nil
                 if retreatStep and retreatStep.area then
                     applyLadderStep(retreatStep, false)
-                    btOverclockState.currentStepLabel = formatBtStepLabel(retreatStep)
+                    btDutyState.currentStepLabel = formatBtStepLabel(retreatStep)
                     State.setDoing(
                         string.format("BT Step-Down (%s + Chain #%s)", retreatStep.area.label, tostring(retreatStep.chainIdx)),
                         "Train BT"
                     )
                 else
-                    btOverclockState.currentStepLabel = "Safe Regen"
+                    btDutyState.currentStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Base Regen")
                 end
             end
@@ -25560,17 +24810,15 @@ function TrainService.cleanupIfIdle()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
-    btOverclockState.state = "OFF"
-    btOverclockState.probeStepKey = nil
-    btOverclockState.probeStepIdx = 0
-    btOverclockState.activeStepIdx = 0
-    btOverclockState.baseStepIdx = 0
-    clearBtOverclockActiveWindow()
-    btOverclockState.provenStepRates = {}
-    resetProvenToBase(0, nil)
-    btOverclockState.selfHealStepIdx = 0
-    btOverclockState.selfHealStepLabel = "None"
-    btOverclockState.lastTrainedStepIdx = 0
+    btDutyState.state = "OFF"
+    btDutyState.baseStepIdx = 0
+    btDutyState.wasRetreating = false
+    clearBtDutyActiveWindow()
+    btDutyState.stepRates = {}
+    btDutyState.currentStepLabel = "None"
+    btDutyState.nextStepLabel = "None"
+    btDutyState.selfHealStepLabel = "None"
+    btDutyState.waitReqNeededBT = 0
     State.setActiveTrainStats(nil, nil)
 end
 
@@ -25648,17 +24896,15 @@ function TrainService.destroy()
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
-    btOverclockState.state = "OFF"
-    btOverclockState.probeStepKey = nil
-    btOverclockState.probeStepIdx = 0
-    btOverclockState.activeStepIdx = 0
-    btOverclockState.baseStepIdx = 0
-    clearBtOverclockActiveWindow()
-    btOverclockState.provenStepRates = {}
-    resetProvenToBase(0, nil)
-    btOverclockState.selfHealStepIdx = 0
-    btOverclockState.selfHealStepLabel = "None"
-    btOverclockState.lastTrainedStepIdx = 0
+    btDutyState.state = "OFF"
+    btDutyState.baseStepIdx = 0
+    btDutyState.wasRetreating = false
+    clearBtDutyActiveWindow()
+    btDutyState.stepRates = {}
+    btDutyState.currentStepLabel = "None"
+    btDutyState.nextStepLabel = "None"
+    btDutyState.selfHealStepLabel = "None"
+    btDutyState.waitReqNeededBT = 0
     proxDodgeUntil = 0
     proxWaitStartedAt = 0
     proxLoopCount = 0
@@ -26130,167 +25376,6 @@ end
 return UpgradeService
 end
 
--- ================= MODULE: services/webhook_service =================
-__modules["services/webhook_service"] = function(require)
--- --- Services ---
-local HttpService = game:GetService("HttpService")
-local Players = game:GetService("Players")
-
--- --- Modules ---
-local Config = require("config")
-local State = require("state")
-local Watcher = require("watcher")
-
--- --- Module ---
-local WebhookService = {}
-
-local LocalPlayer = Players.LocalPlayer
-local lastSummaryAt = os.clock()
-local lastRank = nil
-
--- --- HTTP Helper ---
-local function getRequestFn()
-    return request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
-end
-
-local function postPayload(url, bodyTbl)
-    if type(url) ~= "string" or #url < 15 then
-        return false, "Invalid webhook URL"
-    end
-    local reqFn = getRequestFn()
-    if type(reqFn) ~= "function" then
-        return false, "HTTP request function unavailable"
-    end
-    local okEnc, json = pcall(function()
-        return HttpService:JSONEncode(bodyTbl)
-    end)
-    if not okEnc then
-        return false, "JSONEncode failed"
-    end
-    task.spawn(function()
-        pcall(function()
-            reqFn({
-                Url = url,
-                Method = "POST",
-                Headers = { ["Content-Type"] = "application/json" },
-                Body = json,
-            })
-        end)
-    end)
-    return true
-end
-
--- --- Embed Builders ---
-function WebhookService.sendSummaryNow(fps)
-    local url = tostring(Config.get("wh_url") or "")
-    if #url < 15 then
-        return false, "Webhook URL not set"
-    end
-    local stats = State.getAllStats()
-    local rates = State.getSessionRates()
-    local playerName = LocalPlayer and LocalPlayer.Name or "Unknown"
-
-    local embed = {
-        title = "Genesis Hub - SPTS Session Summary",
-        color = 15048717,
-        fields = {
-            {
-                name = "Player & Rank",
-                value = string.format("%s | Rank: %s | MQ #%d", playerName, tostring(stats.Rank), stats.MainQuestNo),
-                inline = false,
-            },
-            {
-                name = "Stats (Current / Per Hour)",
-                value = string.format(
-                    "FS: %s (+%s/hr)\nBT: %s (+%s/hr)\nPP: %s (+%s/hr)\nMS: %s (+%s/hr)\nJF: %s (+%s/hr)",
-                    State.formatNumber(stats.FS), State.formatNumber(rates.FS),
-                    State.formatNumber(stats.BT), State.formatNumber(rates.BT),
-                    State.formatNumber(stats.PP), State.formatNumber(rates.PP),
-                    State.formatNumber(stats.MS), State.formatNumber(rates.MS),
-                    State.formatNumber(stats.JF), State.formatNumber(rates.JF)
-                ),
-                inline = false,
-            },
-            {
-                name = "Economy & Combat",
-                value = string.format(
-                    "Tokens: %s (+%s/hr) | Shards: %s (+%s/hr)\nKills: %d | Deaths: %d | FPS: %d",
-                    State.formatNumber(stats.Tokens), State.formatNumber(rates.Tokens),
-                    State.formatNumber(stats.Shards), State.formatNumber(rates.Shards),
-                    State.mobKills, State.deaths, tonumber(fps) or 0
-                ),
-                inline = false,
-            },
-        },
-        footer = {
-            text = "Genesis Hub SPTS - " .. os.date("%Y-%m-%d %H:%M:%S"),
-        },
-    }
-
-    lastSummaryAt = os.clock()
-    Watcher.recordAction("WEBHOOK", "Sent SPTS summary embed")
-    return postPayload(url, { embeds = { embed } })
-end
-
-function WebhookService.sendTest()
-    local url = tostring(Config.get("wh_url") or "")
-    if #url < 15 then
-        return false, "Webhook URL not set"
-    end
-    local embed = {
-        title = "Genesis Hub - SPTS Webhook Test",
-        description = "Webhook connection verified successfully.",
-        color = 5025616,
-        footer = { text = os.date("%Y-%m-%d %H:%M:%S") },
-    }
-    return postPayload(url, { embeds = { embed } })
-end
-
-function WebhookService.notifyRareEvent(title, detail, bypassRareToggle)
-    if Config.get("wh_enabled") ~= true then
-        return
-    end
-    if not bypassRareToggle and Config.get("wh_rare_drop") ~= true then
-        return
-    end
-    local url = tostring(Config.get("wh_url") or "")
-    if #url < 15 then
-        return
-    end
-    local embed = {
-        title = tostring(title or "SPTS Alert"),
-        description = tostring(detail or ""),
-        color = 12616956,
-        footer = { text = os.date("%Y-%m-%d %H:%M:%S") },
-    }
-    postPayload(url, { embeds = { embed } })
-end
-
--- --- Auto Step ---
-function WebhookService.stepSummary(fps)
-    local curRank = State.getStat("Rank")
-    if lastRank ~= nil and curRank ~= lastRank and curRank ~= "Unknown" then
-        if Config.get("wh_rare_drop") == true or Config.get("wh_milestone_alert_enabled") == true then
-            WebhookService.notifyRareEvent("SPTS Rank Up", string.format("Rank changed: %s -> %s", tostring(lastRank), tostring(curRank)), true)
-        end
-    end
-    lastRank = curRank
-
-    if Config.get("wh_enabled") ~= true then
-        return
-    end
-    local intervalSec = math.max(5, tonumber(Config.get("wh_interval_min")) or 60) * 60
-    if (os.clock() - lastSummaryAt) >= intervalSec then
-        WebhookService.sendSummaryNow(fps)
-    end
-end
-
-function WebhookService.destroy()
-end
-
-return WebhookService
-end
-
 -- ================= MODULE: state =================
 __modules["state"] = function(require)
 -- --- Services ---
@@ -26349,6 +25434,7 @@ local State = {
     isSoulAttacking = false,
     isKillingIntentActive = false,
     isQuestTalking = false,
+    questTalkTarget = nil,
     isRollingPack = false,
     uiDodgeHopRequested = false,
     uiDodgeHopReason = nil,
@@ -26501,6 +25587,14 @@ function State.isServerVisited(jobId)
 end
 
 -- --- Number Formatting & Parsing ---
+function State.escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
 function State.formatNumber(n)
     local num = tonumber(n)
     if not num or num ~= num or num == math.huge or num == -math.huge then
@@ -27802,6 +26896,7 @@ function State.init()
     State.isBtDamaging = false
     State.isSoulAttacking = false
     State.isQuestTalking = false
+    State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
     State.lastSelfProjectileAt = 0
@@ -27896,6 +26991,7 @@ function State.destroy()
     State.isSoulAttacking = false
     State.isKillingIntentActive = false
     State.isQuestTalking = false
+    State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
     if activeDiedConn then
@@ -28145,7 +27241,6 @@ local function buildStanceSkillsSubTab(ctx, box)
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
     Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP")
-    Theme.addToggle(box, "cb_bring_mobs", "Bring / Stack Zone Mobs", "Server-owned NPCs do not replicate client CFrame pulls; Hover Above + Bring Mobs OFF is recommended for fastest SpherePunch AoE & Sweep")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
@@ -28369,23 +27464,135 @@ function TabCommand.resolveDecisionTrace()
     return "Standby / Routing"
 end
 
-local function resolveHeroState()
+function TabCommand.getLiveGoalSnapshot()
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "Idle")
-    local tag, state, accent
+    local tag, statusState, accent
     if State.updateGuardPaused == true then
-        tag, state, accent = "UPDATE PAUSE", "paused", "danger"
+        tag, statusState, accent = "UPDATE PAUSE", "paused", "danger"
     elseif State.paused == true then
-        tag, state, accent = "PAUSED", "paused", "danger"
+        tag, statusState, accent = "PAUSED", "paused", "danger"
     elseif State.isEvading == true or State.isCombatRetreating == true then
-        tag, state, accent = "RETREAT", "retreat", "gold"
+        tag, statusState, accent = "RETREAT", "retreat", "gold"
     elseif mode == "Evade" then
-        tag, state, accent = "EVADE", "retreat", "gold"
+        tag, statusState, accent = "EVADE", "retreat", "gold"
     elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
-        tag, state, accent = "BLITZ", "blitz", "blitz"
+        tag, statusState, accent = "BLITZ", "blitz", "blitz"
+    elseif mode == "Idle" and Config.get("tr_enabled") ~= true and Config.get("cb_enabled") ~= true and Config.get("cb_hunt_index_enabled") ~= true then
+        tag, statusState, accent = "IDLE", "idle", "active"
     else
-        tag, state, accent = "ACTIVE", "active", "active"
+        tag, statusState, accent = "ACTIVE", "active", "active"
     end
+
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local snap = {
+        mode = mode,
+        doing = doing,
+        statusTag = tag,
+        statusState = statusState,
+        accent = accent,
+        hpPct = hpPct,
+        isCombat = (mode == "Combat"),
+        goalLabel = "Active Goal",
+        progressPct = 0,
+        etaText = "?",
+        rateText = "--",
+        valText = "",
+        sampleVal = 0,
+        readout = "",
+        metricKey = "",
+        barColor = "active",
+        killHr = 0,
+        shardHr = 0,
+        activeStat = nil,
+    }
+
+    if snap.isCombat then
+        local zoneLabel = tostring(State.currentZone or "Mob Farm")
+        snap.goalLabel = "Combat: " .. zoneLabel
+        snap.progressPct = hpPct
+        snap.valText = string.format("HP %d%%", hpPct)
+        snap.etaText = "Live"
+        snap.barColor = "blitz"
+        if Config.get("cb_hunt_index_enabled") == true then
+            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
+            if okIdx and type(idxTxt) == "string" then
+                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    snap.progressPct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    snap.goalLabel = "Hunt Index"
+                    snap.valText = string.format("%s/%s Sets", done, total)
+                end
+            end
+        end
+        local gains = State.getSessionGains() or {}
+        local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+        snap.killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+        local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+        snap.shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+        snap.rateText = string.format("+%s Shards/hr", State.formatNumber(snap.shardHr))
+        if snap.shardHr > 0 then
+            snap.sampleVal = snap.shardHr
+            snap.readout = snap.rateText
+            snap.metricKey = "combat:Shards"
+        else
+            snap.sampleVal = snap.killHr
+            snap.readout = string.format("%s Kills/hr", State.formatNumber(snap.killHr))
+            snap.metricKey = "combat:Kills"
+        end
+        return snap
+    end
+
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    snap.activeStat = activeStat
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    if okEta and type(eta) == "table" and eta.stat then
+        local cur = tonumber(eta.current) or 0
+        local req = tonumber(eta.req) or 0
+        local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
+        local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+        snap.progressPct = pct
+        snap.etaText = tostring(eta.etaText or "?")
+        snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
+        snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.valText = string.format("%.1f%% | ETA %s", pct, snap.etaText)
+        local roiStat = resolveAnchoredRoiStat(activeStat)
+        if tostring(roiStat) == tostring(eta.stat) then
+            local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
+            if okRoi and type(roiInfo) == "table" then
+                local effSec = tonumber(roiInfo.effectiveEtaSec)
+                local baseSec = tonumber(eta.etaSec)
+                if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                    snap.valText = snap.valText .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                end
+            end
+        end
+        snap.sampleVal = rateHr
+        snap.readout = snap.rateText
+        snap.metricKey = "train:" .. tostring(eta.stat)
+        snap.barColor = "gold"
+    else
+        local statKey = tostring(activeStat or "FS")
+        local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+        local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+        snap.progressPct = 100
+        snap.goalLabel = "Quest Goals Met"
+        snap.valText = statKey .. " Fallback"
+        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+        snap.sampleVal = rateHr
+        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.metricKey = "fallback:" .. statKey
+        snap.barColor = "active"
+    end
+    return snap
+end
+
+local function resolveHeroState()
+    local snap = TabCommand.getLiveGoalSnapshot()
+    local mode, doing = snap.mode, snap.doing
+    local tag, state, accent = snap.statusTag, snap.statusState, snap.accent
+    local hpPct = snap.hpPct
 
     local zoneParts = {}
     local curZone = tostring(State.currentZone or "")
@@ -28400,8 +27607,6 @@ local function resolveHeroState()
         and table.concat(zoneParts, " | ")
         or '<font color="#94A3B8">Zone: Idle</font>'
 
-    local rawHp = tonumber(State.getHpPercent())
-    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
     local hpColor = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
     local deaths = tonumber(State.deaths) or 0
     local dodges = (tonumber(State.proxDodgeCount) or 0)
@@ -28650,12 +27855,14 @@ function TabCommand.formatSessionEventRichText()
     local qParts = {}
     for _, q in ipairs(snap.quests or {}) do
         local pct = tonumber(q.readinessPct) or 0
-        if q.done == true then
-            table.insert(qParts, string.format("%s [DONE]", Theme.escapeRichText(q.name or q.id)))
-        elseif q.allMet == true then
-            table.insert(qParts, string.format('<font color="#34D399">%s %.1f%% [READY]</font>', Theme.escapeRichText(q.name or q.id), pct))
+        local status = QuestService.getSpecialQuestStatus(q)
+        local qName = Theme.escapeRichText(q.name or q.id)
+        if status == "[DONE]" then
+            table.insert(qParts, string.format("%s [DONE]", qName))
+        elseif status == "[READY]" then
+            table.insert(qParts, string.format('<font color="#34D399">%s %.1f%% [READY]</font>', qName, pct))
         else
-            table.insert(qParts, string.format("%s %.1f%% [Locked]", Theme.escapeRichText(q.name or q.id), pct))
+            table.insert(qParts, string.format("%s %.1f%% %s", qName, pct, status))
         end
     end
     local evLine = #qParts > 0 and (evTag .. " | " .. table.concat(qParts, ", ")) or evTag
@@ -28835,8 +28042,6 @@ local PRESET_PATCHES = {
             tr_mode = "Quest Priority Auto",
             q_follow_priority_in_train = true,
             tr_bt_mode = "Death-Train",
-            tr_bt_chain_overclock = true,
-            tr_bt_chain_overclock_steps = 4,
             tr_auto_chain = true,
             tr_bt_hp_retreat = true,
             tr_bt_hp_retreat_pct = 40,
@@ -29117,97 +28322,16 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
     end
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
-        local mode = tostring(State.activeMode or "Idle")
-        if mode == "Combat" then
-            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
-            local rawHp = tonumber(State.getHpPercent())
-            local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-            local zoneLabel = tostring(State.currentZone or "Combat")
-            local barPct = hpPct
-            local leftTxt = "Combat: " .. zoneLabel
-            local rightTxt = string.format("HP %d%%", hpPct)
-            if okIdx and type(idxTxt) == "string" and Config.get("cb_hunt_index_enabled") == true then
-                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
-                if done and total and tonumber(total) > 0 then
-                    barPct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
-                    leftTxt = "Hunt Index"
-                    rightTxt = string.format("%s/%s Sets", done, total)
-                end
-            end
-            pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, barPct, leftTxt, rightTxt, "blitz")
-
-            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
-            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
-            local sampleVal = shardHr
-            local readout = string.format("+%s Shards/hr", State.formatNumber(shardHr))
-            local metricKey = "combat:Shards"
-            if shardHr <= 0 then
-                local gains = State.getSessionGains() or {}
-                local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
-                local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
-                sampleVal = killHr
-                readout = string.format("%s Kills/hr", State.formatNumber(killHr))
-                metricKey = "combat:Kills"
-            end
-            pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "blitz")
-            if ctx.cmdSparkMetricKey ~= metricKey then
-                ctx.cmdSparkMetricKey = metricKey
-                lastRefreshAt["cmdSparkPush"] = now
-                pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { sampleVal }, readout)
-            elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-                lastRefreshAt["cmdSparkPush"] = now
-                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
-            end
-        else
-            local activeStat = select(1, TrainService.resolveTargetStat())
-            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
-            if okEta and type(eta) == "table" and eta.stat then
-                local cur = tonumber(eta.current) or 0
-                local req = tonumber(eta.req) or 0
-                local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
-                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
-                local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
-                local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
-                local roiStat = resolveAnchoredRoiStat(activeStat)
-                if tostring(roiStat) == tostring(eta.stat) then
-                    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
-                    if okRoi and type(roiInfo) == "table" then
-                        local effSec = tonumber(roiInfo.effectiveEtaSec)
-                        local baseSec = tonumber(eta.etaSec)
-                        if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
-                            valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
-                        end
-                    end
-                end
-                local metricKey = "train:" .. tostring(eta.stat)
-                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
-                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
-                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "gold")
-                if ctx.cmdSparkMetricKey ~= metricKey then
-                    ctx.cmdSparkMetricKey = metricKey
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
-                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
-                end
-            else
-                local statKey = tostring(activeStat or "FS")
-                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
-                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
-                local metricKey = "fallback:" .. statKey
-                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
-                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, 100, "Quest Goals Met", statKey .. " Fallback", "active")
-                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "active")
-                if ctx.cmdSparkMetricKey ~= metricKey then
-                    ctx.cmdSparkMetricKey = metricKey
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
-                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
-                end
-            end
+        local snap = TabCommand.getLiveGoalSnapshot()
+        pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
+        pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, snap.barColor)
+        if ctx.cmdSparkMetricKey ~= snap.metricKey then
+            ctx.cmdSparkMetricKey = snap.metricKey
+            lastRefreshAt["cmdSparkPush"] = now
+            pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { snap.sampleVal }, snap.readout)
+        elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+            lastRefreshAt["cmdSparkPush"] = now
+            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, snap.sampleVal, snap.readout)
         end
     end
 
@@ -29315,10 +28439,8 @@ function TabProgression.formatLiveEventsRichText()
         end
         table.insert(lines, "Event NPCs: " .. Theme.escapeRichText(table.concat(npcNames, ", ")))
     end
-    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
-        local statusTxt = q.done and "Completed"
-            or (q.allMet and "Ready to Claim" or ((q.readinessPct >= minReady) and "Eligible to Farm" or "Locked - Need More Power"))
+        local _, statusTxt = QuestService.getSpecialQuestStatus(q)
         table.insert(lines, string.format(
             "<b>%s</b> [%s] (Readiness: %.2f%%)",
             Theme.escapeRichText(q.name),
@@ -29350,7 +28472,15 @@ function TabProgression.formatRankProgressRichText()
         if type(info) ~= "table" then
             return ""
         end
-        local members = type(info.Members) == "table" and #info.Members or (tonumber(info.MemberCount) or 0)
+        local members = 0
+        if type(info.Members) == "table" then
+            for _ in pairs(info.Members) do
+                members = members + 1
+            end
+        end
+        if members == 0 then
+            members = tonumber(info.MemberCount) or 0
+        end
         local squadTp = tonumber(info.TotalPower or info.TP) or 0
         if members > 0 or squadTp > 0 then
             return string.format(" (%d members | TP %s)", members, State.formatNumber(squadTp))
@@ -30553,7 +29683,6 @@ local RadarService = require("services/radar_service")
 local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
-local WebhookService = require("services/webhook_service")
 local Theme = require("ui/theme")
 
 -- --- Module ---
@@ -30631,38 +29760,6 @@ local function buildPerfAfkBox(ctx, tab)
                 local nextVis = not ctx.afkOverlay:isVisible()
                 ctx.afkOverlay:setVisible(nextVis)
             end
-        end,
-    })
-end
-
-local function buildWebhookSubTab(ctx, box)
-    local hub = ctx.hub
-    Theme.addToggle(box, "wh_enabled", "Scheduled Webhook", "Send periodic session stats embed to Discord")
-    box:AddInput("wh_url", {
-        Default = tostring(Config.get("wh_url") or ""),
-        Text = "Discord Webhook URL",
-        Finished = true,
-        Callback = function(val)
-            Config.set("wh_url", tostring(val))
-        end,
-    })
-    Theme.addSlider(box, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
-    Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
-    Theme.addToggle(box, "wh_stall_alert_enabled", "Alert Rate Drop / Stall", "Send Discord alert if active training rate drops or stalls")
-    Theme.addToggle(box, "wh_milestone_alert_enabled", "Alert Major Milestones", "Send Discord alert on training mode switches, quests, ranks, and multiplier upgrades")
-    hub:addPairedButtons(box, {
-        Text = "Send Test",
-        Tooltip = "Send test webhook embed",
-        Func = function()
-            local ok, err = WebhookService.sendTest()
-            hub:notify("Webhook", ok and "Test webhook queued" or tostring(err), 3, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Send Now",
-        Tooltip = "Send session summary embed now",
-        Func = function()
-            local ok, err = WebhookService.sendSummaryNow(Watcher.getPerfSnapshot().fps)
-            hub:notify("Webhook", ok and "Summary embed queued" or tostring(err), 3, ok and "check" or "alert-triangle")
         end,
     })
 end
@@ -30771,13 +29868,8 @@ function TabSystem.build(ctx)
         buildPerfAfkBox(ctx, tab)
     end)
 
-    local rightTabbox = hub:addRightTabbox(tab, "Telemetry & Debug")
-    local whBox = (rightTabbox and rightTabbox:AddTab("Webhook")) or hub:addRightGroupbox(tab, "Webhook", "bell")
-    local diagBox = (rightTabbox and rightTabbox:AddTab("Debug")) or hub:addRightGroupbox(tab, "Debug", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Debug", "terminal")
 
-    Theme.safeSection(hub, Watcher, "System/Webhook", function()
-        buildWebhookSubTab(ctx, whBox)
-    end)
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)
     end)
@@ -30915,8 +30007,6 @@ local function buildBtLadderSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, incrementally climb +1 BT area step at a time with 7s live gain verification and safe step-down")
-    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")
     ctx.btLadderStatusLabel = box:AddLabel({
         Text = "BT Ladder: Idle",
         DoesWrap = true,
@@ -31187,11 +30277,7 @@ local HOP_CACHE_TTL = 15
 
 -- --- Formatting & Validation Helpers ---
 function Theme.escapeRichText(str)
-    local s = tostring(str or "")
-    s = string.gsub(s, "&", "&amp;")
-    s = string.gsub(s, "<", "&lt;")
-    s = string.gsub(s, ">", "&gt;")
-    return s
+    return State.escapeRichText(str)
 end
 
 function Theme.isFiniteNum(v)
@@ -31625,68 +30711,23 @@ local function updateMiniHud(ctx, perf)
     end
     pcall(function()
         local fps = math.floor(tonumber(perf and perf.fps) or 0)
-        local rawHp = tonumber(State.getHpPercent())
-        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-        local mode = tostring(State.activeMode or "Idle")
-        local doing = tostring(State.doing or "Idle")
-        local activeLabel = formatCompactActivity(doing, mode)
+        local snap = TabCommand.getLiveGoalSnapshot()
+        local activeLabel = formatCompactActivity(snap.doing, snap.mode)
 
-        local status = "idle"
-        if State.paused == true or State.updateGuardPaused == true then
-            status = "paused"
-        elseif State.isEvading == true or State.isCombatRetreating == true then
-            status = "retreat"
-        elseif mode == "Combat" or string.sub(mode, 1, 5) == "Train" then
-            status = "active"
-        end
         if type(pill.setStatus) == "function" then
-            pill:setStatus(status)
+            pill:setStatus(snap.statusState)
         end
 
-        local line1 = string.format("%s | HP %d%% | %d FPS", activeLabel, hpPct, fps)
-        local line2 = ""
-        local pct = nil
-
-        if mode == "Combat" then
-            local gains = State.getSessionGains() or {}
-            local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
-            local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
-            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
-            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
-            local zone = tostring(State.currentZone or "None")
-            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(killHr), State.formatNumber(shardHr), zone)
-            pct = hpPct
-            if Config.get("cb_hunt_index_enabled") == true then
-                local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
-                if okIdx and type(idxTxt) == "string" then
-                    local done, total = string.match(idxTxt, "(%d+)/(%d+)")
-                    if done and total and tonumber(total) > 0 then
-                        pct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
-                    end
-                end
-            end
+        local line1 = string.format("%s | HP %d%% | %d FPS", activeLabel, snap.hpPct, fps)
+        local line2
+        local pct = snap.progressPct
+        if snap.isCombat then
+            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(snap.killHr), State.formatNumber(snap.shardHr), tostring(State.currentZone or "None"))
+        elseif snap.goalLabel ~= "Quest Goals Met" then
+            line2 = string.format("%s (%.0f%%) | %s | ETA %s", tostring(snap.activeStat or "FS"), pct, snap.rateText, snap.etaText)
         else
-            local activeStat = select(1, TrainService.resolveTargetStat())
-            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
-            if okEta and type(eta) == "table" and eta.stat then
-                local cur = tonumber(eta.current) or 0
-                local req = math.max(1, tonumber(eta.req) or 1)
-                local qPct = math.clamp((cur / req) * 100, 0, 100)
-                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
-                line2 = string.format(
-                    "%s (%.0f%%) | +%s/hr | ETA %s",
-                    tostring(eta.stat),
-                    qPct,
-                    State.formatNumber(rateHr),
-                    tostring(eta.etaText or "?")
-                )
-                pct = qPct
-            else
-                local statKey = tostring(activeStat or "FS")
-                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
-                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
-                line2 = string.format("%s | +%s/hr | %s", statKey, State.formatNumber(rateHr), tostring(State.currentZone or "Idle"))
-            end
+            line2 = string.format("%s | %s", snap.rateText, tostring(State.currentZone or "Idle"))
+            pct = nil
         end
 
         if type(pill.setText) == "function" then
@@ -31785,42 +30826,7 @@ local function updateAfkOverlay(ctx, perf)
         return
     end
     pcall(function()
-        local mode = tostring(State.activeMode or "Idle")
-        local doing = tostring(State.doing or "Idle")
-        local statusTag, statusState = "ACTIVE", "active"
-        if State.paused == true or State.updateGuardPaused == true then
-            statusTag, statusState = "PAUSED", "paused"
-        elseif State.isEvading == true or State.isCombatRetreating == true then
-            statusTag, statusState = "RETREAT", "retreat"
-        elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
-            statusTag, statusState = "BLITZ", "blitz"
-        end
-        local activeStat = select(1, TrainService.resolveTargetStat())
-        local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
-        local goalLabel = "Active Goal"
-        local pct, etaText = 0, "?"
-        local rateText = "--"
-        if mode == "Combat" then
-            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
-            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
-            rateText = string.format("+%s Shards/hr", State.formatNumber(shardHr))
-            goalLabel = "Combat: " .. tostring(State.currentZone or "Mob Farm")
-            pct = tonumber(State.getHpPercent()) or 0
-            etaText = "Live"
-        elseif okEta and type(eta) == "table" and eta.stat then
-            local cur = tonumber(eta.current) or 0
-            local req = math.max(1, tonumber(eta.req) or 1)
-            pct = math.clamp((cur / req) * 100, 0, 100)
-            etaText = tostring(eta.etaText or "?")
-            goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
-            local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
-            rateText = string.format("+%s/hr", State.formatNumber(rateHr))
-        else
-            local statKey = tostring(activeStat or "FS")
-            local rSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
-            local rHr = (Theme.isFiniteNum(rSec) and rSec > 0) and (rSec * 3600) or 0
-            rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rHr))
-        end
+        local snap = TabCommand.getLiveGoalSnapshot()
         local gains = State.getSessionGains() or {}
         local gainsText = string.format(
             "Kills +%s | Shards +%s\nTP +%s",
@@ -31828,28 +30834,26 @@ local function updateAfkOverlay(ctx, perf)
             State.formatNumber(tonumber(gains.Shards) or 0),
             State.formatNumber(tonumber(gains.TP) or 0)
         )
-        local rawHp = tonumber(State.getHpPercent())
-        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
         local fps = math.floor(tonumber(perf and perf.fps) or 0)
         local ram = math.floor(tonumber(perf and perf.ramMB) or 0)
         local sysText = string.format(
             "HP %d%% | Deaths %d\nHops %d | %d FPS | %dMB",
-            hpPct,
+            snap.hpPct,
             tonumber(State.deaths) or 0,
             tonumber(State.hopCount) or 0,
             fps,
             ram
         )
         ov:update({
-            statusTag = statusTag,
-            statusState = statusState,
-            mode = (doing ~= "" and doing ~= "Idle") and doing or mode,
+            statusTag = snap.statusTag,
+            statusState = snap.statusState,
+            mode = (snap.doing ~= "" and snap.doing ~= "Idle") and snap.doing or snap.mode,
             zoneLine = string.format("Zone: %s | Target: %s", tostring(State.currentZone or "None"), tostring(State.combatTarget or "None")),
             trace = "Trace: " .. TabCommand.resolveDecisionTrace(),
-            goalLabel = goalLabel,
-            progressPct = pct,
-            etaText = etaText,
-            rateText = rateText,
+            goalLabel = snap.goalLabel,
+            progressPct = snap.progressPct,
+            etaText = snap.etaText,
+            rateText = snap.rateText,
             gainsText = gainsText,
             sysText = sysText,
             isPaused = State.paused == true or State.updateGuardPaused == true,
@@ -31947,9 +30951,6 @@ local function attachUniversalTab(hub)
             dumper = UniversalDumper,
             buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
             onTiming = Watcher.recordTiming,
-            fallbackWebhookUrl = function()
-                return tostring(Config.get("wh_url") or "")
-            end,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
                     Watcher.recordAction(
@@ -32004,91 +31005,6 @@ local function attachUniversalTab(hub)
         UI.universalCtrl = univCtrl
         PerfService.setUniversalController(univCtrl)
     end
-end
-
-local function patchObsidianAutoloadSteps(hub, targetSteps)
-    local autoloadPath = "GenesisHub/settings/SPTS/autoload.txt"
-    if type(isfile) ~= "function" or type(readfile) ~= "function" or not isfile(autoloadPath) then
-        return
-    end
-    local okName, rawName = pcall(readfile, autoloadPath)
-    local profileName = (okName and type(rawName) == "string") and rawName:match("^%s*(.-)%s*$") or ""
-    if profileName == "" or profileName == "none" then
-        return
-    end
-    local profilePath = "GenesisHub/settings/SPTS/" .. profileName .. ".json"
-    if not isfile(profilePath) then
-        return
-    end
-    local patched = false
-    if type(writefile) == "function" then
-        local okJson, rawJson = pcall(readfile, profilePath)
-        if okJson and type(rawJson) == "string" and #rawJson > 0 then
-            local okDec, decoded = pcall(function()
-                return game:GetService("HttpService"):JSONDecode(rawJson)
-            end)
-            if okDec and type(decoded) == "table" and type(decoded.objects) == "table" then
-                local found = false
-                if type(decoded.objects.tr_bt_chain_overclock_steps) == "table" then
-                    decoded.objects.tr_bt_chain_overclock_steps.value = targetSteps
-                    found = true
-                elseif decoded.objects.tr_bt_chain_overclock_steps ~= nil then
-                    decoded.objects.tr_bt_chain_overclock_steps = targetSteps
-                    found = true
-                else
-                    for _, item in ipairs(decoded.objects) do
-                        if type(item) == "table" and item.idx == "tr_bt_chain_overclock_steps" then
-                            item.value = targetSteps
-                            found = true
-                        end
-                    end
-                end
-                if found then
-                    local okEnc, encoded = pcall(function()
-                        return game:GetService("HttpService"):JSONEncode(decoded)
-                    end)
-                    if okEnc and type(encoded) == "string" then
-                        local okWrite = pcall(writefile, profilePath, encoded)
-                        patched = okWrite == true
-                    end
-                end
-            end
-        end
-    end
-    if (not patched) and hub and hub.SaveManager and type(hub.SaveManager.Save) == "function" then
-        pcall(function()
-            hub.SaveManager:Save(profileName)
-        end)
-    end
-end
-
-local function syncAutoloadMigrations(hub)
-    if Config.get("_v582_climber_steps_synced") == true then
-        return
-    end
-    task.delay(1.0, function()
-        if not (UI.running and State.running) then
-            return
-        end
-        if Config.get("_v582_climber_steps_synced") == true then
-            return
-        end
-        local curSteps = tonumber(Config.get("tr_bt_chain_overclock_steps"))
-        local optSteps = (hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps)
-            and tonumber(hub.Options.tr_bt_chain_overclock_steps.Value)
-            or nil
-        if curSteps == 1 or curSteps == 2 or optSteps == 1 or optSteps == 2 then
-            Config.set("tr_bt_chain_overclock_steps", 4)
-            if hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
-                pcall(function()
-                    hub.Options.tr_bt_chain_overclock_steps:SetValue(4)
-                end)
-            end
-            patchObsidianAutoloadSteps(hub, 4)
-        end
-        Config.set("_v582_climber_steps_synced", true)
-        Config.flushIfDirty(true)
-    end)
 end
 
 local function attachSettingsTab(hub, onUnload)
@@ -32260,7 +31176,6 @@ function UI.init(onUnload)
 
         splash:setStep(5, "Attaching Settings & SaveManager...")
         attachSettingsTab(hub, onUnload)
-        syncAutoloadMigrations(hub)
     end)
     splash:finish()
     if not okTabs then
@@ -32339,7 +31254,6 @@ local recentActions = {}
 local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
-local stallAlertHandler = nil
 local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
@@ -32435,25 +31349,6 @@ function Watcher.recordAction(tag, detail)
     end
 end
 
-function Watcher.getRecentActions()
-    return recentActions
-end
-
-function Watcher.getRecentActionsText(limit)
-    local maxLines = tonumber(limit) or 8
-    local total = #recentActions
-    if total == 0 then
-        return "No actions recorded yet."
-    end
-    local lines = {}
-    local startIdx = math.max(1, total - maxLines + 1)
-    for i = total, startIdx, -1 do
-        local entry = recentActions[i]
-        table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
-    end
-    return table.concat(lines, "\n")
-end
-
 function Watcher.getHighSignalActionsText(limit)
     local maxLines = tonumber(limit) or 6
     local lines = {}
@@ -32507,10 +31402,6 @@ function Watcher.getPerfSnapshot()
     }
 end
 
-function Watcher.setStallAlertHandler(fn)
-    stallAlertHandler = type(fn) == "function" and fn or nil
-end
-
 function Watcher.getRateHealth()
     return {
         status = rateWatchdog.status,
@@ -32530,14 +31421,8 @@ local milestoneState = {
     lastMulti = {},
 }
 
-local function notifyMilestone(title, detail)
+local function notifyMilestone(_title, detail)
     Watcher.recordAction("MILESTONE", detail)
-    if Config.get("wh_enabled") == true
-        and Config.get("wh_milestone_alert_enabled") == true
-        and type(stallAlertHandler) == "function"
-    then
-        pcall(stallAlertHandler, title, detail)
-    end
 end
 
 local function stepMilestones()
@@ -32692,13 +31577,6 @@ function Watcher.stepRateWatchdog()
                     "WATCHDOG",
                     string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
                 )
-                if Config.get("wh_stall_alert_enabled") == true and type(stallAlertHandler) == "function" then
-                    pcall(
-                        stallAlertHandler,
-                        "SPTS Rate Stall Alert",
-                        string.format("[%s] %s | cur=%s/s, 10m peak=%s/s", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
-                    )
-                end
             end
         else
             rateWatchdog.status = "OK"
