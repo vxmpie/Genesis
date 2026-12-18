@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "ded656d",
-    builtAt = "2026-12-18 00:01",
+    commit = "930e3a5",
+    builtAt = "2026-12-18 14:41",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "930e3a5", date = "2026-12-18", message = "fix(spts): v5.7.2 pace periodic quest claims, guard zero-bonus presence aura, and reset blitz snapshot" },
+        { hash = "22ee562", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.7.1 blitz yield and rep sync fixes" },
         { hash = "ded656d", date = "2026-12-18", message = "fix(spts): seal v5.7.1 blitz yield poisoning, undefined now, and rep sync race" },
         { hash = "02fcaab", date = "2026-12-17", message = "build(spts): rebuild main.lua with adaptive blitz and rep fixes" },
         { hash = "c760139", date = "2026-12-17", message = "feat(spts): add adaptive shard blitz yield optimizer and fix rep_service parity" },
         { hash = "1063322", date = "2026-12-17", message = "build(spts): rebuild main.lua with AFK sync and multiplier re-anchor fixes" },
         { hash = "6a3c2ff", date = "2026-12-17", message = "fix(spts): pace AFK setting sync without ghost keys and re-anchor rate on multiplier upgrade" },
         { hash = "790970e", date = "2026-12-17", message = "chore(spts): rebuild main.lua bundle (v5.6.3)" },
-        { hash = "7b007ec", date = "2026-12-17", message = "fix(spts): fix presenceAura Equipment lookup, guard cross-stat ROI ETA, and add PresenceAura self-test" },
-        { hash = "ae5bfd4", date = "2026-12-17", message = "chore(spts): rebuild main.lua for v5.6.2 (65afece)" },
     },
 }
 end
@@ -13104,16 +13104,17 @@ local function endKillingIntent()
     end
 end
 
-function CombatService.resetTransientState()
-    endSoulAttack()
-    endKillingIntent()
-end
-
 local function resetBlitzYieldSnapshot()
     blitzYieldState.zoneId = nil
     blitzYieldState.startShards = 0
     blitzYieldState.startAt = 0
     blitzYieldState.startKills = 0
+end
+
+function CombatService.resetTransientState()
+    endSoulAttack()
+    endKillingIntent()
+    resetBlitzYieldSnapshot()
 end
 
 local function snapshotBlitzZoneArrival(zoneId, now)
@@ -17128,7 +17129,7 @@ local function equipBestPresenceForStat(statCode)
         end
     end
 
-    if not bestUid then
+    if not bestUid or bestPrimary <= 0 then
         return true
     end
 
@@ -18799,6 +18800,7 @@ local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
 local periodicClaimAttemptAt = {}
+local claimingPeriodic = {}
 local lastSpecialNpcTalkAt = 0
 local lastSpecialClaimAt = 0
 
@@ -19469,6 +19471,9 @@ local function findPeriodicReq(info, dataKey, qKey)
 end
 
 local function claimPeriodic(remoteTag, dataKey)
+    if claimingPeriodic[dataKey] then
+        return 0
+    end
     local data = State.getClientData()
     local qd = data and data.QuestData or nil
     local bag = type(qd) == "table" and qd[dataKey] or nil
@@ -19477,7 +19482,7 @@ local function claimPeriodic(remoteTag, dataKey)
     end
     local info = Registry.getDailyWeeklyInfo()
     local now = os.clock()
-    local claimed = 0
+    local readyKeys = {}
     for qKey, entry in pairs(bag) do
         local cdKey = remoteTag .. ":" .. tostring(qKey)
         if type(entry) == "table" and entry.Claim == false and (periodicClaimAttemptAt[cdKey] or 0) <= now then
@@ -19487,17 +19492,37 @@ local function claimPeriodic(remoteTag, dataKey)
                 req = findPeriodicReq(info, dataKey, qKey)
             end
             if req > 0 and prog >= req then
-                if State.fireRemote({ remoteTag, qKey, "Claim" }) then
-                    periodicClaimAttemptAt[cdKey] = now + 15.0
-                    claimed = claimed + 1
-                end
+                table.insert(readyKeys, qKey)
             end
         end
     end
-    if claimed > 0 then
-        Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
+    if #readyKeys == 0 then
+        return 0
     end
-    return claimed
+    claimingPeriodic[dataKey] = true
+    task.spawn(function()
+        local claimed = 0
+        local ok, err = pcall(function()
+            for idx, qKey in ipairs(readyKeys) do
+                local cdKey = remoteTag .. ":" .. tostring(qKey)
+                if State.fireRemote({ remoteTag, qKey, "Claim" }) then
+                    periodicClaimAttemptAt[cdKey] = os.clock() + 15.0
+                    claimed = claimed + 1
+                end
+                if idx < #readyKeys then
+                    task.wait(0.45)
+                end
+            end
+            if claimed > 0 then
+                Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
+            end
+        end)
+        claimingPeriodic[dataKey] = false
+        if not ok then
+            Watcher.recordAction("QUEST", "claimPeriodic err: " .. tostring(err))
+        end
+    end)
+    return #readyKeys
 end
 
 local function extractPeriodicStatCode(qKey)
@@ -20052,6 +20077,7 @@ function QuestService.destroy()
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}
+    claimingPeriodic = {}
     lastSpecialNpcTalkAt = 0
     lastSpecialClaimAt = 0
 end
