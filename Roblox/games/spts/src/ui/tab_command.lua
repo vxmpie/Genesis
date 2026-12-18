@@ -86,6 +86,12 @@ function TabCommand.resolveDecisionTrace()
         return "Combat Priority > " .. tostring(State.currentZone or "Mob Farm")
     end
     if string.sub(mode, 1, 5) == "Train" then
+        if State.activeTrainReason == "zone_push" then
+            local zp = TrainService.getActiveZonePushInfo()
+            if type(zp) == "table" then
+                return string.format("Zone-Push > Zone %s (%s %d%%)", tostring(zp.zoneId), tostring(zp.stat), tonumber(zp.pct) or 0)
+            end
+        end
         local trMode = tostring(Config.get("tr_mode") or "Manual")
         local stat = tostring(State.activeTrainStat or Config.get("tr_stat") or "FS")
         if string.find(trMode, "Quest", 1, true) then
@@ -715,7 +721,7 @@ local PRESET_PATCHES = {
             cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
             cb_blitz_adaptive_yield = true,
-            cb_blitz_prune_low_yield = false,
+            cb_blitz_prune_low_yield = true,
             cb_prioritize_mob_over_train = true,
             cb_hold_dumbbell = true,
             cb_protect_alive_time = true,
@@ -767,6 +773,7 @@ local PRESET_PATCHES = {
             perf_vfx_nuke = true,
             perf_hide_drop_vfx = true,
             perf_auto_save = true,
+            wh_auto_recover = true,
         },
     },
     quest_pilot = {
@@ -800,7 +807,7 @@ local PRESET_PATCHES = {
             cb_stealth_mode = true,
             cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
-            cb_blitz_prune_low_yield = false,
+            cb_blitz_prune_low_yield = true,
         },
     },
     bt_death = {

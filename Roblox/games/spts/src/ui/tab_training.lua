@@ -54,6 +54,10 @@ local function buildPilotSubTab(ctx, box)
         Text = TabTraining.formatQuestEtaLine(),
         DoesWrap = true,
     }))
+    local zpTog = Theme.addToggle(box, "tr_auto_push_next_zone", "Auto-Push Next Monster Zone", "Temporarily train the missing BT/PP/FS stat when Next Locked Zone reaches readiness threshold, then auto-resume farming")
+    local zpDep = hub:addDependencyBox(box)
+    Theme.addSlider(zpDep, "tr_zone_push_min_pct", "Zone-Push Min Readiness", 50, 99, 0, "%")
+    Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true } })
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },

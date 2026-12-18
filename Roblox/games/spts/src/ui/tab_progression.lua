@@ -365,7 +365,7 @@ local function buildMultipliersSubTab(ctx, box)
     })
     Theme.addToggle(box, "up_strict_priority", "Strict Priority Saving", "Save tokens for highest-priority enabled stat first")
     local buyModeDd = box:AddDropdown("up_buy_mode", {
-        Values = { "Match Active Training", "Priority Order", "Cheapest First" },
+        Values = { "Match Active Training", "Smart ROI (Min ETA)", "Priority Order", "Cheapest First" },
         Default = Config.get("up_buy_mode"),
         Text = "Auto-Buy Mode",
         Callback = function(val)

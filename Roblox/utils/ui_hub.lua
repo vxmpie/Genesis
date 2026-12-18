@@ -3393,7 +3393,23 @@ function UIHub.attachSettingsTab(window, opts)
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "GenesisAutoStart" })
+            local mergedIgnore = {}
+            local seenIgnore = {}
+            local function addIgnore(idx)
+                if type(idx) == "string" and #idx > 0 and not seenIgnore[idx] then
+                    seenIgnore[idx] = true
+                    table.insert(mergedIgnore, idx)
+                end
+            end
+            for _, idx in ipairs({ "MenuKeybind", "UIScale", "GenesisAutoStart" }) do
+                addIgnore(idx)
+            end
+            if type(opts.saveIgnoreIndexes) == "table" then
+                for _, idx in ipairs(opts.saveIgnoreIndexes) do
+                    addIgnore(idx)
+                end
+            end
+            SaveManager:SetIgnoreIndexes(mergedIgnore)
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
@@ -3458,10 +3474,10 @@ function UIHub.attachSettingsTab(window, opts)
         end)
     end
 
-    if (not disableSaveManager) and SaveManager then
+    if (not disableSaveManager) and SaveManager and (opts.loadAutoload ~= false) then
         pcall(function()
             elevateIdentity()
-            SaveManager:LoadAutoloadConfig()
+            pcall(SaveManager.LoadAutoloadConfig, SaveManager)
         end)
         enforceTypographyLock(Library, false)
         applyGenesisChrome(Library, Library and Library._genesisTitle or opts.title or "GENESIS")

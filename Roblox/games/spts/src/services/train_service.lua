@@ -108,6 +108,10 @@ local evadeState = {
     reason = nil,
     killLogUntil = 0,
 }
+local zonePushState = {
+    provider = nil,
+    activeInfo = nil,
+}
 local farmZoneSidestepHandler = nil
 
 local function resetBtRetreatState()
@@ -1166,8 +1170,34 @@ local function resolveMainQuestStat()
     return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
 end
 
+function TrainService.setZonePushProvider(fn)
+    zonePushState.provider = type(fn) == "function" and fn or nil
+end
+
+function TrainService.getActiveZonePushInfo()
+    return zonePushState.activeInfo
+end
+
 function TrainService.resolveTargetStat()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
+    if Config.get("tr_auto_push_next_zone") == true
+        and (mode == "Quest Priority Auto" or mode == "Main Quest Only" or mode == "Main Quest Auto")
+        and type(zonePushState.provider) == "function"
+    then
+        local okInfo, info = pcall(zonePushState.provider)
+        local minPct = tonumber(Config.get("tr_zone_push_min_pct")) or 80
+        if okInfo and type(info) == "table" and info.needStat ~= nil and (tonumber(info.minPct) or 0) >= minPct then
+            zonePushState.activeInfo = {
+                zoneId = info.zoneId,
+                stat = info.needStat,
+                pct = (info.needStat == "BT") and (tonumber(info.tankPct) or 0) or (tonumber(info.dpsPct) or 0),
+                tankPct = info.tankPct,
+                dpsPct = info.dpsPct,
+            }
+            return info.needStat, "zone_push"
+        end
+    end
+    zonePushState.activeInfo = nil
     if mode == "Single Stat" then
         return tostring(Config.get("tr_stat") or "FS"), "single"
     elseif mode == "Smart Balanced" then
@@ -2188,11 +2218,18 @@ function TrainService.triggerServerHop(reason, opts)
                 end
             end
 
+            local function serverScore(s)
+                local p = math.min(tonumber(s.ping) or 600, 600)
+                local pen = (p > 250) and 400 or 0
+                return (s.playing * 100) + (p * 0.5) + pen
+            end
             table.sort(candidates, function(a, b)
-                if a.playing ~= b.playing then
-                    return a.playing < b.playing
+                local sa = serverScore(a)
+                local sb = serverScore(b)
+                if sa ~= sb then
+                    return sa < sb
                 end
-                return a.ping < b.ping
+                return a.playing < b.playing
             end)
 
             local selectedList = {}
@@ -3388,6 +3425,8 @@ function TrainService.destroy()
     notifier = nil
     toggleSyncFn = nil
     farmZoneSidestepHandler = nil
+    zonePushState.provider = nil
+    zonePushState.activeInfo = nil
     if btFlyManaged then exitRealFly() end
     State.isBtDamaging = false
     currentDeathTrainActive = false

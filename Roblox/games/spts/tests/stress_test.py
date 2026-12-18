@@ -632,7 +632,7 @@ def test_spts_contracts() -> None:
         and "cb_hp_retreat_pct" in cfg_src
         and "cb_hp_return_pct" in cfg_src
         and "cb_prioritize_mob_over_train" in cfg_src
-        and "tickDelay = 0.12" in init_src
+        and "State.hasFastSkillSpeed() and 0.06 or 0.08" in init_src
         and "tickDelay = 0.35" in init_src
         and "combatOwnsHp" in train_src
         and "State.isBtDamaging" in train_src
@@ -1202,11 +1202,10 @@ def test_phase2_2_hotfix_contracts() -> None:
     tier3_src = combat_src.split('Config.get("cb_blitz_autofill_lower") == true and minZone > 1')[1].split("local oldestZone = safeZones[1]")[0]
 
     check(
-        "Phase 2.2 Respawn Clamp: combat_service.lua clamps respawnIntervals to 9.0 (not 15.0) and guards currentZoneId",
-        "math.clamp(elapsed, 2.0, 9.0)" in combat_src
+        "Phase 2.2 Respawn Clamp: combat_service.lua clamps respawnIntervals via EWMA (2.0..12.0) globally",
+        "math.clamp(updated, 2.0, 12.0)" in combat_src
         and "math.clamp(now - lastDeath, 2.0, 15.0)" not in combat_src
         and "math.clamp(tNow - lastDeath, 2.0, 15.0)" not in combat_src
-        and ("currentZoneId ~= zid" in combat_src or "currentZoneId == zoneId" in combat_src)
         and "currentZoneId == zid" in combat_src,
     )
     check(
@@ -2237,7 +2236,7 @@ def test_spts_v5_3_contracts() -> None:
         "v5.3 ui_hub: isolated GenesisGoldRimFrame overlay & applyGenesisChrome hooks",
         'rimFrame.Name = "GenesisGoldRimFrame"' in ui_hub_src
         and "local function applyGenesisChrome(" in ui_hub_src
-        and "LoadAutoloadConfig()" in ui_hub_src
+        and "LoadAutoloadConfig" in ui_hub_src
         and "UpdateColorsUsingRegistry" in ui_hub_src
         and "SetDPIScale" in ui_hub_src
         and "Library._genesisToggleHooked" in ui_hub_src
@@ -2592,7 +2591,8 @@ def test_v5_6_1_vararg_and_guard_contracts() -> None:
         and "State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)" in sync_block
         and 'TrainService.syncActiveTrainMetadata("FS", "BT")' in db_block
         and 'TrainService.syncActiveTrainMetadata("FS", nil)' in db_block
-        and 'TrainService.syncActiveTrainMetadata("FS", nil)' in combat_step_block
+        and 'TrainService.syncActiveTrainMetadata("FS", nil)' in combat_src
+        and "maintainCombatDumbbell()" in combat_step_block
         and 'State.setActiveTrainStats("FS", nil)' not in combat_step_block
         and "lastInvisAt = 0" in respawn_block
         and "lastInvisAt = 0" in charswap_block
@@ -3084,7 +3084,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         "v5.9 Config & Non-Circular KillLog Require",
         "cb_stealth_mode = true" in config_src
         and "cb_stealth_witness_radius = 450" in config_src
-        and "cb_blitz_prune_low_yield = false" in config_src
+        and "cb_blitz_prune_low_yield = true" in config_src
         and 'require("services/killlog_service")' in combat_src
         and "combat_service" not in killlog_src,
     )
@@ -3127,7 +3127,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         and '"cb_stealth_mode"' in tab_combat_src
         and '"cb_stealth_witness_radius"' in tab_combat_src
         and "cb_stealth_mode = true" in tab_cmd_src
-        and "cb_blitz_prune_low_yield = false" in tab_cmd_src,
+        and "cb_blitz_prune_low_yield = true" in tab_cmd_src,
     )
 
 
@@ -3143,11 +3143,11 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
     hook_mob_block = dodge_src.split("local function hookMob(", 1)[1].split("local function hookMonstersFolder(", 1)[0]
 
     check(
-        "v5.9.1 Blitz Minimum 3-Zone Prune Floor",
-        "cb_blitz_prune_low_yield = false" in config_src
-        and "if #safeZones <= 3 then" in prune_block
-        and "if #pruned < 3" in prune_block
-        and "if #pruned >= 3 then" in prune_block,
+        "v5.9.1 Blitz Dynamic Cycle-Aware Prune Floor",
+        "cb_blitz_prune_low_yield = true" in config_src
+        and "if #safeZones <= 2 then" in prune_block
+        and "if #pruned < minKeep" in prune_block
+        and "if #pruned >= minKeep then" in prune_block,
     )
     check(
         "v5.9.1 DPS-Aware SpherePunch & Witness-Gated KillingIntent",
@@ -3197,7 +3197,7 @@ def test_v5_9_2_ki_remote_saver_and_endgame_preset() -> None:
         and "cb_stealth_witness_radius = 450" in best_preset_block
         and "cb_use_killing_intent = true" in best_preset_block
         and "cb_blitz_adaptive_yield = true" in best_preset_block
-        and "cb_blitz_prune_low_yield = false" in best_preset_block
+        and "cb_blitz_prune_low_yield = true" in best_preset_block
         and "cb_prioritize_mob_over_train = true" in best_preset_block
         and "cb_hold_dumbbell = true" in best_preset_block
         and "cb_protect_alive_time = true" in best_preset_block
@@ -3394,10 +3394,12 @@ def test_v6_1_regressions_single_source_config_and_ui_overhaul() -> None:
     )
 
     check(
-        "v6.1 Single Source of Truth Config: ui_hub disableSaveManager + confirmAction & ui.lua SPTS Config (Auto-Save)",
+        "v6.1/v6.4 Dual-Layer Config: ui_hub disableSaveManager + saveIgnoreIndexes + confirmAction & ui.lua SPTS Config (Auto-Save)",
         "opts.disableSaveManager == true" in ui_hub_src
         and "function hub:confirmAction(" in ui_hub_src
-        and "disableSaveManager = true" in ui_src
+        and "disableSaveManager = false" in ui_src
+        and "saveIgnoreIndexes = saveIgnoreIndexes" in ui_src
+        and "for k in pairs(Config.getAll()) do" in ui_src
         and '"SPTS Config (Auto-Save)"' in ui_src
         and "Config.reset()" in ui_src
         and "overclock" not in ui_src.lower(),
@@ -3476,7 +3478,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.3.1' in sys_ui_src,
+        and '"SPTS v6.4' in sys_ui_src,
     )
 
     check(
@@ -3496,9 +3498,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.3.1"' in build_src
-        and "Genesis Hub SPTS v6.3.1 initialized" in init_src
-        and 'or "v6.3.1"' in watcher_src,
+        and '"version": "v6.4"' in build_src
+        and "Genesis Hub SPTS v6.4 initialized" in init_src
+        and 'or "v6.4"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3613,7 +3615,7 @@ def test_v6_3_final_lock_dynamic_and_endgame_audit() -> None:
     has_active_block = combat_src.split("function CombatService.hasActiveWork()", 1)[1].split("-- --- Hunt Index Controller ---", 1)[0]
     select_block = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
     witness_block = combat_src.split("local function hasVisualWitness(", 1)[1].split("local function pruneBlitzSafeZones(", 1)[0]
-    readiness_block = combat_src.split("function CombatService.getNextLockedZoneReadiness()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
+    readiness_block = combat_src.split("function CombatService.getNextLockedZoneInfo()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
     check(
         "v6.3 Block B/C/D CombatService: Main Quest Only, Registry.getSkillCooldown, cb_stealth_witness_sidestep, isFriendCached(false), & exact Readiness",
         'trMode == "Main Quest Only"' in has_active_block
@@ -3707,7 +3709,7 @@ def test_v6_3_1_root_cause_lock() -> None:
         and "pcall(universalCtrl.setHidePlayers, true)" in set_univ_block,
     )
 
-    readiness_block = combat_src.split("function CombatService.getNextLockedZoneReadiness()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
+    readiness_block = combat_src.split("function CombatService.getNextLockedZoneInfo()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
     check(
         "v6.3.1 Critical #3: Exact 2-regime piecewise Zone 9+ reqBT formula in getNextLockedZoneReadiness",
         "if minHits <= hpBtRatio then" in readiness_block
@@ -3764,8 +3766,104 @@ def test_v6_3_1_root_cause_lock() -> None:
     )
 
 
+def test_v6_4_apex_edition() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    settings_block = ui_src.split("local function attachSettingsTab(", 1)[1].split("-- --- Active-Tab-Gated Refresh Loop ---", 1)[0]
+    check(
+        "v6.4 Dual-Layer SaveManager: ui_hub merges saveIgnoreIndexes & loadAutoload, ui.lua protects Config.getAll() + post-autoload authority",
+        "opts.saveIgnoreIndexes" in ui_hub_src
+        and "SaveManager:SetIgnoreIndexes(mergedIgnore)" in ui_hub_src
+        and "opts.loadAutoload ~= false" in ui_hub_src
+        and "pcall(SaveManager.LoadAutoloadConfig, SaveManager)" in ui_hub_src
+        and "disableSaveManager = false" in settings_block
+        and "loadAutoload = true" in settings_block
+        and "saveIgnoreIndexes = saveIgnoreIndexes" in settings_block
+        and "for k in pairs(Config.getAll()) do" in settings_block
+        and '"u_remote_spy"' in settings_block
+        and "pcall(UI.universalCtrl.setAutoRejoin," in settings_block
+        and "PerfService.setUniversalController(UI.universalCtrl)" in settings_block
+        and "Use Configuration (SaveManager) for Universal, Keybind & UI profiles." in settings_block,
+    )
+
+    hook_mob_block = combat_src.split("local function hookTrackedMob(mob)", 1)[1].split("local function hookTrackedMonstersFolder(", 1)[0]
+    switch_block = combat_src.split("local function markZoneSwitched(", 1)[1].split("-- --- Event-Driven Respawn Tracker ---", 1)[0]
+    prune_block = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split("function CombatService.selectTargetZone(", 1)[0]
+    step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    check(
+        "v6.4 Hyper-Blitz Zero-Deadtime Engine: fast combat tick, maintainCombatDumbbell, global respawn learning, witness jitter, & cycle-aware pruner",
+        'elseif State.activeMode == "Combat" or engaged then' in init_src
+        and "State.hasFastSkillSpeed() and 0.06 or 0.08" in init_src
+        and "local function maintainCombatDumbbell()" in combat_src
+        and step_block.count("maintainCombatDumbbell()") >= 3
+        and "<= 140" not in hook_mob_block
+        and "blitzZoneClearedAt[zid] or zoneClearedAt[zid] or tracker.lastDeathAt[zid]" in hook_mob_block
+        and "math.clamp(updated, 2.0, 12.0)" in hook_mob_block
+        and "local function hasNonAllyPlayerInServer()" in combat_src
+        and "hasNonAllyPlayerInServer()" in switch_block
+        and "entry.emaClearSec" in combat_src
+        and "local minKeep = math.clamp(neededCount, 2, 3)" in prune_block
+        and "cb_blitz_prune_low_yield = true" in cfg_src,
+    )
+
+    check(
+        "v6.4 Smart Zone-Push Pilot: non-circular setZonePushProvider, getNextLockedZoneInfo, UI Depbox, & Decision Trace",
+        "function CombatService.getNextLockedZoneInfo()" in combat_src
+        and "CombatService.getNextLockedZoneInfo()" in combat_src.split("function CombatService.getNextLockedZoneReadiness()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
+        and "tr_auto_push_next_zone = false" in cfg_src
+        and "tr_zone_push_min_pct = 80" in cfg_src
+        and "function TrainService.setZonePushProvider(fn)" in train_src
+        and "function TrainService.getActiveZonePushInfo()" in train_src
+        and 'require("services/combat_service")' not in train_src
+        and "TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)" in init_src
+        and '"tr_auto_push_next_zone"' in tr_ui_src
+        and '"tr_zone_push_min_pct"' in tr_ui_src
+        and 'State.activeTrainReason == "zone_push"' in cmd_ui_src
+        and "Zone-Push > Zone %s (%s %d%%)" in cmd_ui_src,
+    )
+
+    check(
+        "v6.4 2-Stage Self-Healing Watchdog: Soft-Heal -> 180s Server Hop escalation with 900s cooldown",
+        "wh_auto_recover = true" in cfg_src
+        and "wh_auto_recover = true" in cmd_ui_src
+        and "function Watcher.setRecoveryHandlers(handlers)" in watcher_src
+        and "softHealAttemptedAt" in watcher_src
+        and "lastHopRecoveryAt" in watcher_src
+        and "Stage-1 Soft-Heal triggered for " in watcher_src
+        and "Stage-2 Server Hop escalation (stall persisted 180s)" in watcher_src
+        and "(now - rateWatchdog.softHealAttemptedAt) >= 180" in watcher_src
+        and "(now - rateWatchdog.lastHopRecoveryAt) >= 900" in watcher_src
+        and "Watcher.setRecoveryHandlers({" in init_src
+        and 'fallbackMode = "Any Low-Pop"' in init_src
+        and '"wh_auto_recover"' in sys_ui_src,
+    )
+
+    hop_block = train_src.split("function TrainService.triggerServerHop(", 1)[1].split("function TrainService.setFarmZoneSidestepHandler(", 1)[0]
+    check(
+        "v6.4 Smart ROI (Min ETA) & Ping-Weighted Low-Pop Server Scorer",
+        '"Smart ROI (Min ETA)"' in prog_ui_src
+        and 'buyMode == "Smart ROI (Min ETA)"' in up_src
+        and "local roiScore = ((factor - 1) * activeBoost) / math.max(price, 1)" in up_src
+        and '"ZonePush->" .. primary' in up_src
+        and "local function serverScore(s)" in hop_block
+        and "(s.playing * 100) + (p * 0.5) + pen" in hop_block
+        and "return sa < sb" in hop_block,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.3.1 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -3815,6 +3913,7 @@ def main() -> int:
     test_v6_2_final_polish_dedup_and_endgame_suite()
     test_v6_3_final_lock_dynamic_and_endgame_audit()
     test_v6_3_1_root_cause_lock()
+    test_v6_4_apex_edition()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

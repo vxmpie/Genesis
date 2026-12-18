@@ -41,6 +41,8 @@ local DEFAULTS = {
     tr_target_pp = "1B",
     tr_target_ms = "1M",
     tr_target_jf = "1M",
+    tr_auto_push_next_zone = false,
+    tr_zone_push_min_pct = 80,
 
     -- --- Respawn & Anti-PvP ---
     surv_auto_skip_intro = true,
@@ -106,7 +108,7 @@ local DEFAULTS = {
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = false,
     cb_blitz_adaptive_yield = true,
-    cb_blitz_prune_low_yield = false,
+    cb_blitz_prune_low_yield = true,
     cb_stealth_mode = true,
     cb_stealth_witness_radius = 450,
     cb_stealth_witness_sidestep = true,
@@ -206,6 +208,7 @@ local DEFAULTS = {
     perf_auto_save = true,
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
+    wh_auto_recover = true,
     pause_all = false,
     ui_mini_hud = true,
 }

@@ -467,16 +467,57 @@ local function syncUiToConfig(hub, ctx, cfgTable)
 end
 
 local function attachSettingsTab(hub, ctx, onUnload)
+    local saveIgnoreIndexes = {}
+    local seenIgnore = {}
+    local function addIgnore(idx)
+        if type(idx) == "string" and #idx > 0 and not seenIgnore[idx] then
+            seenIgnore[idx] = true
+            table.insert(saveIgnoreIndexes, idx)
+        end
+    end
+    for k in pairs(Config.getAll()) do
+        addIgnore(k)
+    end
+    for _, proxyKey in ipairs({
+        "dash_tr_enabled",
+        "dash_cb_enabled",
+        "cb_manual_zone_dd",
+        "tr_manual_weight_dd",
+        "tr_manual_db_dd",
+        "tr_manual_chain_dd",
+        "pack_select_dd",
+        "pack_roll_count_dd",
+        "radar_player_dd",
+        "quick_tp_dd",
+        "event_npc_dd",
+        "shop_item_dd",
+        "gear_skin_select_dd",
+        "special_skill_mode_dd",
+        "u_wp_name",
+        "u_wp_select",
+        "u_job_id",
+        "u_remote_spy",
+    }) do
+        addIgnore(proxyKey)
+    end
+
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
-        disableSaveManager = true,
+        disableSaveManager = false,
+        loadAutoload = true,
+        saveIgnoreIndexes = saveIgnoreIndexes,
         description = "Themes, SPTS Auto-Save Config, Keybinds & Server",
         onUnload = onUnload,
         onBeforeTeleport = function()
             Config.flushIfDirty(true)
         end,
     })
+
+    if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
+        pcall(UI.universalCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+    end
+    PerfService.setUniversalController(UI.universalCtrl)
 
     if settingsTab and settingsTab._menuGroup then
         pcall(function()
@@ -495,7 +536,7 @@ local function attachSettingsTab(hub, ctx, onUnload)
         local cfgBox = hub:addLeftGroupbox(settingsTab, "SPTS Config (Auto-Save)", "save")
         if cfgBox then
             cfgBox:AddLabel({
-                Text = "Settings auto-save directly to GenesisHub/settings/spts.json (Single Source of Truth).",
+                Text = "Gameplay settings auto-save to spts.json. Use Configuration (SaveManager) for Universal, Keybind & UI profiles.",
                 DoesWrap = true,
             })
             Theme.addToggle(cfgBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")

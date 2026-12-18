@@ -33,6 +33,7 @@ local recentActions = {}
 local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
+local recoveryHandlers = nil
 local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
@@ -41,6 +42,8 @@ local rateWatchdog = {
     lastSampleAt = 0,
     degradedSinceAt = 0,
     lastAlertAt = 0,
+    softHealAttemptedAt = 0,
+    lastHopRecoveryAt = 0,
     status = "OK",
     currentRatePerSec = 0,
     ratioPct = 100,
@@ -159,6 +162,10 @@ end
 
 function Watcher.setPerfMetaProvider(fn)
     perfMetaProvider = fn
+end
+
+function Watcher.setRecoveryHandlers(handlers)
+    recoveryHandlers = type(handlers) == "table" and handlers or nil
 end
 
 function Watcher.getPerfSnapshot()
@@ -299,6 +306,7 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.peakWindow = {}
         rateWatchdog.lastSampleAt = 0
         rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
         rateWatchdog.currentRatePerSec = 0
@@ -357,12 +365,34 @@ function Watcher.stepRateWatchdog()
                     string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
                 )
             end
+            if Config.get("wh_auto_recover") == true
+                and (rateWatchdog.status == "STALLED" or (rateWatchdog.status == "DEGRADED" and curRate <= 0))
+            then
+                if rateWatchdog.softHealAttemptedAt == 0 or (now - rateWatchdog.softHealAttemptedAt) >= 300 then
+                    rateWatchdog.softHealAttemptedAt = now
+                    Watcher.recordAction("WATCHDOG", "Stage-1 Soft-Heal triggered for " .. tostring(activeStat))
+                    if recoveryHandlers and type(recoveryHandlers.onSoftHeal) == "function" then
+                        task.spawn(recoveryHandlers.onSoftHeal)
+                    end
+                elseif rateWatchdog.softHealAttemptedAt > 0
+                    and (now - rateWatchdog.softHealAttemptedAt) >= 180
+                    and (now - rateWatchdog.lastHopRecoveryAt) >= 900
+                then
+                    rateWatchdog.lastHopRecoveryAt = now
+                    rateWatchdog.softHealAttemptedAt = 0
+                    Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
+                    if recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
+                        task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
+                    end
+                end
+            end
         else
             rateWatchdog.status = "OK"
             rateWatchdog.reason = string.format("Monitoring drop (%.1f%% for %ds/%ds)", rateWatchdog.ratioPct, rateWatchdog.stalledSec, minStallSec)
         end
     else
         rateWatchdog.degradedSinceAt = 0
+        rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
         rateWatchdog.reason = "Healthy"
@@ -465,7 +495,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -828,7 +858,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -863,8 +893,11 @@ function Watcher.destroy()
     end
     highSignalActions = {}
     perfMetaProvider = nil
+    recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
     rateWatchdog.degradedSinceAt = 0
+    rateWatchdog.softHealAttemptedAt = 0
+    rateWatchdog.lastHopRecoveryAt = 0
 end
 
 return Watcher

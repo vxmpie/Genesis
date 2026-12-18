@@ -71,6 +71,24 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
 end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
+TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
+Watcher.setRecoveryHandlers({
+    onSoftHeal = function()
+        Registry.refresh()
+        Movement.invalidateBoundsCache()
+        CombatService.cleanupIfIdle()
+        TrainService.unequipTrainingLocks()
+        TrainService.unequipDumbbellIfNeeded(true)
+        TrainService.unequipChainIfNeeded()
+        TrainService.resetWeightSessionCap()
+    end,
+    onServerHop = function(reason)
+        TrainService.triggerServerHop(reason, {
+            isCrowdHop = false,
+            fallbackMode = "Any Low-Pop",
+        })
+    end,
+})
 
 UI.init(unload)
 
@@ -87,7 +105,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.3.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.4 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -193,10 +211,8 @@ task.spawn(function()
         local tickDelay = 0.35
         if State.isCombatEngaged == true and CombatService.hasLiveTarget() then
             tickDelay = 0.05
-        elseif engaged and State.hasFastSkillSpeed() then
-            tickDelay = 0.08
-        elseif engaged then
-            tickDelay = 0.12
+        elseif State.activeMode == "Combat" or engaged then
+            tickDelay = State.hasFastSkillSpeed() and 0.06 or 0.08
         end
         task.wait(tickDelay)
     end

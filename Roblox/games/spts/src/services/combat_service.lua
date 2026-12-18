@@ -248,6 +248,7 @@ local function recordBlitzZoneYield(zoneId, now)
         entry = {
             samples = 0,
             emaShardsPerSec = 0,
+            emaClearSec = 0,
             totalShards = 0,
             totalSec = 0,
         }
@@ -255,8 +256,10 @@ local function recordBlitzZoneYield(zoneId, now)
     end
     if entry.samples == 0 then
         entry.emaShardsPerSec = instRate
+        entry.emaClearSec = dt
     else
         entry.emaShardsPerSec = (0.35 * instRate) + (0.65 * entry.emaShardsPerSec)
+        entry.emaClearSec = (0.35 * dt) + (0.65 * (entry.emaClearSec or dt))
     end
     entry.samples = entry.samples + 1
     entry.totalShards = entry.totalShards + dShards
@@ -330,10 +333,35 @@ local function canSwitchZone()
     return (os.clock() - lastZoneSwitchAt) >= (cd + zoneSwitchJitter)
 end
 
+local function hasNonAllyPlayerInServer()
+    local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
+    local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and not (allowFriends and State.isFriendCached(plr, false))
+            and not (allowSquad and KillLogService.isAllySquadMember(plr))
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function maintainCombatDumbbell()
+    if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
+        TrainService.ensureCombatDumbbellNonBlocking()
+        if State.isDumbbellMobSync == true then
+            TrainService.syncActiveTrainMetadata("FS", nil)
+        end
+    else
+        TrainService.unequipDumbbellIfNeeded(false)
+    end
+end
+
 local function markZoneSwitched(newZoneId)
     lastZoneSwitchAt = os.clock()
     if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
-        zoneSwitchJitter = (Config.get("cb_stealth_mode") == true)
+        zoneSwitchJitter = (Config.get("cb_stealth_mode") == true and hasNonAllyPlayerInServer())
             and (0.25 + (math.random() * 0.40))
             or 0
     else
@@ -619,37 +647,25 @@ local function hookTrackedMob(mob)
         return
     end
     local function recordRespawnInterval(zid, tNow)
-        if not zid or currentZoneId ~= zid then
+        if not zid then
             return
         end
-        local lastDeath = tracker.lastDeathAt[zid]
-        if not lastDeath then
+        local refClearedAt = blitzZoneClearedAt[zid] or zoneClearedAt[zid] or tracker.lastDeathAt[zid]
+        if not refClearedAt then
             return
         end
-        local elapsed = tNow - lastDeath
-        if elapsed < 1.5 or elapsed > 10.0 then
-            return
-        end
-        local hrp = State.getHRP()
-        if not hrp then
-            return
-        end
-        local zonePos = nil
-        for _, z in ipairs(Registry.getMonsterZones()) do
-            if z.id == zid then
-                zonePos = z.position
-                break
-            end
-        end
-        if zonePos and (hrp.Position - zonePos).Magnitude <= 140 then
-            tracker.respawnIntervals[zid] = math.clamp(elapsed, 2.0, 9.0)
+        local elapsed = tNow - refClearedAt
+        if elapsed >= 2.0 and elapsed <= 15.0 then
+            local prev = tracker.respawnIntervals[zid]
+            local updated = prev and (0.4 * elapsed + 0.6 * prev) or elapsed
+            tracker.respawnIntervals[zid] = math.clamp(updated, 2.0, 12.0)
         end
     end
     local now = os.clock()
     local zoneId = resolveMobZoneId(mob)
     if zoneId then
-        blitzZoneClearedAt[zoneId] = nil
         recordRespawnInterval(zoneId, now)
+        blitzZoneClearedAt[zoneId] = nil
     end
     local conns = {}
     table.insert(conns, mob.AncestryChanged:Connect(function(_, parent)
@@ -677,8 +693,8 @@ local function hookTrackedMob(mob)
                 if hrp and mob.Parent and tracker.mobConns[mob] then
                     zoneId = resolveMobZoneId(mob)
                     if zoneId then
-                        blitzZoneClearedAt[zoneId] = nil
                         recordRespawnInterval(zoneId, os.clock())
+                        blitzZoneClearedAt[zoneId] = nil
                     end
                 end
             end
@@ -1184,19 +1200,45 @@ local function pruneBlitzSafeZones(safeZones)
     if Config.get("cb_blitz_adaptive_yield") ~= true or Config.get("cb_blitz_prune_low_yield") ~= true then
         return safeZones, 0
     end
-    if #safeZones <= 3 then
+    if #safeZones <= 2 then
         return safeZones, 0
     end
     local topZoneEma = 0
+    local topZoneId = nil
+    local sampled = {}
     for _, z in ipairs(safeZones) do
         local entry = zoneYield[z.id]
-        if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > topZoneEma then
-            topZoneEma = entry.emaShardsPerSec
+        if entry and (entry.samples or 0) >= 3 then
+            table.insert(sampled, { zone = z, entry = entry })
+            if (entry.emaShardsPerSec or 0) > topZoneEma then
+                topZoneEma = entry.emaShardsPerSec
+                topZoneId = z.id
+            end
         end
     end
     if topZoneEma <= 0 then
         return safeZones, 0
     end
+    table.sort(sampled, function(a, b)
+        local emaA = a.entry.emaShardsPerSec or 0
+        local emaB = b.entry.emaShardsPerSec or 0
+        if emaA ~= emaB then
+            return emaA > emaB
+        end
+        return (tonumber(a.zone.id) or 0) > (tonumber(b.zone.id) or 0)
+    end)
+    local topZoneRespawnCd = (topZoneId and tracker.respawnIntervals[topZoneId]) or BLITZ_RESPAWN_COOLDOWN
+    local cycleDur = 0
+    local neededCount = 0
+    for _, item in ipairs(sampled) do
+        cycleDur = cycleDur + (item.entry.emaClearSec or 2.0) + 0.6
+        neededCount = neededCount + 1
+        if cycleDur >= topZoneRespawnCd then
+            break
+        end
+    end
+    local minKeep = math.clamp(neededCount, 2, 3)
+
     local threshold = topZoneEma * 0.25
     local pruned = {}
     local dropped = {}
@@ -1210,7 +1252,7 @@ local function pruneBlitzSafeZones(safeZones)
             table.insert(pruned, z)
         end
     end
-    if #pruned < 3 and #dropped > 0 then
+    if #pruned < minKeep and #dropped > 0 then
         table.sort(dropped, function(a, b)
             local ea = zoneYield[a.id]
             local eb = zoneYield[b.id]
@@ -1222,7 +1264,7 @@ local function pruneBlitzSafeZones(safeZones)
             return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
         end)
         for _, z in ipairs(dropped) do
-            if #pruned >= 3 then
+            if #pruned >= minKeep then
                 break
             end
             table.insert(pruned, z)
@@ -2158,10 +2200,10 @@ function CombatService.getHuntIndexTelemetryText()
     )
 end
 
-function CombatService.getNextLockedZoneReadiness()
+function CombatService.getNextLockedZoneInfo()
     local zones = Registry.getMonsterZones()
     if type(zones) ~= "table" or #zones == 0 then
-        return "Monster Zones Loading..."
+        return nil
     end
     local highestSafeId = 0
     for _, z in ipairs(zones) do
@@ -2179,7 +2221,7 @@ function CombatService.getNextLockedZoneReadiness()
         end
     end
     if not nextZone then
-        return "All Monster Zones Safe!"
+        return nil
     end
 
     local fs = tonumber(State.getStat("FS")) or 0
@@ -2245,7 +2287,34 @@ function CombatService.getNextLockedZoneReadiness()
     elseif dpsPct < 100 then
         needHint = "(Need " .. dpsStat .. ")"
     end
-    return string.format("Next Locked (Zone %d): %s | %s %s", tonumber(nextZone.id) or 0, tankPart, dpsPart, needHint)
+    local zoneId = tonumber(nextZone.id) or 0
+    local summaryStr = string.format("Next Locked (Zone %d): %s | %s %s", zoneId, tankPart, dpsPart, needHint)
+    return {
+        zone = nextZone,
+        zoneId = zoneId,
+        tankPct = tankPct,
+        dpsPct = dpsPct,
+        minPct = math.min(tankPct, dpsPct),
+        bt = bt,
+        reqBT = reqBT,
+        dpsStat = dpsStat,
+        dpsCur = dpsCur,
+        dpsReq = dpsReq,
+        needStat = (tankPct < 100 and "BT" or (dpsPct < 100 and dpsStat or nil)),
+        summary = summaryStr,
+    }
+end
+
+function CombatService.getNextLockedZoneReadiness()
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        return "Monster Zones Loading..."
+    end
+    local info = CombatService.getNextLockedZoneInfo()
+    if not info then
+        return "All Monster Zones Safe!"
+    end
+    return info.summary
 end
 
 function CombatService.getStrategySummary()
@@ -2739,6 +2808,7 @@ function CombatService.step()
         end
         local isZoneConfirmedCooling = (zoneClearedAt[zone.id] ~= nil) and ((now - zoneClearedAt[zone.id]) < respawnCd)
         if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
+            maintainCombatDumbbell()
             if distToZone > 140 then
                 positionNearTarget(zone.position, nil, stance)
                 v3State.emptyConfirmSinceAt = 0
@@ -2805,6 +2875,7 @@ function CombatService.step()
                 return true
             end
         end
+        maintainCombatDumbbell()
         positionNearTarget(zone.position, nil, stance)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Waiting for respawn")
@@ -2824,14 +2895,7 @@ function CombatService.step()
     State.combatStance = stance
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
-    if Config.get("cb_hold_dumbbell") == true or State.isDumbbellMobSync == true then
-        TrainService.ensureCombatDumbbellNonBlocking()
-        if State.isDumbbellMobSync == true then
-            TrainService.syncActiveTrainMetadata("FS", nil)
-        end
-    else
-        TrainService.unequipDumbbellIfNeeded(false)
-    end
+    maintainCombatDumbbell()
 
     local liveMobs = mobs or getActiveZoneLiveMonsters(zone)
     local clusterPos = pickBestClusterPos(liveMobs, 30)

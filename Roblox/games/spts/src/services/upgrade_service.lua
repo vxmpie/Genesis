@@ -29,7 +29,7 @@ local function parseNumeric(val)
 end
 
 local function isOrderedBuyMode(buyMode)
-    return buyMode == "Priority Order" or buyMode == "Match Active Training"
+    return buyMode == "Priority Order" or buyMode == "Match Active Training" or buyMode == "Smart ROI (Min ETA)"
 end
 
 local function appendPriorityStats(allowed, seen)
@@ -123,6 +123,41 @@ function UpgradeService.getAllowedStats()
         end
         return allowed, buyMode, syncLabel
     end
+    if buyMode == "Smart ROI (Min ETA)" then
+        local seen = {}
+        local primary, _, trainReason, longTerm = State.getRecentTrainStats(20)
+        local syncLabel = "ROI"
+        if trainReason == "zone_push" and VALID_STAT_SET[primary] then
+            seen[primary] = true
+            table.insert(allowed, primary)
+            syncLabel = "ZonePush->" .. primary
+        end
+        local scored = {}
+        for idx, pKey in ipairs(PRIORITY_KEYS) do
+            local code = tostring(Config.get(pKey) or "None")
+            if VALID_STAT_SET[code] and not seen[code] then
+                seen[code] = true
+                local price, nextMulti = UpgradeService.getUpgradeInfo(code)
+                if price > 0 then
+                    local curMulti = tonumber(State.getMultiplier(code)) or 0
+                    local factor = (curMulti > 0 and nextMulti > curMulti) and (nextMulti / curMulti) or 2
+                    local activeBoost = (code == primary or code == longTerm) and 2.0 or 1.0
+                    local roiScore = ((factor - 1) * activeBoost) / math.max(price, 1)
+                    table.insert(scored, { code = code, score = roiScore, order = idx })
+                end
+            end
+        end
+        table.sort(scored, function(a, b)
+            if a.score ~= b.score then
+                return a.score > b.score
+            end
+            return a.order < b.order
+        end)
+        for _, item in ipairs(scored) do
+            table.insert(allowed, item.code)
+        end
+        return allowed, buyMode, syncLabel
+    end
     if buyMode == "Priority Order" then
         appendPriorityStats(allowed, {})
         return allowed, buyMode, nil
@@ -152,6 +187,7 @@ function UpgradeService.getAutoStatusText()
     local reserve = tonumber(Config.get("up_token_reserve")) or 0
     local strict = Config.get("up_strict_priority") == true
     local isSyncMode = buyMode == "Match Active Training"
+    local isRoiMode = buyMode == "Smart ROI (Min ETA)"
     local isOrdered = isOrderedBuyMode(buyMode)
 
     local prefix
@@ -165,6 +201,10 @@ function UpgradeService.getAutoStatusText()
         else
             modeTag = string.format("Sync: %s -> Priority", syncText)
         end
+        prefix = string.format("Auto-Buy [%s]:", modeTag)
+    elseif isRoiMode then
+        local roiTag = syncLabel and syncLabel ~= "ROI" and ("Smart ROI: " .. syncLabel) or "Smart ROI"
+        local modeTag = strict and (roiTag .. " | Strict") or (roiTag .. " | Flexible")
         prefix = string.format("Auto-Buy [%s]:", modeTag)
     else
         local modeTag = buyMode == "Priority Order" and (strict and "Priority (Strict)" or "Priority (Flexible)") or "Cheapest First"
