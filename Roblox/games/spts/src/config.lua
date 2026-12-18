@@ -21,7 +21,7 @@ local DEFAULTS = {
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
     tr_bt_chain_overclock = true,
-    tr_bt_chain_overclock_steps = 2,
+    tr_bt_chain_overclock_steps = 4,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
@@ -200,6 +200,8 @@ local DEFAULTS = {
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
     _v58_bt_overclock_migrated = true,
+    _v581_climber_migrated = true,
+    _v581_autoload_synced = false,
 
     -- --- Performance & Webhook ---
     perf_vfx_nuke = false,
@@ -346,9 +348,18 @@ function Config.load()
     end
     if decoded._v58_bt_overclock_migrated ~= true then
         if tonumber(values.tr_bt_chain_overclock_steps) == 1 then
-            values.tr_bt_chain_overclock_steps = 2
+            values.tr_bt_chain_overclock_steps = 4
         end
         values._v58_bt_overclock_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v581_climber_migrated ~= true then
+        local curSteps = tonumber(values.tr_bt_chain_overclock_steps)
+        if curSteps == 1 or curSteps == 2 then
+            values.tr_bt_chain_overclock_steps = 4
+        end
+        values._v581_climber_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

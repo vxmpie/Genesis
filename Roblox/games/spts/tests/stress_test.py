@@ -2110,7 +2110,7 @@ def test_spts_v5_1_contracts() -> None:
     check(
         "v5.1 BT Chain Overclock: config, 7s probe, 15% re-test gate, hysteresis, & telemetry",
         "tr_bt_chain_overclock = true" in cfg_src
-        and "tr_bt_chain_overclock_steps = 2" in cfg_src
+        and "tr_bt_chain_overclock_steps = 4" in cfg_src
         and "resolveBtOverclockStep(" in train_src
         and "probeStartAt" in train_src
         and "probeStartBT" in train_src
@@ -2168,8 +2168,8 @@ def test_spts_v5_1_contracts() -> None:
 
     oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
     check(
-        "v5.1.1 BT Overclock baseline-before-probe (12s) and 60s duty-cycle net-rate gate",
-        "baselineElapsed >= 12.0" in oc_block
+        "v5.1.1 BT Overclock baseline-before-probe (10s+) and 60s duty-cycle net-rate gate",
+        "baselineElapsed >= 10.0" in oc_block
         and "btOverclockState.baselineRatePerSec > 0" in oc_block
         and "activeWindowStartAt" in train_src
         and "activeWindowStartBT" in train_src
@@ -2970,15 +2970,15 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
     oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
     tele_block = train_src.split("function TrainService.getBtLadderTelemetry()", 1)[1].split("\nend\n", 1)[0]
     check(
-        "v5.8 BT Overclock: minReqBT/safeReqBT ladder, 0..3 steps, next-chain entry, WAIT-REQ vs GATE-LOCKED, BT multi reset",
+        "v5.8 BT Overclock: minReqBT/safeReqBT ladder, 0..6 steps, next-chain entry, WAIT-REQ vs GATE-LOCKED, BT multi reset",
         "minReqBT =" in train_bt_block
         and "safeReqBT =" in train_bt_block
         and "reqBT = safeReqBT" in train_bt_block
         and "bt * 1.45" not in oc_block
-        and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 2), 0, 3)" in oc_block
+        and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 4), 0, 6)" in oc_block
         and "st.chainIdx == bestChainIdx + 1" in oc_block
         and "st.areaIdx == 1" in oc_block
-        and "bt >= minReq" in oc_block
+        and "isSameChainHigher or (bt >= minReq)" in oc_block
         and '"WAIT-REQ"' in oc_block
         and '"GATE-LOCKED"' in oc_block
         and "WAIT-REQ (%s)" in tele_block
@@ -2987,11 +2987,11 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
     )
 
     check(
-        "v5.8 Config & UI: default tr_bt_chain_overclock_steps = 2, _v58_bt_overclock_migrated, slider 0..3",
-        "tr_bt_chain_overclock_steps = 2" in cfg_src
+        "v5.8 Config & UI: default tr_bt_chain_overclock_steps = 4, _v58_bt_overclock_migrated, slider 0..6",
+        "tr_bt_chain_overclock_steps = 4" in cfg_src
         and "_v58_bt_overclock_migrated" in cfg_src
-        and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 3, 0, " step")' in tr_ui_src
-        and "tr_bt_chain_overclock_steps = 2" in cmd_ui_src,
+        and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")' in tr_ui_src
+        and "tr_bt_chain_overclock_steps = 4" in cmd_ui_src,
     )
 
     roi_block = up_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
@@ -3184,6 +3184,44 @@ def test_luau_syntax_and_varargs() -> None:
         )
 
 
+def test_v5_8_1_incremental_bt_climber_and_autoload_sync() -> None:
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
+    check(
+        "v5.8.1 Incremental BT Climber: provenStepIdx +1 climb, same-chain Death-Train unlock, cross-chain minReq, 0..6 clamp, destroy reset",
+        "provenStepIdx = 0" in train_src
+        and "provenStepKey = nil" in train_src
+        and "provenRatePerSec = 0" in train_src
+        and "provenStableSinceAt = 0" in train_src
+        and "lastClimbProbeAt = 0" in train_src
+        and "if idx > provenIdx then" in oc_block
+        and "elseif not nextClimbIdx then" in oc_block
+        and "local unlocked = isSameChainHigher or (bt >= minReq)" in oc_block
+        and "stableElapsed >= 12.0" in oc_block
+        and "provenRate * 1.03" in oc_block
+        and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 4), 0, 6)" in oc_block
+        and "resetProvenToBase(0, nil)" in destroy_block,
+    )
+
+    check(
+        "v5.8.1 Config, UI & Autoload Sync: default 4, slider 0..6, _v581_climber_migrated, & _v581_autoload_synced post-SaveManager",
+        "tr_bt_chain_overclock_steps = 4" in cfg_src
+        and "_v581_climber_migrated = true" in cfg_src
+        and "_v581_autoload_synced = false" in cfg_src
+        and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")' in tr_ui_src
+        and "tr_bt_chain_overclock_steps = 4" in cmd_ui_src
+        and "syncAutoloadMigrations(hub)" in ui_src
+        and 'Config.get("_v581_autoload_synced") ~= true' in ui_src
+        and "hub.Options.tr_bt_chain_overclock_steps:SetValue(4)" in ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3225,6 +3263,7 @@ def main() -> int:
     test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts()
     test_v5_7_2_periodic_pacing_and_presence_guard_contracts()
     test_v5_8_bt_overclock_unlock_and_steady_token_roi()
+    test_v5_8_1_incremental_bt_climber_and_autoload_sync()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

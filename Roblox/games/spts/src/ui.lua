@@ -447,6 +447,22 @@ local function attachUniversalTab(hub)
     end
 end
 
+local function syncAutoloadMigrations(hub)
+    if Config.get("_v581_autoload_synced") ~= true then
+        local curSteps = tonumber(Config.get("tr_bt_chain_overclock_steps"))
+        if curSteps == 1 or curSteps == 2 then
+            Config.set("tr_bt_chain_overclock_steps", 4)
+            if hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
+                pcall(function()
+                    hub.Options.tr_bt_chain_overclock_steps:SetValue(4)
+                end)
+            end
+        end
+        Config.set("_v581_autoload_synced", true)
+        Config.flushIfDirty(true)
+    end
+end
+
 local function attachSettingsTab(hub, onUnload)
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
@@ -616,6 +632,7 @@ function UI.init(onUnload)
 
         splash:setStep(5, "Attaching Settings & SaveManager...")
         attachSettingsTab(hub, onUnload)
+        syncAutoloadMigrations(hub)
     end)
     splash:finish()
     if not okTabs then

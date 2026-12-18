@@ -103,8 +103,8 @@ local function buildBtLadderSubTab(ctx, box)
         end,
     })
     Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
-    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, probe up to 1-2 higher same-chain BT pools with 7s live gain verification and safe step-down")
-    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 3, 0, " step")
+    Theme.addToggle(box, "tr_bt_chain_overclock", "BT Chain Overclock", "In Death-Train, incrementally climb +1 BT area step at a time with 7s live gain verification and safe step-down")
+    Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")
     ctx.btLadderStatusLabel = box:AddLabel({
         Text = "BT Ladder: Idle",
         DoesWrap = true,
