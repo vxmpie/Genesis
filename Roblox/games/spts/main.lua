@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "e9bfa11",
-    builtAt = "2026-12-18 15:57",
+    commit = "e9f522c",
+    builtAt = "2026-12-18 16:20",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e9f522c", date = "2026-12-18", message = "feat(spts): add v5.9 stealth combat and low-yield blitz auto-prune" },
+        { hash = "2cd7194", date = "2026-12-18", message = "build(spts): bundle v5.8.3 BT self-heal floor and death-train fixes" },
         { hash = "e9bfa11", date = "2026-12-18", message = "fix(spts): v5.8.3 BT self-heal floor, same-chain gate stop, and true death-train promotion" },
         { hash = "0b059de", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.2 autoload sync and step-relative duty cycle" },
         { hash = "c48cf1d", date = "2026-12-18", message = "fix(spts): persist autoload overclock steps and evaluate step-relative BT duty cycle" },
         { hash = "cdb5c4a", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.1 incremental BT climber" },
         { hash = "170c355", date = "2026-12-18", message = "feat(spts): v5.8.1 incremental BT chain climber and autoload sync" },
         { hash = "6c8445f", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8" },
-        { hash = "4dd3d13", date = "2026-12-18", message = "fix(spts): v5.8 BT overclock minReqBT unlock, steady Token ROI, and periodic/presence guards" },
-        { hash = "447dead", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.7.2 periodic pacing and presence guard" },
     },
 }
 end
@@ -10309,6 +10309,9 @@ local DEFAULTS = {
     cb_sweep_min_zone = 1,
     cb_blitz_autofill_lower = false,
     cb_blitz_adaptive_yield = true,
+    cb_blitz_prune_low_yield = true,
+    cb_stealth_mode = true,
+    cb_stealth_witness_radius = 450,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {
@@ -12921,6 +12924,7 @@ local Workspace = game:GetService("Workspace")
 -- --- Modules ---
 local Config = require("config")
 local DodgeService = require("services/dodge_service")
+local KillLogService = require("services/killlog_service")
 local Movement = require("movement")
 local QuestService = require("services/quest_service")
 local Registry = require("registry")
@@ -12971,6 +12975,7 @@ local blitzYieldState = {
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
 local sidesteppedZones = {}
+local lastBlitzPrunedCount = 0
 local toggleSyncFn = nil
 local lastSimRadiusAt = 0
 local soulAttacking = false
@@ -13218,6 +13223,7 @@ function CombatService.cleanupIfIdle()
     zoneArrivedAt = 0
     zoneClearedAt = {}
     blitzZoneClearedAt = {}
+    lastBlitzPrunedCount = 0
     resetBlitzYieldSnapshot()
     tracker.lastDeathAt = {}
     State.setCombatTarget("None")
@@ -13263,7 +13269,13 @@ end
 
 local function markZoneSwitched(newZoneId)
     lastZoneSwitchAt = os.clock()
-    zoneSwitchJitter = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and 0 or (0.05 + (math.random() * 0.10))
+    if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
+        zoneSwitchJitter = (Config.get("cb_stealth_mode") == true)
+            and (0.25 + (math.random() * 0.40))
+            or 0
+    else
+        zoneSwitchJitter = 0.05 + (math.random() * 0.10)
+    end
     if currentZoneId ~= nil and currentZoneId ~= newZoneId then
         tracker.lastDeathAt[currentZoneId] = nil
         endSoulAttack()
@@ -14071,6 +14083,72 @@ local function isZoneSidestepped(zoneId, now)
     return true
 end
 
+local function hasVisualWitness(originPos, radius)
+    if originPos == nil then
+        return false, nil
+    end
+    local r = tonumber(radius) or tonumber(Config.get("cb_stealth_witness_radius")) or 450
+    if r <= 0 then
+        return false, nil
+    end
+    local nearestPlr = nil
+    local nearestDist = r
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and not State.isFriendCached(plr, true)
+            and not KillLogService.isAllySquadMember(plr)
+        then
+            local char = plr.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hrp and hrp.Parent then
+                local dist = (hrp.Position - originPos).Magnitude
+                if dist <= nearestDist then
+                    nearestDist = dist
+                    nearestPlr = plr
+                end
+            end
+        end
+    end
+    if nearestPlr ~= nil then
+        return true, nearestPlr
+    end
+    return false, nil
+end
+
+local function pruneBlitzSafeZones(safeZones)
+    if Config.get("cb_blitz_adaptive_yield") ~= true or Config.get("cb_blitz_prune_low_yield") ~= true then
+        return safeZones, 0
+    end
+    local topZoneEma = 0
+    local topZone = nil
+    for _, z in ipairs(safeZones) do
+        local entry = zoneYield[z.id]
+        if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > topZoneEma then
+            topZoneEma = entry.emaShardsPerSec
+            topZone = z
+        end
+    end
+    if topZoneEma <= 0 then
+        return safeZones, 0
+    end
+    local threshold = topZoneEma * 0.25
+    local pruned = {}
+    local prunedCount = 0
+    for _, z in ipairs(safeZones) do
+        local entry = zoneYield[z.id]
+        if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) < threshold then
+            prunedCount = prunedCount + 1
+        else
+            table.insert(pruned, z)
+        end
+    end
+    if #pruned == 0 and topZone ~= nil then
+        table.insert(pruned, topZone)
+        prunedCount = math.max(0, #safeZones - 1)
+    end
+    return pruned, prunedCount
+end
+
 function CombatService.selectTargetZone(readOnly)
     local zones = Registry.getMonsterZones()
     if #zones == 0 then
@@ -14117,7 +14195,15 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
         if #safeZones == 0 then
+            if not readOnly then
+                lastBlitzPrunedCount = 0
+            end
             return nil, "low_stats"
+        end
+        local prunedCount = 0
+        safeZones, prunedCount = pruneBlitzSafeZones(safeZones)
+        if not readOnly then
+            lastBlitzPrunedCount = prunedCount
         end
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
@@ -14306,6 +14392,24 @@ local function canUseSoulAttackInZone(zone, unlocked, isManual, pp)
     return isSkillAllowed("SoulAttack", unlocked) and (isManual or (zone.pp > 0 and pp >= zone.pp * 10))
 end
 
+local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
+    if Config.get("cb_stealth_mode") ~= true then
+        return false
+    end
+    if #Players:GetPlayers() <= 1 then
+        return false
+    end
+    local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
+    local zonePp = tonumber(zone and zone.pp) or 0
+    local hasQuieterSkill =
+        (isSkillAllowed("SwordRain", unlocked) and (isManual or (zonePp > 0 and pp > zonePp)))
+        or canUseSoulAttackInZone(zone, unlocked, isManual, pp)
+        or (isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 1)))
+        or (isSkillAllowed("BulletPunch", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5)))
+        or hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
+    return hasQuieterSkill
+end
+
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
     if configured == "Auto Smart (PP Hide / FS Orbit)" then
@@ -14318,9 +14422,16 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
             return "Hover Above"
         end
         local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
+        local zoneFs = (zone and tonumber(zone.fs)) or 0
         local bt = State.getStat("BT")
         local canTankFast = (zoneBt <= 0) or (bt >= zoneBt * 5)
         local hpHealthy = State.getHpPercent() >= 75
+        if Config.get("cb_stealth_mode") == true
+            and hpHealthy
+            and (zoneFs <= 0 or bt > zoneFs * 10)
+        then
+            return "FS Orbit (Close)"
+        end
         local hasFSBurst = isSkillAllowed("SpherePunch", unlocked)
             or isSkillAllowed("BulletPunch", unlocked)
             or isSkillAllowed("SlamHammer", unlocked)
@@ -14491,7 +14602,9 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
     local mobDist = (myPos and mob and mob.hrp and mob.hrp.Parent) and (myPos - mob.hrp.Position).Magnitude or 0
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
-    local sphereReady = allowSphereRange
+    local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, State.getStat("PP"))
+    local sphereReady = (not suppressSphere)
+        and allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked) and isSkillReady("SpherePunch")
         and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5))
     local bulletReady = bulletPos ~= nil
@@ -14643,6 +14756,10 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
 end
 
 local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, canFireRemote)
+    if Config.get("cb_stealth_mode") == true then
+        endKillingIntent()
+        return 0
+    end
     local myChar = State.getCharacter()
     local shouldRun = false
     if Config.get("cb_use_killing_intent") == true
@@ -14741,8 +14858,10 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local myHrp = State.getHRP()
     local mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 0
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
+    local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
 
-    if (bringActive or clusterPos ~= nil)
+    if (not suppressSphere)
+        and (bringActive or clusterPos ~= nil)
         and allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
@@ -15018,7 +15137,8 @@ function CombatService.getStrategySummary()
     local retreatTag = Config.get("cb_hp_retreat_enabled") == true
         and string.format("Retreat %d%% / Return %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
         or "HP Retreat OFF"
-    local summary = string.format("<b>Strategy:</b> %s (%s | %s)\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, skillList, retreatTag)
+    local stealthTag = (Config.get("cb_stealth_mode") == true) and " [Stealth]" or ""
+    local summary = string.format("<b>Strategy:</b> %s (%s | %s)%s\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, stealthTag, skillList, retreatTag)
     if Config.get("cb_multi_zone_sweep") == true then
         local primaryZone = nil
         if Config.get("cb_hunt_index_enabled") == true then
@@ -15047,7 +15167,10 @@ function CombatService.getStrategySummary()
                 local row = blitzRows[i]
                 table.insert(parts, string.format("Z%s %s/hr", tostring(row.zoneId), State.formatNumber(row.shardsPerHr)))
             end
-            summary = summary .. "\n<b>Blitz Yield:</b> " .. table.concat(parts, " | ")
+            local pruneSuffix = (lastBlitzPrunedCount > 0) and string.format(" (%d pruned)", lastBlitzPrunedCount) or ""
+            summary = summary .. "\n<b>Blitz Yield:</b> " .. table.concat(parts, " | ") .. pruneSuffix
+        elseif lastBlitzPrunedCount > 0 then
+            summary = summary .. string.format("\n<b>Blitz Yield:</b> %d low-yield zone(s) pruned", lastBlitzPrunedCount)
         end
     end
     return summary
@@ -15357,6 +15480,21 @@ function CombatService.step()
     end
     currentZoneId = zone.id
 
+    if Config.get("cb_stealth_mode") == true
+        and Config.get("surv_prox_farm_zone_sidestep") == true
+        and zone and zone.position
+    then
+        local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
+        local witnessed = hasVisualWitness(zone.position, witnessRadius)
+        if witnessed and CombatService.sidestepCurrentZone(45) then
+            endSoulAttack()
+            endKillingIntent()
+            activeMob = nil
+            tracker.stallModel = nil
+            return true
+        end
+    end
+
     local hazards = getUnsafeNeighborHazards(zone)
     local hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
     local zoneBtGate = (zone.bt > 0) and zone.bt or zone.tp
@@ -15598,6 +15736,7 @@ end
 
 function CombatService.resetBlitzYield()
     zoneYield = {}
+    lastBlitzPrunedCount = 0
     resetBlitzYieldSnapshot()
 end
 
@@ -15617,6 +15756,7 @@ function CombatService.destroy()
     blitzZoneClearedAt = {}
     blitzLastVisitedAt = {}
     zoneYield = {}
+    lastBlitzPrunedCount = 0
     resetBlitzYieldSnapshot()
     blitzZoneEnteredAt = 0
     zoneArrivedAt = 0
@@ -27428,6 +27568,7 @@ local function buildMobBlitzSubTab(ctx, box)
 
     Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
     Theme.addToggle(box, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
+    Theme.addToggle(box, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
     Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
 end
 
@@ -27596,6 +27737,10 @@ local function buildSafetySubTab(ctx, box)
     Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
     Theme.addToggle(box, "cb_avoid_unsafe_neighbor", "Avoid Unsafe Neighbor Aggro", "Dynamically prevents targeting or splashing stronger unsafe neighboring zones; adapts automatically as your stats grow")
+    local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Low-VFX / Ground)", "Suppress KillingIntent and Void Ball around players, prefer ground-level FS Orbit, and sidestep visual witnesses")
+    local stealthDep = hub:addDependencyBox(box)
+    Theme.addSlider(stealthDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
+    Theme.bindDependency(hub, stealthDep, { { stealthTog or "cb_stealth_mode", true } })
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
     hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {
@@ -28354,6 +28499,8 @@ local PRESET_PATCHES = {
             cb_hold_dumbbell = true,
             tr_dumbbell_farm_mobs = true,
             cb_mob_auto_dodge = true,
+            cb_stealth_mode = true,
+            cb_blitz_prune_low_yield = true,
         },
     },
     bt_death = {
