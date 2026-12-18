@@ -6,6 +6,7 @@ local Workspace = game:GetService("Workspace")
 -- --- Modules ---
 local Config = require("config")
 local Movement = require("movement")
+local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local KillLogService = require("services/killlog_service")
@@ -166,6 +167,36 @@ local function isNearLiveMob(pos, maxDist)
         end
     end
     return false, nil
+end
+
+local function isZeroDamageMob(mob)
+    local mobPos = getInstancePos(mob)
+    if not mobPos then
+        return false
+    end
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        return false
+    end
+    local bestZone = nil
+    local bestDist = 140
+    for _, z in ipairs(zones) do
+        if z and z.position then
+            local d = (z.position - mobPos).Magnitude
+            if d <= bestDist then
+                bestDist = d
+                bestZone = z
+            end
+        end
+    end
+    if not bestZone then
+        return false
+    end
+    local zoneFs = tonumber(bestZone.fs) or 0
+    if zoneFs <= 0 then
+        return false
+    end
+    return State.getStat("BT") > (zoneFs * 10)
 end
 
 local function readPartVelocity(obj, part, prevPos, dt)
@@ -511,6 +542,10 @@ local function hookMob(mob)
         end
         local action = mob:GetAttribute("CurrentAction")
         if type(action) ~= "string" or #action == 0 or IGNORED_MOB_ACTIONS[action] then
+            return
+        end
+        local animNameLower = string.lower(action)
+        if string.find(animNameLower, "punch", 1, true) and isZeroDamageMob(mob) then
             return
         end
         local mobHum = mob:FindFirstChildOfClass("Humanoid")

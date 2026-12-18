@@ -3304,7 +3304,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         "v5.9 Config & Non-Circular KillLog Require",
         "cb_stealth_mode = true" in config_src
         and "cb_stealth_witness_radius = 450" in config_src
-        and "cb_blitz_prune_low_yield = true" in config_src
+        and "cb_blitz_prune_low_yield = false" in config_src
         and 'require("services/killlog_service")' in combat_src
         and "combat_service" not in killlog_src,
     )
@@ -3347,7 +3347,44 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         and '"cb_stealth_mode"' in tab_combat_src
         and '"cb_stealth_witness_radius"' in tab_combat_src
         and "cb_stealth_mode = true" in tab_cmd_src
-        and "cb_blitz_prune_low_yield = true" in tab_cmd_src,
+        and "cb_blitz_prune_low_yield = false" in tab_cmd_src,
+    )
+
+
+def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
+    config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+
+    prune_block = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split("function CombatService.selectTargetZone(", 1)[0]
+    sphere_block = combat_src.split("local function shouldSuppressSpherePunch(", 1)[1].split("local function resolveEffectiveStance(", 1)[0]
+    ki_block = combat_src.split("local function updateKillingIntent(", 1)[1].split("local function attackMob(", 1)[0]
+    hook_mob_block = dodge_src.split("local function hookMob(", 1)[1].split("local function hookMonstersFolder(", 1)[0]
+
+    check(
+        "v5.9.1 Blitz Minimum 3-Zone Prune Floor",
+        "cb_blitz_prune_low_yield = false" in config_src
+        and "if #safeZones <= 3 then" in prune_block
+        and "if #pruned < 3" in prune_block
+        and "if #pruned >= 3 then" in prune_block,
+    )
+    check(
+        "v5.9.1 DPS-Aware SpherePunch & Witness-Gated KillingIntent",
+        "local nearWitness = zone and zone.position and hasVisualWitness(" in sphere_block
+        and "local canQuietOneHit =" in sphere_block
+        and "return hasQuieterSkill and (nearWitness or canQuietOneHit)" in sphere_block
+        and 'Config.get("cb_stealth_mode") == true' in ki_block
+        and 'hasVisualWitness(myHrp.Position, Config.get("cb_stealth_witness_radius"))' in ki_block,
+    )
+    check(
+        "v5.9.1 Zero-Damage Mob Punch Micro-Blink Skip (No Circular Require)",
+        'require("registry")' in dodge_src
+        and "dodge_service" not in registry_src
+        and "local function isZeroDamageMob(mob)" in dodge_src
+        and "tonumber(zoneFs)" not in dodge_src
+        and 'State.getStat("BT") > (zoneFs * 10)' in dodge_src
+        and 'string.find(animNameLower, "punch", 1, true) and isZeroDamageMob(mob)' in hook_mob_block,
     )
 
 
@@ -3396,6 +3433,7 @@ def main() -> int:
     test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle()
     test_v5_8_3_self_heal_floor_and_true_death_train_contracts()
     test_v5_9_stealth_combat_and_blitz_prune_contracts()
+    test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

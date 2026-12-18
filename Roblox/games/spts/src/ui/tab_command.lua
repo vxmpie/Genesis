@@ -657,7 +657,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_farm_mobs = true,
             cb_mob_auto_dodge = true,
             cb_stealth_mode = true,
-            cb_blitz_prune_low_yield = true,
+            cb_blitz_prune_low_yield = false,
         },
     },
     bt_death = {

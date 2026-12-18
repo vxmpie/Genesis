@@ -1202,13 +1202,14 @@ local function pruneBlitzSafeZones(safeZones)
     if Config.get("cb_blitz_adaptive_yield") ~= true or Config.get("cb_blitz_prune_low_yield") ~= true then
         return safeZones, 0
     end
+    if #safeZones <= 3 then
+        return safeZones, 0
+    end
     local topZoneEma = 0
-    local topZone = nil
     for _, z in ipairs(safeZones) do
         local entry = zoneYield[z.id]
         if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > topZoneEma then
             topZoneEma = entry.emaShardsPerSec
-            topZone = z
         end
     end
     if topZoneEma <= 0 then
@@ -1216,18 +1217,35 @@ local function pruneBlitzSafeZones(safeZones)
     end
     local threshold = topZoneEma * 0.25
     local pruned = {}
+    local dropped = {}
     local prunedCount = 0
     for _, z in ipairs(safeZones) do
         local entry = zoneYield[z.id]
         if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) < threshold then
             prunedCount = prunedCount + 1
+            table.insert(dropped, z)
         else
             table.insert(pruned, z)
         end
     end
-    if #pruned == 0 and topZone ~= nil then
-        table.insert(pruned, topZone)
-        prunedCount = math.max(0, #safeZones - 1)
+    if #pruned < 3 and #dropped > 0 then
+        table.sort(dropped, function(a, b)
+            local ea = zoneYield[a.id]
+            local eb = zoneYield[b.id]
+            local emaA = (ea and ea.emaShardsPerSec) or -1
+            local emaB = (eb and eb.emaShardsPerSec) or -1
+            if emaA ~= emaB then
+                return emaA > emaB
+            end
+            return (tonumber(a.id) or 0) > (tonumber(b.id) or 0)
+        end)
+        for _, z in ipairs(dropped) do
+            if #pruned >= 3 then
+                break
+            end
+            table.insert(pruned, z)
+            prunedCount = math.max(0, prunedCount - 1)
+        end
     end
     return pruned, prunedCount
 end
@@ -1482,15 +1500,24 @@ local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     if #Players:GetPlayers() <= 1 then
         return false
     end
+    local nearWitness = zone and zone.position and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
+    local dmgMult = State.getDamageMultiplier()
     local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
     local zonePp = tonumber(zone and zone.pp) or 0
+    local zoneHp = tonumber(zone and zone.hp) or 0
+    local _, canSpecialMelt = hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
+    local canQuietOneHit =
+        (isSkillAllowed("SoulAttack", unlocked) and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
+        or (isSkillAllowed("SwordRain", unlocked) and zonePp > 0 and (pp * dmgMult) >= (zonePp * 25))
+        or (isSkillAllowed("SlamHammer", unlocked) and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult)
+        or canSpecialMelt
     local hasQuieterSkill =
         (isSkillAllowed("SwordRain", unlocked) and (isManual or (zonePp > 0 and pp > zonePp)))
         or canUseSoulAttackInZone(zone, unlocked, isManual, pp)
         or (isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 1)))
         or (isSkillAllowed("BulletPunch", unlocked) and (isManual or (zoneBt > 0 and fs >= zoneBt * 0.5)))
         or hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
-    return hasQuieterSkill
+    return hasQuieterSkill and (nearWitness or canQuietOneHit)
 end
 
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
@@ -1839,7 +1866,10 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
 end
 
 local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, canFireRemote)
-    if Config.get("cb_stealth_mode") == true then
+    if Config.get("cb_stealth_mode") == true
+        and myHrp ~= nil
+        and hasVisualWitness(myHrp.Position, Config.get("cb_stealth_witness_radius"))
+    then
         endKillingIntent()
         return 0
     end
