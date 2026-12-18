@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v6.2",
-    commit = "b3d063d",
-    builtAt = "2026-12-18 23:47",
+    version = "v6.3",
+    commit = "2861107",
+    builtAt = "2026-12-19 00:29",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2861107", date = "2026-12-19", message = "feat(spts): ship v6.3 Final Lock dynamic discovery, 2-ring defense, bugfixes, and 24/7 endgame upgrades" },
+        { hash = "e51f870", date = "2026-12-18", message = "chore(spts): rebuild SPTS v6.2 Phase 3 bundle (b3d063d)" },
         { hash = "b3d063d", date = "2026-12-18", message = "feat(spts): v6.2 Phase 3 final polish, cross-tab dedup, and endgame suite" },
         { hash = "80df860", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle for v6.1 Phase 2 (e45d720)" },
         { hash = "e45d720", date = "2026-12-18", message = "feat(spts): v6.1 Phase 2 regression fixes, single-source config, and 6-tab UI overhaul" },
         { hash = "5948741", date = "2026-12-18", message = "build(spts): rebuild main.lua for v6.0 phase 1" },
         { hash = "86e3237", date = "2026-12-18", message = "refactor(spts): v6.0 phase 1 cleanup, deduplication, and bug sweep" },
         { hash = "6d87923", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.4 Death-Train and SpecialNpc fixes" },
-        { hash = "122ba6a", date = "2026-12-18", message = "fix(spts): direct minReqBT Death-Train selection and SpecialNpc dialog pacing" },
-        { hash = "9e7a2c3", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle (v5.9.3)" },
     },
 }
 end
@@ -7058,7 +7058,7 @@ local function exportConsoleLogs(hub)
     return okWrite
 end
 
-local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
+local function attachPerfExtras(hub, perfTab, state, applyFpsCap, compactMode)
     if not perfTab then
         return { destroy = function() end }
     end
@@ -7116,27 +7116,29 @@ local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
         end,
     })
 
-    perfTab:AddToggle("u_gc_cleaner", {
-        Text = "GC Auto-Cleaner (45s)",
-        Default = false,
-        Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
-        Callback = function(val)
-            state.gcCleaner = val == true
-            gcGen = gcGen + 1
-            local myGen = gcGen
-            if not state.gcCleaner then
-                return
-            end
-            task.spawn(function()
-                while state.running and state.gcCleaner and gcGen == myGen do
-                    task.wait(45)
-                    if state.running and state.gcCleaner and gcGen == myGen then
-                        pcall(collectgarbage, "step", 200)
-                    end
+    if not compactMode then
+        perfTab:AddToggle("u_gc_cleaner", {
+            Text = "GC Auto-Cleaner (45s)",
+            Default = false,
+            Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
+            Callback = function(val)
+                state.gcCleaner = val == true
+                gcGen = gcGen + 1
+                local myGen = gcGen
+                if not state.gcCleaner then
+                    return
                 end
-            end)
-        end,
-    })
+                task.spawn(function()
+                    while state.running and state.gcCleaner and gcGen == myGen do
+                        task.wait(45)
+                        if state.running and state.gcCleaner and gcGen == myGen then
+                            pcall(collectgarbage, "step", 200)
+                        end
+                    end
+                end)
+            end,
+        })
+    end
 
     return {
         destroy = function()
@@ -9368,7 +9370,7 @@ function UniversalTab.attach(hub, opts)
                 end,
             })
         end
-        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
+        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap, opts.compactForGameHub == true)
     end
 
     local spectateDropdown = nil
@@ -9580,14 +9582,16 @@ function UniversalTab.attach(hub, opts)
                 end,
             })
         end
-        protectTab:AddToggle("u_auto_rejoin", {
-            Text = "Auto-Rejoin on Disconnect",
-            Default = false,
-            Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
-            Callback = function(val)
-                state.autoRejoin = val == true
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            protectTab:AddToggle("u_auto_rejoin", {
+                Text = "Auto-Rejoin on Disconnect",
+                Default = false,
+                Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
+                Callback = function(val)
+                    state.autoRejoin = val == true
+                end,
+            })
+        end
         if opts.compactForGameHub ~= true then
             staffStatusLabel = enableRichText(protectTab:AddLabel({
                 Text = formatStaffStatusText(),
@@ -10122,13 +10126,31 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    function controller.setAutoRejoin(enabled)
+        local want = enabled == true
+        state.autoRejoin = want
+        local tog = hub.Toggles and hub.Toggles.u_auto_rejoin
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        end
+    end
+
     function controller.setFpsCap(capStr)
         local val = tostring(capStr or "60")
+        state.fpsCap = val
         local opt = hub.Options and hub.Options.u_fps_cap
         if opt and type(opt.SetValue) == "function" then
             pcall(opt.SetValue, opt, val)
+            return
+        end
+        local num = (val == "Unlimited") and 0 or (tonumber(val) or FPS_CAP_MAP[val] or 60)
+        local sld = hub.Options and hub.Options.u_fps_cap_slider
+        if num > 0 and sld and type(sld.SetValue) == "function" then
+            pcall(sld.SetValue, sld, math.clamp(math.floor(num), 10, 240))
+        end
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, num <= 0 and 0 or num)
         else
-            state.fpsCap = val
             applyFpsCap()
         end
     end
@@ -10281,6 +10303,7 @@ local DEFAULTS = {
     surv_auto_dismiss_restart = true,
     surv_bloxy_guard = true,
     surv_auto_respawn = true,
+    surv_auto_rejoin = true,
     surv_return_spot = true,
     surv_auto_invis = true,
     surv_auto_conceal_aura = true,
@@ -10342,6 +10365,7 @@ local DEFAULTS = {
     cb_blitz_prune_low_yield = false,
     cb_stealth_mode = true,
     cb_stealth_witness_radius = 450,
+    cb_stealth_witness_sidestep = true,
     cb_train_during_respawn = true,
     cb_skill_mode = "Auto Smart",
     cb_manual_skills = {
@@ -10721,7 +10745,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.3 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -10794,7 +10818,7 @@ task.spawn(function()
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
                         local trMode = Config.get("tr_mode")
                         local questOverrideActive = Config.get("tr_enabled") == true
-                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
+                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
                             and Config.get("cb_quest_override") == true
                             and CombatService.getQuestMobZoneId() ~= nil
                         local mobTakesPriority = (Config.get("tr_enabled") ~= true)
@@ -10850,7 +10874,8 @@ local State = require("state")
 -- --- Constants ---
 local SKY_PAD_NAME = "GenesisSkyPad"
 local SKY_PAD_SIZE = Vector3.new(14, 1, 14)
-local WORLD_BOUNDS = {
+local BOUNDS_CACHE_TTL = 30.0
+local BASE_WORLD_BOUNDS = {
     minX = -3800,
     maxX = 1800,
     minY = 200,
@@ -10858,7 +10883,7 @@ local WORLD_BOUNDS = {
     minZ = -3300,
     maxZ = 2300,
 }
-local SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
+local FALLBACK_SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
 
 -- --- Module ---
 local Movement = {}
@@ -10866,6 +10891,8 @@ local skyPad = nil
 local noclipEnabled = false
 local noclipConn = nil
 local noclipOriginalCollide = {}
+local cachedBounds = nil
+local cachedBoundsAt = 0
 
 -- --- Noclip Management ---
 function Movement.setNoclip(enabled)
@@ -10958,15 +10985,97 @@ function Movement.hideSkyPad()
     end
 end
 
+-- --- Dynamic World Bounds & Sky Perch ---
+local function expandBoundsWithPos(bounds, pos)
+    if typeof(pos) ~= "Vector3" then
+        return
+    end
+    if pos.X - 500 < bounds.minX then
+        bounds.minX = pos.X - 500
+    end
+    if pos.X + 500 > bounds.maxX then
+        bounds.maxX = pos.X + 500
+    end
+    if pos.Z - 500 < bounds.minZ then
+        bounds.minZ = pos.Z - 500
+    end
+    if pos.Z + 500 > bounds.maxZ then
+        bounds.maxZ = pos.Z + 500
+    end
+    if pos.Y + 500 > bounds.maxY then
+        bounds.maxY = pos.Y + 500
+    end
+    if pos.Y >= 120 and (pos.Y - 20) < bounds.minY then
+        bounds.minY = math.max(120, pos.Y - 20)
+    end
+end
+
+function Movement.invalidateBoundsCache()
+    cachedBounds = nil
+    cachedBoundsAt = 0
+end
+
+function Movement.getWorldBounds()
+    local now = os.clock()
+    if cachedBounds and (now - cachedBoundsAt) < BOUNDS_CACHE_TTL then
+        return cachedBounds
+    end
+    local bounds = {
+        minX = BASE_WORLD_BOUNDS.minX,
+        maxX = BASE_WORLD_BOUNDS.maxX,
+        minY = BASE_WORLD_BOUNDS.minY,
+        maxY = BASE_WORLD_BOUNDS.maxY,
+        minZ = BASE_WORLD_BOUNDS.minZ,
+        maxZ = BASE_WORLD_BOUNDS.maxZ,
+    }
+    pcall(function()
+        local sz = Registry.getSafeZonePart()
+        if sz and sz:IsA("BasePart") then
+            expandBoundsWithPos(bounds, sz.Position)
+        end
+        for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+                if area and area.part and area.part:IsA("BasePart") then
+                    expandBoundsWithPos(bounds, area.part.Position)
+                end
+            end
+        end
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            if z and typeof(z.position) == "Vector3" then
+                expandBoundsWithPos(bounds, z.position)
+            end
+        end
+        for _, npc in ipairs(Registry.getNPCs()) do
+            if npc and typeof(npc.position) == "Vector3" then
+                expandBoundsWithPos(bounds, npc.position)
+            end
+        end
+    end)
+    cachedBounds = bounds
+    cachedBoundsAt = now
+    return bounds
+end
+
+function Movement.getSkyPerchPos()
+    local sz = Registry.getSafeZonePart()
+    if sz and sz:IsA("BasePart") then
+        local bounds = Movement.getWorldBounds()
+        local y = math.min(bounds.maxY - 500, math.max(4200, sz.Position.Y + 3800))
+        return Vector3.new(sz.Position.X, y, sz.Position.Z)
+    end
+    return FALLBACK_SKY_PERCH_POS
+end
+
 function Movement.clampToWorldBounds(cf, allowLowY)
     if typeof(cf) ~= "CFrame" then
         return cf
     end
     local pos = cf.Position
-    local minY = allowLowY and 120 or WORLD_BOUNDS.minY
-    local cx = math.clamp(pos.X, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX)
-    local cy = math.clamp(pos.Y, minY, WORLD_BOUNDS.maxY)
-    local cz = math.clamp(pos.Z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ)
+    local bounds = Movement.getWorldBounds()
+    local minY = allowLowY and 120 or bounds.minY
+    local cx = math.clamp(pos.X, bounds.minX, bounds.maxX)
+    local cy = math.clamp(pos.Y, minY, bounds.maxY)
+    local cz = math.clamp(pos.Z, bounds.minZ, bounds.maxZ)
     return (cf - pos) + Vector3.new(cx, cy, cz)
 end
 
@@ -11009,7 +11118,7 @@ end
 
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(SKY_PERCH_POS), { skyPlatform = true })
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -11017,7 +11126,7 @@ function Movement.isAtSkyPerch(tol)
     if not hrp then
         return false
     end
-    return (hrp.Position - SKY_PERCH_POS).Magnitude <= (tonumber(tol) or 80)
+    return (hrp.Position - Movement.getSkyPerchPos()).Magnitude <= (tonumber(tol) or 80)
 end
 
 function Movement.tpToSafeZone()
@@ -11046,7 +11155,11 @@ function Movement.recoverFromFling()
     if not hrp or not hum or hum.Health <= 0 then
         return false
     end
-    if hrp.AssemblyLinearVelocity.Magnitude > 300 or hrp.Position.Y > 16000 or hrp.Position.Y < 100 then
+    local bounds = Movement.getWorldBounds()
+    if hrp.AssemblyLinearVelocity.Magnitude > 300
+        or hrp.Position.Y > (bounds.maxY + 250)
+        or hrp.Position.Y < math.min(100, bounds.minY - 100)
+    then
         pcall(function()
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
@@ -11087,6 +11200,7 @@ end
 
 function Movement.cleanup()
     Movement.setNoclip(false)
+    Movement.invalidateBoundsCache()
     if skyPad then
         pcall(function()
             skyPad:Destroy()
@@ -11121,6 +11235,7 @@ local cache = {
     training = {},
     trainingVerified = {},
     legWeights = nil,
+    legWeightReqs = {},
     dumbbells = nil,
     chains = nil,
     monsterZones = nil,
@@ -11289,6 +11404,7 @@ function Registry.refresh()
     cache.training = {}
     cache.trainingVerified = {}
     cache.legWeights = nil
+    cache.legWeightReqs = {}
     cache.dumbbells = nil
     cache.chains = nil
     cache.monsterZones = nil
@@ -11641,10 +11757,68 @@ function Registry.canUseTrainingArea(area, statKey)
 end
 
 -- --- Leg Weights, Dumbbells & Body Chains ---
+local LEG_WEIGHT_CDS_KEYS = {
+    "Weight_INFO",
+    "LegWeights",
+    "Weight_Training",
+    "EquipWeight_INFO",
+    "MS_Weight",
+}
+
+local function extractLegWeightReqsFromCds()
+    local cds = Registry.getCDS()
+    if type(cds) ~= "table" then
+        return nil
+    end
+    for _, key in ipairs(LEG_WEIGHT_CDS_KEYS) do
+        local rawTbl = cds[key]
+        if type(rawTbl) == "table" and next(rawTbl) ~= nil then
+            for idx, entry in pairs(rawTbl) do
+                local numIdx = tonumber(idx)
+                if numIdx and numIdx >= 1 and type(entry) == "table" then
+                    local reqTbl = type(entry.Req) == "table" and entry.Req or entry
+                    local msReq = tonumber(reqTbl.MovementSpeed or reqTbl.MS or entry.ReqMS or entry.Req or entry.ReqStat) or 0
+                    local jfReq = tonumber(reqTbl.JumpForce or reqTbl.JF or entry.ReqJF or entry.Req or entry.ReqStat) or 0
+                    if msReq > 0 or jfReq > 0 then
+                        cache.legWeightReqs[numIdx] = {
+                            ms = msReq > 0 and msReq or jfReq,
+                            jf = jfReq > 0 and jfReq or msReq,
+                        }
+                    end
+                end
+            end
+            return rawTbl
+        end
+    end
+    return nil
+end
+
+local function isMassOnlyWeightLabel(low)
+    local hasMass = string.find(low, "lb", 1, true) ~= nil
+        or string.find(low, "kg", 1, true) ~= nil
+        or string.find(low, "ton", 1, true) ~= nil
+    if not hasMass then
+        return false
+    end
+    local hasReqCue = string.find(low, "req", 1, true) ~= nil
+        or string.find(low, "need", 1, true) ~= nil
+        or string.find(low, "ms", 1, true) ~= nil
+        or string.find(low, "jf", 1, true) ~= nil
+        or string.find(low, "speed", 1, true) ~= nil
+        or string.find(low, "jump", 1, true) ~= nil
+    return not hasReqCue
+end
+
 function Registry.getLegWeightReq(tier)
     local t = tonumber(tier) or 0
     if t <= 0 then
         return 0, 0
+    end
+    local dyn = cache.legWeightReqs[t]
+    if type(dyn) == "table" and ((tonumber(dyn.ms) or 0) > 0 or (tonumber(dyn.jf) or 0) > 0) then
+        local ms = tonumber(dyn.ms) or tonumber(dyn.jf) or 0
+        local jf = tonumber(dyn.jf) or tonumber(dyn.ms) or 0
+        return ms, jf
     end
     local known = LEG_WEIGHT_REQS[t]
     if known then
@@ -11660,6 +11834,7 @@ function Registry.getLegWeights()
     end
     local list = {}
     local seenIds = {}
+    local cdsWeightTbl = extractLegWeightReqsFromCds()
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local wf = sg and sg:FindFirstChild("WeightFrame")
@@ -11672,17 +11847,40 @@ function Registry.getLegWeights()
                     if not seenIds[idx] then
                         seenIds[idx] = true
                         local txt = child:IsA("TextButton") and (child.Text or "") or ""
-                        local parsedReq = 0
+                        local parsedMS = 0
+                        local parsedJF = 0
+                        local parsedBoth = 0
                         for _, sub in ipairs(child:GetDescendants()) do
                             if sub:IsA("TextLabel") and sub.Text and #sub.Text > 0 then
-                                local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
-                                if parsed > parsedReq then
-                                    parsedReq = parsed
+                                local low = string.lower(sub.Text)
+                                local hasMs = string.find(low, "ms", 1, true) ~= nil or string.find(low, "speed", 1, true) ~= nil
+                                local hasJf = string.find(low, "jf", 1, true) ~= nil or string.find(low, "jump", 1, true) ~= nil
+                                local hasReq = string.find(low, "req", 1, true) ~= nil or string.find(low, "need", 1, true) ~= nil
+                                if (hasMs or hasJf or hasReq) and not isMassOnlyWeightLabel(low) then
+                                    local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
+                                    if parsed > 0 then
+                                        if hasMs and not hasJf then
+                                            if parsed > parsedMS then
+                                                parsedMS = parsed
+                                            end
+                                        elseif hasJf and not hasMs then
+                                            if parsed > parsedJF then
+                                                parsedJF = parsed
+                                            end
+                                        elseif parsed > parsedBoth then
+                                            parsedBoth = parsed
+                                        end
+                                    end
                                 end
                                 if #txt == 0 then
                                     txt = sub.Text
                                 end
                             end
+                        end
+                        if cache.legWeightReqs[idx] == nil and (parsedMS > 0 or parsedJF > 0 or parsedBoth > 0) then
+                            local msVal = parsedMS > 0 and parsedMS or (parsedBoth > 0 and parsedBoth or parsedJF)
+                            local jfVal = parsedJF > 0 and parsedJF or (parsedBoth > 0 and parsedBoth or parsedMS)
+                            cache.legWeightReqs[idx] = { ms = msVal, jf = jfVal }
                         end
                         local reqMS, reqJF = Registry.getLegWeightReq(idx)
                         table.insert(list, {
@@ -11695,6 +11893,24 @@ function Registry.getLegWeights()
                         })
                     end
                 end
+            end
+        end
+    end
+    if type(cdsWeightTbl) == "table" then
+        for idx, entry in pairs(cdsWeightTbl) do
+            local numIdx = tonumber(idx)
+            if numIdx and numIdx >= 1 and not seenIds[numIdx] and type(entry) == "table" then
+                seenIds[numIdx] = true
+                local reqMS, reqJF = Registry.getLegWeightReq(numIdx)
+                local lbl = tostring(entry.Name or entry.Label or ("Weight Tier " .. tostring(numIdx)))
+                table.insert(list, {
+                    id = numIdx,
+                    label = lbl,
+                    reqMS = reqMS,
+                    reqJF = reqJF,
+                    reqStat = math.max(reqMS, reqJF),
+                    button = nil,
+                })
             end
         end
     end
@@ -12011,18 +12227,7 @@ function Registry.getUnlockedSkills()
     local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
     local hasGhostRider = (inv ~= nil and inv.GhostRiderPass == true)
     local function statBucket(v)
-        if v >= 100000000 then
-            return 5
-        elseif v >= 100000 then
-            return 4
-        elseif v >= 10000 then
-            return 3
-        elseif v >= 1000 then
-            return 2
-        elseif v >= 100 then
-            return 1
-        end
-        return 0
+        return (v >= 1) and math.floor(math.log10(v)) or 0
     end
     local now = os.clock()
     local cacheKey = string.format(
@@ -12358,6 +12563,27 @@ function Registry.getSpecialSkillMeta(skillId)
         meta.cooldown = tonumber(sCfg.Cooldown)
     end
     return meta
+end
+
+local SKILL_BASE_COOLDOWNS = {
+    SwordRain = 1.05,
+    SlamHammer = 1.05,
+    DragonBreath = 1.6,
+    QuickSlash = 1.2,
+    PoisonBubble = 1.8,
+    Hellfire = 1.05,
+    SoulReap = 1.05,
+    KillingIntent = 0.25,
+    Special = 2.0,
+    SoulAttack = 0.52,
+    SpherePunch = 0.78,
+    BulletPunch = 0.52,
+    Punch = 0.52,
+}
+
+function Registry.getSkillCooldown(skillName)
+    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
+    return (SKILL_BASE_COOLDOWNS[skillName] or 1.0) * mult
 end
 
 function Registry.getSpecialSkillCooldown(skillId)
@@ -12816,9 +13042,11 @@ function Registry.getLiveEventsSnapshot()
                 local goals = {}
                 local minPct = 100
                 local rawMinPct = 100
+                local hasStatGoal = false
                 local allMet = true
                 for _, g in ipairs(qMeta.Goals) do
                     if type(g) == "table" and g.Type == "Stat" and g.Stat then
+                        hasStatGoal = true
                         local statCode = STAT_FIELD_TO_CODE[g.Stat] or tostring(g.Stat)
                         local req = tonumber(g.Amount) or 0
                         local rawCur = State.getStat(statCode)
@@ -12849,18 +13077,51 @@ function Registry.getLiveEventsSnapshot()
                         table.insert(goals, {
                             statField = tostring(g.Stat),
                             statCode = statCode,
+                            kind = "Stat",
                             current = cur,
                             req = req,
                             pct = pct,
                             met = met,
                             fromStart = g.FromStart == true,
                         })
+                    elseif type(g) == "table" then
+                        local req = tonumber(g.Amount or g.Req) or 0
+                        if req > 0 or g.Type ~= nil then
+                            local goalKey = g.Key or g.Stat or g.Type
+                            local rawCur = 0
+                            if goalKey ~= nil and qEntry[goalKey] ~= nil then
+                                rawCur = tonumber(qEntry[goalKey]) or 0
+                            elseif qEntry.Progress ~= nil then
+                                rawCur = tonumber(qEntry.Progress) or 0
+                            end
+                            local cur = (g.FromStart == true and not started) and 0 or rawCur
+                            local pct = (req > 0) and math.min(100, (cur / req) * 100) or (started and 100 or 0)
+                            local met = (req <= 0) and started or (cur >= req)
+                            if not met then
+                                allMet = false
+                            end
+                            if pct < minPct then
+                                minPct = pct
+                            end
+                            table.insert(goals, {
+                                statField = tostring(goalKey or g.Type or "Extra"),
+                                statCode = nil,
+                                kind = tostring(g.Type or "Extra"),
+                                current = cur,
+                                req = req,
+                                pct = pct,
+                                met = met,
+                                fromStart = g.FromStart == true,
+                            })
+                        end
                     end
                 end
                 if #goals == 0 then
                     minPct = 0
                     rawMinPct = 0
                     allMet = false
+                elseif not hasStatGoal then
+                    rawMinPct = minPct
                 end
                 table.insert(quests, {
                     id = tostring(qId),
@@ -13029,25 +13290,6 @@ local function getAdaptiveStreamGrace()
     return BLITZ_STREAM_GRACE
 end
 
-local function getSkillCooldown(skillName)
-    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
-    local base = {
-        SwordRain = 1.05,
-        SlamHammer = 1.05,
-        DragonBreath = 1.6,
-        QuickSlash = 1.2,
-        PoisonBubble = 1.8,
-        Hellfire = 1.05,
-        KillingIntent = 0.25,
-        Special = 2.0,
-        SoulAttack = 0.52,
-        SpherePunch = 0.78,
-        BulletPunch = 0.52,
-        Punch = 0.52,
-    }
-    return (base[skillName] or 1.0) * mult
-end
-
 local function pruneRemoteWindow(now)
     local win = v3State.remoteWindow
     local cutoff = now - 1.0
@@ -13086,7 +13328,7 @@ end
 
 local function isSkillReady(skillName)
     local last = lastSkillAt[skillName] or 0
-    return (os.clock() - last) >= getSkillCooldown(skillName)
+    return (os.clock() - last) >= Registry.getSkillCooldown(skillName)
 end
 
 local function markSkillUsed(skillName)
@@ -13833,7 +14075,7 @@ function CombatService.hasActiveWork()
     end
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -14093,7 +14335,7 @@ local function hasVisualWitness(originPos, radius)
     local nearestDist = r
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer
-            and not (allowFriends and State.isFriendCached(plr, true))
+            and not (allowFriends and State.isFriendCached(plr, false))
             and not (allowSquad and KillLogService.isAllySquadMember(plr))
         then
             local char = plr.Character
@@ -14173,7 +14415,7 @@ function CombatService.selectTargetZone(readOnly)
 
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -15118,49 +15360,67 @@ function CombatService.getNextLockedZoneReadiness()
     local fs = tonumber(State.getStat("FS")) or 0
     local bt = tonumber(State.getStat("BT")) or 0
     local pp = tonumber(State.getStat("PP")) or 0
+    local dmgMult = State.getDamageMultiplier()
     local zoneFs = tonumber(nextZone.fs) or 0
-    local zoneBt = tonumber(nextZone.bt) or 0
+    local zoneBt = (tonumber(nextZone.bt) or 0) > 0 and tonumber(nextZone.bt) or (tonumber(nextZone.tp) or 0)
     local zonePp = tonumber(nextZone.pp) or 0
+    local zoneHp = tonumber(nextZone.hp) or 0
     local protectAlive = Config.get("cb_protect_alive_time") ~= false
     local reqHits = protectAlive and 20 or 12
     local reqStrong = protectAlive and 4 or 3
+    local rh = tonumber(nextZone.rh)
+    if not rh or rh < 1 then
+        rh = 5
+    end
+    local minHits = math.max(reqHits, reqStrong * rh * 1.2)
+    local hpBtRatio = math.max(10, State.getEffectiveMaxHp() / math.max(bt, 1))
 
+    local reqBT = 0
     local tankPct = 100
     if zoneFs > 0 then
-        local mobDmg
-        if bt > zoneFs * 10 then
-            mobDmg = 0
-        elseif bt >= zoneFs and bt >= 1000 then
-            mobDmg = (zoneFs * zoneFs) / math.max(bt, 1)
+        reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
+        if bt > zoneFs * 10 or reqBT <= 0 then
+            tankPct = 100
         else
-            mobDmg = zoneFs
+            tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
         end
-        if mobDmg > 0 then
-            local myMaxHp = State.getEffectiveMaxHp()
-            local hitsToDie = myMaxHp / mobDmg
-            local rh = tonumber(nextZone.rh)
-            if not rh or rh < 1 then
-                rh = 5
-            end
-            local strongestHitsToDie = hitsToDie / (rh * 1.2)
-            local ratio = math.min(hitsToDie / reqHits, strongestHitsToDie / reqStrong)
-            tankPct = math.clamp(math.floor(ratio * 100), 0, 100)
-        end
+    elseif zoneBt > 0 then
+        reqBT = zoneBt * 0.4
+        tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
     end
 
-    local ppPct = (zonePp > 0) and math.clamp(math.floor((pp / (zonePp * 10)) * 100), 0, 100) or 0
-    local fsPct = (zoneBt > 0) and math.clamp(math.floor((fs / zoneBt) * 100), 0, 100) or 0
-    local dpsPct = math.max(ppPct, fsPct)
+    local reqPP = (zonePp > 0) and (zonePp * 10) or 0
+    local reqFS = (zoneBt > 0) and math.max(zoneBt, (zoneHp > 0) and (zoneHp / (10 * math.max(dmgMult, 1))) or 0) or 0
+    local ppPct = (reqPP > 0) and math.clamp(math.floor((pp / reqPP) * 100), 0, 100) or 0
+    local fsPct = (reqFS > 0) and math.clamp(math.floor((fs / reqFS) * 100), 0, 100) or 0
+
+    local dpsStat = "PP"
+    local dpsCur = pp
+    local dpsReq = reqPP
+    local dpsPct = ppPct
+    if fsPct > ppPct or (reqPP <= 0 and reqFS > 0) then
+        dpsStat = "FS"
+        dpsCur = fs
+        dpsReq = reqFS
+        dpsPct = fsPct
+    end
+
+    local tankPart = (reqBT > 0)
+        and string.format("Tank %d%% (BT %s/%s)", tankPct, State.formatNumber(bt), State.formatNumber(reqBT))
+        or string.format("Tank %d%%", tankPct)
+    local dpsPart = (dpsReq > 0)
+        and string.format("DPS %d%% (%s %s/%s)", dpsPct, dpsStat, State.formatNumber(dpsCur), State.formatNumber(dpsReq))
+        or string.format("DPS %d%%", dpsPct)
 
     local needHint = "(Almost Ready)"
     if tankPct < 100 and dpsPct < 100 then
-        needHint = "(Need BT + DPS)"
+        needHint = "(Need BT + " .. dpsStat .. ")"
     elseif tankPct < 100 then
         needHint = "(Need BT)"
     elseif dpsPct < 100 then
-        needHint = "(Need PP/FS)"
+        needHint = "(Need " .. dpsStat .. ")"
     end
-    return string.format("Next Locked (Zone %d): Tank %d%% | DPS %d%% %s", tonumber(nextZone.id) or 0, tankPct, dpsPct, needHint)
+    return string.format("Next Locked (Zone %d): %s | %s %s", tonumber(nextZone.id) or 0, tankPart, dpsPart, needHint)
 end
 
 function CombatService.getStrategySummary()
@@ -15553,7 +15813,7 @@ function CombatService.step()
     currentZoneId = zone.id
 
     if Config.get("cb_stealth_mode") == true
-        and Config.get("surv_prox_farm_zone_sidestep") == true
+        and Config.get("cb_stealth_witness_sidestep") == true
         and zone and zone.position
     then
         local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
@@ -16094,27 +16354,6 @@ function DodgeService.setCounterHandler(fn)
     counterHandler = fn
 end
 
-local function hasNearbyThreatPlayer(centerPos, radius)
-    if not centerPos then
-        return false, nil
-    end
-    local r = tonumber(radius) or 160
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
-            local pChar = plr.Character
-            local pHum = pChar:FindFirstChildOfClass("Humanoid")
-            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
-            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
-            if pHum and pHum.Health > 0 and not inSafe and pHrp then
-                if (pHrp.Position - centerPos).Magnitude <= r then
-                    return true, plr
-                end
-            end
-        end
-    end
-    return false, nil
-end
-
 local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if State.paused or State.isQuestTalking then
         return
@@ -16540,34 +16779,79 @@ local function handleRemoteClientEvent(...)
         end
         local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
             or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-        if not isPullOrReap then
+        if isPullOrReap then
+            local targetsMe = false
+            local attackerPlr = nil
+            for i = 3, 6 do
+                local v = args[i]
+                if typeof(v) == "Instance" then
+                    if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
+                        targetsMe = true
+                    elseif v:IsA("Player") and v ~= LocalPlayer then
+                        attackerPlr = v
+                    elseif v:IsA("Model") then
+                        local plr = Players:GetPlayerFromCharacter(v)
+                        if plr and plr ~= LocalPlayer then
+                            attackerPlr = plr
+                        end
+                    end
+                end
+            end
+            if targetsMe then
+                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+                    and subTag or vfxTag
+                if not attackerPlr then
+                    attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+                end
+                if attackerPlr and attackerPlr ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
+                end
+            end
             return
         end
-        local targetsMe = false
-        local attackerPlr = nil
+
+        local genericAttacker = nil
+        local genericTargetsMe = false
         for i = 3, 6 do
             local v = args[i]
             if typeof(v) == "Instance" then
                 if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
-                    targetsMe = true
-                elseif v:IsA("Player") and v ~= LocalPlayer then
-                    attackerPlr = v
-                elseif v:IsA("Model") then
-                    local plr = Players:GetPlayerFromCharacter(v)
-                    if plr and plr ~= LocalPlayer then
-                        attackerPlr = plr
+                    genericTargetsMe = true
+                elseif not genericAttacker then
+                    local cand = nil
+                    if v:IsA("Player") then
+                        cand = v
+                    elseif v:IsA("Model") then
+                        cand = Players:GetPlayerFromCharacter(v)
+                    end
+                    if cand and cand ~= LocalPlayer
+                        and not State.isFriendCached(cand, false)
+                        and not KillLogService.isAllySquadMember(cand)
+                    then
+                        genericAttacker = cand
                     end
                 end
             end
         end
-        if targetsMe then
-            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-                and subTag or vfxTag
-            if not attackerPlr then
-                attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+        if genericAttacker then
+            local aoeHit = false
+            if not genericTargetsMe then
+                for i = 4, 7 do
+                    local payload = args[i]
+                    if type(payload) == "table" then
+                        local vPos = payload.Floor or payload.Position or payload.Pos or payload.TargetPos or payload.Center or payload.Origin
+                        if typeof(vPos) == "Vector3" then
+                            local rad = (tonumber(payload.Radius or payload.Range or payload.AoE) or 30) + 6
+                            if (vPos - myHrp.Position).Magnitude <= rad then
+                                aoeHit = true
+                                break
+                            end
+                        end
+                    end
+                end
             end
-            if attackerPlr and attackerPlr ~= LocalPlayer then
-                tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
+            if genericTargetsMe or aoeHit then
+                tryCounterOrDodgePlayer(genericAttacker, nil, "SpecialVFX:" .. vfxTag, 0)
             end
         end
     end
@@ -16715,7 +16999,7 @@ function DodgeService.step()
     end
     if now >= dodgeReturnAt or now >= dodgeHardCapAt then
         local retCf = savedReturnCFrame
-        local threatStillCamping = retCf and select(1, hasNearbyThreatPlayer(retCf.Position, 160)) or false
+        local threatStillCamping = retCf and select(1, KillLogService.hasNearbyThreatPlayer(retCf.Position, 160)) or false
         if threatStillCamping then
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
@@ -16948,17 +17232,9 @@ local function hideClaimPopupIfEnabled()
 end
 
 -- --- Pack Ownership Intelligence ---
-function GearService.isPackOwned(packId)
-    local packItems = Registry.getPackItems(packId)
-    if #packItems == 0 then
-        return false, 0, 0
-    end
-    local data = State.getClientData()
-    local owned = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
-    local itemCfg = Registry.getItemConfig()
-    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
-
+local function buildOwnedItemGroups(data, cfgItems)
     local ownedGroups = {}
+    local owned = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
     local function markOwned(k)
         ownedGroups[k] = true
         local meta = type(cfgItems) == "table" and cfgItems[k] or nil
@@ -16989,6 +17265,21 @@ function GearService.isPackOwned(packId)
             end
         end
     end
+    return ownedGroups
+end
+
+function GearService.isPackOwned(packId, prebuiltGroups)
+    local packItems = Registry.getPackItems(packId)
+    if #packItems == 0 then
+        return false, 0, 0
+    end
+    local ownedGroups = prebuiltGroups
+    if type(ownedGroups) ~= "table" then
+        local data = State.getClientData()
+        local itemCfg = Registry.getItemConfig()
+        local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+        ownedGroups = buildOwnedItemGroups(data, cfgItems)
+    end
 
     local ownedCount = 0
     for _, entry in ipairs(packItems) do
@@ -17007,11 +17298,16 @@ function GearService.getPackPlannerSummary()
         return string.format('<font color="#94A3B8"><b>Pack Planner:</b> Loading... | Shards: %s</font>', State.formatNumber(shards)), nil
     end
 
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+    local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+
     local completedCount = 0
     local nextIncompletePackId = nil
     local incompleteLines = {}
     for _, p in ipairs(packs) do
-        local isDone, ownedCnt, totalCnt = GearService.isPackOwned(p.id)
+        local isDone, ownedCnt, totalCnt = GearService.isPackOwned(p.id, ownedGroups)
         if isDone then
             completedCount = completedCount + 1
         else
@@ -17020,15 +17316,19 @@ function GearService.getPackPlannerSummary()
             end
             if #incompleteLines < 4 then
                 local missing = math.max(0, (tonumber(totalCnt) or 0) - (tonumber(ownedCnt) or 0))
+                local price = tonumber(p.price) or 0
+                local x9Cost = price * 9
+                local readyTag = (x9Cost > 0 and shards >= x9Cost) and " [READY x9]" or ""
                 table.insert(
                     incompleteLines,
                     string.format(
-                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | %s/roll)</font>',
+                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | x9: %s)%s</font>',
                         tonumber(p.id) or 0,
                         tonumber(ownedCnt) or 0,
                         tonumber(totalCnt) or 0,
                         missing,
-                        State.formatNumber(tonumber(p.price) or 0)
+                        State.formatNumber(x9Cost),
+                        readyTag
                     )
                 )
             end
@@ -18085,6 +18385,37 @@ function KillLogService.isEnemySquadMember(plr)
     return rel == "enemy" or string.find(rel, "enemy", 1, true) ~= nil
 end
 
+function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
+    if typeof(centerPos) ~= "Vector3" then
+        return false, nil
+    end
+    local r = tonumber(radius) or 160
+    local allowFriends = type(opts) ~= "table" or opts.allowFriends ~= false
+    local allowSquad = type(opts) ~= "table" or opts.allowSquad ~= false
+    local nearestPlr = nil
+    local bestDist = r
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local skipFriend = allowFriends and State.isFriendCached(plr, false)
+            local skipSquad = allowSquad and KillLogService.isAllySquadMember(plr)
+            if not skipFriend and not skipSquad then
+                local pChar = plr.Character
+                local pHum = pChar:FindFirstChildOfClass("Humanoid")
+                local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+                local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
+                if pHum and pHum.Health > 0 and not inSafe and pHrp then
+                    local d = (pHrp.Position - centerPos).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        nearestPlr = plr
+                    end
+                end
+            end
+        end
+    end
+    return nearestPlr ~= nil, nearestPlr
+end
+
 function KillLogService.getDefeatLogEntries()
     local out = {}
     if type(defeatLogData) ~= "table" then
@@ -18403,8 +18734,21 @@ function PerfService.setNotifier(fn)
     notifier = fn
 end
 
+local function applyFpsCapFor3d(disabled)
+    local capStr = disabled and "15" or "60"
+    local capNum = disabled and 15 or 60
+    if universalCtrl and type(universalCtrl.setFpsCap) == "function" then
+        pcall(universalCtrl.setFpsCap, capStr)
+    elseif type(setfpscap) == "function" then
+        pcall(setfpscap, capNum)
+    end
+end
+
 function PerfService.setUniversalController(ctrl)
     universalCtrl = ctrl
+    if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
+        pcall(universalCtrl.setFpsCap, "15")
+    end
 end
 
 function PerfService.setToggleSync(fn)
@@ -18812,6 +19156,7 @@ function PerfService.set3dRenderDisabled(disabled)
     pcall(function()
         RunService:Set3dRenderingEnabled(not renderDisabled)
     end)
+    applyFpsCapFor3d(renderDisabled)
     if type(toggleSyncFn) == "function" then
         pcall(toggleSyncFn, "perf_3d_disabled", renderDisabled)
     end
@@ -18980,6 +19325,7 @@ function PerfService.destroy()
         pcall(function()
             RunService:Set3dRenderingEnabled(true)
         end)
+        applyFpsCapFor3d(false)
         renderDisabled = false
     end
     universalCtrl = nil
@@ -20868,29 +21214,9 @@ local counter = {
 }
 
 -- --- Helpers ---
-local function getSkillCooldown(skillName)
-    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
-    local base = {
-        SwordRain = 1.05,
-        SlamHammer = 1.05,
-        DragonBreath = 1.6,
-        QuickSlash = 1.2,
-        PoisonBubble = 1.8,
-        Special = 2.0,
-        SoulAttack = 0.52,
-        SpherePunch = 0.78,
-        BulletPunch = 0.52,
-        Punch = 0.52,
-        SoulReap = 1.05,
-        Hellfire = 1.05,
-        KillingIntent = 0.25,
-    }
-    return (base[skillName] or 1.0) * mult
-end
-
 local function isSkillReady(skillName)
     local last = lastSkillAt[skillName] or 0
-    return (os.clock() - last) >= getSkillCooldown(skillName)
+    return (os.clock() - last) >= Registry.getSkillCooldown(skillName)
 end
 
 local function markSkillUsed(skillName)
@@ -24428,25 +24754,6 @@ local function stepFlingRecovery()
     return false
 end
 
-local function hasThreatNearPoint(centerPos, radius)
-    if not centerPos then
-        return false
-    end
-    local r = tonumber(radius) or 160
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
-            local pChar = plr.Character
-            local pHum = pChar:FindFirstChildOfClass("Humanoid")
-            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
-            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
-            if pHum and pHum.Health > 0 and not inSafe and pHrp and (pHrp.Position - centerPos).Magnitude <= r then
-                return true
-            end
-        end
-    end
-    return false
-end
-
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -24514,7 +24821,7 @@ function TrainService.stepSurvival()
         cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
-            if not currentDeathTrainActive and hasThreatNearPoint(State.lastFarmAnchor.cframe.Position, 160) then
+            if not currentDeathTrainActive and select(1, KillLogService.hasNearbyThreatPlayer(State.lastFarmAnchor.cframe.Position, 160)) then
                 if not Movement.isInSafeZone() then
                     Movement.tpToSafeZone()
                 end
@@ -24882,7 +25189,7 @@ function TrainService.cleanupIfIdle()
     btDutyState.currentStepLabel = "None"
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
-    btDutyState.waitReqNeededBT = 0
+    btDutyState.nextStepMinReqBT = 0
     State.setActiveTrainStats(nil, nil)
 end
 
@@ -24968,7 +25275,7 @@ function TrainService.destroy()
     btDutyState.currentStepLabel = "None"
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
-    btDutyState.waitReqNeededBT = 0
+    btDutyState.nextStepMinReqBT = 0
     proxDodgeUntil = 0
     proxWaitStartedAt = 0
     proxLoopCount = 0
@@ -27199,15 +27506,20 @@ local function buildMobBlitzSubTab(ctx, box)
         end,
     })
 
-    local zoneOpts = {}
-    for _, z in ipairs(Registry.getMonsterZones()) do
-        table.insert(zoneOpts, z.label)
+    local function buildManualZoneOpts()
+        local list = {}
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            table.insert(list, z.label)
+        end
+        if #list == 0 then
+            table.insert(list, "Zone 1")
+        end
+        return list
     end
-    if #zoneOpts == 0 then
-        table.insert(zoneOpts, "Zone 1")
-    end
+    local zoneOpts = buildManualZoneOpts()
+    ctx.combatZoneOpts = zoneOpts
     local manualZoneDep = hub:addDependencyBox(box)
-    manualZoneDep:AddDropdown("cb_manual_zone_dd", {
+    local manualZoneDd = manualZoneDep:AddDropdown("cb_manual_zone_dd", {
         Values = zoneOpts,
         Default = Theme.findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
         Text = "Manual Monster Zone",
@@ -27217,8 +27529,20 @@ local function buildMobBlitzSubTab(ctx, box)
         end,
     })
     Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildManualZoneOpts()
+            ctx.combatZoneOpts = fresh
+            local dd = manualZoneDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_manual_zone_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, Theme.findOptionByPattern(fresh, Config.get("cb_manual_zone"), "Zone (%d+)"))
+            end
+        end)
+    end
 
-    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
+    local sweepMaxZone = math.max(10, #Registry.getMonsterZones() + 5)
+    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, sweepMaxZone, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
 
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
@@ -27238,9 +27562,11 @@ end
 
 local function buildHuntIndexSubTab(ctx, box)
     local hub = ctx.hub
+    local initSets = Registry.getHuntIndexStatus()
+    local totalSets = type(initSets) == "table" and #initSets or 0
     ctx.huntIndexBar = hub:addProgressBar(box, {
         label = "Hunt Index Sets",
-        valueText = "0/10 Sets",
+        valueText = string.format("0/%d Sets", totalSets),
         progress = 0,
         state = "gold",
     })
@@ -27400,8 +27726,9 @@ local function buildSafetySubTab(ctx, box)
     Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
     Theme.addToggle(box, "cb_avoid_unsafe_neighbor", "Avoid Unsafe Neighbor Aggro", "Dynamically prevents targeting or splashing stronger unsafe neighboring zones; adapts automatically as your stats grow")
-    local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Low-VFX / Ground)", "Suppress KillingIntent and Void Ball around players, prefer ground-level FS Orbit, and sidestep visual witnesses")
+    local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Ring 1: Anti-Report)", "Hides loud VFX (KillingIntent/Void Ball), prefers ground-level FS Orbit, and sidesteps visual witnesses without hopping")
     local stealthDep = hub:addDependencyBox(box)
+    Theme.addToggle(stealthDep, "cb_stealth_witness_sidestep", "Sidestep Witnessed Zone", "Skip to another witness-free safe mob zone for 45s when any stranger enters Witness Radius (never hops)")
     Theme.addSlider(stealthDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
     Theme.bindDependency(hub, stealthDep, { { stealthTog or "cb_stealth_mode", true } })
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
@@ -27506,6 +27833,7 @@ end
 __modules["ui/tab_command"] = function(require)
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -28151,6 +28479,7 @@ local function buildHeroAndControls(ctx, tab)
         Tooltip = "Refresh Discovery: re-scan live SPTS modules and Workspace",
         Func = function()
             Registry.refresh()
+            Movement.invalidateBoundsCache()
             State.requestDataRefresh()
             if type(ctx.dynamicRefreshers) == "table" then
                 for _, fn in ipairs(ctx.dynamicRefreshers) do
@@ -28201,6 +28530,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
             cb_stealth_mode = true,
             cb_stealth_witness_radius = 450,
+            cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
             cb_blitz_adaptive_yield = true,
             cb_blitz_prune_low_yield = false,
@@ -28245,6 +28575,7 @@ local PRESET_PATCHES = {
             surv_bloxy_guard = true,
             surv_human_input_ping = true,
             surv_block_game_rejoin = true,
+            surv_auto_rejoin = true,
             surv_keep_outside_safezone = true,
             surv_ui_dodge = true,
             surv_admin_guard = true,
@@ -28285,6 +28616,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_farm_mobs = true,
             cb_mob_auto_dodge = true,
             cb_stealth_mode = true,
+            cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
             cb_blitz_prune_low_yield = false,
         },
@@ -28331,6 +28663,7 @@ local PRESET_PATCHES = {
             surv_auto_conceal_aura = true,
             surv_human_input_ping = true,
             surv_block_game_rejoin = true,
+            surv_auto_rejoin = true,
             surv_crowd_hop_enabled = true,
         },
     },
@@ -28592,7 +28925,7 @@ function TabProgression.formatLiveEventsRichText()
         for _, g in ipairs(q.goals or {}) do
             table.insert(lines, string.format(
                 "  %s: %s / %s (%.2f%%)",
-                Theme.escapeRichText(g.statCode),
+                Theme.escapeRichText(g.statCode or g.kind or "Goal"),
                 State.formatNumber(g.current),
                 State.formatNumber(g.req),
                 tonumber(g.pct) or 0
@@ -28739,66 +29072,136 @@ local function buildLiveEventsSubTab(ctx, box)
     Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
     Theme.addToggle(box, "event_auto_accept_enabled", "Auto-Accept Special Quests", "Automatically talk to released Special Event NPCs to start unaccepted quests")
     Theme.addToggle(box, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
+    local npcLookup = {}
+    local function buildEventNpcOpts()
+        local opts = {}
+        npcLookup = {}
+        local snap = Registry.getLiveEventsSnapshot() or {}
+        for _, n in ipairs(snap.npcs or {}) do
+            if type(n) == "table" and type(n.key) == "string" and #n.key > 0 then
+                local lbl = string.format("%s (%s)", tostring(n.name or n.key), tostring(n.kind or "NPC"))
+                table.insert(opts, lbl)
+                npcLookup[lbl] = n.key
+            end
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Live Event NPCs)")
+        end
+        return opts
+    end
+    local npcOpts = buildEventNpcOpts()
+    ctx.eventNpcOpts = npcOpts
+    local selectedEventNpc = npcOpts[1]
+    local eventNpcDd = box:AddDropdown("event_npc_dd", {
+        Values = npcOpts,
+        Default = npcOpts[1],
+        Text = "Live Event NPC",
+        Callback = function(val)
+            selectedEventNpc = tostring(val)
+        end,
+    })
+    local function refreshEventNpcDropdown()
+        local fresh = buildEventNpcOpts()
+        ctx.eventNpcOpts = fresh
+        if not npcLookup[selectedEventNpc] then
+            selectedEventNpc = fresh[1]
+        end
+        local dd = eventNpcDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.event_npc_dd)
+        if dd and type(dd.SetValues) == "function" then
+            pcall(dd.SetValues, dd, fresh)
+            pcall(dd.SetValue, dd, selectedEventNpc)
+        end
+    end
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, refreshEventNpcDropdown)
+    end
     hub:addPairedButtons(box, {
-        Text = "Frost NPC",
-        Tooltip = "Teleport to Frost Wraith special event NPC",
+        Text = "Warp NPC",
+        Tooltip = "Teleport to selected live event NPC",
         Func = function()
-            local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
-            hub:notify("Live Event", ok and "Warped to Frost Wraith" or tostring(err), 2, ok and "compass" or "alert-triangle")
+            local npcKey = npcLookup[tostring(selectedEventNpc)]
+            if not npcKey then
+                hub:notify("Live Event", "No live event NPC selected", 2, "alert-triangle")
+                return
+            end
+            local ok, err = QuestService.tpToSpecialNpc(npcKey)
+            hub:notify("Live Event", ok and ("Warped to " .. tostring(selectedEventNpc)) or tostring(err), 2, ok and "compass" or "alert-triangle")
         end,
     }, {
-        Text = "Demon NPC",
-        Tooltip = "Teleport to Demon Broker special event NPC",
+        Text = "Refresh NPCs",
+        Tooltip = "Re-scan live event NPCs from SPTS modules",
         Func = function()
-            local ok, err = QuestService.tpToSpecialNpc("DemonBroker")
-            hub:notify("Live Event", ok and "Warped to Demon Broker" or tostring(err), 2, ok and "compass" or "alert-triangle")
+            Registry.refresh()
+            refreshEventNpcDropdown()
+            local cnt = 0
+            for _ in pairs(npcLookup) do
+                cnt = cnt + 1
+            end
+            hub:notify("Live Event", string.format("Found %d live event NPC(s)", cnt), 2, "refresh-cw")
         end,
     })
 
-    local skills = Registry.getUnlockedSkills()
-    local specialList = type(skills) == "table" and skills.SpecialSkills or {}
-    if type(specialList) == "table" and #specialList > 0 then
-        local modeOpts = {}
-        local modeLookup = {}
-        local sCfg = Registry.getSpecialSkillConfig()
-        for _, skillId in ipairs(specialList) do
-            local modes = nil
-            if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
-                local okM, resM = pcall(sCfg.GetModes, skillId)
-                if okM and type(resM) == "table" then
-                    modes = resM
+    local modeLookup = {}
+    local function buildSpecialModeOpts()
+        local opts = {}
+        modeLookup = {}
+        local skills = Registry.getUnlockedSkills()
+        local specialList = type(skills) == "table" and skills.SpecialSkills or {}
+        if type(specialList) == "table" and #specialList > 0 then
+            local sCfg = Registry.getSpecialSkillConfig()
+            for _, skillId in ipairs(specialList) do
+                local modes = nil
+                if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
+                    local okM, resM = pcall(sCfg.GetModes, skillId)
+                    if okM and type(resM) == "table" then
+                        modes = resM
+                    end
                 end
-            end
-            if type(modes) == "table" then
-                for k, v in pairs(modes) do
-                    local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
-                    if mName then
-                        local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
-                        table.insert(modeOpts, opt)
-                        modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                if type(modes) == "table" then
+                    for k, v in pairs(modes) do
+                        local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
+                        if mName then
+                            local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
+                            table.insert(opts, opt)
+                            modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                        end
                     end
                 end
             end
+            table.sort(opts)
         end
-        table.sort(modeOpts)
-        if #modeOpts > 0 then
-            box:AddDropdown("special_skill_mode_dd", {
-                Values = modeOpts,
-                Default = modeOpts[1],
-                Text = "Special Skill Mode",
-                Callback = function(val)
-                    local item = modeLookup[tostring(val)]
-                    if item then
-                        State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+        return opts, specialList
+    end
+
+    local modeOpts, specialList = buildSpecialModeOpts()
+    if #modeOpts > 0 then
+        local modeDd = box:AddDropdown("special_skill_mode_dd", {
+            Values = modeOpts,
+            Default = modeOpts[1],
+            Text = "Special Skill Mode",
+            Callback = function(val)
+                local item = modeLookup[tostring(val)]
+                if item then
+                    State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+                end
+            end,
+        })
+        if type(ctx.dynamicRefreshers) == "table" then
+            table.insert(ctx.dynamicRefreshers, function()
+                local fresh = buildSpecialModeOpts()
+                if #fresh > 0 then
+                    local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
+                    if dd and type(dd.SetValues) == "function" then
+                        pcall(dd.SetValues, dd, fresh)
                     end
-                end,
-            })
-        else
-            box:AddLabel({
-                Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
-                DoesWrap = true,
-            })
+                end
+            end)
         end
+    elseif type(specialList) == "table" and #specialList > 0 then
+        box:AddLabel({
+            Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
+            DoesWrap = true,
+        })
     else
         box:AddLabel({
             Text = "Special Skill Mode: No Special Skills unlocked yet",
@@ -29043,15 +29446,19 @@ local function buildPacksShopSubTab(ctx, box)
         Text = (okPlan and type(initPlanTxt) == "string") and initPlanTxt or "<b>Pack Planner:</b> Loading...",
         DoesWrap = true,
     }))
-    local packOpts = {}
-    for _, p in ipairs(Registry.getPacks()) do
-        table.insert(packOpts, p.label)
+    local function buildPackOpts()
+        local list = {}
+        for _, p in ipairs(Registry.getPacks()) do
+            table.insert(list, p.label)
+        end
+        if #list == 0 then
+            table.insert(list, "#1 Default Pack")
+        end
+        return list
     end
-    if #packOpts == 0 then
-        table.insert(packOpts, "#1 Default Pack")
-    end
+    local packOpts = buildPackOpts()
     ctx.packOpts = packOpts
-    box:AddDropdown("pack_select_dd", {
+    local packDd = box:AddDropdown("pack_select_dd", {
         Values = packOpts,
         Default = Theme.findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
         Text = "Shard Collector Pack",
@@ -29060,6 +29467,17 @@ local function buildPacksShopSubTab(ctx, box)
             Config.set("pack_id", id)
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildPackOpts()
+            ctx.packOpts = fresh
+            local dd = packDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.pack_select_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, Theme.findOptionByPattern(fresh, Config.get("pack_id"), "^#(%d+)"))
+            end
+        end)
+    end
     box:AddDropdown("pack_roll_count_dd", {
         Values = { "1", "3", "9" },
         Default = tostring(Config.get("pack_roll_count") or 1),
@@ -29087,8 +29505,15 @@ local function buildPacksShopSubTab(ctx, box)
         Func = function()
             local id = tonumber(Config.get("pack_id")) or 1
             local cnt = tonumber(Config.get("pack_roll_count")) or 1
-            GearService.rollPack(id, cnt)
-            hub:notify("Shard Pack", string.format("Rolled Pack #%d x%d", id, cnt), 2, "sparkles")
+            task.spawn(function()
+                local ok = GearService.rollPack(id, cnt, { force = true })
+                hub:notify(
+                    "Shard Pack",
+                    ok and string.format("Rolled Pack #%d x%d", id, cnt) or string.format("Roll Pack #%d x%d did not deduct Shards", id, cnt),
+                    2,
+                    ok and "sparkles" or "alert-triangle"
+                )
+            end)
         end,
     }, {
         Text = "Next Unowned",
@@ -29116,18 +29541,23 @@ local function buildPacksShopSubTab(ctx, box)
         box:AddDivider()
     end
 
-    local shopItems = Registry.getShopItems()
-    local shopOpts = {}
     local shopLookup = {}
-    for _, it in ipairs(shopItems) do
-        table.insert(shopOpts, it.label)
-        shopLookup[it.label] = it.id
+    local function buildShopOpts()
+        local opts = {}
+        shopLookup = {}
+        for _, it in ipairs(Registry.getShopItems()) do
+            table.insert(opts, it.label)
+            shopLookup[it.label] = it.id
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Shop Items Loaded)")
+        end
+        return opts
     end
-    if #shopOpts == 0 then
-        table.insert(shopOpts, "(No Shop Items Loaded)")
-    end
+    local shopOpts = buildShopOpts()
+    ctx.shopOpts = shopOpts
     local selectedShopLabel = shopOpts[1]
-    box:AddDropdown("shop_item_dd", {
+    local shopDd = box:AddDropdown("shop_item_dd", {
         Values = shopOpts,
         Default = shopOpts[1],
         Text = "Exclusive Shop Item",
@@ -29135,6 +29565,20 @@ local function buildPacksShopSubTab(ctx, box)
             selectedShopLabel = tostring(val)
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildShopOpts()
+            ctx.shopOpts = fresh
+            if not shopLookup[selectedShopLabel] then
+                selectedShopLabel = fresh[1]
+            end
+            local dd = shopDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.shop_item_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, selectedShopLabel)
+            end
+        end)
+    end
     box:AddButton({
         Text = "Buy Selected Shop Item",
         Func = function()
@@ -29312,6 +29756,11 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
     Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
     Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
+    Theme.addToggle(box, "surv_auto_rejoin", "Auto-Rejoin on Disconnect", "Reconnect automatically after Roblox disconnect/error (pair with executor autoexec)", function(val)
+        if ctx.universalCtrl and type(ctx.universalCtrl.setAutoRejoin) == "function" then
+            ctx.universalCtrl.setAutoRejoin(val)
+        end
+    end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     hub:addSectionHeader(box, "STEALTH & AURA")
     Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
@@ -29375,7 +29824,7 @@ local function buildProximitySubTab(ctx, box)
     local hub = ctx.hub
     for _, proxProf in ipairs({
         { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
-        { title = "WHILE FARMING MOBS", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+        { title = "WHILE FARMING MOBS (RING 2: ANTI-PK)", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
     }) do
         hub:addSectionHeader(box, proxProf.title)
         local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
@@ -29725,37 +30174,42 @@ end
 
 local function buildQuickTravelSubTab(ctx, box)
     local hub = ctx.hub
-    local tpOpts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
     local tpLookup = {}
-    for _, statKey in ipairs({ "FS", "BT", "PP" }) do
-        for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
-            if area.part then
-                table.insert(tpOpts, area.label)
-                tpLookup[area.label] = { kind = "train", stat = statKey, area = area }
+    local function buildTpOptions()
+        local opts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
+        tpLookup = {}
+        for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+                if area.part then
+                    table.insert(opts, area.label)
+                    tpLookup[area.label] = { kind = "train", stat = statKey, area = area }
+                end
             end
         end
-    end
-    for _, z in ipairs(Registry.getMonsterZones()) do
-        local lbl = "[Mob] " .. z.label
-        table.insert(tpOpts, lbl)
-        tpLookup[lbl] = { kind = "mob", zone = z }
-    end
-    for _, padStat in ipairs({ "MS", "JF" }) do
-        local pads = Registry.getAfkPads(padStat)
-        if pads[1] then
-            local lbl = "[Gym] AFK " .. padStat .. " Pad"
-            table.insert(tpOpts, lbl)
-            tpLookup[lbl] = { kind = "pad", part = pads[1] }
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            local lbl = "[Mob] " .. z.label
+            table.insert(opts, lbl)
+            tpLookup[lbl] = { kind = "mob", zone = z }
         end
-    end
-    for _, npc in ipairs(Registry.getNPCs()) do
-        local lbl = "[NPC] " .. npc.name
-        table.insert(tpOpts, lbl)
-        tpLookup[lbl] = { kind = "npc", npc = npc }
+        for _, padStat in ipairs({ "MS", "JF" }) do
+            local pads = Registry.getAfkPads(padStat)
+            if pads[1] then
+                local lbl = "[Gym] AFK " .. padStat .. " Pad"
+                table.insert(opts, lbl)
+                tpLookup[lbl] = { kind = "pad", part = pads[1] }
+            end
+        end
+        for _, npc in ipairs(Registry.getNPCs()) do
+            local lbl = "[NPC] " .. npc.name
+            table.insert(opts, lbl)
+            tpLookup[lbl] = { kind = "npc", npc = npc }
+        end
+        return opts
     end
 
+    local tpOpts = buildTpOptions()
     local selectedTp = tpOpts[1]
-    box:AddDropdown("quick_tp_dd", {
+    local tpDd = box:AddDropdown("quick_tp_dd", {
         Values = tpOpts,
         Default = tpOpts[1],
         Text = "Destination",
@@ -29763,6 +30217,26 @@ local function buildQuickTravelSubTab(ctx, box)
             selectedTp = tostring(val)
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildTpOptions()
+            local found = false
+            for _, opt in ipairs(fresh) do
+                if opt == selectedTp then
+                    found = true
+                    break
+                end
+            end
+            if not found then
+                selectedTp = fresh[1]
+            end
+            local dd = tpDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.quick_tp_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, selectedTp)
+            end
+        end)
+    end
     box:AddButton({
         Text = "Teleport Now",
         Func = function()
@@ -29902,14 +30376,6 @@ function TabSystem.formatSystemRichText()
     )
 end
 
-function TabSystem.formatAutoStartRichText()
-    local st = State.getAutoStartStatus()
-    if st.activeForSPTS then
-        return string.format('<font color="#34D399"><b>24/7 Auto-Start:</b> %s (%s)</font>', Theme.escapeRichText(st.mode), Theme.escapeRichText(st.detail))
-    end
-    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', Theme.escapeRichText(st.mode), Theme.escapeRichText(st.detail))
-end
-
 -- --- Sub-Builders ---
 local function buildPerfAfkBox(ctx, tab)
     local hub = ctx.hub
@@ -30003,7 +30469,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v6.2 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -30035,7 +30501,7 @@ function TabSystem.build(ctx)
         buildPerfAfkBox(ctx, tab)
     end)
 
-    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Memory", "terminal")
 
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)
@@ -30049,16 +30515,6 @@ function TabSystem.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(TabSystem.formatSystemRichText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("dashSystem", ctx.dashSystemLabel, txt)
-            end
-        end
-    end
-
-    if (now - (lastRefreshAt["sysTier3"] or 0)) >= 4.0 then
-        lastRefreshAt["sysTier3"] = now
-        if ctx.autoStartLabel and Theme.isLabelVisible(ctx.autoStartLabel) then
-            local ok, txt = pcall(TabSystem.formatAutoStartRichText)
-            if ok and type(txt) == "string" then
-                ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, txt)
             end
         end
     end
@@ -30247,12 +30703,16 @@ local function buildZoneControlSubTab(ctx, box)
         { stat = "BT", key = "tr_manual_zone_bt", label = "Manual [BT] Area" },
         { stat = "PP", key = "tr_manual_zone_pp", label = "Manual [PP] Area" },
     }) do
-        local opts = { "(Auto)" }
-        for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
-            table.insert(opts, area.label)
+        local function buildAreaOpts()
+            local list = { "(Auto)" }
+            for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
+                table.insert(list, area.label)
+            end
+            return list
         end
+        local opts = buildAreaOpts()
         local saved = tostring(Config.get(spec.key) or "")
-        manualDep:AddDropdown(spec.key, {
+        local dd = manualDep:AddDropdown(spec.key, {
             Values = opts,
             Default = (#saved > 0) and saved or "(Auto)",
             Text = spec.label,
@@ -30260,6 +30720,17 @@ local function buildZoneControlSubTab(ctx, box)
                 Config.set(spec.key, val == "(Auto)" and "" or tostring(val))
             end,
         })
+        if type(ctx.dynamicRefreshers) == "table" then
+            table.insert(ctx.dynamicRefreshers, function()
+                local fresh = buildAreaOpts()
+                local target = dd or (ctx.hub and ctx.hub.Options and ctx.hub.Options[spec.key])
+                if target and type(target.SetValues) == "function" then
+                    pcall(target.SetValues, target, fresh)
+                    local cur = tostring(Config.get(spec.key) or "")
+                    pcall(target.SetValue, target, (#cur > 0) and cur or "(Auto)")
+                end
+            end)
+        end
     end
     Theme.bindDependency(hub, manualDep, { { zoneModeDd or "tr_zone_mode", "Manual" } })
 end
@@ -30275,12 +30746,17 @@ local function buildWeightsChainsSubTab(ctx, box)
     local autoWeightTog = Theme.addToggle(box, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
         TrainService.resetWeightSessionCap()
     end)
-    local legOpts = { "0 - None" }
-    for _, w in ipairs(Registry.getLegWeights()) do
-        table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
+    local function buildLegOpts()
+        local list = { "0 - None" }
+        for _, w in ipairs(Registry.getLegWeights()) do
+            table.insert(list, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
+        end
+        return list
     end
+    local legOpts = buildLegOpts()
+    ctx.legWeightOpts = legOpts
     local weightDep = hub:addDependencyBox(box)
-    weightDep:AddDropdown("tr_manual_weight_dd", {
+    local weightDd = weightDep:AddDropdown("tr_manual_weight_dd", {
         Values = legOpts,
         Default = Theme.findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
         Text = "Manual Leg Weight",
@@ -30311,12 +30787,17 @@ local function buildWeightsChainsSubTab(ctx, box)
     })
 
     local autoDbTog = Theme.addToggle(box, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
-    local dbOpts = { "0 - None" }
-    for _, d in ipairs(Registry.getDumbbells()) do
-        table.insert(dbOpts, tostring(d.id) .. " - " .. d.label)
+    local function buildDbOpts()
+        local list = { "0 - None" }
+        for _, d in ipairs(Registry.getDumbbells()) do
+            table.insert(list, tostring(d.id) .. " - " .. d.label)
+        end
+        return list
     end
+    local dbOpts = buildDbOpts()
+    ctx.dumbbellOpts = dbOpts
     local dbDep = hub:addDependencyBox(box)
-    dbDep:AddDropdown("tr_manual_db_dd", {
+    local dbDd = dbDep:AddDropdown("tr_manual_db_dd", {
         Values = dbOpts,
         Default = Theme.findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
         Text = "Manual Dumbbell",
@@ -30335,12 +30816,17 @@ local function buildWeightsChainsSubTab(ctx, box)
             Theme.syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
         end
     end)
-    local chOpts = { "0 - None" }
-    for _, c in ipairs(Registry.getBodyChains()) do
-        table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
+    local function buildChainOpts()
+        local list = { "0 - None" }
+        for _, c in ipairs(Registry.getBodyChains()) do
+            table.insert(list, tostring(c.id) .. " - " .. c.label)
+        end
+        return list
     end
+    local chOpts = buildChainOpts()
+    ctx.chainOpts = chOpts
     local chDep = hub:addDependencyBox(box)
-    chDep:AddDropdown("tr_manual_chain_dd", {
+    local chDd = chDep:AddDropdown("tr_manual_chain_dd", {
         Values = chOpts,
         Default = Theme.findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
         Text = "Manual Body Chain",
@@ -30353,6 +30839,32 @@ local function buildWeightsChainsSubTab(ctx, box)
         end,
     })
     Theme.bindDependency(hub, chDep, { { autoChainTog or "tr_auto_chain", false } })
+
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local freshW = buildLegOpts()
+            ctx.legWeightOpts = freshW
+            local ddW = weightDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.tr_manual_weight_dd)
+            if ddW and type(ddW.SetValues) == "function" then
+                pcall(ddW.SetValues, ddW, freshW)
+                pcall(ddW.SetValue, ddW, Theme.findOptionByPattern(freshW, Config.get("tr_manual_weight"), "^(%d+)"))
+            end
+            local freshDb = buildDbOpts()
+            ctx.dumbbellOpts = freshDb
+            local ddDb = dbDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.tr_manual_db_dd)
+            if ddDb and type(ddDb.SetValues) == "function" then
+                pcall(ddDb.SetValues, ddDb, freshDb)
+                pcall(ddDb.SetValue, ddDb, Theme.findOptionByPattern(freshDb, Config.get("tr_manual_dumbbell"), "^(%d+)"))
+            end
+            local freshCh = buildChainOpts()
+            ctx.chainOpts = freshCh
+            local ddCh = chDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.tr_manual_chain_dd)
+            if ddCh and type(ddCh.SetValues) == "function" then
+                pcall(ddCh.SetValues, ddCh, freshCh)
+                pcall(ddCh.SetValue, ddCh, Theme.findOptionByPattern(freshCh, Config.get("tr_manual_chain"), "^(%d+)"))
+            end
+        end)
+    end
 end
 
 -- --- Public API ---
@@ -31056,13 +31568,30 @@ local function registerQuickCommands(hub, ctx)
         { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
         { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
         { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService, getChromeDiagnostics = function() return hub:getChromeDiagnostics() end }) end },
-        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); State.requestDataRefresh() end },
+        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); Movement.invalidateBoundsCache(); State.requestDataRefresh(); if type(ctx.dynamicRefreshers) == "table" then for _, fn in ipairs(ctx.dynamicRefreshers) do pcall(fn) end end end },
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
         { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
         { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
-        { id = "tp_frost", title = "TP: Frost Wraith", subtitle = "Warp to Frost Wraith event NPC", category = "Teleport", keywords = "tp teleport frost wraith npc", run = function() QuestService.tpToSpecialNpc("FrostWraith") end },
-        { id = "tp_demon", title = "TP: Demon Broker", subtitle = "Warp to Demon Broker event NPC", category = "Teleport", keywords = "tp teleport demon broker npc", run = function() QuestService.tpToSpecialNpc("DemonBroker") end },
     }
+    pcall(function()
+        local snap = Registry.getLiveEventsSnapshot()
+        for _, npc in ipairs(type(snap) == "table" and snap.npcs or {}) do
+            if type(npc) == "table" and type(npc.key) == "string" and #npc.key > 0 then
+                local npcKey = npc.key
+                local npcName = tostring(npc.name or npcKey)
+                table.insert(cmds, {
+                    id = "tp_event_" .. string.lower(npcKey),
+                    title = "TP: " .. npcName,
+                    subtitle = "Warp to " .. npcName .. " (" .. tostring(npc.kind or "Event NPC") .. ")",
+                    category = "Teleport",
+                    keywords = "tp teleport event npc " .. string.lower(npcName) .. " " .. string.lower(npcKey),
+                    run = function()
+                        QuestService.tpToSpecialNpc(npcKey)
+                    end,
+                })
+            end
+        end
+    end)
     pcall(function()
         for _, statKey in ipairs({ "FS", "BT", "PP" }) do
             local bestArea = nil
@@ -31121,7 +31650,7 @@ local function bindServices(hub)
     end)
 end
 
-local function attachUniversalTab(hub)
+local function attachUniversalTab(hub, ctx)
     local okUniv, univCtrl = pcall(function()
         return UniversalTab.attach(hub, {
             dumper = UniversalDumper,
@@ -31181,11 +31710,87 @@ local function attachUniversalTab(hub)
     end)
     if okUniv then
         UI.universalCtrl = univCtrl
+        if type(ctx) == "table" then
+            ctx.universalCtrl = univCtrl
+        end
         PerfService.setUniversalController(univCtrl)
+        if univCtrl and type(univCtrl.setAutoRejoin) == "function" then
+            pcall(univCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+        end
     end
 end
 
-local function attachSettingsTab(hub, onUnload)
+local function syncUiToConfig(hub, ctx, cfgTable)
+    if not hub or type(cfgTable) ~= "table" then
+        return
+    end
+    for k, v in pairs(cfgTable) do
+        if type(v) == "boolean" then
+            local tog = hub.Toggles and hub.Toggles[k]
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, v)
+            end
+        elseif k == "up_multi_stats" or k == "cb_manual_skills" then
+            local opt = hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, Theme.multiMapToArray(v))
+            end
+        elseif k == "tr_manual_zone_fs" or k == "tr_manual_zone_bt" or k == "tr_manual_zone_pp" then
+            local opt = hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                local str = tostring(v or "")
+                pcall(opt.SetValue, opt, (#str > 0) and str or "(Auto)")
+            end
+        elseif type(v) == "number" or type(v) == "string" then
+            local opt = hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, v)
+            end
+        end
+    end
+    if hub.Options then
+        local ddSpecs = {
+            { id = "cb_manual_zone_dd", opts = ctx and ctx.combatZoneOpts, val = cfgTable.cb_manual_zone, pat = "Zone (%d+)" },
+            { id = "tr_manual_weight_dd", opts = ctx and ctx.legWeightOpts, val = cfgTable.tr_manual_weight, pat = "^(%d+)" },
+            { id = "tr_manual_db_dd", opts = ctx and ctx.dumbbellOpts, val = cfgTable.tr_manual_dumbbell, pat = "^(%d+)" },
+            { id = "tr_manual_chain_dd", opts = ctx and ctx.chainOpts, val = cfgTable.tr_manual_chain, pat = "^(%d+)" },
+            { id = "pack_select_dd", opts = ctx and ctx.packOpts, val = cfgTable.pack_id, pat = "^#(%d+)" },
+        }
+        for _, spec in ipairs(ddSpecs) do
+            local dd = hub.Options[spec.id]
+            local matched = Theme.findOptionByPattern(spec.opts, spec.val, spec.pat)
+            if dd and matched and type(dd.SetValue) == "function" then
+                pcall(dd.SetValue, dd, matched)
+            end
+        end
+        local rollDd = hub.Options.pack_roll_count_dd
+        if rollDd and type(rollDd.SetValue) == "function" then
+            pcall(rollDd.SetValue, rollDd, tostring(cfgTable.pack_roll_count or 1))
+        end
+        local idxDd = hub.Options.cb_hunt_index_target
+        if idxDd and type(idxDd.SetValue) == "function" then
+            local savedIdx = tostring(cfgTable.cb_hunt_index_target or "Auto Lowest")
+            local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+            local targetOpt = zoneNum and Theme.findOptionByPattern(ctx and ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+            pcall(idxDd.SetValue, idxDd, targetOpt)
+        end
+    end
+    if hub.Toggles then
+        local dashTr = hub.Toggles.dash_tr_enabled
+        if dashTr and type(dashTr.SetValue) == "function" then
+            pcall(dashTr.SetValue, dashTr, cfgTable.tr_enabled == true)
+        end
+        local dashCb = hub.Toggles.dash_cb_enabled
+        if dashCb and type(dashCb.SetValue) == "function" then
+            pcall(dashCb.SetValue, dashCb, cfgTable.cb_enabled == true)
+        end
+    end
+    if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
+        pcall(UI.universalCtrl.setAutoRejoin, cfgTable.surv_auto_rejoin == true)
+    end
+end
+
+local function attachSettingsTab(hub, ctx, onUnload)
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
@@ -31236,29 +31841,7 @@ local function attachSettingsTab(hub, onUnload)
                         function()
                             Config.reset()
                             local defaults = Config.getAll()
-                            for k, v in pairs(defaults) do
-                                if type(v) == "boolean" then
-                                    local tog = hub.Toggles and hub.Toggles[k]
-                                    if tog and type(tog.SetValue) == "function" then
-                                        pcall(tog.SetValue, tog, v)
-                                    end
-                                elseif type(v) == "number" or type(v) == "string" or type(v) == "table" then
-                                    local opt = hub.Options and hub.Options[k]
-                                    if opt and type(opt.SetValue) == "function" then
-                                        pcall(opt.SetValue, opt, v)
-                                    end
-                                end
-                            end
-                            if hub.Toggles then
-                                local dashTr = hub.Toggles.dash_tr_enabled
-                                if dashTr and type(dashTr.SetValue) == "function" then
-                                    pcall(dashTr.SetValue, dashTr, defaults.tr_enabled == true)
-                                end
-                                local dashCb = hub.Toggles.dash_cb_enabled
-                                if dashCb and type(dashCb.SetValue) == "function" then
-                                    pcall(dashCb.SetValue, dashCb, defaults.cb_enabled == true)
-                                end
-                            end
+                            syncUiToConfig(hub, ctx, defaults)
                             State.setPaused(false)
                             hub:notify("SPTS Config", "Reset to defaults & synced UI live", 3, "refresh-cw")
                         end,
@@ -31342,6 +31925,36 @@ local function startLiveRefreshLoop(ctx)
     end)
 end
 
+local function schedulePostBootDynamicRefresh(hub, ctx)
+    task.spawn(function()
+        local deadline = os.clock() + 15.0
+        while UI.running and State.running and not State.isSaveLoaded() and os.clock() < deadline do
+            task.wait(0.5)
+        end
+        task.wait(2.5)
+        if not UI.running or not State.running then
+            return
+        end
+        local needsRefresh = (#(ctx.combatZoneOpts or {}) <= 1)
+            or (#(ctx.packOpts or {}) <= 1)
+            or (#(ctx.legWeightOpts or {}) <= 1)
+            or (#(ctx.dumbbellOpts or {}) <= 1)
+            or (#(ctx.chainOpts or {}) <= 1)
+            or (type(ctx.eventNpcOpts) == "table" and ctx.eventNpcOpts[1] == "(No Live Event NPCs)")
+            or (type(ctx.shopOpts) == "table" and ctx.shopOpts[1] == "(No Shop Items Loaded)")
+        if needsRefresh then
+            Registry.refresh()
+            Movement.invalidateBoundsCache()
+            if type(ctx.dynamicRefreshers) == "table" then
+                for _, fn in ipairs(ctx.dynamicRefreshers) do
+                    pcall(fn)
+                end
+            end
+            registerQuickCommands(hub, ctx)
+        end
+    end)
+end
+
 -- --- Lifecycle ---
 function UI.init(onUnload)
     local hub = UIHub.create({
@@ -31410,10 +32023,10 @@ function UI.init(onUnload)
         safeBuildTab("System", TabSystem.build)
 
         splash:setStep(4, "Loading Universal Core...")
-        attachUniversalTab(hub)
+        attachUniversalTab(hub, ctx)
 
         splash:setStep(5, "Attaching Settings & SPTS Config...")
-        attachSettingsTab(hub, onUnload)
+        attachSettingsTab(hub, ctx, onUnload)
     end)
     splash:finish()
     if not okTabs then
@@ -31423,6 +32036,7 @@ function UI.init(onUnload)
     registerQuickCommands(hub, ctx)
     hub:selectTab(ctx.commandTab)
     startLiveRefreshLoop(ctx)
+    schedulePostBootDynamicRefresh(hub, ctx)
 end
 
 function UI.destroy()
@@ -31924,7 +32538,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -32287,7 +32901,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -32322,7 +32936,6 @@ function Watcher.destroy()
     end
     highSignalActions = {}
     perfMetaProvider = nil
-    stallAlertHandler = nil
     rateWatchdog.peakWindow = {}
     rateWatchdog.degradedSinceAt = 0
 end
