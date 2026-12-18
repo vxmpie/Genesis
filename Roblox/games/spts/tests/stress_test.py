@@ -268,7 +268,6 @@ def test_spts_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
     ui_src = read_ui_sources()
-    wh_src = (SPTS_SRC / "services" / "webhook_service.lua").read_text(encoding="utf-8")
 
     check(
         "Contract: Auto Conceal Aura inspects SPTS_*_AURA + Attachment + Rate + anti-flap",
@@ -328,8 +327,8 @@ def test_spts_contracts() -> None:
         'IsReleased, "SlamHammer"' not in reg_src and 'IsReleased, "SwordRain"' not in reg_src,
     )
     check(
-        "Contract: GUI footer is 'SPTS - Genesis Hub' and webhook_service has no stale v1",
-        'footer = "SPTS - Genesis Hub"' in ui_src and "SPTS v1" not in wh_src,
+        "Contract: GUI footer is 'SPTS - Genesis Hub'",
+        'footer = "SPTS - Genesis Hub"' in ui_src,
     )
 
     combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
@@ -429,13 +428,8 @@ def test_spts_contracts() -> None:
         and "CombatService.setToggleSync(" in ui_src,
     )
     check(
-        "Contract v4.3: CombatService supports cb_bring_mobs clustering, SpherePunch AoE priority, & cb_hold_dumbbell",
-        "bringZoneMobs(" in combat_src
-        and "SimulationRadius" in combat_src
-        and "CanCollide = false" in combat_src
-        and "TrainService.ensureCombatDumbbellNonBlocking()" in combat_src
-        and "bringActive" in combat_src
-        and "cb_bring_mobs" in ui_src
+        "Contract v4.3: CombatService supports SpherePunch AoE priority & cb_hold_dumbbell",
+        "TrainService.ensureCombatDumbbellNonBlocking()" in combat_src
         and "cb_hold_dumbbell" in ui_src,
     )
     check(
@@ -447,11 +441,11 @@ def test_spts_contracts() -> None:
         and "blitzLastVisitedAt[z.id] or 0" in combat_src,
     )
     check(
-        "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone, equipBestDumbbellForCombat, & State.isFriendCached",
+        "Contract v4.3: TrainService supports tr_dual_bt_pp_fly inside BT zone & State.isFriendCached",
         'Config.get("tr_dual_bt_pp_fly")' in train_src
         and ("Update_Flying_Status" in train_src or "ensureRealFly()" in train_src)
         and "Dual-Train BT+PP" in train_src
-        and "function TrainService.equipBestDumbbellForCombat()" in train_src
+        and "TrainService.ensureCombatDumbbellNonBlocking()" in train_src
         and "State.isFriendCached(plr, false)" in train_src
         and "tr_dual_bt_pp_fly" in ui_src,
     )
@@ -773,7 +767,6 @@ def test_spts_contracts() -> None:
         and "math.max(area.reqStat, (area.damage > 0) and (area.damage / 10) or area.reqStat)" in train_src
         and 'Registry.canUseTrainingArea(area, "BT")' in train_src
         and "retreatToSafeBasePool" in train_src
-        and "if area.verified == true and area.reqStat > curVal then" in train_src
         and "isExplicitManualFs" in train_src
         and "evadeState" in train_src
         and 'evadeState.reason == "KillLogThreat"' in train_src
@@ -2107,23 +2100,6 @@ def test_spts_v5_1_contracts() -> None:
     cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
     tr_ui_src = (SPTS_SRC / "ui/tab_training.lua").read_text(encoding="utf-8")
 
-    check(
-        "v5.1 BT Chain Overclock: config, 7s probe, 15% re-test gate, hysteresis, & telemetry",
-        "tr_bt_chain_overclock = true" in cfg_src
-        and "tr_bt_chain_overclock_steps = 4" in cfg_src
-        and "resolveBtOverclockStep(" in train_src
-        and "probeStartAt" in train_src
-        and "probeStartBT" in train_src
-        and "probeStepKey" in train_src
-        and "gated.btAtGate * unlockMult" in train_src
-        and "unlockMult = 1.15" in train_src
-        and "minHyst = ocOn and 15 or 5" in train_src
-        and "function TrainService.getBtLadderTelemetry()" in train_src
-        and '"tr_bt_chain_overclock"' in tr_ui_src
-        and '"tr_bt_chain_overclock_steps"' in tr_ui_src
-        and "btLadderStatusLabel" in tr_ui_src,
-    )
-
     match_block = up_src.split('if buyMode == "Match Active Training" then', 1)[1].split("if buyMode ==", 1)[0]
     whitelist_branch = match_block.split("if whitelist[primary] then", 1)[1].split("else\n                syncLabel", 1)[0]
     check(
@@ -2144,7 +2120,7 @@ def test_spts_v5_1_contracts() -> None:
     check(
         "v5.1 UI Mode Prefix & Wallet Readiness: Train prefix matching & readiness line",
         'string.sub(mode, 1, 5) == "Train"' in cmd_ui_src
-        and 'string.sub(mode, 1, 5) == "Train"' in ui_src
+        and "TabCommand.getLiveGoalSnapshot()" in ui_src
         and 'mode == "Training"' not in cmd_ui_src
         and 'mode == "Training"' not in ui_src
         and "formatWalletReadinessLine()" in cmd_ui_src,
@@ -2166,31 +2142,10 @@ def test_spts_v5_1_contracts() -> None:
         and "(not forceUnequipForDeepRetreat)" not in unequip_block,
     )
 
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
-    check(
-        "v5.1.1 BT Overclock baseline-before-probe (10s+) and 60s duty-cycle net-rate gate",
-        "baselineElapsed >= 10.0" in oc_block
-        and "btOverclockState.baselineRatePerSec > 0" in oc_block
-        and "activeWindowStartAt" in train_src
-        and "activeWindowStartBT" in train_src
-        and "windowElapsed < 60.0" in train_src
-        and ("floorRate * 1.03" in train_src or "baseRate * 1.03" in train_src)
-        and "btOverclockState.activeRetreatCount >= 2" in train_src,
-    )
-
-    retreat_ladder_block = train_src.split("local floorIdx = (activeTargetIdx > 0 and #ladder > 0)", 1)[1].split("ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)", 1)[0]
-    check(
-        "v5.1.1 BT Overclock retreat ladder indices (T1=floor, T2=floor-1, T3=floor-2/safe)",
-        "ladder[floorIdx]" in retreat_ladder_block
-        and "ladder[floorIdx - 1]" in retreat_ladder_block
-        and "ladder[floorIdx - 2]" in retreat_ladder_block,
-    )
-
     check(
         "v5.1.1 Watcher btLadder telemetry export & TabTraining activeStat ETA",
         "btLadder = btLadder" in watcher_src
         and "getBtLadderTelemetry" in watcher_src
-        and "baselineRatePerSec = baseRate" in train_src
         and "activeNetRatePerSec = activeNetRate" in train_src
         and "local activeStat = select(1, TrainService.resolveTargetStat())" in tr_ui_src
         and "pcall(QuestService.getActiveTrainingEta, activeStat)" in tr_ui_src,
@@ -2203,34 +2158,22 @@ def test_spts_v5_2_contracts() -> None:
     combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
     up_src = (SPTS_SRC / "services/upgrade_service.lua").read_text(encoding="utf-8")
-    wh_src = (SPTS_SRC / "services/webhook_service.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
     cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
     surv_ui_src = (SPTS_SRC / "ui/tab_survival.lua").read_text(encoding="utf-8")
-    sys_ui_src = (SPTS_SRC / "ui/tab_system.lua").read_text(encoding="utf-8")
     ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
 
     check(
         "v5.2 Config: Best AFK Farm defaults & watchdog/grace/sidestep keys",
         "surv_prox_hop_grace_sec = 30" in cfg_src
         and "surv_prox_farm_zone_sidestep = true" in cfg_src
-        and "wh_stall_alert_enabled = true" in cfg_src
         and "wh_stall_drop_pct = 60" in cfg_src
         and "wh_stall_min_sec = 300" in cfg_src
         and "tr_bt_hp_return_pct = 80" in cfg_src
         and "surv_prox_train_radius = 140" in cfg_src
         and "surv_prox_farm_radius = 160" in cfg_src
         and "surv_prox_farm_smart_only = true" in cfg_src,
-    )
-
-    check(
-        "v5.2 BT Overclock: probe-abort gating & 4s post-retreat baseline guard",
-        "probeRetreatAborts" in train_src
-        and "probeStartHpPct" in train_src
-        and "returnedFromRetreatAt" in train_src
-        and "sinceRetreatReturn >= 4.0" in train_src
-        and ("probe-aborted by low HP, gating" in train_src or "probe-aborted, gating" in train_src),
     )
 
     check(
@@ -2255,21 +2198,18 @@ def test_spts_v5_2_contracts() -> None:
     )
 
     check(
-        "v5.2 Watcher & Webhook: non-circular Rate-Drop/Stall Watchdog & spts_diag telemetry",
+        "v5.2 Watcher: non-circular Rate-Drop/Stall Watchdog & spts_diag telemetry",
         "function Watcher.stepRateWatchdog()" in watcher_src
         and "function Watcher.getRateHealth()" in watcher_src
-        and "function Watcher.setStallAlertHandler(" in watcher_src
         and "rateHealth = Watcher.getRateHealth()" in watcher_src
         and "presenceAura = presenceAura" in watcher_src
         and "tokenRoi = tokenRoi" in watcher_src
         and "Watcher.stepRateWatchdog" in init_src
-        and "Watcher.setStallAlertHandler(" in init_src
-        and "bypassRareToggle" in wh_src
         and 'require("services/webhook_service")' not in watcher_src,
     )
 
     check(
-        "v5.2 UI: Best AFK Farm preset, numeric slider sync, Token ROI, & Survival/System controls",
+        "v5.2 UI: Best AFK Farm preset, numeric slider sync, Token ROI, & Survival controls",
         "best_afk_farm = {" in cmd_ui_src
         and 'elseif type(v) == "number" then' in cmd_ui_src
         and "Config.flushIfDirty(true)" in cmd_ui_src
@@ -2277,18 +2217,7 @@ def test_spts_v5_2_contracts() -> None:
         and '"Smart Only (>=50% MaxHP Threat)"' in surv_ui_src
         and '"surv_prox_farm_zone_sidestep"' in surv_ui_src
         and '"surv_prox_hop_grace_sec"' in surv_ui_src
-        and '"wh_stall_alert_enabled"' in sys_ui_src
         and '"best_afk_farm"' in ui_src,
-    )
-
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
-    check(
-        "v5.2.1 BT Overclock: >=92% HP probe guard, minReqBT unlock gate, 1.30x probe-abort unlock",
-        "hpPct < 92" in oc_block
-        and '"WAITING_HP"' in oc_block
-        and "minReqBT" in oc_block
-        and ("unlockMult = 1.30" in oc_block or "unlockMult = (hpPct <= emergPct) and 1.30 or 1.15" in oc_block)
-        and "btOverclockState.activeStepIdx = bestStepIdx" in oc_block,
     )
 
     check(
@@ -2303,10 +2232,7 @@ def test_spts_v5_2_contracts() -> None:
 def test_spts_v5_3_contracts() -> None:
     ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
     train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
-    wh_src = (SPTS_SRC / "services" / "webhook_service.lua").read_text(encoding="utf-8")
-    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
     check(
         "v5.3 ui_hub: isolated GenesisGoldRimFrame overlay & applyGenesisChrome hooks",
@@ -2325,13 +2251,7 @@ def test_spts_v5_3_contracts() -> None:
         and "zeroStreak >= 5" in train_src
         and "backoffUntil = now + 30" in train_src,
     )
-    check(
-        "v5.3 Webhook Milestones: wh_milestone_alert_enabled config, UI toggle, Watcher & Rank hook",
-        "wh_milestone_alert_enabled = true" in config_src
-        and '"wh_milestone_alert_enabled"' in tab_sys_src
-        and "stepMilestones()" in watcher_src
-        and 'Config.get("wh_milestone_alert_enabled") == true' in wh_src,
-    )
+    check("v5.3 Watcher Milestones: stepMilestones() active", "stepMilestones()" in watcher_src)
 
 
 def test_spts_v5_4_contracts() -> None:
@@ -2390,7 +2310,7 @@ def test_spts_v5_4_chrome_and_prox_deadlock_contracts() -> None:
     check(
         "v5.4.1 TabCommand: Evade mode maps to EVADE HeroCard and Proximity Dodge trace",
         'elseif mode == "Evade" then' in cmd_ui_src
-        and 'tag, state, accent = "EVADE", "retreat", "gold"' in cmd_ui_src
+        and 'tag, statusState, accent = "EVADE", "retreat", "gold"' in cmd_ui_src
         and 'return "Proximity Dodge (SafeZone)"' in cmd_ui_src,
     )
     check(
@@ -2426,7 +2346,7 @@ def test_update_1_34_v1570_contracts() -> None:
         and "giveGrowth = giveGrowth" in read_wt_block,
     )
 
-    pick_db_block = train_src.split("local function pickBestDumbbell()", 1)[1].split("function TrainService.equipBestDumbbellForCombat()", 1)[0]
+    pick_db_block = train_src.split("local function pickBestDumbbell()", 1)[1].split("function TrainService.ensureCombatDumbbellNonBlocking()", 1)[0]
     train_bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
     check(
         "Update 1.34 (v1570) TrainService: BT chain uses reqMulti baseReq with reqGrowth/giveGrowth & dumbbell tie-breaks by id",
@@ -2749,14 +2669,14 @@ def test_v5_6_2_full_audit_polish_contracts() -> None:
 
     char_rt_block = cmd_src.split("function TabCommand.formatCharacterRichText()", 1)[1].split("function TabCommand.formatSessionEventRichText()", 1)[0]
     reset_block = cmd_src.split('Text = "Reset"', 1)[1].split('Text = "Panic"', 1)[0]
-    refresh_block = cmd_src.split("function TabCommand.refresh(", 1)[1]
+    snap_block = cmd_src.split("function TabCommand.getLiveGoalSnapshot()", 1)[1].split("local function resolveHeroState()", 1)[0]
     check(
         "v5.6.2 TabCommand: anchored ROI stat, Goal Bar EffETA & full session counter Reset",
         "local roiStat = resolveAnchoredRoiStat(activeStat)" in char_rt_block
         and "pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)" in char_rt_block
-        and "local roiStat = resolveAnchoredRoiStat(activeStat)" in refresh_block
-        and "effSec < (baseSec - 60)" in refresh_block
-        and "(Eff %s)" in refresh_block
+        and "local roiStat = resolveAnchoredRoiStat(activeStat)" in snap_block
+        and "effSec < (baseSec - 60)" in snap_block
+        and "(Eff %s)" in snap_block
         and "State.hopCount = 0" in reset_block
         and "State.griefDeaths = 0" in reset_block
         and "State.proxDodgeCount = 0" in reset_block
@@ -2795,12 +2715,12 @@ def test_v5_6_3_presence_and_roi_stat_guard_contracts() -> None:
     )
 
     char_rt_block = cmd_src.split("function TabCommand.formatCharacterRichText()", 1)[1].split("function TabCommand.formatSessionEventRichText()", 1)[0]
-    refresh_block = cmd_src.split("function TabCommand.refresh(", 1)[1]
+    snap_block = cmd_src.split("function TabCommand.getLiveGoalSnapshot()", 1)[1].split("local function resolveHeroState()", 1)[0]
     check(
         "v5.6.3 TabCommand: fetches matching roiStat ETA & gates Goal Bar EffETA on stat match",
         "QuestService.getActiveTrainingEta, roiStat" in char_rt_block
         and "pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)" in char_rt_block
-        and "tostring(roiStat) == tostring(eta.stat)" in refresh_block,
+        and "tostring(roiStat) == tostring(eta.stat)" in snap_block,
     )
 
 
@@ -2963,34 +2883,6 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
     up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
-
-    train_bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
-    tele_block = train_src.split("function TrainService.getBtLadderTelemetry()", 1)[1].split("\nend\n", 1)[0]
-    check(
-        "v5.8 BT Overclock: minReqBT/safeReqBT ladder, 0..6 steps, next-chain entry, WAIT-REQ vs GATE-LOCKED, BT multi reset",
-        "minReqBT =" in train_bt_block
-        and "safeReqBT =" in train_bt_block
-        and 'reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT' in train_bt_block
-        and "bt * 1.45" not in oc_block
-        and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 4), 0, 6)" in oc_block
-        and "st.chainIdx == bestChainIdx + 1" in oc_block
-        and "st.areaIdx == 1" in oc_block
-        and "local unlocked = (bt >= minReq)" in oc_block
-        and '"WAIT-REQ"' in oc_block
-        and '"GATE-LOCKED"' in oc_block
-        and "WAIT-REQ (%s)" in tele_block
-        and "lastBtMulti" in oc_block
-        and "btOverclockState.gatedSteps = {}" in oc_block,
-    )
-
-    check(
-        "v5.8 Config & UI: default tr_bt_chain_overclock_steps = 4, _v58_bt_overclock_migrated, slider 0..6",
-        "tr_bt_chain_overclock_steps = 4" in cfg_src
-        and "_v58_bt_overclock_migrated" in cfg_src
-        and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")' in tr_ui_src
-        and "tr_bt_chain_overclock_steps = 4" in cmd_ui_src,
-    )
 
     roi_block = up_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("function UpgradeService.getBestTargetText()", 1)[0]
     check(
@@ -3182,117 +3074,6 @@ def test_luau_syntax_and_varargs() -> None:
         )
 
 
-def test_v5_8_1_incremental_bt_climber_and_autoload_sync() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
-    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
-
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
-    destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
-    check(
-        "v5.8.1 Incremental BT Climber: provenStepIdx +1 climb, same-chain Death-Train unlock, cross-chain minReq, 0..6 clamp, destroy reset",
-        "provenStepIdx = 0" in train_src
-        and "provenStepKey = nil" in train_src
-        and "provenRatePerSec = 0" in train_src
-        and "provenStableSinceAt = 0" in train_src
-        and "lastClimbProbeAt = 0" in train_src
-        and "if idx > provenIdx then" in oc_block
-        and "elseif not nextClimbIdx then" in oc_block
-        and "local unlocked = (bt >= minReq)" in oc_block
-        and "stableElapsed >= 12.0" in oc_block
-        and "provenRate * 1.03" in oc_block
-        and "math.clamp(math.floor(tonumber(Config.get(\"tr_bt_chain_overclock_steps\")) or 4), 0, 6)" in oc_block
-        and "resetProvenToBase(0, nil)" in destroy_block,
-    )
-
-    check(
-        "v5.8.1 Config, UI & Autoload Sync: default 4, slider 0..6, _v581_climber_migrated, & _v582_climber_steps_synced post-SaveManager",
-        "tr_bt_chain_overclock_steps = 4" in cfg_src
-        and "_v581_climber_migrated = true" in cfg_src
-        and "_v581_autoload_synced = false" in cfg_src
-        and 'Theme.addSlider(box, "tr_bt_chain_overclock_steps", "Overclock Steps", 0, 6, 0, " step")' in tr_ui_src
-        and "tr_bt_chain_overclock_steps = 4" in cmd_ui_src
-        and "syncAutoloadMigrations(hub)" in ui_src
-        and 'Config.get("_v582_climber_steps_synced")' in ui_src
-        and "hub.Options.tr_bt_chain_overclock_steps:SetValue(4)" in ui_src,
-    )
-
-
-def test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle() -> None:
-    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
-    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-
-    check(
-        "v5.8.2 Autoload Profile Sync: _v582_climber_steps_synced, deferred post-autoload sync, and SaveManager JSON/Save persistence",
-        "_v582_climber_steps_synced = false" in cfg_src
-        and "task.delay(1.0, function()" in ui_src
-        and "UI.running and State.running" in ui_src
-        and 'Config.get("_v582_climber_steps_synced") == true' in ui_src
-        and "GenesisHub/settings/SPTS/autoload.txt" in ui_src
-        and "patchObsidianAutoloadSteps(hub, 4)" in ui_src
-        and "hub.SaveManager:Save(profileName)" in ui_src
-        and 'Config.set("_v582_climber_steps_synced", true)' in ui_src,
-    )
-
-    duty_block = train_src.split("local function evaluateBtOverclockDutyCycle(", 1)[1].split("local function stepDownProvenFromGate(", 1)[0]
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
-    destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
-    check(
-        "v5.8.2 Step-Relative Duty Cycle & Multi-Step Climb: provenStepRates, floorRate < netRate, ACTIVE -> PROBING climb, BT_OVERCLOCK logs",
-        "provenStepRates = {}" in train_src
-        and "btOverclockState.provenStepRates = {}" in destroy_block
-        and "btOverclockState.provenStepRates[baseKey] = bRate" in oc_block
-        and "btOverclockState.provenStepRates[chosenKey] = probeRate" in oc_block
-        and "local floorRate = baseRate" in duty_block
-        and "btOverclockState.provenStepRates[prevStepKey]" in duty_block
-        and "floorRate > 0 and netRate < (floorRate * 1.03)" in duty_block
-        and "elseif provenIdx > bestStepIdx then" in oc_block
-        and 'btOverclockState.state = "PROBING"' in oc_block
-        and 'Watcher.recordAction(\n                    "BT_OVERCLOCK"' in oc_block
-        and "server-gated (dBT=%s)" in oc_block
-        and "slower than proven (%s/s < %s/s)" in oc_block
-        and "Climbed +1 to %s (%s/s >= %s/s)" in oc_block,
-    )
-
-
-def test_v5_8_3_self_heal_floor_and_true_death_train_contracts() -> None:
-    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
-    bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
-    tel_block = train_src.split("function TrainService.getBtLadderTelemetry()", 1)[1].split("local function pickBestLegWeight()", 1)[0]
-    destroy_block = train_src.split("function TrainService.destroy()", 1)[1]
-
-    check(
-        "v5.8.3 Self-Heal Floor: selfHealStepIdx promotion >=92% HP, floorIdx retreat anchor, & selfHealStep telemetry",
-        "selfHealStepIdx = 0" in train_src
-        and "btOverclockState.selfHealStepIdx = bestStepIdx or 0" in train_src
-        and "btOverclockState.selfHealStepIdx = 0" in destroy_block
-        and "provenIdx > curFloor and btOverclockState.activeRetreatCount == 0 and stableElapsed >= 10.0 and hpPct >= 92" in oc_block
-        and '"Self-heal floor promoted to " .. formatBtStepLabel(ladder[provenIdx])' in oc_block
-        and "local floorIdx = (activeTargetIdx > 0 and #ladder > 0)" in bt_block
-        and "elseif btDeepRetreat or (hpPct <= deepPct and (tonumber(btOverclockState.lastTrainedStepIdx) or 0) <= math.max(1, floorIdx - 1)) then" in bt_block
-        and "btOverclockState.selfHealStepIdx = math.max(bestStepIdx, floorIdx - 1)" in bt_block
-        and "selfHealStep = btOverclockState.selfHealStepLabel or \"None\"" in tel_block,
-    )
-
-    check(
-        "v5.8.3 Same-Chain Gate Stop & True Death-Train Probe-Abort: sameChainBlocked & dBT/probeRate/emergPct",
-        "local sameChainBlocked = false" in oc_block
-        and "if (isSameChainHigher and not sameChainBlocked) or isNextChainEntry then" in oc_block
-        and "if isSameChainHigher then\n                            sameChainBlocked = true" in oc_block
-        and "local deltaBT = bt - (btOverclockState.probeStartBT or bt)" in oc_block
-        and "local probeRate = deltaBT / probeElapsed" in oc_block
-        and 'local emergPct = tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15' in oc_block
-        and "if deltaBT <= 0 or probeRate < (provenRate * 1.05) or hpPct <= emergPct then" in oc_block
-        and "Step %s probe-aborted, gating (dBT=%s, rate=%s/s, dHP=%.1f%%, hp=%.1f%%)" in oc_block
-        and "Death-Train promoted %s (%s/s, dHP=%.1f%%) -> healing at floor" in oc_block
-        and "fastHpDrop" not in oc_block,
-    )
-
-
 def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
     config_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
     combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
@@ -3463,7 +3244,8 @@ def test_v5_9_3_special_quest_auto_accept_contracts() -> None:
         and "not isSurvivalBusy()" in step_auto_src
         and "not State.isQuestTalking" in step_auto_src
         and "q.started == true and q.done ~= true and q.allMet == true" in claim_src
-        and '"[Not Accepted]"' in text_src
+        and '"[Not Accepted]"' in quest_src
+        and "QuestService.getSpecialQuestStatus(q)" in text_src
         and "isAcceptingSpecial = false" in destroy_src
         and "specialAcceptBackoffUntil = {}" in destroy_src,
     )
@@ -3481,15 +3263,15 @@ def test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
 
     bt_block = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
-    oc_block = train_src.split("local function resolveBtOverclockStep(", 1)[1].split("local wasDead =", 1)[0]
+    duty_block = train_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("local wasDead =", 1)[0]
     talk_block = quest_src.split("local function runSpecialNpcTalkSequence(", 1)[1].split("function QuestService.acceptSpecialQuestNow()", 1)[0]
     targets_block = quest_src.split("function QuestService.getSpecialQuestTargets()", 1)[1].split("local function findPrioritizedTarget(", 1)[0]
 
     check(
-        "v5.9.4 Direct minReqBT Death-Train & HP Retreat: reqBT=(Death-Train)minReqBT, strict bt>=minReq, -1/-2/-3 step-down",
+        "v5.9.4 Direct minReqBT Death-Train & HP Retreat: reqBT=(Death-Train)minReqBT, -1/-2/-3 step-down",
         'reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT' in bt_block
-        and "local unlocked = (bt >= minReq)" in oc_block
-        and "isSameChainHigher or (bt >= minReq)" not in oc_block
+        and "resolveBtDutyCycleStep(" in bt_block
+        and "DUTY-STEPDOWN" in duty_block
         and "ladder[floorIdx - 3]" in bt_block
         and "ladder[floorIdx - 2]" in bt_block
         and "ladder[floorIdx - 1]" in bt_block,
@@ -3503,6 +3285,66 @@ def test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts() -> None:
         and "advanceSpecialNpcDialogPage" in talk_block
         and "isSpecialQuestStateSatisfied" in talk_block
         and "q.started == true or hasActiveEvent" in targets_block,
+    )
+
+
+def test_v6_0_cleanup_dedup_and_bug_sweep() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services/combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services/quest_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services/killlog_service.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui/tab_progression.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+
+    check(
+        "v6.0 Cleanup: webhook_service.lua removed, no WebhookService in init, cb_bring_mobs & bringZoneMobs removed",
+        not (SPTS_SRC / "services/webhook_service.lua").exists()
+        and "WebhookService" not in init_src
+        and "Watcher.stepRateWatchdog" in init_src
+        and "cb_bring_mobs" not in cfg_src
+        and "cb_bring_mobs" not in combat_src
+        and "bringZoneMobs" not in combat_src,
+    )
+
+    duty_block = train_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("local wasDead =", 1)[0]
+    check(
+        "v6.0 BT Ladder: compact resolveBtDutyCycleStep with direct Death-Train, no probeRetreatAborts or tr_bt_chain_overclock_steps",
+        "resolveBtDutyCycleStep(" in train_src
+        and "probeRetreatAborts" not in train_src
+        and "tr_bt_chain_overclock_steps" not in cfg_src
+        and "tr_bt_chain_overclock_steps" not in train_src
+        and '"DIRECT"' in duty_block
+        and '"DUTY-STEPDOWN"' in duty_block,
+    )
+
+    check(
+        "v6.0 Bug Fixes: getSpecialQuestStatus single source of truth, pairs(info.Members), & State.questTalkTarget",
+        "function QuestService.getSpecialQuestStatus(q)" in quest_src
+        and "QuestService.getSpecialQuestStatus(q)" in cmd_ui_src
+        and "QuestService.getSpecialQuestStatus(q)" in prog_ui_src
+        and "[Locked]" not in cmd_ui_src
+        and "pairs(info.Members)" in prog_ui_src
+        and "#info.Members" not in prog_ui_src
+        and "State.questTalkTarget" in state_src
+        and "State.questTalkTarget" in quest_src
+        and "State.questTalkTarget" in init_src
+        and "Talking to Sath" not in init_src,
+    )
+
+    check(
+        "v6.0 Deduplication: State.escapeRichText, findBestPresenceAuraForStat, & TabCommand.getLiveGoalSnapshot",
+        "function State.escapeRichText(str)" in state_src
+        and "escapeRichTextLocal" not in quest_src
+        and "sanitizeRichText" not in killlog_src
+        and "local function findBestPresenceAuraForStat(" in gear_src
+        and gear_src.count("findBestPresenceAuraForStat(") >= 3
+        and "function TabCommand.getLiveGoalSnapshot()" in cmd_ui_src
+        and "TabCommand.getLiveGoalSnapshot()" in ui_src,
     )
 
 
@@ -3547,14 +3389,12 @@ def main() -> int:
     test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts()
     test_v5_7_2_periodic_pacing_and_presence_guard_contracts()
     test_v5_8_bt_overclock_unlock_and_steady_token_roi()
-    test_v5_8_1_incremental_bt_climber_and_autoload_sync()
-    test_v5_8_2_autoload_profile_sync_and_step_relative_duty_cycle()
-    test_v5_8_3_self_heal_floor_and_true_death_train_contracts()
     test_v5_9_stealth_combat_and_blitz_prune_contracts()
     test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts()
     test_v5_9_2_ki_remote_saver_and_endgame_preset()
     test_v5_9_3_special_quest_auto_accept_contracts()
     test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts()
+    test_v6_0_cleanup_dedup_and_bug_sweep()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

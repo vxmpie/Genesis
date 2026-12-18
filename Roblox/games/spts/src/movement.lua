@@ -166,16 +166,10 @@ function Movement.hoverAbove(pos, height)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
 end
 
-function Movement.undergroundBelow(pos, _depth)
-    return Movement.hoverAbove(pos, 26)
-end
-
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
     return Movement.tpTo(CFrame.new(SKY_PERCH_POS), { skyPlatform = true })
 end
-
-Movement.tpToHighSky = Movement.tpToSkyPerch
 
 function Movement.isAtSkyPerch(tol)
     local hrp = State.getHRP()

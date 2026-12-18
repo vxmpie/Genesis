@@ -33,7 +33,6 @@ local recentActions = {}
 local highSignalActions = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
-local stallAlertHandler = nil
 local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
@@ -129,25 +128,6 @@ function Watcher.recordAction(tag, detail)
     end
 end
 
-function Watcher.getRecentActions()
-    return recentActions
-end
-
-function Watcher.getRecentActionsText(limit)
-    local maxLines = tonumber(limit) or 8
-    local total = #recentActions
-    if total == 0 then
-        return "No actions recorded yet."
-    end
-    local lines = {}
-    local startIdx = math.max(1, total - maxLines + 1)
-    for i = total, startIdx, -1 do
-        local entry = recentActions[i]
-        table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
-    end
-    return table.concat(lines, "\n")
-end
-
 function Watcher.getHighSignalActionsText(limit)
     local maxLines = tonumber(limit) or 6
     local lines = {}
@@ -201,10 +181,6 @@ function Watcher.getPerfSnapshot()
     }
 end
 
-function Watcher.setStallAlertHandler(fn)
-    stallAlertHandler = type(fn) == "function" and fn or nil
-end
-
 function Watcher.getRateHealth()
     return {
         status = rateWatchdog.status,
@@ -224,14 +200,8 @@ local milestoneState = {
     lastMulti = {},
 }
 
-local function notifyMilestone(title, detail)
+local function notifyMilestone(_title, detail)
     Watcher.recordAction("MILESTONE", detail)
-    if Config.get("wh_enabled") == true
-        and Config.get("wh_milestone_alert_enabled") == true
-        and type(stallAlertHandler) == "function"
-    then
-        pcall(stallAlertHandler, title, detail)
-    end
 end
 
 local function stepMilestones()
@@ -386,13 +356,6 @@ function Watcher.stepRateWatchdog()
                     "WATCHDOG",
                     string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
                 )
-                if Config.get("wh_stall_alert_enabled") == true and type(stallAlertHandler) == "function" then
-                    pcall(
-                        stallAlertHandler,
-                        "SPTS Rate Stall Alert",
-                        string.format("[%s] %s | cur=%s/s, 10m peak=%s/s", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
-                    )
-                end
             end
         else
             rateWatchdog.status = "OK"

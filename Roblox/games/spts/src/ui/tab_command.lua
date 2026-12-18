@@ -100,23 +100,135 @@ function TabCommand.resolveDecisionTrace()
     return "Standby / Routing"
 end
 
-local function resolveHeroState()
+function TabCommand.getLiveGoalSnapshot()
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "Idle")
-    local tag, state, accent
+    local tag, statusState, accent
     if State.updateGuardPaused == true then
-        tag, state, accent = "UPDATE PAUSE", "paused", "danger"
+        tag, statusState, accent = "UPDATE PAUSE", "paused", "danger"
     elseif State.paused == true then
-        tag, state, accent = "PAUSED", "paused", "danger"
+        tag, statusState, accent = "PAUSED", "paused", "danger"
     elseif State.isEvading == true or State.isCombatRetreating == true then
-        tag, state, accent = "RETREAT", "retreat", "gold"
+        tag, statusState, accent = "RETREAT", "retreat", "gold"
     elseif mode == "Evade" then
-        tag, state, accent = "EVADE", "retreat", "gold"
+        tag, statusState, accent = "EVADE", "retreat", "gold"
     elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
-        tag, state, accent = "BLITZ", "blitz", "blitz"
+        tag, statusState, accent = "BLITZ", "blitz", "blitz"
+    elseif mode == "Idle" and Config.get("tr_enabled") ~= true and Config.get("cb_enabled") ~= true and Config.get("cb_hunt_index_enabled") ~= true then
+        tag, statusState, accent = "IDLE", "idle", "active"
     else
-        tag, state, accent = "ACTIVE", "active", "active"
+        tag, statusState, accent = "ACTIVE", "active", "active"
     end
+
+    local rawHp = tonumber(State.getHpPercent())
+    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local snap = {
+        mode = mode,
+        doing = doing,
+        statusTag = tag,
+        statusState = statusState,
+        accent = accent,
+        hpPct = hpPct,
+        isCombat = (mode == "Combat"),
+        goalLabel = "Active Goal",
+        progressPct = 0,
+        etaText = "?",
+        rateText = "--",
+        valText = "",
+        sampleVal = 0,
+        readout = "",
+        metricKey = "",
+        barColor = "active",
+        killHr = 0,
+        shardHr = 0,
+        activeStat = nil,
+    }
+
+    if snap.isCombat then
+        local zoneLabel = tostring(State.currentZone or "Mob Farm")
+        snap.goalLabel = "Combat: " .. zoneLabel
+        snap.progressPct = hpPct
+        snap.valText = string.format("HP %d%%", hpPct)
+        snap.etaText = "Live"
+        snap.barColor = "blitz"
+        if Config.get("cb_hunt_index_enabled") == true then
+            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
+            if okIdx and type(idxTxt) == "string" then
+                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
+                if done and total and tonumber(total) > 0 then
+                    snap.progressPct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
+                    snap.goalLabel = "Hunt Index"
+                    snap.valText = string.format("%s/%s Sets", done, total)
+                end
+            end
+        end
+        local gains = State.getSessionGains() or {}
+        local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
+        snap.killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
+        local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
+        snap.shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
+        snap.rateText = string.format("+%s Shards/hr", State.formatNumber(snap.shardHr))
+        if snap.shardHr > 0 then
+            snap.sampleVal = snap.shardHr
+            snap.readout = snap.rateText
+            snap.metricKey = "combat:Shards"
+        else
+            snap.sampleVal = snap.killHr
+            snap.readout = string.format("%s Kills/hr", State.formatNumber(snap.killHr))
+            snap.metricKey = "combat:Kills"
+        end
+        return snap
+    end
+
+    local activeStat = select(1, TrainService.resolveTargetStat())
+    snap.activeStat = activeStat
+    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    if okEta and type(eta) == "table" and eta.stat then
+        local cur = tonumber(eta.current) or 0
+        local req = tonumber(eta.req) or 0
+        local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
+        local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+        snap.progressPct = pct
+        snap.etaText = tostring(eta.etaText or "?")
+        snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
+        snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.valText = string.format("%.1f%% | ETA %s", pct, snap.etaText)
+        local roiStat = resolveAnchoredRoiStat(activeStat)
+        if tostring(roiStat) == tostring(eta.stat) then
+            local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
+            if okRoi and type(roiInfo) == "table" then
+                local effSec = tonumber(roiInfo.effectiveEtaSec)
+                local baseSec = tonumber(eta.etaSec)
+                if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                    snap.valText = snap.valText .. string.format(" (Eff %s)", State.formatDuration(effSec))
+                end
+            end
+        end
+        snap.sampleVal = rateHr
+        snap.readout = snap.rateText
+        snap.metricKey = "train:" .. tostring(eta.stat)
+        snap.barColor = "gold"
+    else
+        local statKey = tostring(activeStat or "FS")
+        local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+        local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+        snap.progressPct = 100
+        snap.goalLabel = "Quest Goals Met"
+        snap.valText = statKey .. " Fallback"
+        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+        snap.sampleVal = rateHr
+        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.metricKey = "fallback:" .. statKey
+        snap.barColor = "active"
+    end
+    return snap
+end
+
+local function resolveHeroState()
+    local snap = TabCommand.getLiveGoalSnapshot()
+    local mode, doing = snap.mode, snap.doing
+    local tag, state, accent = snap.statusTag, snap.statusState, snap.accent
+    local hpPct = snap.hpPct
 
     local zoneParts = {}
     local curZone = tostring(State.currentZone or "")
@@ -131,8 +243,6 @@ local function resolveHeroState()
         and table.concat(zoneParts, " | ")
         or '<font color="#94A3B8">Zone: Idle</font>'
 
-    local rawHp = tonumber(State.getHpPercent())
-    local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
     local hpColor = hpPct >= 60 and Theme.GREEN or (hpPct >= 30 and Theme.GOLD or Theme.RED)
     local deaths = tonumber(State.deaths) or 0
     local dodges = (tonumber(State.proxDodgeCount) or 0)
@@ -381,12 +491,14 @@ function TabCommand.formatSessionEventRichText()
     local qParts = {}
     for _, q in ipairs(snap.quests or {}) do
         local pct = tonumber(q.readinessPct) or 0
-        if q.done == true then
-            table.insert(qParts, string.format("%s [DONE]", Theme.escapeRichText(q.name or q.id)))
-        elseif q.allMet == true then
-            table.insert(qParts, string.format('<font color="#34D399">%s %.1f%% [READY]</font>', Theme.escapeRichText(q.name or q.id), pct))
+        local status = QuestService.getSpecialQuestStatus(q)
+        local qName = Theme.escapeRichText(q.name or q.id)
+        if status == "[DONE]" then
+            table.insert(qParts, string.format("%s [DONE]", qName))
+        elseif status == "[READY]" then
+            table.insert(qParts, string.format('<font color="#34D399">%s %.1f%% [READY]</font>', qName, pct))
         else
-            table.insert(qParts, string.format("%s %.1f%% [Locked]", Theme.escapeRichText(q.name or q.id), pct))
+            table.insert(qParts, string.format("%s %.1f%% %s", qName, pct, status))
         end
     end
     local evLine = #qParts > 0 and (evTag .. " | " .. table.concat(qParts, ", ")) or evTag
@@ -566,8 +678,6 @@ local PRESET_PATCHES = {
             tr_mode = "Quest Priority Auto",
             q_follow_priority_in_train = true,
             tr_bt_mode = "Death-Train",
-            tr_bt_chain_overclock = true,
-            tr_bt_chain_overclock_steps = 4,
             tr_auto_chain = true,
             tr_bt_hp_retreat = true,
             tr_bt_hp_retreat_pct = 40,
@@ -848,97 +958,16 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
     end
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
-        local mode = tostring(State.activeMode or "Idle")
-        if mode == "Combat" then
-            local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
-            local rawHp = tonumber(State.getHpPercent())
-            local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-            local zoneLabel = tostring(State.currentZone or "Combat")
-            local barPct = hpPct
-            local leftTxt = "Combat: " .. zoneLabel
-            local rightTxt = string.format("HP %d%%", hpPct)
-            if okIdx and type(idxTxt) == "string" and Config.get("cb_hunt_index_enabled") == true then
-                local done, total = string.match(idxTxt, "(%d+)/(%d+)")
-                if done and total and tonumber(total) > 0 then
-                    barPct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
-                    leftTxt = "Hunt Index"
-                    rightTxt = string.format("%s/%s Sets", done, total)
-                end
-            end
-            pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, barPct, leftTxt, rightTxt, "blitz")
-
-            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
-            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
-            local sampleVal = shardHr
-            local readout = string.format("+%s Shards/hr", State.formatNumber(shardHr))
-            local metricKey = "combat:Shards"
-            if shardHr <= 0 then
-                local gains = State.getSessionGains() or {}
-                local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
-                local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
-                sampleVal = killHr
-                readout = string.format("%s Kills/hr", State.formatNumber(killHr))
-                metricKey = "combat:Kills"
-            end
-            pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "blitz")
-            if ctx.cmdSparkMetricKey ~= metricKey then
-                ctx.cmdSparkMetricKey = metricKey
-                lastRefreshAt["cmdSparkPush"] = now
-                pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { sampleVal }, readout)
-            elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-                lastRefreshAt["cmdSparkPush"] = now
-                pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, sampleVal, readout)
-            end
-        else
-            local activeStat = select(1, TrainService.resolveTargetStat())
-            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
-            if okEta and type(eta) == "table" and eta.stat then
-                local cur = tonumber(eta.current) or 0
-                local req = tonumber(eta.req) or 0
-                local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
-                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
-                local label = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
-                local valTxt = string.format("%.1f%% | ETA %s", pct, tostring(eta.etaText or "?"))
-                local roiStat = resolveAnchoredRoiStat(activeStat)
-                if tostring(roiStat) == tostring(eta.stat) then
-                    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
-                    if okRoi and type(roiInfo) == "table" then
-                        local effSec = tonumber(roiInfo.effectiveEtaSec)
-                        local baseSec = tonumber(eta.etaSec)
-                        if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
-                            valTxt = valTxt .. string.format(" (Eff %s)", State.formatDuration(effSec))
-                        end
-                    end
-                end
-                local metricKey = "train:" .. tostring(eta.stat)
-                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
-                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, pct, label, valTxt, "gold")
-                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "gold")
-                if ctx.cmdSparkMetricKey ~= metricKey then
-                    ctx.cmdSparkMetricKey = metricKey
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
-                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
-                end
-            else
-                local statKey = tostring(activeStat or "FS")
-                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
-                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
-                local metricKey = "fallback:" .. statKey
-                local readout = string.format("+%s/hr", State.formatNumber(rateHr))
-                pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, 100, "Quest Goals Met", statKey .. " Fallback", "active")
-                pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, "active")
-                if ctx.cmdSparkMetricKey ~= metricKey then
-                    ctx.cmdSparkMetricKey = metricKey
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { rateHr }, readout)
-                elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
-                    lastRefreshAt["cmdSparkPush"] = now
-                    pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, rateHr, readout)
-                end
-            end
+        local snap = TabCommand.getLiveGoalSnapshot()
+        pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
+        pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, snap.barColor)
+        if ctx.cmdSparkMetricKey ~= snap.metricKey then
+            ctx.cmdSparkMetricKey = snap.metricKey
+            lastRefreshAt["cmdSparkPush"] = now
+            pcall(ctx.cmdSparkChart.setSeries, ctx.cmdSparkChart, { snap.sampleVal }, snap.readout)
+        elseif (now - (lastRefreshAt["cmdSparkPush"] or 0)) >= 2.0 then
+            lastRefreshAt["cmdSparkPush"] = now
+            pcall(ctx.cmdSparkChart.push, ctx.cmdSparkChart, snap.sampleVal, snap.readout)
         end
     end
 

@@ -219,32 +219,7 @@ function GearService.unequipAllNow()
     return ok
 end
 
-function GearService.equipItem(uid)
-    if not uid then
-        return false
-    end
-    local ok = State.fireRemote({ "InvRequest", "Equip", { UID = uid } })
-    if ok then
-        Watcher.recordAction("GEAR", "Equipped item UID " .. tostring(uid))
-    end
-    return ok
-end
-
 -- --- Skin Slots (Update 1.24) ---
-local function isSkinEntry(entry, meta)
-    local t = string.lower(tostring((type(meta) == "table" and (meta.Type or meta.Category)) or (type(entry) == "table" and entry.Type) or ""))
-    if string.find(t, "skin", 1, true) then
-        return true
-    end
-    if type(meta) == "table" and (meta.IsSkin == true or meta.SkinSlot ~= nil) then
-        return true
-    end
-    if type(entry) == "table" and (entry.IsSkin == true or entry.SkinSlot ~= nil or entry.SlotName ~= nil) then
-        return true
-    end
-    return false
-end
-
 function GearService.getEquippableSkinItems()
     local data = State.getClientData()
     if type(data) ~= "table" then
@@ -507,19 +482,11 @@ local function getEquippedFunctionalAura(data, cfgItems)
     return nil
 end
 
-local function equipBestPresenceForStat(statCode)
+local function findBestPresenceAuraForStat(statCode, items, cfgItems)
     local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
-    if not fullStatName then
-        return nil
+    if not fullStatName or type(items) ~= "table" or type(cfgItems) ~= "table" then
+        return nil, -1, ""
     end
-    local data = State.getClientData()
-    local itemCfg = Registry.getItemConfig()
-    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
-    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-    if not items or not cfgItems or next(cfgItems) == nil then
-        return nil
-    end
-
     local bestUid = nil
     local bestPrimary = -1
     local bestTotal = -1
@@ -544,6 +511,22 @@ local function equipBestPresenceForStat(statCode)
             end
         end
     end
+    return bestUid, bestPrimary, bestName
+end
+
+local function equipBestPresenceForStat(statCode)
+    if not FULL_STAT_NAMES[tostring(statCode or "")] then
+        return nil
+    end
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
+    local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+    if not items or not cfgItems or next(cfgItems) == nil then
+        return nil
+    end
+
+    local bestUid, bestPrimary, bestName = findBestPresenceAuraForStat(statCode, items, cfgItems)
 
     if not bestUid or bestPrimary <= 0 then
         return true
@@ -575,29 +558,7 @@ function GearService.getActivePresenceInfo()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
     local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
     local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
-    local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
-    local bestUid = nil
-    local bestPrimary = -1
-    local bestTotal = -1
-    if fullStatName and items and cfgItems then
-        for itemId, rawQty in pairs(items) do
-            local qty = type(rawQty) == "number" and rawQty
-                or (type(rawQty) == "table" and (tonumber(rawQty.Amount) or tonumber(rawQty.Count) or tonumber(rawQty.Value) or tonumber(rawQty.Qty) or 0) or 0)
-            if qty > 0 then
-                local meta = cfgItems[itemId]
-                if type(meta) == "table" and meta.Type == "Aura" then
-                    local st = type(meta.Stat) == "table" and meta.Stat or {}
-                    local pBonus = tonumber(st[fullStatName]) or tonumber(st[activeStat]) or 0
-                    local tBonus = (tonumber(st.FistStrength) or 0) + (tonumber(st.BodyToughness) or 0) + (tonumber(st.PsychicPower) or 0)
-                    if pBonus > bestPrimary or (pBonus == bestPrimary and tBonus > bestTotal) then
-                        bestPrimary = pBonus
-                        bestTotal = tBonus
-                        bestUid = itemId
-                    end
-                end
-            end
-        end
-    end
+    local bestUid, bestPrimary = findBestPresenceAuraForStat(activeStat, items, cfgItems)
 
     local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     local charAccAura = nil

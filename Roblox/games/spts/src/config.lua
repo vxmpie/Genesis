@@ -14,14 +14,11 @@ local DEFAULTS = {
     tr_stat = "FS",
     tr_fallback_stat = "PP",
     tr_zone_mode = "Auto Best",
-    tr_manual_zone = "",
     tr_manual_zone_fs = "",
     tr_manual_zone_bt = "",
     tr_manual_zone_pp = "",
     tr_bt_mode = "Safe AFK",
     tr_bt_safety_mult = 2.5,
-    tr_bt_chain_overclock = true,
-    tr_bt_chain_overclock_steps = 4,
     tr_bt_hp_retreat = false,
     tr_bt_hp_retreat_pct = 35,
     tr_bt_hp_deep_retreat_pct = 25,
@@ -56,10 +53,6 @@ local DEFAULTS = {
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
     surv_evade_dest = "SafeZone",
-    surv_prox_dodge = false,
-    surv_prox_smart_only = true,
-    surv_prox_radius = 120,
-    surv_prox_action = "SafeZone",
     surv_prox_train_enabled = true,
     surv_prox_train_radius = 140,
     surv_prox_train_action = "SafeZone",
@@ -140,7 +133,6 @@ local DEFAULTS = {
     cb_mob_auto_dodge = true,
     cb_protect_alive_time = true,
     cb_avoid_unsafe_neighbor = true,
-    cb_bring_mobs = false,
     cb_hold_dumbbell = false,
 
     -- --- Auto Reputation / PvP Hunter ---
@@ -203,24 +195,14 @@ local DEFAULTS = {
     pack_auto_advance = false,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
-    _v58_bt_overclock_migrated = true,
-    _v581_climber_migrated = true,
-    _v581_autoload_synced = false,
-    _v582_climber_steps_synced = false,
 
-    -- --- Performance & Webhook ---
+    -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
     perf_hide_drop_vfx = false,
     perf_extreme_afk = false,
     perf_3d_disabled = false,
     perf_streamer_privacy = false,
     perf_auto_save = true,
-    wh_enabled = false,
-    wh_url = "",
-    wh_interval_min = 60,
-    wh_rare_drop = true,
-    wh_stall_alert_enabled = true,
-    wh_milestone_alert_enabled = true,
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     pause_all = false,
@@ -312,9 +294,6 @@ function Config.load()
         if values.surv_evade_dest == "High Sky" then
             values.surv_evade_dest = "SafeZone"
         end
-        if values.surv_prox_action == "High Sky" then
-            values.surv_prox_action = "SafeZone"
-        end
         if values.tr_dumbbell_fallback_spot == "High Sky (Safe)" then
             values.tr_dumbbell_fallback_spot = "Sky Perch (In-Bounds)"
         end
@@ -348,23 +327,6 @@ function Config.load()
             end
         end
         values._prox_profiles_migrated = true
-        dirty = true
-        lastChangeAt = os.clock()
-    end
-    if decoded._v58_bt_overclock_migrated ~= true then
-        if tonumber(values.tr_bt_chain_overclock_steps) == 1 then
-            values.tr_bt_chain_overclock_steps = 4
-        end
-        values._v58_bt_overclock_migrated = true
-        dirty = true
-        lastChangeAt = os.clock()
-    end
-    if decoded._v581_climber_migrated ~= true then
-        local curSteps = tonumber(values.tr_bt_chain_overclock_steps)
-        if curSteps == 1 or curSteps == 2 then
-            values.tr_bt_chain_overclock_steps = 4
-        end
-        values._v581_climber_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

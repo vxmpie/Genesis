@@ -24,11 +24,7 @@ local HOP_CACHE_TTL = 15
 
 -- --- Formatting & Validation Helpers ---
 function Theme.escapeRichText(str)
-    local s = tostring(str or "")
-    s = string.gsub(s, "&", "&amp;")
-    s = string.gsub(s, "<", "&lt;")
-    s = string.gsub(s, ">", "&gt;")
-    return s
+    return State.escapeRichText(str)
 end
 
 function Theme.isFiniteNum(v)

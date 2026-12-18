@@ -54,6 +54,7 @@ local State = {
     isSoulAttacking = false,
     isKillingIntentActive = false,
     isQuestTalking = false,
+    questTalkTarget = nil,
     isRollingPack = false,
     uiDodgeHopRequested = false,
     uiDodgeHopReason = nil,
@@ -206,6 +207,14 @@ function State.isServerVisited(jobId)
 end
 
 -- --- Number Formatting & Parsing ---
+function State.escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
 function State.formatNumber(n)
     local num = tonumber(n)
     if not num or num ~= num or num == math.huge or num == -math.huge then
@@ -1507,6 +1516,7 @@ function State.init()
     State.isBtDamaging = false
     State.isSoulAttacking = false
     State.isQuestTalking = false
+    State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
     State.lastSelfProjectileAt = 0
@@ -1601,6 +1611,7 @@ function State.destroy()
     State.isSoulAttacking = false
     State.isKillingIntentActive = false
     State.isQuestTalking = false
+    State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
     if activeDiedConn then

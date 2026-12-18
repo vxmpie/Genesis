@@ -57,10 +57,8 @@ function TabProgression.formatLiveEventsRichText()
         end
         table.insert(lines, "Event NPCs: " .. Theme.escapeRichText(table.concat(npcNames, ", ")))
     end
-    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
-        local statusTxt = q.done and "Completed"
-            or (q.allMet and "Ready to Claim" or ((q.readinessPct >= minReady) and "Eligible to Farm" or "Locked - Need More Power"))
+        local _, statusTxt = QuestService.getSpecialQuestStatus(q)
         table.insert(lines, string.format(
             "<b>%s</b> [%s] (Readiness: %.2f%%)",
             Theme.escapeRichText(q.name),
@@ -92,7 +90,15 @@ function TabProgression.formatRankProgressRichText()
         if type(info) ~= "table" then
             return ""
         end
-        local members = type(info.Members) == "table" and #info.Members or (tonumber(info.MemberCount) or 0)
+        local members = 0
+        if type(info.Members) == "table" then
+            for _ in pairs(info.Members) do
+                members = members + 1
+            end
+        end
+        if members == 0 then
+            members = tonumber(info.MemberCount) or 0
+        end
         local squadTp = tonumber(info.TotalPower or info.TP) or 0
         if members > 0 or squadTp > 0 then
             return string.format(" (%d members | TP %s)", members, State.formatNumber(squadTp))

@@ -60,7 +60,6 @@ local zoneClearedAt = {}
 local sidesteppedZones = {}
 local lastBlitzPrunedCount = 0
 local toggleSyncFn = nil
-local lastSimRadiusAt = 0
 local soulAttacking = false
 local killingIntentActive = false
 local soulTargetModel = nil
@@ -1639,18 +1638,6 @@ local function getBulletAimPos(mob)
     return basePos
 end
 
-local function canUseFSProjectileInZone(zone, unlocked, isManual, fs)
-    if type(zone) ~= "table" or type(unlocked) ~= "table" then
-        return false
-    end
-    local hasProj = isSkillAllowed("SpherePunch", unlocked) or isSkillAllowed("BulletPunch", unlocked)
-    if not hasProj then
-        return false
-    end
-    local zoneBt = (zone.bt > 0) and zone.bt or zone.tp
-    return isManual or (zoneBt > 0 and fs >= zoneBt * 0.5)
-end
-
 local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone)
     if not (mob and mob.hrp and mob.hrp.Parent) then
         return false
@@ -1776,28 +1763,6 @@ local function pickBestClusterPos(mobs, radius)
         end
     end
     return nil
-end
-
-local function bringZoneMobs(zone, mobs)
-    if Config.get("cb_bring_mobs") ~= true or type(mobs) ~= "table" or #mobs == 0 then
-        return nil
-    end
-    if type(sethiddenproperty) == "function" and LocalPlayer and (os.clock() - lastSimRadiusAt) >= 2.0 then
-        lastSimRadiusAt = os.clock()
-        pcall(sethiddenproperty, LocalPlayer, "SimulationRadius", math.huge)
-    end
-    local clusterPos = Vector3.new(zone.position.X, zone.position.Y, zone.position.Z)
-    for _, m in ipairs(mobs) do
-        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
-            pcall(function()
-                m.hrp.CanCollide = false
-                m.hrp.AssemblyLinearVelocity = Vector3.zero
-                m.hrp.AssemblyAngularVelocity = Vector3.zero
-                m.hrp.CFrame = CFrame.new(clusterPos)
-            end)
-        end
-    end
-    return clusterPos
 end
 
 local function pickClusterMob(liveMobs, clusterPos, fallbackMob)
@@ -1963,7 +1928,6 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     local targetPart = mob.hrp
     local spherePos = clusterPos or aoEPart.Position
-    local bringActive = Config.get("cb_bring_mobs") == true
     local favorFS = (not isManual) and ((fs >= pp * 1.25) or (fs > 0 and pp <= 0))
 
     local skillsFired = 0
@@ -1976,7 +1940,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
 
     if (not suppressSphere)
-        and (bringActive or clusterPos ~= nil)
+        and (clusterPos ~= nil)
         and allowSphereRange
         and isSkillAllowed("SpherePunch", unlocked)
         and isSkillReady("SpherePunch")
@@ -2796,12 +2760,7 @@ function CombatService.step()
     end
 
     local liveMobs = mobs or getActiveZoneLiveMonsters(zone)
-    local clusterPos = nil
-    if Config.get("cb_bring_mobs") == true then
-        clusterPos = bringZoneMobs(zone, liveMobs)
-    else
-        clusterPos = pickBestClusterPos(liveMobs, 30)
-    end
+    local clusterPos = pickBestClusterPos(liveMobs, 30)
     local aimPos = activeMob.hrp.Position
     local _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
     local liveHp = (activeMob.humanoid and activeMob.humanoid.Health) or activeMob.health or 0

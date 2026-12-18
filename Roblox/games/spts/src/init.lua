@@ -18,7 +18,6 @@ local RadarService = require("services/radar_service")
 local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
-local WebhookService = require("services/webhook_service")
 local UI = require("ui")
 
 -- --- Teardown ---
@@ -39,7 +38,6 @@ local function unload()
     KillLogService.destroy()
     RadarService.destroy()
     PerfService.destroy()
-    WebhookService.destroy()
     Watcher.destroy()
     Movement.cleanup()
     UI.destroy()
@@ -73,16 +71,6 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
 end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
-Watcher.setStallAlertHandler(function(title, detail)
-    WebhookService.notifyRareEvent(title, detail, true)
-end)
-
-GearService.setRareDropCallback(function(addedCount)
-    WebhookService.notifyRareEvent(
-        "SPTS New Equipment Drop",
-        string.format("Inventory gained +%d new item(s).", tonumber(addedCount) or 1)
-    )
-end)
 
 UI.init(unload)
 
@@ -131,9 +119,6 @@ task.spawn(function()
             profileCall("upgrade_auto", UpgradeService.stepAuto)
             profileCall("gear_auto", GearService.stepAuto)
             profileCall("killlog_step", KillLogService.step)
-            profileCall("webhook_summary", function()
-                WebhookService.stepSummary(Watcher.getPerfSnapshot().fps)
-            end)
         end
         profileCall("rolling_stats", function()
             State.sampleRollingStats(false)
@@ -157,7 +142,7 @@ task.spawn(function()
                 CombatService.resetTransientState()
             elseif State.isQuestTalking == true then
                 CombatService.resetTransientState()
-                State.setDoing("Quest: Talking to Sath", "Quest")
+                State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
             elseif State.isRollingPack == true then
                 CombatService.resetTransientState()
                 State.setDoing("Gear: Rolling Pack", "Gear")

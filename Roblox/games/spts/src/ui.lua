@@ -66,68 +66,23 @@ local function updateMiniHud(ctx, perf)
     end
     pcall(function()
         local fps = math.floor(tonumber(perf and perf.fps) or 0)
-        local rawHp = tonumber(State.getHpPercent())
-        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-        local mode = tostring(State.activeMode or "Idle")
-        local doing = tostring(State.doing or "Idle")
-        local activeLabel = formatCompactActivity(doing, mode)
+        local snap = TabCommand.getLiveGoalSnapshot()
+        local activeLabel = formatCompactActivity(snap.doing, snap.mode)
 
-        local status = "idle"
-        if State.paused == true or State.updateGuardPaused == true then
-            status = "paused"
-        elseif State.isEvading == true or State.isCombatRetreating == true then
-            status = "retreat"
-        elseif mode == "Combat" or string.sub(mode, 1, 5) == "Train" then
-            status = "active"
-        end
         if type(pill.setStatus) == "function" then
-            pill:setStatus(status)
+            pill:setStatus(snap.statusState)
         end
 
-        local line1 = string.format("%s | HP %d%% | %d FPS", activeLabel, hpPct, fps)
-        local line2 = ""
-        local pct = nil
-
-        if mode == "Combat" then
-            local gains = State.getSessionGains() or {}
-            local elapsed = math.max(1, tonumber(gains.elapsedSec) or 1)
-            local killHr = ((tonumber(gains.Kills) or 0) / elapsed) * 3600
-            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
-            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
-            local zone = tostring(State.currentZone or "None")
-            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(killHr), State.formatNumber(shardHr), zone)
-            pct = hpPct
-            if Config.get("cb_hunt_index_enabled") == true then
-                local okIdx, idxTxt = pcall(CombatService.getHuntIndexTelemetryText)
-                if okIdx and type(idxTxt) == "string" then
-                    local done, total = string.match(idxTxt, "(%d+)/(%d+)")
-                    if done and total and tonumber(total) > 0 then
-                        pct = math.clamp((tonumber(done) / tonumber(total)) * 100, 0, 100)
-                    end
-                end
-            end
+        local line1 = string.format("%s | HP %d%% | %d FPS", activeLabel, snap.hpPct, fps)
+        local line2
+        local pct = snap.progressPct
+        if snap.isCombat then
+            line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(snap.killHr), State.formatNumber(snap.shardHr), tostring(State.currentZone or "None"))
+        elseif snap.goalLabel ~= "Quest Goals Met" then
+            line2 = string.format("%s (%.0f%%) | %s | ETA %s", tostring(snap.activeStat or "FS"), pct, snap.rateText, snap.etaText)
         else
-            local activeStat = select(1, TrainService.resolveTargetStat())
-            local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
-            if okEta and type(eta) == "table" and eta.stat then
-                local cur = tonumber(eta.current) or 0
-                local req = math.max(1, tonumber(eta.req) or 1)
-                local qPct = math.clamp((cur / req) * 100, 0, 100)
-                local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
-                line2 = string.format(
-                    "%s (%.0f%%) | +%s/hr | ETA %s",
-                    tostring(eta.stat),
-                    qPct,
-                    State.formatNumber(rateHr),
-                    tostring(eta.etaText or "?")
-                )
-                pct = qPct
-            else
-                local statKey = tostring(activeStat or "FS")
-                local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
-                local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
-                line2 = string.format("%s | +%s/hr | %s", statKey, State.formatNumber(rateHr), tostring(State.currentZone or "Idle"))
-            end
+            line2 = string.format("%s | %s", snap.rateText, tostring(State.currentZone or "Idle"))
+            pct = nil
         end
 
         if type(pill.setText) == "function" then
@@ -226,42 +181,7 @@ local function updateAfkOverlay(ctx, perf)
         return
     end
     pcall(function()
-        local mode = tostring(State.activeMode or "Idle")
-        local doing = tostring(State.doing or "Idle")
-        local statusTag, statusState = "ACTIVE", "active"
-        if State.paused == true or State.updateGuardPaused == true then
-            statusTag, statusState = "PAUSED", "paused"
-        elseif State.isEvading == true or State.isCombatRetreating == true then
-            statusTag, statusState = "RETREAT", "retreat"
-        elseif mode == "Combat" or string.find(doing, "Blitz", 1, true) then
-            statusTag, statusState = "BLITZ", "blitz"
-        end
-        local activeStat = select(1, TrainService.resolveTargetStat())
-        local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
-        local goalLabel = "Active Goal"
-        local pct, etaText = 0, "?"
-        local rateText = "--"
-        if mode == "Combat" then
-            local shardSec = tonumber(State.getRollingRatePerSec("Shards")) or 0
-            local shardHr = (Theme.isFiniteNum(shardSec) and shardSec > 0) and (shardSec * 3600) or 0
-            rateText = string.format("+%s Shards/hr", State.formatNumber(shardHr))
-            goalLabel = "Combat: " .. tostring(State.currentZone or "Mob Farm")
-            pct = tonumber(State.getHpPercent()) or 0
-            etaText = "Live"
-        elseif okEta and type(eta) == "table" and eta.stat then
-            local cur = tonumber(eta.current) or 0
-            local req = math.max(1, tonumber(eta.req) or 1)
-            pct = math.clamp((cur / req) * 100, 0, 100)
-            etaText = tostring(eta.etaText or "?")
-            goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
-            local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
-            rateText = string.format("+%s/hr", State.formatNumber(rateHr))
-        else
-            local statKey = tostring(activeStat or "FS")
-            local rSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
-            local rHr = (Theme.isFiniteNum(rSec) and rSec > 0) and (rSec * 3600) or 0
-            rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rHr))
-        end
+        local snap = TabCommand.getLiveGoalSnapshot()
         local gains = State.getSessionGains() or {}
         local gainsText = string.format(
             "Kills +%s | Shards +%s\nTP +%s",
@@ -269,28 +189,26 @@ local function updateAfkOverlay(ctx, perf)
             State.formatNumber(tonumber(gains.Shards) or 0),
             State.formatNumber(tonumber(gains.TP) or 0)
         )
-        local rawHp = tonumber(State.getHpPercent())
-        local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
         local fps = math.floor(tonumber(perf and perf.fps) or 0)
         local ram = math.floor(tonumber(perf and perf.ramMB) or 0)
         local sysText = string.format(
             "HP %d%% | Deaths %d\nHops %d | %d FPS | %dMB",
-            hpPct,
+            snap.hpPct,
             tonumber(State.deaths) or 0,
             tonumber(State.hopCount) or 0,
             fps,
             ram
         )
         ov:update({
-            statusTag = statusTag,
-            statusState = statusState,
-            mode = (doing ~= "" and doing ~= "Idle") and doing or mode,
+            statusTag = snap.statusTag,
+            statusState = snap.statusState,
+            mode = (snap.doing ~= "" and snap.doing ~= "Idle") and snap.doing or snap.mode,
             zoneLine = string.format("Zone: %s | Target: %s", tostring(State.currentZone or "None"), tostring(State.combatTarget or "None")),
             trace = "Trace: " .. TabCommand.resolveDecisionTrace(),
-            goalLabel = goalLabel,
-            progressPct = pct,
-            etaText = etaText,
-            rateText = rateText,
+            goalLabel = snap.goalLabel,
+            progressPct = snap.progressPct,
+            etaText = snap.etaText,
+            rateText = snap.rateText,
             gainsText = gainsText,
             sysText = sysText,
             isPaused = State.paused == true or State.updateGuardPaused == true,
@@ -388,9 +306,6 @@ local function attachUniversalTab(hub)
             dumper = UniversalDumper,
             buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
             onTiming = Watcher.recordTiming,
-            fallbackWebhookUrl = function()
-                return tostring(Config.get("wh_url") or "")
-            end,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
                     Watcher.recordAction(
@@ -445,91 +360,6 @@ local function attachUniversalTab(hub)
         UI.universalCtrl = univCtrl
         PerfService.setUniversalController(univCtrl)
     end
-end
-
-local function patchObsidianAutoloadSteps(hub, targetSteps)
-    local autoloadPath = "GenesisHub/settings/SPTS/autoload.txt"
-    if type(isfile) ~= "function" or type(readfile) ~= "function" or not isfile(autoloadPath) then
-        return
-    end
-    local okName, rawName = pcall(readfile, autoloadPath)
-    local profileName = (okName and type(rawName) == "string") and rawName:match("^%s*(.-)%s*$") or ""
-    if profileName == "" or profileName == "none" then
-        return
-    end
-    local profilePath = "GenesisHub/settings/SPTS/" .. profileName .. ".json"
-    if not isfile(profilePath) then
-        return
-    end
-    local patched = false
-    if type(writefile) == "function" then
-        local okJson, rawJson = pcall(readfile, profilePath)
-        if okJson and type(rawJson) == "string" and #rawJson > 0 then
-            local okDec, decoded = pcall(function()
-                return game:GetService("HttpService"):JSONDecode(rawJson)
-            end)
-            if okDec and type(decoded) == "table" and type(decoded.objects) == "table" then
-                local found = false
-                if type(decoded.objects.tr_bt_chain_overclock_steps) == "table" then
-                    decoded.objects.tr_bt_chain_overclock_steps.value = targetSteps
-                    found = true
-                elseif decoded.objects.tr_bt_chain_overclock_steps ~= nil then
-                    decoded.objects.tr_bt_chain_overclock_steps = targetSteps
-                    found = true
-                else
-                    for _, item in ipairs(decoded.objects) do
-                        if type(item) == "table" and item.idx == "tr_bt_chain_overclock_steps" then
-                            item.value = targetSteps
-                            found = true
-                        end
-                    end
-                end
-                if found then
-                    local okEnc, encoded = pcall(function()
-                        return game:GetService("HttpService"):JSONEncode(decoded)
-                    end)
-                    if okEnc and type(encoded) == "string" then
-                        local okWrite = pcall(writefile, profilePath, encoded)
-                        patched = okWrite == true
-                    end
-                end
-            end
-        end
-    end
-    if (not patched) and hub and hub.SaveManager and type(hub.SaveManager.Save) == "function" then
-        pcall(function()
-            hub.SaveManager:Save(profileName)
-        end)
-    end
-end
-
-local function syncAutoloadMigrations(hub)
-    if Config.get("_v582_climber_steps_synced") == true then
-        return
-    end
-    task.delay(1.0, function()
-        if not (UI.running and State.running) then
-            return
-        end
-        if Config.get("_v582_climber_steps_synced") == true then
-            return
-        end
-        local curSteps = tonumber(Config.get("tr_bt_chain_overclock_steps"))
-        local optSteps = (hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps)
-            and tonumber(hub.Options.tr_bt_chain_overclock_steps.Value)
-            or nil
-        if curSteps == 1 or curSteps == 2 or optSteps == 1 or optSteps == 2 then
-            Config.set("tr_bt_chain_overclock_steps", 4)
-            if hub and hub.Options and hub.Options.tr_bt_chain_overclock_steps and hub.Options.tr_bt_chain_overclock_steps.SetValue then
-                pcall(function()
-                    hub.Options.tr_bt_chain_overclock_steps:SetValue(4)
-                end)
-            end
-            patchObsidianAutoloadSteps(hub, 4)
-        end
-        Config.set("_v582_climber_steps_synced", true)
-        Config.flushIfDirty(true)
-    end)
 end
 
 local function attachSettingsTab(hub, onUnload)
@@ -701,7 +531,6 @@ function UI.init(onUnload)
 
         splash:setStep(5, "Attaching Settings & SaveManager...")
         attachSettingsTab(hub, onUnload)
-        syncAutoloadMigrations(hub)
     end)
     splash:finish()
     if not okTabs then

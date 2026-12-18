@@ -12,7 +12,6 @@ local RadarService = require("services/radar_service")
 local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
-local WebhookService = require("services/webhook_service")
 local Theme = require("ui/theme")
 
 -- --- Module ---
@@ -90,38 +89,6 @@ local function buildPerfAfkBox(ctx, tab)
                 local nextVis = not ctx.afkOverlay:isVisible()
                 ctx.afkOverlay:setVisible(nextVis)
             end
-        end,
-    })
-end
-
-local function buildWebhookSubTab(ctx, box)
-    local hub = ctx.hub
-    Theme.addToggle(box, "wh_enabled", "Scheduled Webhook", "Send periodic session stats embed to Discord")
-    box:AddInput("wh_url", {
-        Default = tostring(Config.get("wh_url") or ""),
-        Text = "Discord Webhook URL",
-        Finished = true,
-        Callback = function(val)
-            Config.set("wh_url", tostring(val))
-        end,
-    })
-    Theme.addSlider(box, "wh_interval_min", "Summary Interval", 10, 180, 0, " min")
-    Theme.addToggle(box, "wh_rare_drop", "Alert Rank & Gear Drops", "Send instant alert on Rank change or new gear drops")
-    Theme.addToggle(box, "wh_stall_alert_enabled", "Alert Rate Drop / Stall", "Send Discord alert if active training rate drops or stalls")
-    Theme.addToggle(box, "wh_milestone_alert_enabled", "Alert Major Milestones", "Send Discord alert on training mode switches, quests, ranks, and multiplier upgrades")
-    hub:addPairedButtons(box, {
-        Text = "Send Test",
-        Tooltip = "Send test webhook embed",
-        Func = function()
-            local ok, err = WebhookService.sendTest()
-            hub:notify("Webhook", ok and "Test webhook queued" or tostring(err), 3, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Send Now",
-        Tooltip = "Send session summary embed now",
-        Func = function()
-            local ok, err = WebhookService.sendSummaryNow(Watcher.getPerfSnapshot().fps)
-            hub:notify("Webhook", ok and "Summary embed queued" or tostring(err), 3, ok and "check" or "alert-triangle")
         end,
     })
 end
@@ -230,13 +197,8 @@ function TabSystem.build(ctx)
         buildPerfAfkBox(ctx, tab)
     end)
 
-    local rightTabbox = hub:addRightTabbox(tab, "Telemetry & Debug")
-    local whBox = (rightTabbox and rightTabbox:AddTab("Webhook")) or hub:addRightGroupbox(tab, "Webhook", "bell")
-    local diagBox = (rightTabbox and rightTabbox:AddTab("Debug")) or hub:addRightGroupbox(tab, "Debug", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Debug", "terminal")
 
-    Theme.safeSection(hub, Watcher, "System/Webhook", function()
-        buildWebhookSubTab(ctx, whBox)
-    end)
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)
     end)

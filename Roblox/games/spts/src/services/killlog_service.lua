@@ -58,10 +58,6 @@ local lastAutoRefreshAt = 0
 local lastRelCheckAt = 0
 
 -- --- Helpers ---
-local function sanitizeRichText(text)
-    return tostring(text or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
-end
-
 local function formatDefeatCause(row)
     local cause = tostring(row.X or "Unknown")
     local label = NON_PLAYER_CAUSE_LABELS[cause] or cause
@@ -684,7 +680,7 @@ function KillLogService.getSummaryText()
         end
         local worstPart = ""
         if dStats.maxAliveLostMin > 0 and #dStats.worstCause > 0 then
-            worstPart = " | Worst: " .. sanitizeRichText(dStats.worstCause)
+            worstPart = " | Worst: " .. State.escapeRichText(dStats.worstCause)
         end
         table.insert(lines, string.format(
             '<font color="%s">Alive Lost Max: %dm | AFK: %d | 5h+: %d | 24h+: %d%s</font>',

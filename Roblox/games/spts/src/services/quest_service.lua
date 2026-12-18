@@ -43,14 +43,6 @@ local lastSpecialClaimAt = 0
 local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 
-local function escapeRichTextLocal(str)
-    local s = tostring(str or "")
-    s = string.gsub(s, "&", "&amp;")
-    s = string.gsub(s, "<", "&lt;")
-    s = string.gsub(s, ">", "&gt;")
-    return s
-end
-
 local function isSurvivalBusy()
     return State.isDead == true
         or State.isEvading == true
@@ -151,7 +143,7 @@ function QuestService.getDetailedMainQuestText()
             local tag = r.met and "[DONE]" or "[IN PROGRESS]"
             table.insert(lines, string.format(
                 "%s: %s / %s (%d%%) %s",
-                escapeRichTextLocal(name),
+                State.escapeRichText(name),
                 State.formatNumber(r.current),
                 State.formatNumber(r.req),
                 pct,
@@ -165,22 +157,32 @@ function QuestService.getDetailedMainQuestText()
     return table.concat(lines, "\n")
 end
 
+function QuestService.getSpecialQuestStatus(q)
+    if type(q) ~= "table" then
+        return "[Locked]", "Unavailable"
+    end
+    if q.done == true then
+        return "[DONE]", "Completed"
+    end
+    if q.started ~= true then
+        return "[Not Accepted]", "Not Accepted"
+    end
+    if q.allMet == true then
+        return "[READY]", "Ready to Claim"
+    end
+    local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    local pct = tonumber(q.readinessPct) or 0
+    local detail = (pct >= minReady) and "Active - Eligible to Farm" or "Active - Need More Power"
+    return "[Active]", detail
+end
+
 function QuestService.getSpecialQuestText()
     local snap = Registry.getLiveEventsSnapshot()
     local quests = type(snap) == "table" and snap.quests or nil
     local lines = {}
     if type(quests) == "table" and #quests > 0 then
         for _, q in ipairs(quests) do
-            local status
-            if q.done == true then
-                status = "[DONE]"
-            elseif q.started ~= true then
-                status = "[Not Accepted]"
-            elseif q.allMet == true then
-                status = "[READY]"
-            else
-                status = "[Active]"
-            end
+            local status = QuestService.getSpecialQuestStatus(q)
             local pct = tonumber(q.readinessPct) or 0
             table.insert(lines, string.format("%s: %.1f%% %s", tostring(q.name or q.id), pct, status))
         end
@@ -531,6 +533,7 @@ function QuestService.claimMainNow(force)
     local lastAdvErr = nil
 
     State.isQuestTalking = true
+    State.questTalkTarget = "Sath"
     local okRun, runErr = pcall(function()
         Movement.setNoclip(false)
         Movement.hideSkyPad()
@@ -626,6 +629,7 @@ function QuestService.claimMainNow(force)
         end
     end)
     State.isQuestTalking = false
+    State.questTalkTarget = nil
 
     if not okRun then
         Watcher.recordAction("QUEST_ERR", tostring(runErr))
@@ -1039,34 +1043,6 @@ function QuestService.tpToSpecialNpc(npcKey)
     return true
 end
 
-function QuestService.talkToSpecialNpc(npcKey)
-    local now = os.clock()
-    if (now - lastSpecialNpcTalkAt) < 3.0 then
-        return false, "throttled"
-    end
-    local rem = getSpecialNpcRemote()
-    if not rem then
-        return false, "SpecialNpcRemote not found"
-    end
-    local _, part = Registry.findSpecialNpcModel(npcKey)
-    if part then
-        local hrp = State.getHRP()
-        if not hrp or (hrp.Position - part.Position).Magnitude > 16 then
-            Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, 4)), { skyPlatform = false })
-            task.wait(0.20)
-        end
-    end
-    lastSpecialNpcTalkAt = os.clock()
-    local ok = pcall(function()
-        rem:FireServer({ "Talk", tostring(npcKey) })
-    end)
-    if ok then
-        State.remoteCount = State.remoteCount + 1
-        Watcher.recordAction("EVENT_NPC", "Talked to " .. tostring(npcKey))
-    end
-    return ok
-end
-
 local function getSpecialNpcMsgFrame()
     local sg = getQuestScreenGui()
     local frame = sg and sg:FindFirstChild("SpecialNpcMsgFrame") or nil
@@ -1163,6 +1139,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
     local talkDist = tonumber(talkDistance) or 7.5
     local safeDist = math.max(3, math.min(talkDist - 1.5, 8))
     State.isQuestTalking = true
+    State.questTalkTarget = tostring(npcKey)
     local okSeq, seqErr = pcall(function()
         local curHrp = State.getHRP()
         if not curHrp or (curHrp.Position - part.Position).Magnitude > safeDist then
@@ -1217,6 +1194,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         end
     end)
     State.isQuestTalking = false
+    State.questTalkTarget = nil
     if not okSeq then
         return false, tostring(seqErr)
     end
