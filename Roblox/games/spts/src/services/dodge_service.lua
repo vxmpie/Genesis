@@ -215,27 +215,6 @@ function DodgeService.setCounterHandler(fn)
     counterHandler = fn
 end
 
-local function hasNearbyThreatPlayer(centerPos, radius)
-    if not centerPos then
-        return false, nil
-    end
-    local r = tonumber(radius) or 160
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
-            local pChar = plr.Character
-            local pHum = pChar:FindFirstChildOfClass("Humanoid")
-            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
-            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
-            if pHum and pHum.Health > 0 and not inSafe and pHrp then
-                if (pHrp.Position - centerPos).Magnitude <= r then
-                    return true, plr
-                end
-            end
-        end
-    end
-    return false, nil
-end
-
 local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if State.paused or State.isQuestTalking then
         return
@@ -661,34 +640,79 @@ local function handleRemoteClientEvent(...)
         end
         local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
             or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-        if not isPullOrReap then
+        if isPullOrReap then
+            local targetsMe = false
+            local attackerPlr = nil
+            for i = 3, 6 do
+                local v = args[i]
+                if typeof(v) == "Instance" then
+                    if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
+                        targetsMe = true
+                    elseif v:IsA("Player") and v ~= LocalPlayer then
+                        attackerPlr = v
+                    elseif v:IsA("Model") then
+                        local plr = Players:GetPlayerFromCharacter(v)
+                        if plr and plr ~= LocalPlayer then
+                            attackerPlr = plr
+                        end
+                    end
+                end
+            end
+            if targetsMe then
+                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+                    and subTag or vfxTag
+                if not attackerPlr then
+                    attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+                end
+                if attackerPlr and attackerPlr ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
+                end
+            end
             return
         end
-        local targetsMe = false
-        local attackerPlr = nil
+
+        local genericAttacker = nil
+        local genericTargetsMe = false
         for i = 3, 6 do
             local v = args[i]
             if typeof(v) == "Instance" then
                 if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
-                    targetsMe = true
-                elseif v:IsA("Player") and v ~= LocalPlayer then
-                    attackerPlr = v
-                elseif v:IsA("Model") then
-                    local plr = Players:GetPlayerFromCharacter(v)
-                    if plr and plr ~= LocalPlayer then
-                        attackerPlr = plr
+                    genericTargetsMe = true
+                elseif not genericAttacker then
+                    local cand = nil
+                    if v:IsA("Player") then
+                        cand = v
+                    elseif v:IsA("Model") then
+                        cand = Players:GetPlayerFromCharacter(v)
+                    end
+                    if cand and cand ~= LocalPlayer
+                        and not State.isFriendCached(cand, false)
+                        and not KillLogService.isAllySquadMember(cand)
+                    then
+                        genericAttacker = cand
                     end
                 end
             end
         end
-        if targetsMe then
-            local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-                and subTag or vfxTag
-            if not attackerPlr then
-                attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+        if genericAttacker then
+            local aoeHit = false
+            if not genericTargetsMe then
+                for i = 4, 7 do
+                    local payload = args[i]
+                    if type(payload) == "table" then
+                        local vPos = payload.Floor or payload.Position or payload.Pos or payload.TargetPos or payload.Center or payload.Origin
+                        if typeof(vPos) == "Vector3" then
+                            local rad = (tonumber(payload.Radius or payload.Range or payload.AoE) or 30) + 6
+                            if (vPos - myHrp.Position).Magnitude <= rad then
+                                aoeHit = true
+                                break
+                            end
+                        end
+                    end
+                end
             end
-            if attackerPlr and attackerPlr ~= LocalPlayer then
-                tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
+            if genericTargetsMe or aoeHit then
+                tryCounterOrDodgePlayer(genericAttacker, nil, "SpecialVFX:" .. vfxTag, 0)
             end
         end
     end
@@ -836,7 +860,7 @@ function DodgeService.step()
     end
     if now >= dodgeReturnAt or now >= dodgeHardCapAt then
         local retCf = savedReturnCFrame
-        local threatStillCamping = retCf and select(1, hasNearbyThreatPlayer(retCf.Position, 160)) or false
+        local threatStillCamping = retCf and select(1, KillLogService.hasNearbyThreatPlayer(retCf.Position, 160)) or false
         if threatStillCamping then
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)

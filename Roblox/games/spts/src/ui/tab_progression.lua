@@ -68,7 +68,7 @@ function TabProgression.formatLiveEventsRichText()
         for _, g in ipairs(q.goals or {}) do
             table.insert(lines, string.format(
                 "  %s: %s / %s (%.2f%%)",
-                Theme.escapeRichText(g.statCode),
+                Theme.escapeRichText(g.statCode or g.kind or "Goal"),
                 State.formatNumber(g.current),
                 State.formatNumber(g.req),
                 tonumber(g.pct) or 0
@@ -215,66 +215,136 @@ local function buildLiveEventsSubTab(ctx, box)
     Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
     Theme.addToggle(box, "event_auto_accept_enabled", "Auto-Accept Special Quests", "Automatically talk to released Special Event NPCs to start unaccepted quests")
     Theme.addToggle(box, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
+    local npcLookup = {}
+    local function buildEventNpcOpts()
+        local opts = {}
+        npcLookup = {}
+        local snap = Registry.getLiveEventsSnapshot() or {}
+        for _, n in ipairs(snap.npcs or {}) do
+            if type(n) == "table" and type(n.key) == "string" and #n.key > 0 then
+                local lbl = string.format("%s (%s)", tostring(n.name or n.key), tostring(n.kind or "NPC"))
+                table.insert(opts, lbl)
+                npcLookup[lbl] = n.key
+            end
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Live Event NPCs)")
+        end
+        return opts
+    end
+    local npcOpts = buildEventNpcOpts()
+    ctx.eventNpcOpts = npcOpts
+    local selectedEventNpc = npcOpts[1]
+    local eventNpcDd = box:AddDropdown("event_npc_dd", {
+        Values = npcOpts,
+        Default = npcOpts[1],
+        Text = "Live Event NPC",
+        Callback = function(val)
+            selectedEventNpc = tostring(val)
+        end,
+    })
+    local function refreshEventNpcDropdown()
+        local fresh = buildEventNpcOpts()
+        ctx.eventNpcOpts = fresh
+        if not npcLookup[selectedEventNpc] then
+            selectedEventNpc = fresh[1]
+        end
+        local dd = eventNpcDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.event_npc_dd)
+        if dd and type(dd.SetValues) == "function" then
+            pcall(dd.SetValues, dd, fresh)
+            pcall(dd.SetValue, dd, selectedEventNpc)
+        end
+    end
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, refreshEventNpcDropdown)
+    end
     hub:addPairedButtons(box, {
-        Text = "Frost NPC",
-        Tooltip = "Teleport to Frost Wraith special event NPC",
+        Text = "Warp NPC",
+        Tooltip = "Teleport to selected live event NPC",
         Func = function()
-            local ok, err = QuestService.tpToSpecialNpc("FrostWraith")
-            hub:notify("Live Event", ok and "Warped to Frost Wraith" or tostring(err), 2, ok and "compass" or "alert-triangle")
+            local npcKey = npcLookup[tostring(selectedEventNpc)]
+            if not npcKey then
+                hub:notify("Live Event", "No live event NPC selected", 2, "alert-triangle")
+                return
+            end
+            local ok, err = QuestService.tpToSpecialNpc(npcKey)
+            hub:notify("Live Event", ok and ("Warped to " .. tostring(selectedEventNpc)) or tostring(err), 2, ok and "compass" or "alert-triangle")
         end,
     }, {
-        Text = "Demon NPC",
-        Tooltip = "Teleport to Demon Broker special event NPC",
+        Text = "Refresh NPCs",
+        Tooltip = "Re-scan live event NPCs from SPTS modules",
         Func = function()
-            local ok, err = QuestService.tpToSpecialNpc("DemonBroker")
-            hub:notify("Live Event", ok and "Warped to Demon Broker" or tostring(err), 2, ok and "compass" or "alert-triangle")
+            Registry.refresh()
+            refreshEventNpcDropdown()
+            local cnt = 0
+            for _ in pairs(npcLookup) do
+                cnt = cnt + 1
+            end
+            hub:notify("Live Event", string.format("Found %d live event NPC(s)", cnt), 2, "refresh-cw")
         end,
     })
 
-    local skills = Registry.getUnlockedSkills()
-    local specialList = type(skills) == "table" and skills.SpecialSkills or {}
-    if type(specialList) == "table" and #specialList > 0 then
-        local modeOpts = {}
-        local modeLookup = {}
-        local sCfg = Registry.getSpecialSkillConfig()
-        for _, skillId in ipairs(specialList) do
-            local modes = nil
-            if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
-                local okM, resM = pcall(sCfg.GetModes, skillId)
-                if okM and type(resM) == "table" then
-                    modes = resM
+    local modeLookup = {}
+    local function buildSpecialModeOpts()
+        local opts = {}
+        modeLookup = {}
+        local skills = Registry.getUnlockedSkills()
+        local specialList = type(skills) == "table" and skills.SpecialSkills or {}
+        if type(specialList) == "table" and #specialList > 0 then
+            local sCfg = Registry.getSpecialSkillConfig()
+            for _, skillId in ipairs(specialList) do
+                local modes = nil
+                if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
+                    local okM, resM = pcall(sCfg.GetModes, skillId)
+                    if okM and type(resM) == "table" then
+                        modes = resM
+                    end
                 end
-            end
-            if type(modes) == "table" then
-                for k, v in pairs(modes) do
-                    local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
-                    if mName then
-                        local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
-                        table.insert(modeOpts, opt)
-                        modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                if type(modes) == "table" then
+                    for k, v in pairs(modes) do
+                        local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
+                        if mName then
+                            local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
+                            table.insert(opts, opt)
+                            modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                        end
                     end
                 end
             end
+            table.sort(opts)
         end
-        table.sort(modeOpts)
-        if #modeOpts > 0 then
-            box:AddDropdown("special_skill_mode_dd", {
-                Values = modeOpts,
-                Default = modeOpts[1],
-                Text = "Special Skill Mode",
-                Callback = function(val)
-                    local item = modeLookup[tostring(val)]
-                    if item then
-                        State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+        return opts, specialList
+    end
+
+    local modeOpts, specialList = buildSpecialModeOpts()
+    if #modeOpts > 0 then
+        local modeDd = box:AddDropdown("special_skill_mode_dd", {
+            Values = modeOpts,
+            Default = modeOpts[1],
+            Text = "Special Skill Mode",
+            Callback = function(val)
+                local item = modeLookup[tostring(val)]
+                if item then
+                    State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+                end
+            end,
+        })
+        if type(ctx.dynamicRefreshers) == "table" then
+            table.insert(ctx.dynamicRefreshers, function()
+                local fresh = buildSpecialModeOpts()
+                if #fresh > 0 then
+                    local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
+                    if dd and type(dd.SetValues) == "function" then
+                        pcall(dd.SetValues, dd, fresh)
                     end
-                end,
-            })
-        else
-            box:AddLabel({
-                Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
-                DoesWrap = true,
-            })
+                end
+            end)
         end
+    elseif type(specialList) == "table" and #specialList > 0 then
+        box:AddLabel({
+            Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
+            DoesWrap = true,
+        })
     else
         box:AddLabel({
             Text = "Special Skill Mode: No Special Skills unlocked yet",
@@ -519,15 +589,19 @@ local function buildPacksShopSubTab(ctx, box)
         Text = (okPlan and type(initPlanTxt) == "string") and initPlanTxt or "<b>Pack Planner:</b> Loading...",
         DoesWrap = true,
     }))
-    local packOpts = {}
-    for _, p in ipairs(Registry.getPacks()) do
-        table.insert(packOpts, p.label)
+    local function buildPackOpts()
+        local list = {}
+        for _, p in ipairs(Registry.getPacks()) do
+            table.insert(list, p.label)
+        end
+        if #list == 0 then
+            table.insert(list, "#1 Default Pack")
+        end
+        return list
     end
-    if #packOpts == 0 then
-        table.insert(packOpts, "#1 Default Pack")
-    end
+    local packOpts = buildPackOpts()
     ctx.packOpts = packOpts
-    box:AddDropdown("pack_select_dd", {
+    local packDd = box:AddDropdown("pack_select_dd", {
         Values = packOpts,
         Default = Theme.findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
         Text = "Shard Collector Pack",
@@ -536,6 +610,17 @@ local function buildPacksShopSubTab(ctx, box)
             Config.set("pack_id", id)
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildPackOpts()
+            ctx.packOpts = fresh
+            local dd = packDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.pack_select_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, Theme.findOptionByPattern(fresh, Config.get("pack_id"), "^#(%d+)"))
+            end
+        end)
+    end
     box:AddDropdown("pack_roll_count_dd", {
         Values = { "1", "3", "9" },
         Default = tostring(Config.get("pack_roll_count") or 1),
@@ -563,8 +648,15 @@ local function buildPacksShopSubTab(ctx, box)
         Func = function()
             local id = tonumber(Config.get("pack_id")) or 1
             local cnt = tonumber(Config.get("pack_roll_count")) or 1
-            GearService.rollPack(id, cnt)
-            hub:notify("Shard Pack", string.format("Rolled Pack #%d x%d", id, cnt), 2, "sparkles")
+            task.spawn(function()
+                local ok = GearService.rollPack(id, cnt, { force = true })
+                hub:notify(
+                    "Shard Pack",
+                    ok and string.format("Rolled Pack #%d x%d", id, cnt) or string.format("Roll Pack #%d x%d did not deduct Shards", id, cnt),
+                    2,
+                    ok and "sparkles" or "alert-triangle"
+                )
+            end)
         end,
     }, {
         Text = "Next Unowned",
@@ -592,18 +684,23 @@ local function buildPacksShopSubTab(ctx, box)
         box:AddDivider()
     end
 
-    local shopItems = Registry.getShopItems()
-    local shopOpts = {}
     local shopLookup = {}
-    for _, it in ipairs(shopItems) do
-        table.insert(shopOpts, it.label)
-        shopLookup[it.label] = it.id
+    local function buildShopOpts()
+        local opts = {}
+        shopLookup = {}
+        for _, it in ipairs(Registry.getShopItems()) do
+            table.insert(opts, it.label)
+            shopLookup[it.label] = it.id
+        end
+        if #opts == 0 then
+            table.insert(opts, "(No Shop Items Loaded)")
+        end
+        return opts
     end
-    if #shopOpts == 0 then
-        table.insert(shopOpts, "(No Shop Items Loaded)")
-    end
+    local shopOpts = buildShopOpts()
+    ctx.shopOpts = shopOpts
     local selectedShopLabel = shopOpts[1]
-    box:AddDropdown("shop_item_dd", {
+    local shopDd = box:AddDropdown("shop_item_dd", {
         Values = shopOpts,
         Default = shopOpts[1],
         Text = "Exclusive Shop Item",
@@ -611,6 +708,20 @@ local function buildPacksShopSubTab(ctx, box)
             selectedShopLabel = tostring(val)
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildShopOpts()
+            ctx.shopOpts = fresh
+            if not shopLookup[selectedShopLabel] then
+                selectedShopLabel = fresh[1]
+            end
+            local dd = shopDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.shop_item_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, selectedShopLabel)
+            end
+        end)
+    end
     box:AddButton({
         Text = "Buy Selected Shop Item",
         Func = function()

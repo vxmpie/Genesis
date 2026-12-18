@@ -39,15 +39,20 @@ local function buildMobBlitzSubTab(ctx, box)
         end,
     })
 
-    local zoneOpts = {}
-    for _, z in ipairs(Registry.getMonsterZones()) do
-        table.insert(zoneOpts, z.label)
+    local function buildManualZoneOpts()
+        local list = {}
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            table.insert(list, z.label)
+        end
+        if #list == 0 then
+            table.insert(list, "Zone 1")
+        end
+        return list
     end
-    if #zoneOpts == 0 then
-        table.insert(zoneOpts, "Zone 1")
-    end
+    local zoneOpts = buildManualZoneOpts()
+    ctx.combatZoneOpts = zoneOpts
     local manualZoneDep = hub:addDependencyBox(box)
-    manualZoneDep:AddDropdown("cb_manual_zone_dd", {
+    local manualZoneDd = manualZoneDep:AddDropdown("cb_manual_zone_dd", {
         Values = zoneOpts,
         Default = Theme.findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
         Text = "Manual Monster Zone",
@@ -57,8 +62,20 @@ local function buildMobBlitzSubTab(ctx, box)
         end,
     })
     Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildManualZoneOpts()
+            ctx.combatZoneOpts = fresh
+            local dd = manualZoneDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_manual_zone_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, Theme.findOptionByPattern(fresh, Config.get("cb_manual_zone"), "Zone (%d+)"))
+            end
+        end)
+    end
 
-    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
+    local sweepMaxZone = math.max(10, #Registry.getMonsterZones() + 5)
+    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, sweepMaxZone, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
 
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
@@ -78,9 +95,11 @@ end
 
 local function buildHuntIndexSubTab(ctx, box)
     local hub = ctx.hub
+    local initSets = Registry.getHuntIndexStatus()
+    local totalSets = type(initSets) == "table" and #initSets or 0
     ctx.huntIndexBar = hub:addProgressBar(box, {
         label = "Hunt Index Sets",
-        valueText = "0/10 Sets",
+        valueText = string.format("0/%d Sets", totalSets),
         progress = 0,
         state = "gold",
     })
@@ -240,8 +259,9 @@ local function buildSafetySubTab(ctx, box)
     Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
     Theme.addToggle(box, "cb_avoid_unsafe_neighbor", "Avoid Unsafe Neighbor Aggro", "Dynamically prevents targeting or splashing stronger unsafe neighboring zones; adapts automatically as your stats grow")
-    local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Low-VFX / Ground)", "Suppress KillingIntent and Void Ball around players, prefer ground-level FS Orbit, and sidestep visual witnesses")
+    local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Ring 1: Anti-Report)", "Hides loud VFX (KillingIntent/Void Ball), prefers ground-level FS Orbit, and sidesteps visual witnesses without hopping")
     local stealthDep = hub:addDependencyBox(box)
+    Theme.addToggle(stealthDep, "cb_stealth_witness_sidestep", "Sidestep Witnessed Zone", "Skip to another witness-free safe mob zone for 45s when any stranger enters Witness Radius (never hops)")
     Theme.addSlider(stealthDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
     Theme.bindDependency(hub, stealthDep, { { stealthTog or "cb_stealth_mode", true } })
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")

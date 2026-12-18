@@ -17,6 +17,7 @@ local cache = {
     training = {},
     trainingVerified = {},
     legWeights = nil,
+    legWeightReqs = {},
     dumbbells = nil,
     chains = nil,
     monsterZones = nil,
@@ -185,6 +186,7 @@ function Registry.refresh()
     cache.training = {}
     cache.trainingVerified = {}
     cache.legWeights = nil
+    cache.legWeightReqs = {}
     cache.dumbbells = nil
     cache.chains = nil
     cache.monsterZones = nil
@@ -537,10 +539,68 @@ function Registry.canUseTrainingArea(area, statKey)
 end
 
 -- --- Leg Weights, Dumbbells & Body Chains ---
+local LEG_WEIGHT_CDS_KEYS = {
+    "Weight_INFO",
+    "LegWeights",
+    "Weight_Training",
+    "EquipWeight_INFO",
+    "MS_Weight",
+}
+
+local function extractLegWeightReqsFromCds()
+    local cds = Registry.getCDS()
+    if type(cds) ~= "table" then
+        return nil
+    end
+    for _, key in ipairs(LEG_WEIGHT_CDS_KEYS) do
+        local rawTbl = cds[key]
+        if type(rawTbl) == "table" and next(rawTbl) ~= nil then
+            for idx, entry in pairs(rawTbl) do
+                local numIdx = tonumber(idx)
+                if numIdx and numIdx >= 1 and type(entry) == "table" then
+                    local reqTbl = type(entry.Req) == "table" and entry.Req or entry
+                    local msReq = tonumber(reqTbl.MovementSpeed or reqTbl.MS or entry.ReqMS or entry.Req or entry.ReqStat) or 0
+                    local jfReq = tonumber(reqTbl.JumpForce or reqTbl.JF or entry.ReqJF or entry.Req or entry.ReqStat) or 0
+                    if msReq > 0 or jfReq > 0 then
+                        cache.legWeightReqs[numIdx] = {
+                            ms = msReq > 0 and msReq or jfReq,
+                            jf = jfReq > 0 and jfReq or msReq,
+                        }
+                    end
+                end
+            end
+            return rawTbl
+        end
+    end
+    return nil
+end
+
+local function isMassOnlyWeightLabel(low)
+    local hasMass = string.find(low, "lb", 1, true) ~= nil
+        or string.find(low, "kg", 1, true) ~= nil
+        or string.find(low, "ton", 1, true) ~= nil
+    if not hasMass then
+        return false
+    end
+    local hasReqCue = string.find(low, "req", 1, true) ~= nil
+        or string.find(low, "need", 1, true) ~= nil
+        or string.find(low, "ms", 1, true) ~= nil
+        or string.find(low, "jf", 1, true) ~= nil
+        or string.find(low, "speed", 1, true) ~= nil
+        or string.find(low, "jump", 1, true) ~= nil
+    return not hasReqCue
+end
+
 function Registry.getLegWeightReq(tier)
     local t = tonumber(tier) or 0
     if t <= 0 then
         return 0, 0
+    end
+    local dyn = cache.legWeightReqs[t]
+    if type(dyn) == "table" and ((tonumber(dyn.ms) or 0) > 0 or (tonumber(dyn.jf) or 0) > 0) then
+        local ms = tonumber(dyn.ms) or tonumber(dyn.jf) or 0
+        local jf = tonumber(dyn.jf) or tonumber(dyn.ms) or 0
+        return ms, jf
     end
     local known = LEG_WEIGHT_REQS[t]
     if known then
@@ -556,6 +616,7 @@ function Registry.getLegWeights()
     end
     local list = {}
     local seenIds = {}
+    local cdsWeightTbl = extractLegWeightReqsFromCds()
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local wf = sg and sg:FindFirstChild("WeightFrame")
@@ -568,17 +629,40 @@ function Registry.getLegWeights()
                     if not seenIds[idx] then
                         seenIds[idx] = true
                         local txt = child:IsA("TextButton") and (child.Text or "") or ""
-                        local parsedReq = 0
+                        local parsedMS = 0
+                        local parsedJF = 0
+                        local parsedBoth = 0
                         for _, sub in ipairs(child:GetDescendants()) do
                             if sub:IsA("TextLabel") and sub.Text and #sub.Text > 0 then
-                                local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
-                                if parsed > parsedReq then
-                                    parsedReq = parsed
+                                local low = string.lower(sub.Text)
+                                local hasMs = string.find(low, "ms", 1, true) ~= nil or string.find(low, "speed", 1, true) ~= nil
+                                local hasJf = string.find(low, "jf", 1, true) ~= nil or string.find(low, "jump", 1, true) ~= nil
+                                local hasReq = string.find(low, "req", 1, true) ~= nil or string.find(low, "need", 1, true) ~= nil
+                                if (hasMs or hasJf or hasReq) and not isMassOnlyWeightLabel(low) then
+                                    local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
+                                    if parsed > 0 then
+                                        if hasMs and not hasJf then
+                                            if parsed > parsedMS then
+                                                parsedMS = parsed
+                                            end
+                                        elseif hasJf and not hasMs then
+                                            if parsed > parsedJF then
+                                                parsedJF = parsed
+                                            end
+                                        elseif parsed > parsedBoth then
+                                            parsedBoth = parsed
+                                        end
+                                    end
                                 end
                                 if #txt == 0 then
                                     txt = sub.Text
                                 end
                             end
+                        end
+                        if cache.legWeightReqs[idx] == nil and (parsedMS > 0 or parsedJF > 0 or parsedBoth > 0) then
+                            local msVal = parsedMS > 0 and parsedMS or (parsedBoth > 0 and parsedBoth or parsedJF)
+                            local jfVal = parsedJF > 0 and parsedJF or (parsedBoth > 0 and parsedBoth or parsedMS)
+                            cache.legWeightReqs[idx] = { ms = msVal, jf = jfVal }
                         end
                         local reqMS, reqJF = Registry.getLegWeightReq(idx)
                         table.insert(list, {
@@ -591,6 +675,24 @@ function Registry.getLegWeights()
                         })
                     end
                 end
+            end
+        end
+    end
+    if type(cdsWeightTbl) == "table" then
+        for idx, entry in pairs(cdsWeightTbl) do
+            local numIdx = tonumber(idx)
+            if numIdx and numIdx >= 1 and not seenIds[numIdx] and type(entry) == "table" then
+                seenIds[numIdx] = true
+                local reqMS, reqJF = Registry.getLegWeightReq(numIdx)
+                local lbl = tostring(entry.Name or entry.Label or ("Weight Tier " .. tostring(numIdx)))
+                table.insert(list, {
+                    id = numIdx,
+                    label = lbl,
+                    reqMS = reqMS,
+                    reqJF = reqJF,
+                    reqStat = math.max(reqMS, reqJF),
+                    button = nil,
+                })
             end
         end
     end
@@ -907,18 +1009,7 @@ function Registry.getUnlockedSkills()
     local grimNo = grimQuest and (tonumber(grimQuest.No) or 0) or 0
     local hasGhostRider = (inv ~= nil and inv.GhostRiderPass == true)
     local function statBucket(v)
-        if v >= 100000000 then
-            return 5
-        elseif v >= 100000 then
-            return 4
-        elseif v >= 10000 then
-            return 3
-        elseif v >= 1000 then
-            return 2
-        elseif v >= 100 then
-            return 1
-        end
-        return 0
+        return (v >= 1) and math.floor(math.log10(v)) or 0
     end
     local now = os.clock()
     local cacheKey = string.format(
@@ -1254,6 +1345,27 @@ function Registry.getSpecialSkillMeta(skillId)
         meta.cooldown = tonumber(sCfg.Cooldown)
     end
     return meta
+end
+
+local SKILL_BASE_COOLDOWNS = {
+    SwordRain = 1.05,
+    SlamHammer = 1.05,
+    DragonBreath = 1.6,
+    QuickSlash = 1.2,
+    PoisonBubble = 1.8,
+    Hellfire = 1.05,
+    SoulReap = 1.05,
+    KillingIntent = 0.25,
+    Special = 2.0,
+    SoulAttack = 0.52,
+    SpherePunch = 0.78,
+    BulletPunch = 0.52,
+    Punch = 0.52,
+}
+
+function Registry.getSkillCooldown(skillName)
+    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
+    return (SKILL_BASE_COOLDOWNS[skillName] or 1.0) * mult
 end
 
 function Registry.getSpecialSkillCooldown(skillId)
@@ -1712,9 +1824,11 @@ function Registry.getLiveEventsSnapshot()
                 local goals = {}
                 local minPct = 100
                 local rawMinPct = 100
+                local hasStatGoal = false
                 local allMet = true
                 for _, g in ipairs(qMeta.Goals) do
                     if type(g) == "table" and g.Type == "Stat" and g.Stat then
+                        hasStatGoal = true
                         local statCode = STAT_FIELD_TO_CODE[g.Stat] or tostring(g.Stat)
                         local req = tonumber(g.Amount) or 0
                         local rawCur = State.getStat(statCode)
@@ -1745,18 +1859,51 @@ function Registry.getLiveEventsSnapshot()
                         table.insert(goals, {
                             statField = tostring(g.Stat),
                             statCode = statCode,
+                            kind = "Stat",
                             current = cur,
                             req = req,
                             pct = pct,
                             met = met,
                             fromStart = g.FromStart == true,
                         })
+                    elseif type(g) == "table" then
+                        local req = tonumber(g.Amount or g.Req) or 0
+                        if req > 0 or g.Type ~= nil then
+                            local goalKey = g.Key or g.Stat or g.Type
+                            local rawCur = 0
+                            if goalKey ~= nil and qEntry[goalKey] ~= nil then
+                                rawCur = tonumber(qEntry[goalKey]) or 0
+                            elseif qEntry.Progress ~= nil then
+                                rawCur = tonumber(qEntry.Progress) or 0
+                            end
+                            local cur = (g.FromStart == true and not started) and 0 or rawCur
+                            local pct = (req > 0) and math.min(100, (cur / req) * 100) or (started and 100 or 0)
+                            local met = (req <= 0) and started or (cur >= req)
+                            if not met then
+                                allMet = false
+                            end
+                            if pct < minPct then
+                                minPct = pct
+                            end
+                            table.insert(goals, {
+                                statField = tostring(goalKey or g.Type or "Extra"),
+                                statCode = nil,
+                                kind = tostring(g.Type or "Extra"),
+                                current = cur,
+                                req = req,
+                                pct = pct,
+                                met = met,
+                                fromStart = g.FromStart == true,
+                            })
+                        end
                     end
                 end
                 if #goals == 0 then
                     minPct = 0
                     rawMinPct = 0
                     allMet = false
+                elseif not hasStatGoal then
+                    rawMinPct = minPct
                 end
                 table.insert(quests, {
                     id = tostring(qId),

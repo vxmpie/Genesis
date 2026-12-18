@@ -115,25 +115,6 @@ local function getAdaptiveStreamGrace()
     return BLITZ_STREAM_GRACE
 end
 
-local function getSkillCooldown(skillName)
-    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
-    local base = {
-        SwordRain = 1.05,
-        SlamHammer = 1.05,
-        DragonBreath = 1.6,
-        QuickSlash = 1.2,
-        PoisonBubble = 1.8,
-        Hellfire = 1.05,
-        KillingIntent = 0.25,
-        Special = 2.0,
-        SoulAttack = 0.52,
-        SpherePunch = 0.78,
-        BulletPunch = 0.52,
-        Punch = 0.52,
-    }
-    return (base[skillName] or 1.0) * mult
-end
-
 local function pruneRemoteWindow(now)
     local win = v3State.remoteWindow
     local cutoff = now - 1.0
@@ -172,7 +153,7 @@ end
 
 local function isSkillReady(skillName)
     local last = lastSkillAt[skillName] or 0
-    return (os.clock() - last) >= getSkillCooldown(skillName)
+    return (os.clock() - last) >= Registry.getSkillCooldown(skillName)
 end
 
 local function markSkillUsed(skillName)
@@ -919,7 +900,7 @@ function CombatService.hasActiveWork()
     end
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -1179,7 +1160,7 @@ local function hasVisualWitness(originPos, radius)
     local nearestDist = r
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer
-            and not (allowFriends and State.isFriendCached(plr, true))
+            and not (allowFriends and State.isFriendCached(plr, false))
             and not (allowSquad and KillLogService.isAllySquadMember(plr))
         then
             local char = plr.Character
@@ -1259,7 +1240,7 @@ function CombatService.selectTargetZone(readOnly)
 
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
-        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
+        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
         and Config.get("cb_quest_override") == true
     then
         local qZoneId = CombatService.getQuestMobZoneId()
@@ -2204,49 +2185,67 @@ function CombatService.getNextLockedZoneReadiness()
     local fs = tonumber(State.getStat("FS")) or 0
     local bt = tonumber(State.getStat("BT")) or 0
     local pp = tonumber(State.getStat("PP")) or 0
+    local dmgMult = State.getDamageMultiplier()
     local zoneFs = tonumber(nextZone.fs) or 0
-    local zoneBt = tonumber(nextZone.bt) or 0
+    local zoneBt = (tonumber(nextZone.bt) or 0) > 0 and tonumber(nextZone.bt) or (tonumber(nextZone.tp) or 0)
     local zonePp = tonumber(nextZone.pp) or 0
+    local zoneHp = tonumber(nextZone.hp) or 0
     local protectAlive = Config.get("cb_protect_alive_time") ~= false
     local reqHits = protectAlive and 20 or 12
     local reqStrong = protectAlive and 4 or 3
+    local rh = tonumber(nextZone.rh)
+    if not rh or rh < 1 then
+        rh = 5
+    end
+    local minHits = math.max(reqHits, reqStrong * rh * 1.2)
+    local hpBtRatio = math.max(10, State.getEffectiveMaxHp() / math.max(bt, 1))
 
+    local reqBT = 0
     local tankPct = 100
     if zoneFs > 0 then
-        local mobDmg
-        if bt > zoneFs * 10 then
-            mobDmg = 0
-        elseif bt >= zoneFs and bt >= 1000 then
-            mobDmg = (zoneFs * zoneFs) / math.max(bt, 1)
+        reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
+        if bt > zoneFs * 10 or reqBT <= 0 then
+            tankPct = 100
         else
-            mobDmg = zoneFs
+            tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
         end
-        if mobDmg > 0 then
-            local myMaxHp = State.getEffectiveMaxHp()
-            local hitsToDie = myMaxHp / mobDmg
-            local rh = tonumber(nextZone.rh)
-            if not rh or rh < 1 then
-                rh = 5
-            end
-            local strongestHitsToDie = hitsToDie / (rh * 1.2)
-            local ratio = math.min(hitsToDie / reqHits, strongestHitsToDie / reqStrong)
-            tankPct = math.clamp(math.floor(ratio * 100), 0, 100)
-        end
+    elseif zoneBt > 0 then
+        reqBT = zoneBt * 0.4
+        tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
     end
 
-    local ppPct = (zonePp > 0) and math.clamp(math.floor((pp / (zonePp * 10)) * 100), 0, 100) or 0
-    local fsPct = (zoneBt > 0) and math.clamp(math.floor((fs / zoneBt) * 100), 0, 100) or 0
-    local dpsPct = math.max(ppPct, fsPct)
+    local reqPP = (zonePp > 0) and (zonePp * 10) or 0
+    local reqFS = (zoneBt > 0) and math.max(zoneBt, (zoneHp > 0) and (zoneHp / (10 * math.max(dmgMult, 1))) or 0) or 0
+    local ppPct = (reqPP > 0) and math.clamp(math.floor((pp / reqPP) * 100), 0, 100) or 0
+    local fsPct = (reqFS > 0) and math.clamp(math.floor((fs / reqFS) * 100), 0, 100) or 0
+
+    local dpsStat = "PP"
+    local dpsCur = pp
+    local dpsReq = reqPP
+    local dpsPct = ppPct
+    if fsPct > ppPct or (reqPP <= 0 and reqFS > 0) then
+        dpsStat = "FS"
+        dpsCur = fs
+        dpsReq = reqFS
+        dpsPct = fsPct
+    end
+
+    local tankPart = (reqBT > 0)
+        and string.format("Tank %d%% (BT %s/%s)", tankPct, State.formatNumber(bt), State.formatNumber(reqBT))
+        or string.format("Tank %d%%", tankPct)
+    local dpsPart = (dpsReq > 0)
+        and string.format("DPS %d%% (%s %s/%s)", dpsPct, dpsStat, State.formatNumber(dpsCur), State.formatNumber(dpsReq))
+        or string.format("DPS %d%%", dpsPct)
 
     local needHint = "(Almost Ready)"
     if tankPct < 100 and dpsPct < 100 then
-        needHint = "(Need BT + DPS)"
+        needHint = "(Need BT + " .. dpsStat .. ")"
     elseif tankPct < 100 then
         needHint = "(Need BT)"
     elseif dpsPct < 100 then
-        needHint = "(Need PP/FS)"
+        needHint = "(Need " .. dpsStat .. ")"
     end
-    return string.format("Next Locked (Zone %d): Tank %d%% | DPS %d%% %s", tonumber(nextZone.id) or 0, tankPct, dpsPct, needHint)
+    return string.format("Next Locked (Zone %d): %s | %s %s", tonumber(nextZone.id) or 0, tankPart, dpsPart, needHint)
 end
 
 function CombatService.getStrategySummary()
@@ -2639,7 +2638,7 @@ function CombatService.step()
     currentZoneId = zone.id
 
     if Config.get("cb_stealth_mode") == true
-        and Config.get("surv_prox_farm_zone_sidestep") == true
+        and Config.get("cb_stealth_witness_sidestep") == true
         and zone and zone.position
     then
         local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450

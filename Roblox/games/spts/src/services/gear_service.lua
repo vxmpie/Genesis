@@ -144,17 +144,9 @@ local function hideClaimPopupIfEnabled()
 end
 
 -- --- Pack Ownership Intelligence ---
-function GearService.isPackOwned(packId)
-    local packItems = Registry.getPackItems(packId)
-    if #packItems == 0 then
-        return false, 0, 0
-    end
-    local data = State.getClientData()
-    local owned = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
-    local itemCfg = Registry.getItemConfig()
-    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
-
+local function buildOwnedItemGroups(data, cfgItems)
     local ownedGroups = {}
+    local owned = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
     local function markOwned(k)
         ownedGroups[k] = true
         local meta = type(cfgItems) == "table" and cfgItems[k] or nil
@@ -185,6 +177,21 @@ function GearService.isPackOwned(packId)
             end
         end
     end
+    return ownedGroups
+end
+
+function GearService.isPackOwned(packId, prebuiltGroups)
+    local packItems = Registry.getPackItems(packId)
+    if #packItems == 0 then
+        return false, 0, 0
+    end
+    local ownedGroups = prebuiltGroups
+    if type(ownedGroups) ~= "table" then
+        local data = State.getClientData()
+        local itemCfg = Registry.getItemConfig()
+        local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+        ownedGroups = buildOwnedItemGroups(data, cfgItems)
+    end
 
     local ownedCount = 0
     for _, entry in ipairs(packItems) do
@@ -203,11 +210,16 @@ function GearService.getPackPlannerSummary()
         return string.format('<font color="#94A3B8"><b>Pack Planner:</b> Loading... | Shards: %s</font>', State.formatNumber(shards)), nil
     end
 
+    local data = State.getClientData()
+    local itemCfg = Registry.getItemConfig()
+    local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+    local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+
     local completedCount = 0
     local nextIncompletePackId = nil
     local incompleteLines = {}
     for _, p in ipairs(packs) do
-        local isDone, ownedCnt, totalCnt = GearService.isPackOwned(p.id)
+        local isDone, ownedCnt, totalCnt = GearService.isPackOwned(p.id, ownedGroups)
         if isDone then
             completedCount = completedCount + 1
         else
@@ -216,15 +228,19 @@ function GearService.getPackPlannerSummary()
             end
             if #incompleteLines < 4 then
                 local missing = math.max(0, (tonumber(totalCnt) or 0) - (tonumber(ownedCnt) or 0))
+                local price = tonumber(p.price) or 0
+                local x9Cost = price * 9
+                local readyTag = (x9Cost > 0 and shards >= x9Cost) and " [READY x9]" or ""
                 table.insert(
                     incompleteLines,
                     string.format(
-                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | %s/roll)</font>',
+                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | x9: %s)%s</font>',
                         tonumber(p.id) or 0,
                         tonumber(ownedCnt) or 0,
                         tonumber(totalCnt) or 0,
                         missing,
-                        State.formatNumber(tonumber(p.price) or 0)
+                        State.formatNumber(x9Cost),
+                        readyTag
                     )
                 )
             end

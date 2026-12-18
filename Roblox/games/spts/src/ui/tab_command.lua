@@ -1,5 +1,6 @@
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -645,6 +646,7 @@ local function buildHeroAndControls(ctx, tab)
         Tooltip = "Refresh Discovery: re-scan live SPTS modules and Workspace",
         Func = function()
             Registry.refresh()
+            Movement.invalidateBoundsCache()
             State.requestDataRefresh()
             if type(ctx.dynamicRefreshers) == "table" then
                 for _, fn in ipairs(ctx.dynamicRefreshers) do
@@ -695,6 +697,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
             cb_stealth_mode = true,
             cb_stealth_witness_radius = 450,
+            cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
             cb_blitz_adaptive_yield = true,
             cb_blitz_prune_low_yield = false,
@@ -739,6 +742,7 @@ local PRESET_PATCHES = {
             surv_bloxy_guard = true,
             surv_human_input_ping = true,
             surv_block_game_rejoin = true,
+            surv_auto_rejoin = true,
             surv_keep_outside_safezone = true,
             surv_ui_dodge = true,
             surv_admin_guard = true,
@@ -779,6 +783,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_farm_mobs = true,
             cb_mob_auto_dodge = true,
             cb_stealth_mode = true,
+            cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
             cb_blitz_prune_low_yield = false,
         },
@@ -825,6 +830,7 @@ local PRESET_PATCHES = {
             surv_auto_conceal_aura = true,
             surv_human_input_ping = true,
             surv_block_game_rejoin = true,
+            surv_auto_rejoin = true,
             surv_crowd_hop_enabled = true,
         },
     },

@@ -684,7 +684,7 @@ local function exportConsoleLogs(hub)
     return okWrite
 end
 
-local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
+local function attachPerfExtras(hub, perfTab, state, applyFpsCap, compactMode)
     if not perfTab then
         return { destroy = function() end }
     end
@@ -742,27 +742,29 @@ local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
         end,
     })
 
-    perfTab:AddToggle("u_gc_cleaner", {
-        Text = "GC Auto-Cleaner (45s)",
-        Default = false,
-        Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
-        Callback = function(val)
-            state.gcCleaner = val == true
-            gcGen = gcGen + 1
-            local myGen = gcGen
-            if not state.gcCleaner then
-                return
-            end
-            task.spawn(function()
-                while state.running and state.gcCleaner and gcGen == myGen do
-                    task.wait(45)
-                    if state.running and state.gcCleaner and gcGen == myGen then
-                        pcall(collectgarbage, "step", 200)
-                    end
+    if not compactMode then
+        perfTab:AddToggle("u_gc_cleaner", {
+            Text = "GC Auto-Cleaner (45s)",
+            Default = false,
+            Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
+            Callback = function(val)
+                state.gcCleaner = val == true
+                gcGen = gcGen + 1
+                local myGen = gcGen
+                if not state.gcCleaner then
+                    return
                 end
-            end)
-        end,
-    })
+                task.spawn(function()
+                    while state.running and state.gcCleaner and gcGen == myGen do
+                        task.wait(45)
+                        if state.running and state.gcCleaner and gcGen == myGen then
+                            pcall(collectgarbage, "step", 200)
+                        end
+                    end
+                end)
+            end,
+        })
+    end
 
     return {
         destroy = function()
@@ -2994,7 +2996,7 @@ function UniversalTab.attach(hub, opts)
                 end,
             })
         end
-        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
+        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap, opts.compactForGameHub == true)
     end
 
     local spectateDropdown = nil
@@ -3206,14 +3208,16 @@ function UniversalTab.attach(hub, opts)
                 end,
             })
         end
-        protectTab:AddToggle("u_auto_rejoin", {
-            Text = "Auto-Rejoin on Disconnect",
-            Default = false,
-            Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
-            Callback = function(val)
-                state.autoRejoin = val == true
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            protectTab:AddToggle("u_auto_rejoin", {
+                Text = "Auto-Rejoin on Disconnect",
+                Default = false,
+                Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
+                Callback = function(val)
+                    state.autoRejoin = val == true
+                end,
+            })
+        end
         if opts.compactForGameHub ~= true then
             staffStatusLabel = enableRichText(protectTab:AddLabel({
                 Text = formatStaffStatusText(),
@@ -3748,13 +3752,31 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    function controller.setAutoRejoin(enabled)
+        local want = enabled == true
+        state.autoRejoin = want
+        local tog = hub.Toggles and hub.Toggles.u_auto_rejoin
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        end
+    end
+
     function controller.setFpsCap(capStr)
         local val = tostring(capStr or "60")
+        state.fpsCap = val
         local opt = hub.Options and hub.Options.u_fps_cap
         if opt and type(opt.SetValue) == "function" then
             pcall(opt.SetValue, opt, val)
+            return
+        end
+        local num = (val == "Unlimited") and 0 or (tonumber(val) or FPS_CAP_MAP[val] or 60)
+        local sld = hub.Options and hub.Options.u_fps_cap_slider
+        if num > 0 and sld and type(sld.SetValue) == "function" then
+            pcall(sld.SetValue, sld, math.clamp(math.floor(num), 10, 240))
+        end
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, num <= 0 and 0 or num)
         else
-            state.fpsCap = val
             applyFpsCap()
         end
     end

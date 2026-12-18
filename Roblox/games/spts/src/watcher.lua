@@ -465,7 +465,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -828,7 +828,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -863,7 +863,6 @@ function Watcher.destroy()
     end
     highSignalActions = {}
     perfMetaProvider = nil
-    stallAlertHandler = nil
     rateWatchdog.peakWindow = {}
     rateWatchdog.degradedSinceAt = 0
 end

@@ -54,8 +54,21 @@ function PerfService.setNotifier(fn)
     notifier = fn
 end
 
+local function applyFpsCapFor3d(disabled)
+    local capStr = disabled and "15" or "60"
+    local capNum = disabled and 15 or 60
+    if universalCtrl and type(universalCtrl.setFpsCap) == "function" then
+        pcall(universalCtrl.setFpsCap, capStr)
+    elseif type(setfpscap) == "function" then
+        pcall(setfpscap, capNum)
+    end
+end
+
 function PerfService.setUniversalController(ctrl)
     universalCtrl = ctrl
+    if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
+        pcall(universalCtrl.setFpsCap, "15")
+    end
 end
 
 function PerfService.setToggleSync(fn)
@@ -463,6 +476,7 @@ function PerfService.set3dRenderDisabled(disabled)
     pcall(function()
         RunService:Set3dRenderingEnabled(not renderDisabled)
     end)
+    applyFpsCapFor3d(renderDisabled)
     if type(toggleSyncFn) == "function" then
         pcall(toggleSyncFn, "perf_3d_disabled", renderDisabled)
     end
@@ -631,6 +645,7 @@ function PerfService.destroy()
         pcall(function()
             RunService:Set3dRenderingEnabled(true)
         end)
+        applyFpsCapFor3d(false)
         renderDisabled = false
     end
     universalCtrl = nil

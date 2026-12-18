@@ -621,9 +621,10 @@ def test_spts_contracts() -> None:
     )
     check(
         "Contract v4.13: Combat v2, Ultra Instinct & Mob Auto-Dodge, & BT Tier-1 Net-Drain Escalation",
-        "BulletPunch = 0.52" in combat_src
-        and "SpherePunch = 0.78" in combat_src
-        and "Punch = 0.52" in combat_src
+        "BulletPunch = 0.52" in reg_src
+        and "SpherePunch = 0.78" in reg_src
+        and "Punch = 0.52" in reg_src
+        and "Registry.getSkillCooldown(" in combat_src
         and ("zone.bt * 0.4" in combat_src or "zoneBt * 0.4" in combat_src)
         and '"Auto Smart (Hover / FS Orbit)"' in combat_src
         and '"FS Orbit (Close)"' in combat_src
@@ -2030,13 +2031,12 @@ def test_update_1_33_v1549_contracts() -> None:
         and "(isManual or (zonePp > 0 and pp > zonePp))" in combat_src,
     )
     check(
-        "Update 1.33 (v1549): Cooldowns synced (SwordRain=1.05, SpherePunch=0.78, SoulAttack=0.52) in combat & rep services",
-        "SwordRain = 1.05" in combat_src
-        and "SpherePunch = 0.78" in combat_src
-        and "SoulAttack = 0.52" in combat_src
-        and "SwordRain = 1.05" in rep_src
-        and "SpherePunch = 0.78" in rep_src
-        and "SoulAttack = 0.52" in rep_src,
+        "Update 1.33 (v1549): Cooldowns synced (SwordRain=1.05, SpherePunch=0.78, SoulAttack=0.52) via Registry.getSkillCooldown",
+        "SwordRain = 1.05" in reg_src
+        and "SpherePunch = 0.78" in reg_src
+        and "SoulAttack = 0.52" in reg_src
+        and "Registry.getSkillCooldown(" in combat_src
+        and "Registry.getSkillCooldown(" in rep_src,
     )
     step_src = combat_src.split("function CombatService.step()", 1)[1]
     ki_fn_src = combat_src.split("local function updateKillingIntent(", 1)[1].split("local function attackMob(", 1)[0]
@@ -2056,7 +2056,7 @@ def test_update_1_33_v1549_contracts() -> None:
         and "isKillingIntentActive = false" in state_src
         and "State.isKillingIntentActive ~= true" in train_src
         and "tonumber(kiInfo.QuestNo) or 30" in reg_src
-        and "v >= 100000000" in reg_src
+        and "math.log10(v)" in reg_src
         and "dist <= 30" in rep_src
         and '"cb_use_killing_intent"' in combat_ui_src
         and '"Hellfire"' in combat_ui_src,
@@ -3419,14 +3419,14 @@ def test_v6_1_regressions_single_source_config_and_ui_overhaul() -> None:
     )
 
     check(
-        "v6.1 Tab 4, 5 & 6 Overhaul: Server Hop Groupbox, paired Upgrades + collapsed Skins, & System Diagnostics & 24/7",
+        "v6.1 Tab 4, 5 & 6 Overhaul: Server Hop Groupbox, paired Upgrades + collapsed Skins, & System Diagnostics & Memory",
         '"Server Hop & Crowd Guard"' in surv_ui_src
         and '"Apply AFK Game Settings"' not in surv_ui_src
         and '"MANUAL UPGRADES"' in prog_ui_src
         and "ctx.upgradeBtns.FS, ctx.upgradeBtns.BT = hub:addPairedButtons(" in prog_ui_src
         and '"gear_show_skins_ui"' in prog_ui_src
         and '{ showSkinsTog or "gear_show_skins_ui", true }' in prog_ui_src
-        and 'hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")' in sys_ui_src
+        and 'hub:addRightGroupbox(tab, "Diagnostics & Memory", "terminal")' in sys_ui_src
         and '"AFK Settings"' in sys_ui_src,
     )
 
@@ -3476,11 +3476,11 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.2' in sys_ui_src,
+        and '"SPTS v6.3' in sys_ui_src,
     )
 
     check(
-        "v6.2 Service Deduplication & Version Labels: State.getPlayerRealMaxHp/getPlayerReputation & v6.2 labels",
+        "v6.2 Service Deduplication & Version Labels: State.getPlayerRealMaxHp/getPlayerReputation & v6.3 labels",
         "function State.getPlayerRealMaxHp(plrOrHum)" in state_src
         and "function State.getPlayerReputation(plr)" in state_src
         and "State.getPlayerRealMaxHp(" in dodge_src
@@ -3496,9 +3496,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.2"' in build_src
-        and "Genesis Hub SPTS v6.2 initialized" in init_src
-        and 'or "v6.2"' in watcher_src,
+        and '"version": "v6.3"' in build_src
+        and "Genesis Hub SPTS v6.3 initialized" in init_src
+        and 'or "v6.3"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3536,8 +3536,140 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
     )
 
 
+def test_v6_3_final_lock_dynamic_and_endgame_audit() -> None:
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    univ_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+
+    check(
+        "v6.3 Block A Registry: dynamic legWeightReqs, log10 statBucket, non-Stat Special Quest goals, & Registry.getSkillCooldown",
+        "legWeightReqs = {}" in reg_src
+        and "cache.legWeightReqs[idx]" in reg_src
+        and "cache.legWeightReqs[t]" in reg_src
+        and "math.floor(math.log10(v))" in reg_src
+        and "statCode = nil" in reg_src
+        and 'kind = tostring(g.Type or "Extra")' in reg_src
+        and "function Registry.getSkillCooldown(skillName)" in reg_src
+        and "SoulReap = 1.05" in reg_src
+        and "Hellfire = 1.05" in reg_src,
+    )
+
+    check(
+        "v6.3 Block A Movement: dynamic getWorldBounds, getSkyPerchPos, & invalidateBoundsCache",
+        "function Movement.getWorldBounds()" in mov_src
+        and "function Movement.getSkyPerchPos()" in mov_src
+        and "function Movement.invalidateBoundsCache()" in mov_src
+        and "Movement.invalidateBoundsCache()" in ui_src
+        and "Movement.invalidateBoundsCache()" in cmd_ui_src,
+    )
+
+    check(
+        "v6.3 Block A/B Dodge & KillLog: generic SpecialVFX threat matcher & shared KillLogService.hasNearbyThreatPlayer",
+        "function KillLogService.hasNearbyThreatPlayer(" in killlog_src
+        and '"SpecialVFX:" .. vfxTag' in dodge_src
+        and "KillLogService.hasNearbyThreatPlayer(" in dodge_src
+        and "local function hasNearbyThreatPlayer(" not in dodge_src
+        and "KillLogService.hasNearbyThreatPlayer(" in train_src
+        and "local function hasThreatNearPoint(" not in train_src,
+    )
+
+    check(
+        "v6.3 Block A UI Dynamic Controls: zero FrostWraith/DemonBroker hardcodes, event_npc_dd, snap.npcs loop, & full dynamicRefreshers",
+        "FrostWraith" not in prog_ui_src
+        and "DemonBroker" not in prog_ui_src
+        and "FrostWraith" not in ui_src
+        and "DemonBroker" not in ui_src
+        and '"event_npc_dd"' in prog_ui_src
+        and '"Warp NPC"' in prog_ui_src
+        and '"Refresh NPCs"' in prog_ui_src
+        and "snap.npcs" in ui_src
+        and "schedulePostBootDynamicRefresh" in ui_src
+        and "tr_manual_weight_dd" in tr_ui_src
+        and "ctx.dynamicRefreshers" in tr_ui_src
+        and "cb_manual_zone_dd" in cb_ui_src
+        and "0/%d Sets" in cb_ui_src
+        and '"0/10 Sets"' not in cb_ui_src
+        and "math.max(10, #Registry.getMonsterZones() + 5)" in cb_ui_src
+        and "quick_tp_dd" in surv_ui_src
+        and "buildTpOptions" in surv_ui_src,
+    )
+
+    has_active_block = combat_src.split("function CombatService.hasActiveWork()", 1)[1].split("-- --- Hunt Index Controller ---", 1)[0]
+    select_block = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
+    witness_block = combat_src.split("local function hasVisualWitness(", 1)[1].split("local function pruneBlitzSafeZones(", 1)[0]
+    readiness_block = combat_src.split("function CombatService.getNextLockedZoneReadiness()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
+    check(
+        "v6.3 Block B/C/D CombatService: Main Quest Only, Registry.getSkillCooldown, cb_stealth_witness_sidestep, isFriendCached(false), & exact Readiness",
+        'trMode == "Main Quest Only"' in has_active_block
+        and 'trMode == "Main Quest Only"' in select_block
+        and "local function getSkillCooldown(" not in combat_src
+        and "local function getSkillCooldown(" not in rep_src
+        and "Registry.getSkillCooldown(" in combat_src
+        and "Registry.getSkillCooldown(" in rep_src
+        and 'Config.get("cb_stealth_witness_sidestep") == true' in combat_src
+        and "State.isFriendCached(plr, false)" in witness_block
+        and "hpBtRatio" in readiness_block
+        and "math.sqrt(minHits / hpBtRatio)" in readiness_block
+        and "Tank %d%% (BT %s/%s)" in readiness_block
+        and "DPS %d%% (%s %s/%s)" in readiness_block,
+    )
+
+    check(
+        "v6.3 Block B/C Bugfixes, Dead Code & 2-Ring UI Decoupling: train/watcher/tab_system/tab_combat/tab_survival",
+        "waitReqNeededBT" not in train_src
+        and train_src.count("btDutyState.nextStepMinReqBT = 0") >= 3
+        and "stallAlertHandler" not in watcher_src
+        and "formatAutoStartRichText" not in sys_ui_src
+        and "autoStartLabel" not in sys_ui_src
+        and "cb_stealth_witness_sidestep = true" in cfg_src
+        and "surv_auto_rejoin = true" in cfg_src
+        and "Stealth Combat (Ring 1: Anti-Report)" in cb_ui_src
+        and '"cb_stealth_witness_sidestep"' in cb_ui_src
+        and "WHILE FARMING MOBS (RING 2: ANTI-PK)" in surv_ui_src
+        and '"surv_auto_rejoin"' in surv_ui_src
+        and "cb_stealth_witness_sidestep = true" in cmd_ui_src
+        and "surv_auto_rejoin = true" in cmd_ui_src,
+    )
+
+    check(
+        "v6.3 Block D 24/7 MuMu & Endgame Power-Ups: Auto-15 FPS 3D Off, syncUiToConfig, Universal compact fixes, & single-pass x9 Pack Planner",
+        'setFpsCap, "15"' in perf_src
+        and '"15" or "60"' in perf_src
+        and "local function syncUiToConfig(" in ui_src
+        and "tr_manual_weight_dd" in ui_src
+        and "pack_select_dd" in ui_src
+        and "pack_roll_count_dd" in ui_src
+        and "setAutoRejoin" in ui_src
+        and "function controller.setAutoRejoin(" in univ_src
+        and "u_fps_cap_slider" in univ_src.split("function controller.setFpsCap(", 1)[1].split("function controller.getPerfMeta(", 1)[0]
+        and "if not compactMode then" in univ_src
+        and "local function buildOwnedItemGroups(" in gear_src
+        and "GearService.isPackOwned(p.id, ownedGroups)" in gear_src
+        and "[READY x9]" in gear_src
+        and "x9: %s" in gear_src
+        and "GearService.rollPack(id, cnt, { force = true })" in prog_ui_src
+        and "task.spawn(" in prog_ui_src.split('Text = "Roll Pack"', 1)[1].split('Text = "Next Unowned"', 1)[0],
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.2 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.3 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -3585,6 +3717,7 @@ def main() -> int:
     test_v6_0_cleanup_dedup_and_bug_sweep()
     test_v6_1_regressions_single_source_config_and_ui_overhaul()
     test_v6_2_final_polish_dedup_and_endgame_suite()
+    test_v6_3_final_lock_dynamic_and_endgame_audit()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -34,14 +34,6 @@ function TabSystem.formatSystemRichText()
     )
 end
 
-function TabSystem.formatAutoStartRichText()
-    local st = State.getAutoStartStatus()
-    if st.activeForSPTS then
-        return string.format('<font color="#34D399"><b>24/7 Auto-Start:</b> %s (%s)</font>', Theme.escapeRichText(st.mode), Theme.escapeRichText(st.detail))
-    end
-    return string.format('<font color="#F87171"><b>24/7 Auto-Start:</b> %s (%s)</font>', Theme.escapeRichText(st.mode), Theme.escapeRichText(st.detail))
-end
-
 -- --- Sub-Builders ---
 local function buildPerfAfkBox(ctx, tab)
     local hub = ctx.hub
@@ -135,7 +127,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v6.2 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.3 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -167,7 +159,7 @@ function TabSystem.build(ctx)
         buildPerfAfkBox(ctx, tab)
     end)
 
-    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Memory", "terminal")
 
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)
@@ -181,16 +173,6 @@ function TabSystem.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(TabSystem.formatSystemRichText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("dashSystem", ctx.dashSystemLabel, txt)
-            end
-        end
-    end
-
-    if (now - (lastRefreshAt["sysTier3"] or 0)) >= 4.0 then
-        lastRefreshAt["sysTier3"] = now
-        if ctx.autoStartLabel and Theme.isLabelVisible(ctx.autoStartLabel) then
-            local ok, txt = pcall(TabSystem.formatAutoStartRichText)
-            if ok and type(txt) == "string" then
-                ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, txt)
             end
         end
     end

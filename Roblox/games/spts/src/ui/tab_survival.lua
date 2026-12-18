@@ -22,6 +22,11 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
     Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
     Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
+    Theme.addToggle(box, "surv_auto_rejoin", "Auto-Rejoin on Disconnect", "Reconnect automatically after Roblox disconnect/error (pair with executor autoexec)", function(val)
+        if ctx.universalCtrl and type(ctx.universalCtrl.setAutoRejoin) == "function" then
+            ctx.universalCtrl.setAutoRejoin(val)
+        end
+    end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     hub:addSectionHeader(box, "STEALTH & AURA")
     Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
@@ -85,7 +90,7 @@ local function buildProximitySubTab(ctx, box)
     local hub = ctx.hub
     for _, proxProf in ipairs({
         { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
-        { title = "WHILE FARMING MOBS", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
+        { title = "WHILE FARMING MOBS (RING 2: ANTI-PK)", prefix = "surv_prox_farm_", enableTip = "React when a player enters radius while farming monsters" },
     }) do
         hub:addSectionHeader(box, proxProf.title)
         local pTog = Theme.addToggle(box, proxProf.prefix .. "enabled", "Enable Proximity Response", proxProf.enableTip)
@@ -435,37 +440,42 @@ end
 
 local function buildQuickTravelSubTab(ctx, box)
     local hub = ctx.hub
-    local tpOpts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
     local tpLookup = {}
-    for _, statKey in ipairs({ "FS", "BT", "PP" }) do
-        for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
-            if area.part then
-                table.insert(tpOpts, area.label)
-                tpLookup[area.label] = { kind = "train", stat = statKey, area = area }
+    local function buildTpOptions()
+        local opts = { "SafeZone", "Sky Perch (In-Bounds)", "Outside SafeZone" }
+        tpLookup = {}
+        for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+                if area.part then
+                    table.insert(opts, area.label)
+                    tpLookup[area.label] = { kind = "train", stat = statKey, area = area }
+                end
             end
         end
-    end
-    for _, z in ipairs(Registry.getMonsterZones()) do
-        local lbl = "[Mob] " .. z.label
-        table.insert(tpOpts, lbl)
-        tpLookup[lbl] = { kind = "mob", zone = z }
-    end
-    for _, padStat in ipairs({ "MS", "JF" }) do
-        local pads = Registry.getAfkPads(padStat)
-        if pads[1] then
-            local lbl = "[Gym] AFK " .. padStat .. " Pad"
-            table.insert(tpOpts, lbl)
-            tpLookup[lbl] = { kind = "pad", part = pads[1] }
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            local lbl = "[Mob] " .. z.label
+            table.insert(opts, lbl)
+            tpLookup[lbl] = { kind = "mob", zone = z }
         end
-    end
-    for _, npc in ipairs(Registry.getNPCs()) do
-        local lbl = "[NPC] " .. npc.name
-        table.insert(tpOpts, lbl)
-        tpLookup[lbl] = { kind = "npc", npc = npc }
+        for _, padStat in ipairs({ "MS", "JF" }) do
+            local pads = Registry.getAfkPads(padStat)
+            if pads[1] then
+                local lbl = "[Gym] AFK " .. padStat .. " Pad"
+                table.insert(opts, lbl)
+                tpLookup[lbl] = { kind = "pad", part = pads[1] }
+            end
+        end
+        for _, npc in ipairs(Registry.getNPCs()) do
+            local lbl = "[NPC] " .. npc.name
+            table.insert(opts, lbl)
+            tpLookup[lbl] = { kind = "npc", npc = npc }
+        end
+        return opts
     end
 
+    local tpOpts = buildTpOptions()
     local selectedTp = tpOpts[1]
-    box:AddDropdown("quick_tp_dd", {
+    local tpDd = box:AddDropdown("quick_tp_dd", {
         Values = tpOpts,
         Default = tpOpts[1],
         Text = "Destination",
@@ -473,6 +483,26 @@ local function buildQuickTravelSubTab(ctx, box)
             selectedTp = tostring(val)
         end,
     })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildTpOptions()
+            local found = false
+            for _, opt in ipairs(fresh) do
+                if opt == selectedTp then
+                    found = true
+                    break
+                end
+            end
+            if not found then
+                selectedTp = fresh[1]
+            end
+            local dd = tpDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.quick_tp_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+                pcall(dd.SetValue, dd, selectedTp)
+            end
+        end)
+    end
     box:AddButton({
         Text = "Teleport Now",
         Func = function()

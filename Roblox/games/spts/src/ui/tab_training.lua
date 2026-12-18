@@ -176,12 +176,16 @@ local function buildZoneControlSubTab(ctx, box)
         { stat = "BT", key = "tr_manual_zone_bt", label = "Manual [BT] Area" },
         { stat = "PP", key = "tr_manual_zone_pp", label = "Manual [PP] Area" },
     }) do
-        local opts = { "(Auto)" }
-        for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
-            table.insert(opts, area.label)
+        local function buildAreaOpts()
+            local list = { "(Auto)" }
+            for _, area in ipairs(Registry.getTrainingAreas(spec.stat)) do
+                table.insert(list, area.label)
+            end
+            return list
         end
+        local opts = buildAreaOpts()
         local saved = tostring(Config.get(spec.key) or "")
-        manualDep:AddDropdown(spec.key, {
+        local dd = manualDep:AddDropdown(spec.key, {
             Values = opts,
             Default = (#saved > 0) and saved or "(Auto)",
             Text = spec.label,
@@ -189,6 +193,17 @@ local function buildZoneControlSubTab(ctx, box)
                 Config.set(spec.key, val == "(Auto)" and "" or tostring(val))
             end,
         })
+        if type(ctx.dynamicRefreshers) == "table" then
+            table.insert(ctx.dynamicRefreshers, function()
+                local fresh = buildAreaOpts()
+                local target = dd or (ctx.hub and ctx.hub.Options and ctx.hub.Options[spec.key])
+                if target and type(target.SetValues) == "function" then
+                    pcall(target.SetValues, target, fresh)
+                    local cur = tostring(Config.get(spec.key) or "")
+                    pcall(target.SetValue, target, (#cur > 0) and cur or "(Auto)")
+                end
+            end)
+        end
     end
     Theme.bindDependency(hub, manualDep, { { zoneModeDd or "tr_zone_mode", "Manual" } })
 end
@@ -204,12 +219,17 @@ local function buildWeightsChainsSubTab(ctx, box)
     local autoWeightTog = Theme.addToggle(box, "tr_auto_weight", "Auto Best Leg Weight", "Checks MS & JF thresholds + WarnTxt auto step-down", function()
         TrainService.resetWeightSessionCap()
     end)
-    local legOpts = { "0 - None" }
-    for _, w in ipairs(Registry.getLegWeights()) do
-        table.insert(legOpts, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
+    local function buildLegOpts()
+        local list = { "0 - None" }
+        for _, w in ipairs(Registry.getLegWeights()) do
+            table.insert(list, string.format("%d - %s (Req %s)", w.id, w.label, State.formatNumber(w.reqStat)))
+        end
+        return list
     end
+    local legOpts = buildLegOpts()
+    ctx.legWeightOpts = legOpts
     local weightDep = hub:addDependencyBox(box)
-    weightDep:AddDropdown("tr_manual_weight_dd", {
+    local weightDd = weightDep:AddDropdown("tr_manual_weight_dd", {
         Values = legOpts,
         Default = Theme.findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
         Text = "Manual Leg Weight",
@@ -240,12 +260,17 @@ local function buildWeightsChainsSubTab(ctx, box)
     })
 
     local autoDbTog = Theme.addToggle(box, "tr_auto_dumbbell", "Auto Best Dumbbell", "Equip highest usable FS Dumbbell automatically")
-    local dbOpts = { "0 - None" }
-    for _, d in ipairs(Registry.getDumbbells()) do
-        table.insert(dbOpts, tostring(d.id) .. " - " .. d.label)
+    local function buildDbOpts()
+        local list = { "0 - None" }
+        for _, d in ipairs(Registry.getDumbbells()) do
+            table.insert(list, tostring(d.id) .. " - " .. d.label)
+        end
+        return list
     end
+    local dbOpts = buildDbOpts()
+    ctx.dumbbellOpts = dbOpts
     local dbDep = hub:addDependencyBox(box)
-    dbDep:AddDropdown("tr_manual_db_dd", {
+    local dbDd = dbDep:AddDropdown("tr_manual_db_dd", {
         Values = dbOpts,
         Default = Theme.findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
         Text = "Manual Dumbbell",
@@ -264,12 +289,17 @@ local function buildWeightsChainsSubTab(ctx, box)
             Theme.syncMutuallyExclusiveToggles(hub, "tr_auto_chain", { "tr_dual_bt_pp_fly", "tr_dual_bt_fs" })
         end
     end)
-    local chOpts = { "0 - None" }
-    for _, c in ipairs(Registry.getBodyChains()) do
-        table.insert(chOpts, tostring(c.id) .. " - " .. c.label)
+    local function buildChainOpts()
+        local list = { "0 - None" }
+        for _, c in ipairs(Registry.getBodyChains()) do
+            table.insert(list, tostring(c.id) .. " - " .. c.label)
+        end
+        return list
     end
+    local chOpts = buildChainOpts()
+    ctx.chainOpts = chOpts
     local chDep = hub:addDependencyBox(box)
-    chDep:AddDropdown("tr_manual_chain_dd", {
+    local chDd = chDep:AddDropdown("tr_manual_chain_dd", {
         Values = chOpts,
         Default = Theme.findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
         Text = "Manual Body Chain",
@@ -282,6 +312,32 @@ local function buildWeightsChainsSubTab(ctx, box)
         end,
     })
     Theme.bindDependency(hub, chDep, { { autoChainTog or "tr_auto_chain", false } })
+
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local freshW = buildLegOpts()
+            ctx.legWeightOpts = freshW
+            local ddW = weightDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.tr_manual_weight_dd)
+            if ddW and type(ddW.SetValues) == "function" then
+                pcall(ddW.SetValues, ddW, freshW)
+                pcall(ddW.SetValue, ddW, Theme.findOptionByPattern(freshW, Config.get("tr_manual_weight"), "^(%d+)"))
+            end
+            local freshDb = buildDbOpts()
+            ctx.dumbbellOpts = freshDb
+            local ddDb = dbDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.tr_manual_db_dd)
+            if ddDb and type(ddDb.SetValues) == "function" then
+                pcall(ddDb.SetValues, ddDb, freshDb)
+                pcall(ddDb.SetValue, ddDb, Theme.findOptionByPattern(freshDb, Config.get("tr_manual_dumbbell"), "^(%d+)"))
+            end
+            local freshCh = buildChainOpts()
+            ctx.chainOpts = freshCh
+            local ddCh = chDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.tr_manual_chain_dd)
+            if ddCh and type(ddCh.SetValues) == "function" then
+                pcall(ddCh.SetValues, ddCh, freshCh)
+                pcall(ddCh.SetValue, ddCh, Theme.findOptionByPattern(freshCh, Config.get("tr_manual_chain"), "^(%d+)"))
+            end
+        end)
+    end
 end
 
 -- --- Public API ---

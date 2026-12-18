@@ -87,7 +87,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.3 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -160,7 +160,7 @@ task.spawn(function()
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
                         local trMode = Config.get("tr_mode")
                         local questOverrideActive = Config.get("tr_enabled") == true
-                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto")
+                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
                             and Config.get("cb_quest_override") == true
                             and CombatService.getQuestMobZoneId() ~= nil
                         local mobTakesPriority = (Config.get("tr_enabled") ~= true)

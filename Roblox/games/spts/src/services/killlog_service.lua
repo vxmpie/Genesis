@@ -517,6 +517,37 @@ function KillLogService.isEnemySquadMember(plr)
     return rel == "enemy" or string.find(rel, "enemy", 1, true) ~= nil
 end
 
+function KillLogService.hasNearbyThreatPlayer(centerPos, radius, opts)
+    if typeof(centerPos) ~= "Vector3" then
+        return false, nil
+    end
+    local r = tonumber(radius) or 160
+    local allowFriends = type(opts) ~= "table" or opts.allowFriends ~= false
+    local allowSquad = type(opts) ~= "table" or opts.allowSquad ~= false
+    local nearestPlr = nil
+    local bestDist = r
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local skipFriend = allowFriends and State.isFriendCached(plr, false)
+            local skipSquad = allowSquad and KillLogService.isAllySquadMember(plr)
+            if not skipFriend and not skipSquad then
+                local pChar = plr.Character
+                local pHum = pChar:FindFirstChildOfClass("Humanoid")
+                local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+                local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
+                if pHum and pHum.Health > 0 and not inSafe and pHrp then
+                    local d = (pHrp.Position - centerPos).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        nearestPlr = plr
+                    end
+                end
+            end
+        end
+    end
+    return nearestPlr ~= nil, nearestPlr
+end
+
 function KillLogService.getDefeatLogEntries()
     local out = {}
     if type(defeatLogData) ~= "table" then

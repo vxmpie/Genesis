@@ -235,13 +235,30 @@ local function registerQuickCommands(hub, ctx)
         { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
         { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
         { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService, getChromeDiagnostics = function() return hub:getChromeDiagnostics() end }) end },
-        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); State.requestDataRefresh() end },
+        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); Movement.invalidateBoundsCache(); State.requestDataRefresh(); if type(ctx.dynamicRefreshers) == "table" then for _, fn in ipairs(ctx.dynamicRefreshers) do pcall(fn) end end end },
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
         { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
         { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
-        { id = "tp_frost", title = "TP: Frost Wraith", subtitle = "Warp to Frost Wraith event NPC", category = "Teleport", keywords = "tp teleport frost wraith npc", run = function() QuestService.tpToSpecialNpc("FrostWraith") end },
-        { id = "tp_demon", title = "TP: Demon Broker", subtitle = "Warp to Demon Broker event NPC", category = "Teleport", keywords = "tp teleport demon broker npc", run = function() QuestService.tpToSpecialNpc("DemonBroker") end },
     }
+    pcall(function()
+        local snap = Registry.getLiveEventsSnapshot()
+        for _, npc in ipairs(type(snap) == "table" and snap.npcs or {}) do
+            if type(npc) == "table" and type(npc.key) == "string" and #npc.key > 0 then
+                local npcKey = npc.key
+                local npcName = tostring(npc.name or npcKey)
+                table.insert(cmds, {
+                    id = "tp_event_" .. string.lower(npcKey),
+                    title = "TP: " .. npcName,
+                    subtitle = "Warp to " .. npcName .. " (" .. tostring(npc.kind or "Event NPC") .. ")",
+                    category = "Teleport",
+                    keywords = "tp teleport event npc " .. string.lower(npcName) .. " " .. string.lower(npcKey),
+                    run = function()
+                        QuestService.tpToSpecialNpc(npcKey)
+                    end,
+                })
+            end
+        end
+    end)
     pcall(function()
         for _, statKey in ipairs({ "FS", "BT", "PP" }) do
             local bestArea = nil
@@ -300,7 +317,7 @@ local function bindServices(hub)
     end)
 end
 
-local function attachUniversalTab(hub)
+local function attachUniversalTab(hub, ctx)
     local okUniv, univCtrl = pcall(function()
         return UniversalTab.attach(hub, {
             dumper = UniversalDumper,
@@ -360,11 +377,87 @@ local function attachUniversalTab(hub)
     end)
     if okUniv then
         UI.universalCtrl = univCtrl
+        if type(ctx) == "table" then
+            ctx.universalCtrl = univCtrl
+        end
         PerfService.setUniversalController(univCtrl)
+        if univCtrl and type(univCtrl.setAutoRejoin) == "function" then
+            pcall(univCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+        end
     end
 end
 
-local function attachSettingsTab(hub, onUnload)
+local function syncUiToConfig(hub, ctx, cfgTable)
+    if not hub or type(cfgTable) ~= "table" then
+        return
+    end
+    for k, v in pairs(cfgTable) do
+        if type(v) == "boolean" then
+            local tog = hub.Toggles and hub.Toggles[k]
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, v)
+            end
+        elseif k == "up_multi_stats" or k == "cb_manual_skills" then
+            local opt = hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, Theme.multiMapToArray(v))
+            end
+        elseif k == "tr_manual_zone_fs" or k == "tr_manual_zone_bt" or k == "tr_manual_zone_pp" then
+            local opt = hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                local str = tostring(v or "")
+                pcall(opt.SetValue, opt, (#str > 0) and str or "(Auto)")
+            end
+        elseif type(v) == "number" or type(v) == "string" then
+            local opt = hub.Options and hub.Options[k]
+            if opt and type(opt.SetValue) == "function" then
+                pcall(opt.SetValue, opt, v)
+            end
+        end
+    end
+    if hub.Options then
+        local ddSpecs = {
+            { id = "cb_manual_zone_dd", opts = ctx and ctx.combatZoneOpts, val = cfgTable.cb_manual_zone, pat = "Zone (%d+)" },
+            { id = "tr_manual_weight_dd", opts = ctx and ctx.legWeightOpts, val = cfgTable.tr_manual_weight, pat = "^(%d+)" },
+            { id = "tr_manual_db_dd", opts = ctx and ctx.dumbbellOpts, val = cfgTable.tr_manual_dumbbell, pat = "^(%d+)" },
+            { id = "tr_manual_chain_dd", opts = ctx and ctx.chainOpts, val = cfgTable.tr_manual_chain, pat = "^(%d+)" },
+            { id = "pack_select_dd", opts = ctx and ctx.packOpts, val = cfgTable.pack_id, pat = "^#(%d+)" },
+        }
+        for _, spec in ipairs(ddSpecs) do
+            local dd = hub.Options[spec.id]
+            local matched = Theme.findOptionByPattern(spec.opts, spec.val, spec.pat)
+            if dd and matched and type(dd.SetValue) == "function" then
+                pcall(dd.SetValue, dd, matched)
+            end
+        end
+        local rollDd = hub.Options.pack_roll_count_dd
+        if rollDd and type(rollDd.SetValue) == "function" then
+            pcall(rollDd.SetValue, rollDd, tostring(cfgTable.pack_roll_count or 1))
+        end
+        local idxDd = hub.Options.cb_hunt_index_target
+        if idxDd and type(idxDd.SetValue) == "function" then
+            local savedIdx = tostring(cfgTable.cb_hunt_index_target or "Auto Lowest")
+            local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+            local targetOpt = zoneNum and Theme.findOptionByPattern(ctx and ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+            pcall(idxDd.SetValue, idxDd, targetOpt)
+        end
+    end
+    if hub.Toggles then
+        local dashTr = hub.Toggles.dash_tr_enabled
+        if dashTr and type(dashTr.SetValue) == "function" then
+            pcall(dashTr.SetValue, dashTr, cfgTable.tr_enabled == true)
+        end
+        local dashCb = hub.Toggles.dash_cb_enabled
+        if dashCb and type(dashCb.SetValue) == "function" then
+            pcall(dashCb.SetValue, dashCb, cfgTable.cb_enabled == true)
+        end
+    end
+    if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
+        pcall(UI.universalCtrl.setAutoRejoin, cfgTable.surv_auto_rejoin == true)
+    end
+end
+
+local function attachSettingsTab(hub, ctx, onUnload)
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
@@ -415,29 +508,7 @@ local function attachSettingsTab(hub, onUnload)
                         function()
                             Config.reset()
                             local defaults = Config.getAll()
-                            for k, v in pairs(defaults) do
-                                if type(v) == "boolean" then
-                                    local tog = hub.Toggles and hub.Toggles[k]
-                                    if tog and type(tog.SetValue) == "function" then
-                                        pcall(tog.SetValue, tog, v)
-                                    end
-                                elseif type(v) == "number" or type(v) == "string" or type(v) == "table" then
-                                    local opt = hub.Options and hub.Options[k]
-                                    if opt and type(opt.SetValue) == "function" then
-                                        pcall(opt.SetValue, opt, v)
-                                    end
-                                end
-                            end
-                            if hub.Toggles then
-                                local dashTr = hub.Toggles.dash_tr_enabled
-                                if dashTr and type(dashTr.SetValue) == "function" then
-                                    pcall(dashTr.SetValue, dashTr, defaults.tr_enabled == true)
-                                end
-                                local dashCb = hub.Toggles.dash_cb_enabled
-                                if dashCb and type(dashCb.SetValue) == "function" then
-                                    pcall(dashCb.SetValue, dashCb, defaults.cb_enabled == true)
-                                end
-                            end
+                            syncUiToConfig(hub, ctx, defaults)
                             State.setPaused(false)
                             hub:notify("SPTS Config", "Reset to defaults & synced UI live", 3, "refresh-cw")
                         end,
@@ -521,6 +592,36 @@ local function startLiveRefreshLoop(ctx)
     end)
 end
 
+local function schedulePostBootDynamicRefresh(hub, ctx)
+    task.spawn(function()
+        local deadline = os.clock() + 15.0
+        while UI.running and State.running and not State.isSaveLoaded() and os.clock() < deadline do
+            task.wait(0.5)
+        end
+        task.wait(2.5)
+        if not UI.running or not State.running then
+            return
+        end
+        local needsRefresh = (#(ctx.combatZoneOpts or {}) <= 1)
+            or (#(ctx.packOpts or {}) <= 1)
+            or (#(ctx.legWeightOpts or {}) <= 1)
+            or (#(ctx.dumbbellOpts or {}) <= 1)
+            or (#(ctx.chainOpts or {}) <= 1)
+            or (type(ctx.eventNpcOpts) == "table" and ctx.eventNpcOpts[1] == "(No Live Event NPCs)")
+            or (type(ctx.shopOpts) == "table" and ctx.shopOpts[1] == "(No Shop Items Loaded)")
+        if needsRefresh then
+            Registry.refresh()
+            Movement.invalidateBoundsCache()
+            if type(ctx.dynamicRefreshers) == "table" then
+                for _, fn in ipairs(ctx.dynamicRefreshers) do
+                    pcall(fn)
+                end
+            end
+            registerQuickCommands(hub, ctx)
+        end
+    end)
+end
+
 -- --- Lifecycle ---
 function UI.init(onUnload)
     local hub = UIHub.create({
@@ -589,10 +690,10 @@ function UI.init(onUnload)
         safeBuildTab("System", TabSystem.build)
 
         splash:setStep(4, "Loading Universal Core...")
-        attachUniversalTab(hub)
+        attachUniversalTab(hub, ctx)
 
         splash:setStep(5, "Attaching Settings & SPTS Config...")
-        attachSettingsTab(hub, onUnload)
+        attachSettingsTab(hub, ctx, onUnload)
     end)
     splash:finish()
     if not okTabs then
@@ -602,6 +703,7 @@ function UI.init(onUnload)
     registerQuickCommands(hub, ctx)
     hub:selectTab(ctx.commandTab)
     startLiveRefreshLoop(ctx)
+    schedulePostBootDynamicRefresh(hub, ctx)
 end
 
 function UI.destroy()

@@ -9,7 +9,8 @@ local State = require("state")
 -- --- Constants ---
 local SKY_PAD_NAME = "GenesisSkyPad"
 local SKY_PAD_SIZE = Vector3.new(14, 1, 14)
-local WORLD_BOUNDS = {
+local BOUNDS_CACHE_TTL = 30.0
+local BASE_WORLD_BOUNDS = {
     minX = -3800,
     maxX = 1800,
     minY = 200,
@@ -17,7 +18,7 @@ local WORLD_BOUNDS = {
     minZ = -3300,
     maxZ = 2300,
 }
-local SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
+local FALLBACK_SKY_PERCH_POS = Vector3.new(-400, 4200, 200)
 
 -- --- Module ---
 local Movement = {}
@@ -25,6 +26,8 @@ local skyPad = nil
 local noclipEnabled = false
 local noclipConn = nil
 local noclipOriginalCollide = {}
+local cachedBounds = nil
+local cachedBoundsAt = 0
 
 -- --- Noclip Management ---
 function Movement.setNoclip(enabled)
@@ -117,15 +120,97 @@ function Movement.hideSkyPad()
     end
 end
 
+-- --- Dynamic World Bounds & Sky Perch ---
+local function expandBoundsWithPos(bounds, pos)
+    if typeof(pos) ~= "Vector3" then
+        return
+    end
+    if pos.X - 500 < bounds.minX then
+        bounds.minX = pos.X - 500
+    end
+    if pos.X + 500 > bounds.maxX then
+        bounds.maxX = pos.X + 500
+    end
+    if pos.Z - 500 < bounds.minZ then
+        bounds.minZ = pos.Z - 500
+    end
+    if pos.Z + 500 > bounds.maxZ then
+        bounds.maxZ = pos.Z + 500
+    end
+    if pos.Y + 500 > bounds.maxY then
+        bounds.maxY = pos.Y + 500
+    end
+    if pos.Y >= 120 and (pos.Y - 20) < bounds.minY then
+        bounds.minY = math.max(120, pos.Y - 20)
+    end
+end
+
+function Movement.invalidateBoundsCache()
+    cachedBounds = nil
+    cachedBoundsAt = 0
+end
+
+function Movement.getWorldBounds()
+    local now = os.clock()
+    if cachedBounds and (now - cachedBoundsAt) < BOUNDS_CACHE_TTL then
+        return cachedBounds
+    end
+    local bounds = {
+        minX = BASE_WORLD_BOUNDS.minX,
+        maxX = BASE_WORLD_BOUNDS.maxX,
+        minY = BASE_WORLD_BOUNDS.minY,
+        maxY = BASE_WORLD_BOUNDS.maxY,
+        minZ = BASE_WORLD_BOUNDS.minZ,
+        maxZ = BASE_WORLD_BOUNDS.maxZ,
+    }
+    pcall(function()
+        local sz = Registry.getSafeZonePart()
+        if sz and sz:IsA("BasePart") then
+            expandBoundsWithPos(bounds, sz.Position)
+        end
+        for _, statKey in ipairs({ "FS", "BT", "PP" }) do
+            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
+                if area and area.part and area.part:IsA("BasePart") then
+                    expandBoundsWithPos(bounds, area.part.Position)
+                end
+            end
+        end
+        for _, z in ipairs(Registry.getMonsterZones()) do
+            if z and typeof(z.position) == "Vector3" then
+                expandBoundsWithPos(bounds, z.position)
+            end
+        end
+        for _, npc in ipairs(Registry.getNPCs()) do
+            if npc and typeof(npc.position) == "Vector3" then
+                expandBoundsWithPos(bounds, npc.position)
+            end
+        end
+    end)
+    cachedBounds = bounds
+    cachedBoundsAt = now
+    return bounds
+end
+
+function Movement.getSkyPerchPos()
+    local sz = Registry.getSafeZonePart()
+    if sz and sz:IsA("BasePart") then
+        local bounds = Movement.getWorldBounds()
+        local y = math.min(bounds.maxY - 500, math.max(4200, sz.Position.Y + 3800))
+        return Vector3.new(sz.Position.X, y, sz.Position.Z)
+    end
+    return FALLBACK_SKY_PERCH_POS
+end
+
 function Movement.clampToWorldBounds(cf, allowLowY)
     if typeof(cf) ~= "CFrame" then
         return cf
     end
     local pos = cf.Position
-    local minY = allowLowY and 120 or WORLD_BOUNDS.minY
-    local cx = math.clamp(pos.X, WORLD_BOUNDS.minX, WORLD_BOUNDS.maxX)
-    local cy = math.clamp(pos.Y, minY, WORLD_BOUNDS.maxY)
-    local cz = math.clamp(pos.Z, WORLD_BOUNDS.minZ, WORLD_BOUNDS.maxZ)
+    local bounds = Movement.getWorldBounds()
+    local minY = allowLowY and 120 or bounds.minY
+    local cx = math.clamp(pos.X, bounds.minX, bounds.maxX)
+    local cy = math.clamp(pos.Y, minY, bounds.maxY)
+    local cz = math.clamp(pos.Z, bounds.minZ, bounds.maxZ)
     return (cf - pos) + Vector3.new(cx, cy, cz)
 end
 
@@ -168,7 +253,7 @@ end
 
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(SKY_PERCH_POS), { skyPlatform = true })
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -176,7 +261,7 @@ function Movement.isAtSkyPerch(tol)
     if not hrp then
         return false
     end
-    return (hrp.Position - SKY_PERCH_POS).Magnitude <= (tonumber(tol) or 80)
+    return (hrp.Position - Movement.getSkyPerchPos()).Magnitude <= (tonumber(tol) or 80)
 end
 
 function Movement.tpToSafeZone()
@@ -205,7 +290,11 @@ function Movement.recoverFromFling()
     if not hrp or not hum or hum.Health <= 0 then
         return false
     end
-    if hrp.AssemblyLinearVelocity.Magnitude > 300 or hrp.Position.Y > 16000 or hrp.Position.Y < 100 then
+    local bounds = Movement.getWorldBounds()
+    if hrp.AssemblyLinearVelocity.Magnitude > 300
+        or hrp.Position.Y > (bounds.maxY + 250)
+        or hrp.Position.Y < math.min(100, bounds.minY - 100)
+    then
         pcall(function()
             hrp.AssemblyLinearVelocity = Vector3.zero
             hrp.AssemblyAngularVelocity = Vector3.zero
@@ -246,6 +335,7 @@ end
 
 function Movement.cleanup()
     Movement.setNoclip(false)
+    Movement.invalidateBoundsCache()
     if skyPad then
         pcall(function()
             skyPad:Destroy()

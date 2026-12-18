@@ -44,29 +44,9 @@ local counter = {
 }
 
 -- --- Helpers ---
-local function getSkillCooldown(skillName)
-    local mult = State.hasFastSkillSpeed() and 0.5 or 1.0
-    local base = {
-        SwordRain = 1.05,
-        SlamHammer = 1.05,
-        DragonBreath = 1.6,
-        QuickSlash = 1.2,
-        PoisonBubble = 1.8,
-        Special = 2.0,
-        SoulAttack = 0.52,
-        SpherePunch = 0.78,
-        BulletPunch = 0.52,
-        Punch = 0.52,
-        SoulReap = 1.05,
-        Hellfire = 1.05,
-        KillingIntent = 0.25,
-    }
-    return (base[skillName] or 1.0) * mult
-end
-
 local function isSkillReady(skillName)
     local last = lastSkillAt[skillName] or 0
-    return (os.clock() - last) >= getSkillCooldown(skillName)
+    return (os.clock() - last) >= Registry.getSkillCooldown(skillName)
 end
 
 local function markSkillUsed(skillName)

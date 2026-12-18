@@ -2879,25 +2879,6 @@ local function stepFlingRecovery()
     return false
 end
 
-local function hasThreatNearPoint(centerPos, radius)
-    if not centerPos then
-        return false
-    end
-    local r = tonumber(radius) or 160
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
-            local pChar = plr.Character
-            local pHum = pChar:FindFirstChildOfClass("Humanoid")
-            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
-            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
-            if pHum and pHum.Health > 0 and not inSafe and pHrp and (pHrp.Position - centerPos).Magnitude <= r then
-                return true
-            end
-        end
-    end
-    return false
-end
-
 function TrainService.stepSurvival()
     ensureRejoinBlocker()
     stepSptsTimerReset()
@@ -2965,7 +2946,7 @@ function TrainService.stepSurvival()
         cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
-            if not currentDeathTrainActive and hasThreatNearPoint(State.lastFarmAnchor.cframe.Position, 160) then
+            if not currentDeathTrainActive and select(1, KillLogService.hasNearbyThreatPlayer(State.lastFarmAnchor.cframe.Position, 160)) then
                 if not Movement.isInSafeZone() then
                     Movement.tpToSafeZone()
                 end
@@ -3333,7 +3314,7 @@ function TrainService.cleanupIfIdle()
     btDutyState.currentStepLabel = "None"
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
-    btDutyState.waitReqNeededBT = 0
+    btDutyState.nextStepMinReqBT = 0
     State.setActiveTrainStats(nil, nil)
 end
 
@@ -3419,7 +3400,7 @@ function TrainService.destroy()
     btDutyState.currentStepLabel = "None"
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
-    btDutyState.waitReqNeededBT = 0
+    btDutyState.nextStepMinReqBT = 0
     proxDodgeUntil = 0
     proxWaitStartedAt = 0
     proxLoopCount = 0
