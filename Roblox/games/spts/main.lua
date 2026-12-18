@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "1d65a9f",
-    builtAt = "2026-12-18 16:39",
+    commit = "20b131b",
+    builtAt = "2026-12-18 17:49",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "20b131b", date = "2026-12-18", message = "feat(spts): apply v5.9.2 KI remote saver, Stealth-Hidden label, and endgame preset" },
+        { hash = "f4101f0", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.1 stealth and dodge refinements" },
         { hash = "1d65a9f", date = "2026-12-18", message = "feat(spts): refine v5.9.1 DPS-aware stealth, 3-zone prune floor, and zero-dmg dodge skip" },
         { hash = "773a05d", date = "2026-12-18", message = "chore(spts): rebuild main.lua for v5.9 stealth combat" },
         { hash = "e9f522c", date = "2026-12-18", message = "feat(spts): add v5.9 stealth combat and low-yield blitz auto-prune" },
         { hash = "2cd7194", date = "2026-12-18", message = "build(spts): bundle v5.8.3 BT self-heal floor and death-train fixes" },
         { hash = "e9bfa11", date = "2026-12-18", message = "fix(spts): v5.8.3 BT self-heal floor, same-chain gate stop, and true death-train promotion" },
         { hash = "0b059de", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.2 autoload sync and step-relative duty cycle" },
-        { hash = "c48cf1d", date = "2026-12-18", message = "fix(spts): persist autoload overclock steps and evaluate step-relative BT duty cycle" },
-        { hash = "cdb5c4a", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.1 incremental BT climber" },
     },
 }
 end
@@ -14887,6 +14887,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local hazardVetoed = false
     local myHrp = State.getHRP()
     local mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 0
+    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
+    local kiMeltingClose = (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
 
@@ -14986,8 +14988,6 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
-
     if skillsFired < MAX_SKILLS_PER_TICK and isSkillAllowed("SpecialSkills", unlocked) then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
         local nowSp = os.clock()
@@ -15036,14 +15036,14 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             if projVeto then
                 hazardVetoed = true
             end
-            if skillsFired < MAX_SKILLS_PER_TICK then
+            if (not kiMeltingClose) and skillsFired < MAX_SKILLS_PER_TICK then
                 local soulMob = nextTargetMob()
                 if soulMob and tryFireSoulAttack(soulMob, unlocked, isManual, pp, zone) then
                     skillsFired = skillsFired + 1
                 end
             end
         else
-            if stMob and tryFireSoulAttack(stMob, unlocked, isManual, pp, zone) then
+            if (not kiMeltingClose) and stMob and tryFireSoulAttack(stMob, unlocked, isManual, pp, zone) then
                 skillsFired = skillsFired + 1
             end
             if skillsFired < MAX_SKILLS_PER_TICK then
@@ -15058,7 +15058,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK
+    if (not kiMeltingClose)
+        and skillsFired < MAX_SKILLS_PER_TICK
         and (posMode == "FS Orbit (Close)" or posMode == "Melee Dip")
         and (not soulAttacking)
         and (Config.get("cb_use_punch_fallback") == true or posMode == "FS Orbit (Close)")
@@ -15149,6 +15150,7 @@ function CombatService.getStrategySummary()
         targetZone = CombatService.selectTargetZone(true)
     end
     local posMode = resolveEffectiveStance(targetZone, unlocked, mode == "Manual", fs, pp)
+    local sphereHidden = targetZone ~= nil and shouldSuppressSpherePunch(targetZone, unlocked, mode == "Manual", fs, pp)
     local stanceTag = (posMode == "FS Orbit (Close)") and "FS Orbit"
         or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
@@ -15156,7 +15158,11 @@ function CombatService.getStrategySummary()
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
-            table.insert(activeNames, name)
+            if name == "SpherePunch" and sphereHidden == true then
+                table.insert(activeNames, "SpherePunch (Stealth-Hidden)")
+            else
+                table.insert(activeNames, name)
+            end
         end
     end
     if isSkillAllowed("SpecialSkills", unlocked) then
@@ -28473,16 +28479,15 @@ local PRESET_PATCHES = {
             cb_hunt_index_enabled = false,
             tr_mode = "Quest Priority Auto",
             q_follow_priority_in_train = true,
-            tr_fallback_stat = "PP",
             tr_bt_mode = "Death-Train",
             tr_bt_chain_overclock = true,
             tr_bt_chain_overclock_steps = 4,
             tr_auto_chain = true,
             tr_bt_hp_retreat = true,
-            tr_bt_hp_retreat_pct = 35,
+            tr_bt_hp_retreat_pct = 40,
             tr_bt_hp_deep_retreat_pct = 25,
             tr_bt_hp_emergency_pct = 15,
-            tr_bt_hp_return_pct = 80,
+            tr_bt_hp_return_pct = 85,
             tr_dual_bt_fs = false,
             tr_dual_bt_pp_fly = false,
             tr_auto_weight = true,
@@ -28491,6 +28496,16 @@ local PRESET_PATCHES = {
             tr_ms_jf_method = "Remote",
             tr_dumbbell_farm_mobs = true,
             tr_dumbbell_fallback_spot = "Best Safe BT Zone (BT+FS)",
+            cb_stealth_mode = true,
+            cb_stealth_witness_radius = 450,
+            cb_use_killing_intent = true,
+            cb_blitz_adaptive_yield = true,
+            cb_blitz_prune_low_yield = false,
+            cb_prioritize_mob_over_train = true,
+            cb_hold_dumbbell = true,
+            cb_protect_alive_time = true,
+            cb_avoid_unsafe_neighbor = true,
+            cb_mob_auto_dodge = true,
             up_auto_multi = true,
             up_buy_mode = "Match Active Training",
             up_strict_priority = true,
@@ -28515,7 +28530,7 @@ local PRESET_PATCHES = {
             surv_prox_farm_zone_sidestep = true,
             surv_prox_hop_grace_sec = 30,
             surv_low_pop_hop = true,
-            surv_hop_max_players = 8,
+            surv_hop_max_players = 6,
             surv_crowd_hop_enabled = true,
             surv_crowd_hop_grace = 20,
             surv_crowd_hop_fallback = "Smart (Lower Only)",
@@ -28565,6 +28580,7 @@ local PRESET_PATCHES = {
             tr_dumbbell_farm_mobs = true,
             cb_mob_auto_dodge = true,
             cb_stealth_mode = true,
+            cb_use_killing_intent = true,
             cb_blitz_prune_low_yield = false,
         },
     },
