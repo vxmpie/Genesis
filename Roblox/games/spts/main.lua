@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "20b131b",
-    builtAt = "2026-12-18 17:49",
+    commit = "027de9a",
+    builtAt = "2026-12-18 21:17",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "027de9a", date = "2026-12-18", message = "feat(spts): add safe auto-accept for Special Quests, fix FromStart telemetry, and allow friends/squad in best_afk_farm" },
+        { hash = "3891690", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.2" },
         { hash = "20b131b", date = "2026-12-18", message = "feat(spts): apply v5.9.2 KI remote saver, Stealth-Hidden label, and endgame preset" },
         { hash = "f4101f0", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.1 stealth and dodge refinements" },
         { hash = "1d65a9f", date = "2026-12-18", message = "feat(spts): refine v5.9.1 DPS-aware stealth, 3-zone prune floor, and zero-dmg dodge skip" },
         { hash = "773a05d", date = "2026-12-18", message = "chore(spts): rebuild main.lua for v5.9 stealth combat" },
         { hash = "e9f522c", date = "2026-12-18", message = "feat(spts): add v5.9 stealth combat and low-yield blitz auto-prune" },
         { hash = "2cd7194", date = "2026-12-18", message = "build(spts): bundle v5.8.3 BT self-heal floor and death-train fixes" },
-        { hash = "e9bfa11", date = "2026-12-18", message = "fix(spts): v5.8.3 BT self-heal floor, same-chain gate stop, and true death-train promotion" },
-        { hash = "0b059de", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.8.2 autoload sync and step-relative duty cycle" },
     },
 }
 end
@@ -10367,6 +10367,7 @@ local DEFAULTS = {
     q_priority_4 = "Special",
     q_follow_priority_in_train = true,
     event_auto_farm_enabled = false,
+    event_auto_accept_enabled = true,
     event_auto_claim_enabled = true,
     event_min_readiness_pct = 1,
     up_auto_multi = false,
@@ -12702,7 +12703,8 @@ function Registry.findSpecialNpcModel(npcKey)
     if type(npcKey) ~= "string" or #npcKey == 0 then
         return nil, nil
     end
-    local target = Workspace:FindFirstChild(npcKey, true)
+    local specialNpcs = Workspace:FindFirstChild("SpecialNpcs")
+    local target = (specialNpcs and specialNpcs:FindFirstChild(npcKey)) or Workspace:FindFirstChild(npcKey, true)
     if target then
         local part = target:IsA("BasePart") and target
             or target:FindFirstChild("HumanoidRootPart")
@@ -12833,19 +12835,34 @@ function Registry.getLiveEventsSnapshot()
             if released then
                 local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
                 local done = qEntry.Done == true
+                local started = (tonumber(qEntry.No) or 0) > 0
                 local goals = {}
                 local minPct = 100
+                local rawMinPct = 100
                 local allMet = true
                 for _, g in ipairs(qMeta.Goals) do
                     if type(g) == "table" and g.Type == "Stat" and g.Stat then
                         local statCode = STAT_FIELD_TO_CODE[g.Stat] or tostring(g.Stat)
                         local req = tonumber(g.Amount) or 0
-                        local cur = State.getStat(statCode)
-                        if g.FromStart == true and type(qEntry.Start) == "table" then
-                            cur = math.max(0, cur - (tonumber(qEntry.Start[g.Stat]) or 0))
+                        local rawCur = State.getStat(statCode)
+                        local rawPct = (req > 0) and math.min(100, (rawCur / req) * 100) or 100
+                        if rawPct < rawMinPct then
+                            rawMinPct = rawPct
                         end
-                        local pct = (req > 0) and math.min(100, (cur / req) * 100) or 100
-                        local met = (req <= 0) or (cur >= req)
+                        local cur = rawCur
+                        local pct
+                        local met
+                        if g.FromStart == true and not started then
+                            cur = 0
+                            pct = 0
+                            met = false
+                        else
+                            if g.FromStart == true and type(qEntry.Start) == "table" then
+                                cur = math.max(0, rawCur - (tonumber(qEntry.Start[g.Stat]) or 0))
+                            end
+                            pct = (req > 0) and math.min(100, (cur / req) * 100) or 100
+                            met = (req <= 0) or (cur >= req)
+                        end
                         if not met then
                             allMet = false
                         end
@@ -12859,20 +12876,23 @@ function Registry.getLiveEventsSnapshot()
                             req = req,
                             pct = pct,
                             met = met,
+                            fromStart = g.FromStart == true,
                         })
                     end
                 end
                 if #goals == 0 then
                     minPct = 0
+                    rawMinPct = 0
                     allMet = false
                 end
                 table.insert(quests, {
                     id = tostring(qId),
                     name = tostring(qMeta.Name or qId),
                     done = done,
-                    started = (tonumber(qEntry.No) or 0) > 0,
+                    started = started,
                     allMet = allMet,
                     readinessPct = math.floor(minPct * 100) / 100,
+                    statReadinessPct = math.floor(rawMinPct * 100) / 100,
                     goals = goals,
                     reward = qMeta.Reward,
                 })
@@ -19030,6 +19050,7 @@ local lastIndexAttemptAt = 0
 local isClaimingCollections = false
 local isClaimingIndex = false
 local isClaimingSpecial = false
+local isAcceptingSpecial = false
 local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
@@ -19037,6 +19058,8 @@ local periodicClaimAttemptAt = {}
 local isClaimingPeriodic = false
 local lastSpecialNpcTalkAt = 0
 local lastSpecialClaimAt = 0
+local lastSpecialAcceptAt = 0
+local specialAcceptBackoffUntil = {}
 
 local function escapeRichTextLocal(str)
     local s = tostring(str or "")
@@ -19166,7 +19189,16 @@ function QuestService.getSpecialQuestText()
     local lines = {}
     if type(quests) == "table" and #quests > 0 then
         for _, q in ipairs(quests) do
-            local status = q.done == true and "[DONE]" or (q.allMet == true and "[READY]" or "[Locked]")
+            local status
+            if q.done == true then
+                status = "[DONE]"
+            elseif q.started ~= true then
+                status = "[Not Accepted]"
+            elseif q.allMet == true then
+                status = "[READY]"
+            else
+                status = "[Active]"
+            end
             local pct = tonumber(q.readinessPct) or 0
             table.insert(lines, string.format("%s: %.1f%% %s", tostring(q.name or q.id), pct, status))
         end
@@ -19876,7 +19908,8 @@ function QuestService.getSpecialQuestTargets()
     end
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
-        if q.done ~= true and (q.readinessPct or 0) >= minReady then
+        local readyPct = (q.started == true) and (q.readinessPct or 0) or (q.statReadinessPct or q.readinessPct or 0)
+        if q.done ~= true and readyPct >= minReady then
             for _, g in ipairs(q.goals or {}) do
                 if g.met ~= true then
                     table.insert(out, {
@@ -20051,19 +20084,161 @@ function QuestService.talkToSpecialNpc(npcKey)
     return ok
 end
 
+local function getSpecialNpcMsgFrame()
+    local sg = getQuestScreenGui()
+    local frame = sg and sg:FindFirstChild("SpecialNpcMsgFrame") or nil
+    if frame and frame.Visible == true then
+        return frame
+    end
+    return nil
+end
+
+local function runSpecialNpcTalkSequence(npcKey, talkDistance)
+    local rem = getSpecialNpcRemote()
+    if not rem then
+        return false, "SpecialNpcRemote not found"
+    end
+    local _, part = Registry.findSpecialNpcModel(npcKey)
+    if not part then
+        return false, "NPC model not found in Workspace"
+    end
+    local hrp = State.getHRP()
+    local prevCf = hrp and hrp.CFrame or nil
+    local talkDist = tonumber(talkDistance) or 7.5
+    local safeDist = math.max(3, math.min(talkDist - 1.5, 8))
+    State.isQuestTalking = true
+    local okSeq, seqErr = pcall(function()
+        local curHrp = State.getHRP()
+        if not curHrp or (curHrp.Position - part.Position).Magnitude > safeDist then
+            Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, math.min(4, safeDist))), { skyPlatform = false })
+            task.wait(0.20)
+        end
+        lastSpecialNpcTalkAt = os.clock()
+        rem:FireServer({ "Talk", tostring(npcKey) })
+        State.remoteCount = State.remoteCount + 1
+
+        local frame = nil
+        local waitDeadline = os.clock() + 1.35
+        while os.clock() < waitDeadline do
+            frame = getSpecialNpcMsgFrame()
+            if frame then
+                break
+            end
+            task.wait(0.05)
+        end
+        if frame then
+            local btn = frame:FindFirstChild("Btn")
+            local pageCount = 0
+            while frame and frame.Visible == true and pageCount < 24 do
+                pageCount = pageCount + 1
+                if btn and btn:IsA("GuiButton") then
+                    clickGuiButton(btn)
+                else
+                    break
+                end
+                task.wait(0.06)
+                frame = getSpecialNpcMsgFrame()
+            end
+        end
+        if getSpecialNpcMsgFrame() or not frame then
+            rem:FireServer({ "TalkEnd", tostring(npcKey) })
+            State.remoteCount = State.remoteCount + 1
+            local sg = getQuestScreenGui()
+            local rawFrame = sg and sg:FindFirstChild("SpecialNpcMsgFrame") or nil
+            if rawFrame and rawFrame:IsA("GuiObject") then
+                rawFrame.Visible = false
+            end
+        end
+        task.wait(0.35)
+        if prevCf and (not isSurvivalBusy()) then
+            Movement.tpTo(prevCf, { skyPlatform = false })
+        end
+    end)
+    State.isQuestTalking = false
+    if not okSeq then
+        return false, tostring(seqErr)
+    end
+    return true
+end
+
+function QuestService.acceptSpecialQuestNow()
+    local now = os.clock()
+    if isAcceptingSpecial or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
+        return false
+    end
+    if (now - lastSpecialAcceptAt) < 5.0 then
+        return false
+    end
+    lastSpecialAcceptAt = now
+    local snap = Registry.getLiveEventsSnapshot()
+    local targetQuest = nil
+    local targetNpc = nil
+    for _, q in ipairs(snap.quests or {}) do
+        if q.done ~= true and q.started ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
+            for _, npc in ipairs(snap.npcs or {}) do
+                if npc.questId == q.id and (specialAcceptBackoffUntil[npc.key] or 0) <= now then
+                    targetQuest = q
+                    targetNpc = npc
+                    break
+                end
+            end
+        end
+        if targetQuest and targetNpc then
+            break
+        end
+    end
+    if not targetQuest or not targetNpc then
+        return false
+    end
+    local _, npcPart = Registry.findSpecialNpcModel(targetNpc.key)
+    if not npcPart then
+        local untilAt = os.clock() + 30.0
+        specialAcceptBackoffUntil[targetQuest.id] = untilAt
+        specialAcceptBackoffUntil[targetNpc.key] = untilAt
+        Watcher.recordAction("EVENT_QUEST", "Special NPC " .. tostring(targetNpc.key) .. " not found in Workspace")
+        return false
+    end
+
+    isAcceptingSpecial = true
+    local okTalk, talkErr = runSpecialNpcTalkSequence(targetNpc.key, targetNpc.talkDistance)
+    isAcceptingSpecial = false
+    if not okTalk then
+        local untilAt = os.clock() + 30.0
+        specialAcceptBackoffUntil[targetQuest.id] = untilAt
+        specialAcceptBackoffUntil[targetNpc.key] = untilAt
+        Watcher.recordAction("EVENT_QUEST", "Special Quest " .. tostring(targetQuest.name) .. " accept failed: " .. tostring(talkErr))
+        return false
+    end
+
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sq = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or nil
+    local qEntry = sq and type(sq[targetQuest.id]) == "table" and sq[targetQuest.id] or nil
+    local started = qEntry and (tonumber(qEntry.No) or 0) > 0 or false
+    if started then
+        Watcher.recordAction("EVENT_QUEST", "Accepted Special Quest " .. tostring(targetQuest.name) .. " via " .. tostring(targetNpc.key))
+        return true
+    end
+    local untilAt = os.clock() + 30.0
+    specialAcceptBackoffUntil[targetQuest.id] = untilAt
+    specialAcceptBackoffUntil[targetNpc.key] = untilAt
+    Watcher.recordAction("EVENT_QUEST", "Special Quest " .. tostring(targetQuest.name) .. " accept pending (No=0), backing off 30s")
+    return false
+end
+
 function QuestService.claimSpecialQuestNow()
     local now = os.clock()
-    if (now - lastSpecialClaimAt) < 10.0 or State.isCombatEngaged == true or isSurvivalBusy() then
+    if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
     end
     lastSpecialClaimAt = now
     local snap = Registry.getLiveEventsSnapshot()
     local readyNpc = nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.done ~= true and q.allMet == true then
+        if q.started == true and q.done ~= true and q.allMet == true then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id then
-                    readyNpc = npc.key
+                    readyNpc = npc
                     break
                 end
             end
@@ -20075,17 +20250,9 @@ function QuestService.claimSpecialQuestNow()
     if not readyNpc then
         return false
     end
-    local okTalk = QuestService.talkToSpecialNpc(readyNpc)
+    local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance)
     if okTalk then
-        task.wait(0.25)
-        local rem = getSpecialNpcRemote()
-        if rem then
-            pcall(function()
-                rem:FireServer({ "TalkEnd", readyNpc })
-            end)
-            State.remoteCount = State.remoteCount + 1
-        end
-        Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc))
+        Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
         return true
     end
     return false
@@ -20295,7 +20462,12 @@ function QuestService.stepAuto()
             isClaimingIndex = false
         end)
     end
-    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
+    if Config.get("event_auto_accept_enabled") == true and (not isAcceptingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialAcceptAt) >= 15.0 then
+        task.spawn(function()
+            pcall(QuestService.acceptSpecialQuestNow)
+        end)
+    end
+    if Config.get("event_auto_claim_enabled") == true and (not isClaimingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialClaimAt) >= 15.0 then
         isClaimingSpecial = true
         task.spawn(function()
             pcall(QuestService.claimSpecialQuestNow)
@@ -20311,12 +20483,15 @@ function QuestService.destroy()
     isClaimingCollections = false
     isClaimingIndex = false
     isClaimingSpecial = false
+    isAcceptingSpecial = false
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}
     isClaimingPeriodic = false
     lastSpecialNpcTalkAt = 0
     lastSpecialClaimAt = 0
+    lastSpecialAcceptAt = 0
+    specialAcceptBackoffUntil = {}
 end
 
 return QuestService
@@ -28516,6 +28691,7 @@ local PRESET_PATCHES = {
             q_auto_weekly = true,
             q_auto_collection = true,
             q_auto_index = true,
+            event_auto_accept_enabled = true,
             event_auto_claim_enabled = true,
             surv_prox_train_enabled = true,
             surv_prox_train_radius = 140,
@@ -28527,6 +28703,8 @@ local PRESET_PATCHES = {
             surv_prox_farm_radius = 160,
             surv_prox_farm_action = "Server Hop",
             surv_prox_farm_smart_only = true,
+            surv_prox_farm_allow_friends = true,
+            surv_prox_farm_allow_squad = true,
             surv_prox_farm_zone_sidestep = true,
             surv_prox_hop_grace_sec = 30,
             surv_low_pop_hop = true,
@@ -29107,6 +29285,7 @@ local function buildLiveEventsSubTab(ctx, box)
     }))
     Theme.addToggle(box, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
     Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
+    Theme.addToggle(box, "event_auto_accept_enabled", "Auto-Accept Special Quests", "Automatically talk to released Special Event NPCs to start unaccepted quests")
     Theme.addToggle(box, "event_auto_claim_enabled", "Auto-Claim Event Quest", "Automatically talk to Special NPC when all Event Quest goals are met")
     hub:addPairedButtons(box, {
         Text = "Frost NPC",
