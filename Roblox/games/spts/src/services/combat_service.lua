@@ -2203,12 +2203,12 @@ function CombatService.getNextLockedZoneReadiness()
     local reqBT = 0
     local tankPct = 100
     if zoneFs > 0 then
-        reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
-        if bt > zoneFs * 10 or reqBT <= 0 then
-            tankPct = 100
+        if minHits <= hpBtRatio then
+            reqBT = (zoneFs * minHits) / hpBtRatio
         else
-            tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
+            reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
         end
+        tankPct = (bt > zoneFs * 10 or reqBT <= 0) and 100 or math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
     elseif zoneBt > 0 then
         reqBT = zoneBt * 0.4
         tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)

@@ -3476,7 +3476,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.3' in sys_ui_src,
+        and '"SPTS v6.3.1' in sys_ui_src,
     )
 
     check(
@@ -3496,9 +3496,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.3"' in build_src
-        and "Genesis Hub SPTS v6.3 initialized" in init_src
-        and 'or "v6.3"' in watcher_src,
+        and '"version": "v6.3.1"' in build_src
+        and "Genesis Hub SPTS v6.3.1 initialized" in init_src
+        and 'or "v6.3.1"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3668,8 +3668,104 @@ def test_v6_3_final_lock_dynamic_and_endgame_audit() -> None:
     )
 
 
+def test_v6_3_1_root_cause_lock() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+
+    wake_block = ui_hub_src.split("wakeBtn.MouseButton1Click:Connect(function()", 1)[1].split("pauseBtn.MouseButton1Click", 1)[0]
+    setup_afk_block = ui_src.split("local function setupAfkOverlay(hub)", 1)[1].split("local function updateAfkOverlay(", 1)[0]
+    destroy_block = ui_src.split("function UI.destroy()", 1)[1]
+    check(
+        "v6.3.1 Critical #1 & Medium #6: AFK overlay unconditional close, boot visibility, & radarConns disconnect",
+        "ctrl:setVisible(false)" in wake_block
+        and wake_block.index("ctrl:setVisible(false)") < wake_block.index("opts.onWake")
+        and "ov:setVisible(false)" in setup_afk_block
+        and 'Config.get("perf_3d_disabled") == true' in setup_afk_block
+        and "ov:setVisible(true)" in setup_afk_block
+        and "UI.ctx = ctx" in ui_src
+        and "UI.ctx.radarConns" in destroy_block
+        and "c:Disconnect()" in destroy_block
+        and "UI.ctx = nil" in destroy_block,
+    )
+
+    set_univ_block = perf_src.split("function PerfService.setUniversalController(ctrl)", 1)[1].split("function PerfService.setToggleSync(", 1)[0]
+    check(
+        "v6.3.1 Critical #2: PerfService setHidePlayers dot-syntax fix & potatoApplied boot-order sync",
+        "pcall(universalCtrl.setHidePlayers, true)" in perf_src
+        and "pcall(universalCtrl.setHidePlayers, false)" in perf_src
+        and "pcall(universalCtrl.setHidePlayers, universalCtrl," not in perf_src
+        and "potatoApplied == true" in set_univ_block
+        and "pcall(universalCtrl.setHidePlayers, true)" in set_univ_block,
+    )
+
+    readiness_block = combat_src.split("function CombatService.getNextLockedZoneReadiness()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
+    check(
+        "v6.3.1 Critical #3: Exact 2-regime piecewise Zone 9+ reqBT formula in getNextLockedZoneReadiness",
+        "if minHits <= hpBtRatio then" in readiness_block
+        and "reqBT = (zoneFs * minHits) / hpBtRatio" in readiness_block
+        and "reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))" in readiness_block,
+    )
+
+    special_targets_block = quest_src.split("function QuestService.getSpecialQuestTargets()", 1)[1].split("local function findPrioritizedTarget(", 1)[0]
+    goal_snap_block = cmd_ui_src.split("function TabCommand.getLiveGoalSnapshot()", 1)[1].split("local function resolveHeroState()", 1)[0]
+    check(
+        "v6.3.1 Medium #4: Non-stat Special Quest kind='extra' & tab_command eta.stat==nil snapshot",
+        'and "stat" or "extra"' in special_targets_block
+        and 'elseif okEta and type(eta) == "table" then' in goal_snap_block
+        and '"quest_extra:" .. snap.goalLabel' in goal_snap_block
+        and 'tostring(eta.etaText or "Extra Goal")' in goal_snap_block,
+    )
+
+    roll_block = gear_src.split("function GearService.rollPack(", 1)[1].split("function GearService.buyShopItem(", 1)[0]
+    step_auto_block = gear_src.split("function GearService.stepAuto()", 1)[1].split("function GearService.destroy()", 1)[0]
+    gear_destroy_block = gear_src.split("function GearService.destroy()", 1)[1]
+    check(
+        "v6.3.1 Medium #5: GearService.rollPack isRollInFlight mutex & single-pass buildOwnedItemGroups in stepAuto",
+        "local isRollInFlight = false" in gear_src
+        and "if isRollInFlight then" in roll_block
+        and "isRollInFlight = true" in roll_block
+        and "isRollInFlight = false" in roll_block
+        and "isRollInFlight = false" in gear_destroy_block
+        and "buildOwnedItemGroups(data, cfgItems)" in step_auto_block
+        and "GearService.isPackOwned(packId, ownedGroups)" in step_auto_block
+        and "GearService.isPackOwned(p.id, ownedGroups)" in step_auto_block,
+    )
+
+    leg_block = reg_src.split("function Registry.getLegWeights()", 1)[1].split("local function readWeightTable(", 1)[0]
+    live_ev_block = prog_ui_src.split("local function buildLiveEventsSubTab(", 1)[1].split("local function buildRankSquadSubTab(", 1)[0]
+    vfx_block = dodge_src.split('elseif evt == "SpecialVFX" then', 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    sync_cfg_block = ui_src.split("local function syncUiToConfig(", 1)[1].split("local function attachSettingsTab(", 1)[0]
+    tp_block = surv_ui_src.split("local function buildQuickTravelSubTab(", 1)[1].split("function TabSurvival.build(", 1)[0]
+    check(
+        "v6.3.1 Medium #7 & Minor #8-#9: mass-strip leg weights, always-mounted special_skill_mode_dd, SpecialVFX filters, cleanMultiMap sync, & Event NPC Quick Travel",
+        "[Ll][Bb][Ss]?" in leg_block
+        and "[Kk][Gg][Ss]?" in leg_block
+        and "[Tt][Oo][Nn][Ss]?" in leg_block
+        and '"(No Special Skills Unlocked)"' in live_ev_block
+        and 'box:AddDropdown("special_skill_mode_dd"' in live_ev_block
+        and "if #modeOpts > 0 then" not in live_ev_block
+        and 'subLow == "despawn"' in vfx_block
+        and 'subLow == "cleanup"' in vfx_block
+        and 'Workspace:FindFirstChild("Monsters")' in vfx_block
+        and "Theme.cleanMultiMap(v)" in sync_cfg_block
+        and "Theme.multiMapToArray(v)" not in sync_cfg_block
+        and 'require("services/quest_service")' in surv_ui_src
+        and '"[Event NPC] "' in tp_block
+        and "QuestService.tpToSpecialNpc(entry.npcKey)" in tp_block,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.3 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.3.1 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -3718,6 +3814,7 @@ def main() -> int:
     test_v6_1_regressions_single_source_config_and_ui_overhaul()
     test_v6_2_final_polish_dedup_and_endgame_suite()
     test_v6_3_final_lock_dynamic_and_endgame_audit()
+    test_v6_3_1_root_cause_lock()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

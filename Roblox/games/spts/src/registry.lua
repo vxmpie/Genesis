@@ -639,7 +639,17 @@ function Registry.getLegWeights()
                                 local hasJf = string.find(low, "jf", 1, true) ~= nil or string.find(low, "jump", 1, true) ~= nil
                                 local hasReq = string.find(low, "req", 1, true) ~= nil or string.find(low, "need", 1, true) ~= nil
                                 if (hasMs or hasJf or hasReq) and not isMassOnlyWeightLabel(low) then
-                                    local parsed = State.parseShorthand(string.match(sub.Text, "([%d%.]+[A-Za-z]*)") or "")
+                                    local stripped = string.gsub(sub.Text, "[%d%.]+%s*[A-Za-z]*%s*[Ll][Bb][Ss]?", "")
+                                    stripped = string.gsub(stripped, "[%d%.]+%s*[A-Za-z]*%s*[Kk][Gg][Ss]?", "")
+                                    stripped = string.gsub(stripped, "[%d%.]+%s*[A-Za-z]*%s*[Tt][Oo][Nn][Ss]?", "")
+                                    local token = string.match(stripped, "[Rr][Ee][Qq][^%d]*([%d%.]+[A-Za-z]*)")
+                                        or string.match(stripped, "[Nn][Ee][Ee][Dd][^%d]*([%d%.]+[A-Za-z]*)")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Mm][Ss]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Jj][Ff]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Ss][Pp][Ee][Ee][Dd]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)%s*[Jj][Uu][Mm][Pp]")
+                                        or string.match(stripped, "([%d%.]+[A-Za-z]*)")
+                                    local parsed = State.parseShorthand(token or "")
                                     if parsed > 0 then
                                         if hasMs and not hasJf then
                                             if parsed > parsedMS then

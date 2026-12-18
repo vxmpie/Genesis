@@ -222,6 +222,21 @@ function TabCommand.getLiveGoalSnapshot()
         snap.readout = snap.rateText
         snap.metricKey = "train:" .. tostring(eta.stat)
         snap.barColor = "gold"
+    elseif okEta and type(eta) == "table" then
+        local cur = tonumber(eta.current) or 0
+        local req = tonumber(eta.req) or 0
+        local statKey = tostring(activeStat or "FS")
+        local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+        local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+        snap.goalLabel = tostring(eta.questLabel or eta.questType or "Quest")
+        snap.progressPct = (req > 0) and math.clamp((cur / req) * 100, 0, 100) or 0
+        snap.etaText = tostring(eta.etaText or "Extra Goal")
+        snap.valText = tostring(eta.etaText or "Extra Goal")
+        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+        snap.sampleVal = rateHr
+        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.barColor = "gold"
+        snap.metricKey = "quest_extra:" .. snap.goalLabel
     else
         local statKey = tostring(activeStat or "FS")
         local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0

@@ -316,40 +316,36 @@ local function buildLiveEventsSubTab(ctx, box)
         return opts, specialList
     end
 
-    local modeOpts, specialList = buildSpecialModeOpts()
-    if #modeOpts > 0 then
-        local modeDd = box:AddDropdown("special_skill_mode_dd", {
-            Values = modeOpts,
-            Default = modeOpts[1],
-            Text = "Special Skill Mode",
-            Callback = function(val)
-                local item = modeLookup[tostring(val)]
-                if item then
-                    State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
-                end
-            end,
-        })
-        if type(ctx.dynamicRefreshers) == "table" then
-            table.insert(ctx.dynamicRefreshers, function()
-                local fresh = buildSpecialModeOpts()
-                if #fresh > 0 then
-                    local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
-                    if dd and type(dd.SetValues) == "function" then
-                        pcall(dd.SetValues, dd, fresh)
-                    end
-                end
-            end)
-        end
-    elseif type(specialList) == "table" and #specialList > 0 then
-        box:AddLabel({
-            Text = "Special Skill Mode: Unlocked (" .. tostring(#specialList) .. "), no modes exposed",
-            DoesWrap = true,
-        })
-    else
-        box:AddLabel({
-            Text = "Special Skill Mode: No Special Skills unlocked yet",
-            DoesWrap = true,
-        })
+    local NO_SPECIAL_MODES_OPT = "(No Special Skills Unlocked)"
+    local modeOpts = buildSpecialModeOpts()
+    if #modeOpts == 0 then
+        modeOpts = { NO_SPECIAL_MODES_OPT }
+    end
+    local modeDd = box:AddDropdown("special_skill_mode_dd", {
+        Values = modeOpts,
+        Default = modeOpts[1],
+        Text = "Special Skill Mode",
+        Callback = function(val)
+            if tostring(val) == NO_SPECIAL_MODES_OPT then
+                return
+            end
+            local item = modeLookup[tostring(val)]
+            if item then
+                State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+            end
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local fresh = buildSpecialModeOpts()
+            if #fresh == 0 then
+                fresh = { NO_SPECIAL_MODES_OPT }
+            end
+            local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
+            if dd and type(dd.SetValues) == "function" then
+                pcall(dd.SetValues, dd, fresh)
+            end
+        end)
     end
 end
 

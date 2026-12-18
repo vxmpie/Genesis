@@ -901,7 +901,7 @@ function QuestService.getSpecialQuestTargets()
                 if g.met ~= true then
                     table.insert(out, {
                         questType = "Special",
-                        kind = "stat",
+                        kind = (type(g.statCode) == "string" and #g.statCode > 0) and "stat" or "extra",
                         name = tostring(q.name or q.id),
                         statCode = g.statCode,
                         current = g.current,

@@ -28,6 +28,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 -- --- Module ---
 local UI = {
     hub = nil,
+    ctx = nil,
     universalCtrl = nil,
     tabChangedUnsub = nil,
     running = false,
@@ -157,9 +158,13 @@ local function setupAfkOverlay(hub)
     if type(hub.createAfkOverlay) ~= "function" then
         return nil
     end
-    return hub:createAfkOverlay({
+    local ov
+    ov = hub:createAfkOverlay({
         title = "GENESIS HUB",
         onWake = function()
+            if ov then
+                ov:setVisible(false)
+            end
             Config.set("perf_3d_disabled", false)
             PerfService.set3dRenderDisabled(false)
             local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
@@ -173,6 +178,10 @@ local function setupAfkOverlay(hub)
             hub:notify("Genesis", nextVal and "Paused all loops" or "Resumed automation", 2, nextVal and "pause" or "play")
         end,
     })
+    if ov and Config.get("perf_3d_disabled") == true then
+        ov:setVisible(true)
+    end
+    return ov
 end
 
 local function updateAfkOverlay(ctx, perf)
@@ -400,7 +409,7 @@ local function syncUiToConfig(hub, ctx, cfgTable)
         elseif k == "up_multi_stats" or k == "cb_manual_skills" then
             local opt = hub.Options and hub.Options[k]
             if opt and type(opt.SetValue) == "function" then
-                pcall(opt.SetValue, opt, Theme.multiMapToArray(v))
+                pcall(opt.SetValue, opt, Theme.cleanMultiMap(v))
             end
         elseif k == "tr_manual_zone_fs" or k == "tr_manual_zone_bt" or k == "tr_manual_zone_pp" then
             local opt = hub.Options and hub.Options[k]
@@ -664,6 +673,7 @@ function UI.init(onUnload)
             pcall(lbl.SetText, lbl, txt)
         end,
     }
+    UI.ctx = ctx
 
     local function safeBuildTab(tabName, fn)
         if type(hub.ensureIdentity) == "function" then
@@ -708,6 +718,15 @@ end
 
 function UI.destroy()
     UI.running = false
+    if UI.ctx and type(UI.ctx.radarConns) == "table" then
+        for _, c in ipairs(UI.ctx.radarConns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        UI.ctx.radarConns = nil
+    end
+    UI.ctx = nil
     if type(UI.tabChangedUnsub) == "function" then
         pcall(UI.tabChangedUnsub)
     end

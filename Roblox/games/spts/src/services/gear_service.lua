@@ -25,6 +25,7 @@ local lastPresenceSyncStat = nil
 local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
+local isRollInFlight = false
 
 local FULL_STAT_NAMES = {
     FS = "FistStrength",
@@ -428,88 +429,100 @@ local function getPackPrice(packId)
 end
 
 function GearService.rollPack(packId, count, opts)
-    local idNum = tonumber(packId) or 1
-    local mult = tonumber(count) or 1
-    if mult ~= 1 and mult ~= 3 and mult ~= 9 then
-        mult = 1
+    if isRollInFlight then
+        return false
     end
-    local meta = resolveCraftMeta(idNum)
-    local payload = {
-        craftID = tostring(idNum),
-        Type = meta.packType or "",
-    }
-    if mult == 3 or mult == 9 then
-        payload.MultipleRoll = mult
-    end
+    isRollInFlight = true
+    local okRoll, rollRes = pcall(function()
+        local idNum = tonumber(packId) or 1
+        local mult = tonumber(count) or 1
+        if mult ~= 1 and mult ~= 3 and mult ~= 9 then
+            mult = 1
+        end
+        local meta = resolveCraftMeta(idNum)
+        local payload = {
+            craftID = tostring(idNum),
+            Type = meta.packType or "",
+        }
+        if mult == 3 or mult == 9 then
+            payload.MultipleRoll = mult
+        end
 
-    local beforeShards = State.getStat("Shards")
-    local packPrice = getPackPrice(idNum)
-    local totalCost = packPrice * mult
-    local npcPos = findShardCollectorPosition()
-    local hrp = State.getHRP()
-    local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
-    local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
-    local isForceRoll = type(opts) == "table" and opts.force == true
-    local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
+        local beforeShards = State.getStat("Shards")
+        local packPrice = getPackPrice(idNum)
+        local totalCost = packPrice * mult
+        local npcPos = findShardCollectorPosition()
+        local hrp = State.getHRP()
+        local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
+        local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
+        local isForceRoll = type(opts) == "table" and opts.force == true
+        local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
 
-    local function fireNearNpc()
-        if not npcPos or not hrp then
-            return State.getStat("Shards")
+        local function fireNearNpc()
+            if not npcPos or not hrp then
+                return State.getStat("Shards")
+            end
+            State.isRollingPack = true
+            local after = State.getStat("Shards")
+            local ok, err = pcall(function()
+                local prevCf = hrp.CFrame
+                Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
+                task.wait(0.2)
+                State.fireRemote({ "Craft_Request", payload })
+                task.wait(0.45)
+                after = State.getStat("Shards")
+                Movement.tpTo(prevCf, { skyPlatform = true })
+            end)
+            State.isRollingPack = false
+            if not ok then
+                Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
+            end
+            return after
         end
-        State.isRollingPack = true
-        local after = State.getStat("Shards")
-        local ok, err = pcall(function()
-            local prevCf = hrp.CFrame
-            Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
-            task.wait(0.2)
-            State.fireRemote({ "Craft_Request", payload })
-            task.wait(0.45)
-            after = State.getStat("Shards")
-            Movement.tpTo(prevCf, { skyPlatform = true })
-        end)
-        State.isRollingPack = false
-        if not ok then
-            Watcher.recordAction("GEAR", "fireNearNpc error: " .. tostring(err))
-        end
-        return after
-    end
 
-    local afterShards = beforeShards
-    if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
-        if deferNpcTp then
-            return false
-        end
-        afterShards = fireNearNpc()
-    else
-        local ok = State.fireRemote({ "Craft_Request", payload })
-        if not ok then
-            return false
-        end
-        task.wait(0.55)
-        afterShards = State.getStat("Shards")
-        if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+        local afterShards = beforeShards
+        if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
+            if deferNpcTp then
+                return false
+            end
             afterShards = fireNearNpc()
-            if afterShards < beforeShards then
-                needShardNpcProximity = true
+        else
+            local ok = State.fireRemote({ "Craft_Request", payload })
+            if not ok then
+                return false
+            end
+            task.wait(0.55)
+            afterShards = State.getStat("Shards")
+            if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+                afterShards = fireNearNpc()
+                if afterShards < beforeShards then
+                    needShardNpcProximity = true
+                end
             end
         end
+
+        lastRollAt = os.clock()
+        lastHiddenRollAt = os.clock()
+        task.delay(0.25, hideClaimPopupIfEnabled)
+        task.delay(1.75, hideClaimPopupIfEnabled)
+
+        local delta = beforeShards - afterShards
+        if delta > 0 then
+            rollBackoffUntil = 0
+            Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
+            return true
+        end
+
+        rollBackoffUntil = os.clock() + 6.0
+        Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
+        return false
+    end)
+    isRollInFlight = false
+    if not okRoll then
+        Watcher.recordAction("GEAR", "rollPack error: " .. tostring(rollRes))
+        return false
     end
-
-    lastRollAt = os.clock()
-    lastHiddenRollAt = os.clock()
-    task.delay(0.25, hideClaimPopupIfEnabled)
-    task.delay(1.75, hideClaimPopupIfEnabled)
-
-    local delta = beforeShards - afterShards
-    if delta > 0 then
-        rollBackoffUntil = 0
-        Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
-        return true
-    end
-
-    rollBackoffUntil = os.clock() + 6.0
-    Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
-    return false
+    return rollRes == true
 end
 
 function GearService.buyShopItem(itemId)
@@ -718,33 +731,39 @@ function GearService.stepAuto()
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantStop = Config.get("pack_stop_when_owned") == true
         local wantAdvance = Config.get("pack_auto_advance") == true
-        if (wantStop or wantAdvance) and GearService.isPackOwned(packId) then
-            if wantAdvance then
-                local nextUnowned = nil
-                local packs = Registry.getPacks()
-                for _, p in ipairs(packs) do
-                    if p.id > packId and not GearService.isPackOwned(p.id) then
-                        nextUnowned = p.id
-                        break
-                    end
-                end
-                if not nextUnowned then
+        if wantStop or wantAdvance then
+            local data = State.getClientData()
+            local itemCfg = Registry.getItemConfig()
+            local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+            local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+            if GearService.isPackOwned(packId, ownedGroups) then
+                if wantAdvance then
+                    local nextUnowned = nil
+                    local packs = Registry.getPacks()
                     for _, p in ipairs(packs) do
-                        if not GearService.isPackOwned(p.id) then
+                        if p.id > packId and not GearService.isPackOwned(p.id, ownedGroups) then
                             nextUnowned = p.id
                             break
                         end
                     end
-                end
-                if nextUnowned then
-                    packId = nextUnowned
-                    Config.set("pack_id", packId)
-                    Watcher.recordAction("PACK", "Advanced auto-roll to Pack #" .. tostring(packId))
+                    if not nextUnowned then
+                        for _, p in ipairs(packs) do
+                            if not GearService.isPackOwned(p.id, ownedGroups) then
+                                nextUnowned = p.id
+                                break
+                            end
+                        end
+                    end
+                    if nextUnowned then
+                        packId = nextUnowned
+                        Config.set("pack_id", packId)
+                        Watcher.recordAction("PACK", "Advanced auto-roll to Pack #" .. tostring(packId))
+                    else
+                        return
+                    end
                 else
                     return
                 end
-            else
-                return
             end
         end
 
@@ -766,6 +785,7 @@ end
 function GearService.destroy()
     needShardNpcProximity = false
     isAutoRolling = false
+    isRollInFlight = false
     rollBackoffUntil = 0
     lastSeenTrainStat = nil
     trainStatChangedAt = 0

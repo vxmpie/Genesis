@@ -671,11 +671,24 @@ local function handleRemoteClientEvent(...)
             return
         end
 
+        local subLow = string.lower(subTag)
+        if subLow == "end" or subLow == "stop" or subLow == "clear"
+            or subLow == "remove" or subLow == "despawn" or subLow == "cleanup"
+            or string.find(subLow, "despawn", 1, true) ~= nil
+            or string.find(subLow, "cleanup", 1, true) ~= nil
+        then
+            return
+        end
+
+        local monstersFolder = Workspace:FindFirstChild("Monsters")
         local genericAttacker = nil
         local genericTargetsMe = false
         for i = 3, 6 do
             local v = args[i]
             if typeof(v) == "Instance" then
+                if monstersFolder and (v == monstersFolder or v:IsDescendantOf(monstersFolder)) then
+                    return
+                end
                 if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
                     genericTargetsMe = true
                 elseif not genericAttacker then

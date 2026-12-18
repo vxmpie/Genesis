@@ -69,6 +69,9 @@ function PerfService.setUniversalController(ctrl)
     if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, "15")
     end
+    if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
+        pcall(universalCtrl.setHidePlayers, true)
+    end
 end
 
 function PerfService.setToggleSync(fn)
@@ -544,7 +547,7 @@ function PerfService.applyExtremeAfk(enabled)
             pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
         end
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
-            pcall(universalCtrl.setHidePlayers, universalCtrl, true)
+            pcall(universalCtrl.setHidePlayers, true)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode enabled")
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
@@ -552,7 +555,7 @@ function PerfService.applyExtremeAfk(enabled)
         restoreLighting()
         suppressLowHealthGui(shouldSuppressLowHealth())
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
-            pcall(universalCtrl.setHidePlayers, universalCtrl, false)
+            pcall(universalCtrl.setHidePlayers, false)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode disabled")
     end

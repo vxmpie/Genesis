@@ -8,6 +8,7 @@ local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 local KillLogService = require("services/killlog_service")
+local QuestService = require("services/quest_service")
 local RadarService = require("services/radar_service")
 local TrainService = require("services/train_service")
 local Theme = require("ui/theme")
@@ -470,6 +471,18 @@ local function buildQuickTravelSubTab(ctx, box)
             table.insert(opts, lbl)
             tpLookup[lbl] = { kind = "npc", npc = npc }
         end
+        pcall(function()
+            local snap = Registry.getLiveEventsSnapshot()
+            for _, n in ipairs(type(snap) == "table" and snap.npcs or {}) do
+                if type(n) == "table" and type(n.key) == "string" and #n.key > 0 then
+                    local lbl = "[Event NPC] " .. tostring(n.name or n.key)
+                    if not tpLookup[lbl] then
+                        table.insert(opts, lbl)
+                        tpLookup[lbl] = { kind = "event_npc", npcKey = n.key }
+                    end
+                end
+            end
+        end)
         return opts
     end
 
@@ -525,6 +538,8 @@ local function buildQuickTravelSubTab(ctx, box)
                     Movement.tpTo(CFrame.new(entry.part.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
                 elseif entry and entry.kind == "npc" then
                     Movement.tpTo(CFrame.new(entry.npc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+                elseif entry and entry.kind == "event_npc" then
+                    QuestService.tpToSpecialNpc(entry.npcKey)
                 end
             end
             hub:notify("Travel", "Teleported to " .. selectedTp, 2, "compass")

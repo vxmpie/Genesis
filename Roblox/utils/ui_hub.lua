@@ -2576,10 +2576,9 @@ local function buildAfkOverlay(hub, opts)
     end
 
     table.insert(conns, wakeBtn.MouseButton1Click:Connect(function()
+        ctrl:setVisible(false)
         if type(opts.onWake) == "function" then
             pcall(opts.onWake)
-        else
-            ctrl:setVisible(false)
         end
     end))
     table.insert(conns, pauseBtn.MouseButton1Click:Connect(function()
