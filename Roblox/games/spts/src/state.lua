@@ -1275,13 +1275,13 @@ function State.sampleRollingStats(force)
     end
     lastRollingSampleAt = now
     local cutoff = now - ROLLING_WINDOW_SEC
-    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF", "Shards" }) do
+    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF", "Shards", "Kills" }) do
         local list = rollingSamples[statCode]
         if not list then
             list = {}
             rollingSamples[statCode] = list
         end
-        local val = tonumber(State.getStat(statCode)) or 0
+        local val = (statCode == "Kills") and (tonumber(State.mobKills) or 0) or (tonumber(State.getStat(statCode)) or 0)
         table.insert(list, { t = now, v = val })
         while #list > 2 and list[1].t < cutoff do
             table.remove(list, 1)
@@ -1292,7 +1292,7 @@ function State.sampleRollingStats(force)
     end
 end
 
-function State.getRollingRatePerSec(statCode)
+function State.getRollingRatePerSec(statCode, strictRolling)
     State.sampleRollingStats(false)
     local list = rollingSamples[statCode]
     if type(list) == "table" and #list >= 2 then
@@ -1300,10 +1300,14 @@ function State.getRollingRatePerSec(statCode)
         local last = list[#list]
         local dt = last.t - first.t
         local dv = last.v - first.v
-        if dt >= ROLLING_MIN_SPAN_SEC and dv > 0 then
-            local rate = dv / dt
-            if rate == rate and rate ~= math.huge and rate ~= -math.huge and rate > 0 then
-                return rate
+        if dt >= ROLLING_MIN_SPAN_SEC then
+            if dv > 0 then
+                local rate = dv / dt
+                if rate == rate and rate ~= math.huge and rate ~= -math.huge and rate > 0 then
+                    return rate
+                end
+            elseif strictRolling == true then
+                return 0
             end
         end
     end

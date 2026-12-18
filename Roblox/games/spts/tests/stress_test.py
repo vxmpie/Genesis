@@ -1253,7 +1253,7 @@ def test_phase3_contracts() -> None:
     check(
         "Phase 3 State: formatDuration, rolling rate tracker, & read-only TimeCoinRemote",
         "function State.formatDuration(seconds)" in state_src
-        and "function State.getRollingRatePerSec(statCode)" in state_src
+        and "function State.getRollingRatePerSec(statCode, strictRolling)" in state_src
         and "function State.getTimeCoinInfo()" in state_src
         and "TimeCoinRemote" in state_src
         and "onTimeCoinClientEvent" in state_src
@@ -1779,7 +1779,7 @@ def test_phase3_sovereign_command_layer() -> None:
     )
     check(
         "Command spark chart samples Shards rolling rate & resets on metric switch",
-        '{ "FS", "BT", "PP", "MS", "JF", "Shards" }' in state_src_chk
+        '{ "FS", "BT", "PP", "MS", "JF", "Shards", "Kills" }' in state_src_chk
         and "ctx.cmdSparkMetricKey" in cmd_src_chk
         and "cmdSparkPush" in cmd_src_chk,
     )
@@ -3478,7 +3478,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.4.2' in sys_ui_src,
+        and '"SPTS v6.4.3' in sys_ui_src,
     )
 
     check(
@@ -3498,9 +3498,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.4.2"' in build_src
-        and "Genesis Hub SPTS v6.4.2 initialized" in init_src
-        and 'or "v6.4.2"' in watcher_src,
+        and '"version": "v6.4.3"' in build_src
+        and "Genesis Hub SPTS v6.4.3 initialized" in init_src
+        and 'or "v6.4.3"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3939,7 +3939,7 @@ def test_v6_4_2_final_masterpiece() -> None:
         and "rateWatchdog.softHealAttemptedAt = now" in wd_block
         and "rateWatchdog.hopRecoveryGraceUntil = now + 60" in wd_block
         and "now >= (rateWatchdog.hopRecoveryGraceUntil or 0)" in wd_block
-        and 'pureCombat and "Shards"' in wd_block
+        and 'pureCombat and "Kills"' in wd_block
         and "collectgarbage" in perf_fast_block
         and 'Config.get("perf_extreme_afk")' not in perf_fast_block,
     )
@@ -3957,8 +3957,80 @@ def test_v6_4_2_final_masterpiece() -> None:
     )
 
 
+def test_v6_4_3_root_clean() -> None:
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+
+    sample_block = state_src.split("function State.sampleRollingStats(force)", 1)[1].split("function State.getRollingRatePerSec(", 1)[0]
+    rolling_block = state_src.split("function State.getRollingRatePerSec(statCode, strictRolling)", 1)[1].split("function State.getSteadyTokenRatePerSec()", 1)[0]
+    check(
+        "v6.4.3 Critical #1: State samples Kills & supports strictRolling zero-delta return without session fallback",
+        '"Kills"' in sample_block
+        and "State.mobKills" in sample_block
+        and "elseif strictRolling == true then" in rolling_block
+        and "return 0" in rolling_block,
+    )
+
+    wd_block = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
+    check(
+        "v6.4.3 Critical #1: Watchdog monitors Kills in pure-combat mode with strictRolling=true",
+        'pureCombat and "Kills"' in wd_block
+        and "State.getRollingRatePerSec(activeStat, true)" in wd_block,
+    )
+
+    empty_block = combat_src.split("local function getEffectiveEmptyConfirmSec(zoneId)", 1)[1].split("local function pruneRemoteWindow(", 1)[0]
+    ki_snap_block = combat_src.split("local function shouldSnapKiCluster(", 1)[1].split("-- --- Main Step ---", 1)[0]
+    strat_block = combat_src.split("function CombatService.getStrategySummary()", 1)[1].split("local function shouldSnapKiCluster(", 1)[0]
+    step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    check(
+        "v6.4.3 Critical #2, High #3, Minor #6: zoneVisitState, pickKiClusterPos, tank gate, & Auto Best Safe Sweep blocked gate",
+        "local zoneVisitState =" in combat_src
+        and "local function resetZoneVisitState()" in combat_src
+        and "zoneVisitState.zoneId ~= zoneId" in empty_block
+        and "zoneVisitState.startKills" in empty_block
+        and "local function pickKiClusterPos(mobs, radius)" in combat_src
+        and "pickKiClusterPos(liveMobs, 26)" in step_block
+        and 'State.getStat("BT") <= zoneFs * 10' in ki_snap_block
+        and 'Config.get("cb_zone_mode") == "Auto Best Safe" and Config.get("cb_multi_zone_sweep") == true' in strat_block
+        and "minZone > 1 and targetZone and minZone >= targetZone.id" in strat_block,
+    )
+
+    settings_block = ui_src.split("local function attachSettingsTab(", 1)[1].split("-- --- Active-Tab-Gated Refresh Loop ---", 1)[0]
+    check(
+        "v6.4.3 Medium #4: SaveManager saveIgnoreIndexes protects 5 safety keys",
+        '"u_panic_hide"' in settings_block
+        and '"radar_spectate"' in settings_block
+        and '"u_update_guard_enabled"' in settings_block
+        and '"u_update_guard_autodump"' in settings_block
+        and '"u_update_guard_autopause"' in settings_block,
+    )
+
+    step_auto_block = gear_src.split("function GearService.stepAuto()", 1)[1].split("function GearService.destroy()", 1)[0]
+    tr_clean_block = train_src.split("function TrainService.cleanupIfIdle()", 1)[1].split("-- --- Main Step ---", 1)[0]
+    zp_eta_block = train_src.split("function TrainService.getActiveZonePushEta()", 1)[1].split("function TrainService.resolveTargetStat()", 1)[0]
+    check(
+        "v6.4.3 Medium #5: Zero-price pack guard & idle Zone-Push cleanup/guards",
+        "if pPrice > 0 then" in step_auto_block
+        and "zonePushState.activeInfo = nil" in tr_clean_block
+        and 'Config.get("tr_enabled") ~= true' in zp_eta_block
+        and 'Config.get("tr_auto_push_next_zone") ~= true' in zp_eta_block,
+    )
+
+    roi_block = up_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("-- --- Manual & Auto Execution ---", 1)[0]
+    check(
+        "v6.4.3 Minor #6: Truthful Token ROI saved time & >=60s cuts gate",
+        "etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0" in roi_block
+        and "elseif etaSavedSec ~= nil and etaSavedSec >= 60 then" in roi_block,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.4.2 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.4.3 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4010,6 +4082,7 @@ def main() -> int:
     test_v6_3_1_root_cause_lock()
     test_v6_4_apex_edition()
     test_v6_4_2_final_masterpiece()
+    test_v6_4_3_root_clean()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

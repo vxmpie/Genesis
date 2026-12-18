@@ -300,7 +300,7 @@ function Watcher.stepRateWatchdog()
         return
     end
 
-    local activeStat = pureCombat and "Shards" or (State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local activeStat = pureCombat and "Kills" or (State.activeTrainStat or Config.get("tr_stat") or "FS")
     local sessStart = tonumber(State.startedAt) or now
     if activeStat ~= rateWatchdog.stat or sessStart ~= rateWatchdog.sessionStartedAt then
         rateWatchdog.stat = activeStat
@@ -318,7 +318,7 @@ function Watcher.stepRateWatchdog()
         return
     end
 
-    local curRate = tonumber(State.getRollingRatePerSec(activeStat)) or 0
+    local curRate = tonumber(State.getRollingRatePerSec(activeStat, true)) or 0
     if curRate ~= curRate or curRate == math.huge or curRate < 0 then
         curRate = 0
     end
@@ -506,7 +506,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -869,7 +869,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

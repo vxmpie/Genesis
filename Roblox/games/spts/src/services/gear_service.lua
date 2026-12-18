@@ -740,10 +740,12 @@ function GearService.stepAuto()
             local bestPack = nil
             for _, p in ipairs(Registry.getPacks()) do
                 if not GearService.isPackOwned(p.id, ownedGroups) then
-                    local pPrice = tonumber(p.price) or math.huge
-                    local bPrice = bestPack and (tonumber(bestPack.price) or math.huge) or math.huge
-                    if (not bestPack) or pPrice < bPrice or (pPrice == bPrice and (tonumber(p.id) or math.huge) < (tonumber(bestPack.id) or math.huge)) then
-                        bestPack = p
+                    local pPrice = tonumber(p.price) or 0
+                    if pPrice > 0 then
+                        local bPrice = bestPack and (tonumber(bestPack.price) or math.huge) or math.huge
+                        if (not bestPack) or pPrice < bPrice or (pPrice == bPrice and (tonumber(p.id) or math.huge) < (tonumber(bestPack.id) or math.huge)) then
+                            bestPack = p
+                        end
                     end
                 end
             end

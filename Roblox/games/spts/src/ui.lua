@@ -497,6 +497,11 @@ local function attachSettingsTab(hub, ctx, onUnload)
         "u_wp_select",
         "u_job_id",
         "u_remote_spy",
+        "u_panic_hide",
+        "radar_spectate",
+        "u_update_guard_enabled",
+        "u_update_guard_autodump",
+        "u_update_guard_autopause",
     }) do
         addIgnore(proxyKey)
     end

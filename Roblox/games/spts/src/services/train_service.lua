@@ -1179,7 +1179,11 @@ function TrainService.getActiveZonePushInfo()
 end
 
 function TrainService.getActiveZonePushEta()
-    if Config.get("tr_auto_push_next_zone") ~= true then
+    local trMode = Config.get("tr_mode")
+    if Config.get("tr_enabled") ~= true
+        or Config.get("tr_auto_push_next_zone") ~= true
+        or (trMode ~= "Quest Priority Auto" and trMode ~= "Main Quest Only" and trMode ~= "Main Quest Auto")
+    then
         return nil
     end
     local zp = zonePushState.activeInfo
@@ -3403,6 +3407,7 @@ function TrainService.cleanupIfIdle()
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
     btDutyState.nextStepMinReqBT = 0
+    zonePushState.activeInfo = nil
     State.setActiveTrainStats(nil, nil)
 end
 

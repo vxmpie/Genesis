@@ -55,6 +55,10 @@ local blitzYieldState = {
     startAt = 0,
     startKills = 0,
 }
+local zoneVisitState = {
+    zoneId = nil,
+    startKills = 0,
+}
 local zoneArrivedAt = 0
 local zoneClearedAt = {}
 local sidesteppedZones = {}
@@ -117,7 +121,10 @@ local function getAdaptiveStreamGrace()
 end
 
 local function getEffectiveEmptyConfirmSec(zoneId)
-    local killsHere = (tonumber(State.mobKills) or 0) - ((blitzYieldState.zoneId == zoneId) and (blitzYieldState.startKills or 0) or 0)
+    if zoneVisitState.zoneId ~= zoneId then
+        return EMPTY_CONFIRM_SEC
+    end
+    local killsHere = (tonumber(State.mobKills) or 0) - (zoneVisitState.startKills or 0)
     local waveSize = tracker.zoneWaveSize[zoneId] or 0
     if killsHere > 0 and waveSize > 0 and killsHere >= waveSize then
         return 0.05
@@ -206,6 +213,11 @@ local function endKillingIntent()
     end
 end
 
+local function resetZoneVisitState()
+    zoneVisitState.zoneId = nil
+    zoneVisitState.startKills = 0
+end
+
 local function resetBlitzYieldSnapshot()
     blitzYieldState.zoneId = nil
     blitzYieldState.startShards = 0
@@ -217,6 +229,7 @@ function CombatService.resetTransientState()
     endSoulAttack()
     endKillingIntent()
     resetBlitzYieldSnapshot()
+    resetZoneVisitState()
 end
 
 local function snapshotBlitzZoneArrival(zoneId, now)
@@ -304,6 +317,7 @@ function CombatService.cleanupIfIdle()
     blitzZoneClearedAt = {}
     lastBlitzPrunedCount = 0
     resetBlitzYieldSnapshot()
+    resetZoneVisitState()
     tracker.lastDeathAt = {}
     State.setCombatTarget("None")
 end
@@ -397,6 +411,8 @@ local function markZoneSwitched(newZoneId)
             zoneClearedAt[newZoneId] = nil
         end
         resetBlitzYieldSnapshot()
+        zoneVisitState.zoneId = newZoneId
+        zoneVisitState.startKills = tonumber(State.mobKills) or 0
     end
     zoneArrivedAt = 0
     currentZoneId = newZoneId
@@ -1806,6 +1822,46 @@ local function pickBestClusterPos(mobs, radius)
     return nil
 end
 
+local function pickKiClusterPos(mobs, radius)
+    if type(mobs) ~= "table" or #mobs < 2 then
+        return nil
+    end
+    local r = tonumber(radius) or 26
+    local bestCount = 0
+    local bestCentroid = nil
+    for _, m in ipairs(mobs) do
+        if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
+            local p = m.hrp.Position
+            local count = 0
+            local sum = Vector3.zero
+            for _, other in ipairs(mobs) do
+                if other.hrp and other.hrp.Parent and other.humanoid and other.humanoid.Health > 0 then
+                    if (other.hrp.Position - p).Magnitude <= r then
+                        count = count + 1
+                        sum = sum + other.hrp.Position
+                    end
+                end
+            end
+            if count >= 2 then
+                local centroid = sum / count
+                local covered = 0
+                for _, other in ipairs(mobs) do
+                    if other.hrp and other.hrp.Parent and other.humanoid and other.humanoid.Health > 0 then
+                        if (other.hrp.Position - centroid).Magnitude <= r then
+                            covered = covered + 1
+                        end
+                    end
+                end
+                if covered >= 2 and covered > bestCount then
+                    bestCount = covered
+                    bestCentroid = centroid
+                end
+            end
+        end
+    end
+    return bestCentroid
+end
+
 local function pickClusterMob(liveMobs, clusterPos, fallbackMob)
     if not clusterPos or type(liveMobs) ~= "table" then
         return fallbackMob
@@ -2401,9 +2457,9 @@ function CombatService.getStrategySummary()
         string.format("Stealth: %s | %s", stealthState, retreatTag),
         string.format('<font color="#94A3B8">Skills: %s</font>', skillList),
     }
-    if Config.get("cb_multi_zone_sweep") == true then
+    if Config.get("cb_zone_mode") == "Auto Best Safe" and Config.get("cb_multi_zone_sweep") == true then
         local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
-        if targetZone and minZone >= targetZone.id then
+        if minZone > 1 and targetZone and minZone >= targetZone.id then
             table.insert(
                 engineLines,
                 '<font color="#F59E0B">Sweep blocked: Min Zone (' .. tostring(minZone) .. ") &gt;= Primary Zone (" .. tostring(targetZone.id) .. ") - lower Sweep Min Zone to 1</font>"
@@ -2493,6 +2549,10 @@ end
 
 local function shouldSnapKiCluster(clusterPos, stance, zone, unlocked, pp, hazards)
     if clusterPos == nil or stance ~= "FS Orbit (Close)" then
+        return false
+    end
+    local zoneFs = tonumber(zone and zone.fs) or 0
+    if zoneFs > 0 and State.getStat("BT") <= zoneFs * 10 then
         return false
     end
     local zonePp = tonumber(zone and zone.pp) or 0
@@ -2814,6 +2874,8 @@ function CombatService.step()
         v3State.emptyConfirmSinceAt = 0
         zoneArrivedAt = 0
         resetBlitzYieldSnapshot()
+        zoneVisitState.zoneId = newZoneId
+        zoneVisitState.startKills = tonumber(State.mobKills) or 0
     end
     currentZoneId = zone.id
 
@@ -2996,6 +3058,10 @@ function CombatService.step()
 
     zoneClearedAt[zone.id] = nil
     blitzZoneClearedAt[zone.id] = nil
+    if zoneVisitState.zoneId ~= zone.id then
+        zoneVisitState.zoneId = zone.id
+        zoneVisitState.startKills = tonumber(State.mobKills) or 0
+    end
     if zoneArrivedAt == 0 then
         snapshotBlitzZoneArrival(zone.id, os.clock())
     end
@@ -3013,12 +3079,13 @@ function CombatService.step()
         tracker.zoneWaveSize[zone.id] = #liveMobs
     end
     local clusterPos = pickBestClusterPos(liveMobs, 30)
+    local kiClusterPos = pickKiClusterPos(liveMobs, 26)
     local aimPos = activeMob.hrp.Position
     local anchorCf = nil
-    if shouldSnapKiCluster(clusterPos, stance, zone, unlocked, pp, hazards) then
+    if shouldSnapKiCluster(kiClusterPos, stance, zone, unlocked, pp, hazards) then
         if not DodgeService.isMobBlinking() then
             Movement.setNoclip(false)
-            anchorCf = CFrame.new(clusterPos + Vector3.new(0, 1.5, 0))
+            anchorCf = CFrame.new(kiClusterPos + Vector3.new(0, 1.5, 0))
             Movement.tpTo(anchorCf, { skyPlatform = true })
         end
     else
@@ -3097,6 +3164,7 @@ function CombatService.destroy()
     zoneYield = {}
     lastBlitzPrunedCount = 0
     resetBlitzYieldSnapshot()
+    resetZoneVisitState()
     blitzZoneEnteredAt = 0
     zoneArrivedAt = 0
     zoneClearedAt = {}

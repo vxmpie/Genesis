@@ -308,7 +308,6 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
             factor = nextMulti
         end
         if factor > 1 then
-            etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
             if tokensEtaSec ~= nil then
                 if tokensEtaSec <= 0 then
                     effectiveEtaSec = etaSec / factor
@@ -317,6 +316,9 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
                 else
                     effectiveEtaSec = etaSec
                 end
+                etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
+            else
+                etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
             end
         end
     end
@@ -326,7 +328,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     local summaryText
     if nextPrice <= 0 then
         summaryText = string.format("Next %s Multi: MAX", stat)
-    elseif etaSavedSec and etaSavedSec > 0 then
+    elseif etaSavedSec ~= nil and etaSavedSec >= 60 then
         summaryText = string.format(
             "Next %s x%s (%s Tok) cuts ~%s%s%s",
             stat,
