@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v4",
-    commit = "027de9a",
-    builtAt = "2026-12-18 21:17",
+    commit = "122ba6a",
+    builtAt = "2026-12-18 22:07",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "122ba6a", date = "2026-12-18", message = "fix(spts): direct minReqBT Death-Train selection and SpecialNpc dialog pacing" },
+        { hash = "9e7a2c3", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle (v5.9.3)" },
         { hash = "027de9a", date = "2026-12-18", message = "feat(spts): add safe auto-accept for Special Quests, fix FromStart telemetry, and allow friends/squad in best_afk_farm" },
         { hash = "3891690", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.2" },
         { hash = "20b131b", date = "2026-12-18", message = "feat(spts): apply v5.9.2 KI remote saver, Stealth-Hidden label, and endgame preset" },
         { hash = "f4101f0", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.1 stealth and dodge refinements" },
         { hash = "1d65a9f", date = "2026-12-18", message = "feat(spts): refine v5.9.1 DPS-aware stealth, 3-zone prune floor, and zero-dmg dodge skip" },
         { hash = "773a05d", date = "2026-12-18", message = "chore(spts): rebuild main.lua for v5.9 stealth combat" },
-        { hash = "e9f522c", date = "2026-12-18", message = "feat(spts): add v5.9 stealth combat and low-yield blitz auto-prune" },
-        { hash = "2cd7194", date = "2026-12-18", message = "build(spts): bundle v5.8.3 BT self-heal floor and death-train fixes" },
     },
 }
 end
@@ -19903,13 +19903,14 @@ function QuestService.getSpecialQuestTargets()
         return out
     end
     local snap = Registry.getLiveEventsSnapshot()
-    if type(snap) ~= "table" or #(snap.activeEvents or {}) == 0 then
+    if type(snap) ~= "table" then
         return out
     end
+    local hasActiveEvent = #(snap.activeEvents or {}) > 0
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
         local readyPct = (q.started == true) and (q.readinessPct or 0) or (q.statReadinessPct or q.readinessPct or 0)
-        if q.done ~= true and readyPct >= minReady then
+        if q.done ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
             for _, g in ipairs(q.goals or {}) do
                 if g.met ~= true then
                     table.insert(out, {
@@ -20093,7 +20094,80 @@ local function getSpecialNpcMsgFrame()
     return nil
 end
 
-local function runSpecialNpcTalkSequence(npcKey, talkDistance)
+local function isSpecialQuestStateSatisfied(questId, expectClaim)
+    if not questId then
+        return false
+    end
+    local data = State.getClientData()
+    local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
+    local sq = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or nil
+    local qEntry = sq and type(sq[questId]) == "table" and sq[questId] or nil
+    if not qEntry then
+        return false
+    end
+    if expectClaim == true then
+        return qEntry.Done == true
+    end
+    return (tonumber(qEntry.No) or 0) > 0
+end
+
+local function advanceSpecialNpcDialogPage(frame, btn)
+    local msgLbl = frame and frame:FindFirstChild("MsgTxt")
+    local beforeText = (msgLbl and msgLbl:IsA("TextLabel")) and tostring(msgLbl.Text or "") or nil
+    local function didAdvance()
+        local live = getSpecialNpcMsgFrame()
+        if not live then
+            return true
+        end
+        if beforeText ~= nil and msgLbl and msgLbl:IsA("TextLabel") and tostring(msgLbl.Text or "") ~= beforeText then
+            return true
+        end
+        return false
+    end
+    if btn and btn:IsA("GuiButton") then
+        fireSignalConnections(btn.Activated, didAdvance)
+        if didAdvance() then
+            return true
+        end
+        task.wait(0.08)
+        if didAdvance() then
+            return true
+        end
+        fireSignalConnections(btn.MouseButton1Click, didAdvance)
+        if didAdvance() then
+            return true
+        end
+        fireSignalConnections(btn.MouseButton2Click, didAdvance)
+        if didAdvance() then
+            return true
+        end
+        if type(firesignal) == "function" then
+            pcall(firesignal, btn.Activated)
+            pcall(firesignal, btn.MouseButton1Click)
+            task.wait(0.06)
+            if didAdvance() then
+                return true
+            end
+        end
+    end
+    if VirtualInputManager then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+            task.wait(0.04)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+        end)
+        task.wait(0.06)
+        if didAdvance() then
+            return true
+        end
+        if btn and btn:IsA("GuiButton") then
+            clickGuiButton(btn)
+        end
+    end
+    return didAdvance()
+end
+
+local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectClaim)
     local rem = getSpecialNpcRemote()
     if not rem then
         return false, "SpecialNpcRemote not found"
@@ -20117,39 +20191,45 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance)
         rem:FireServer({ "Talk", tostring(npcKey) })
         State.remoteCount = State.remoteCount + 1
 
+        local talkDeadline = os.clock() + 20.0
         local frame = nil
-        local waitDeadline = os.clock() + 1.35
-        while os.clock() < waitDeadline do
+        local waitDeadline = os.clock() + 3.5
+        while os.clock() < waitDeadline and os.clock() < talkDeadline do
             frame = getSpecialNpcMsgFrame()
-            if frame then
+            if frame or isSpecialQuestStateSatisfied(questId, expectClaim) then
                 break
             end
-            task.wait(0.05)
+            task.wait(0.10)
         end
         if frame then
-            local btn = frame:FindFirstChild("Btn")
+            task.wait(0.15)
             local pageCount = 0
-            while frame and frame.Visible == true and pageCount < 24 do
-                pageCount = pageCount + 1
-                if btn and btn:IsA("GuiButton") then
-                    clickGuiButton(btn)
-                else
+            while os.clock() < talkDeadline and pageCount < 24 do
+                frame = getSpecialNpcMsgFrame()
+                if (not frame) or isSpecialQuestStateSatisfied(questId, expectClaim) then
                     break
                 end
-                task.wait(0.06)
-                frame = getSpecialNpcMsgFrame()
+                pageCount = pageCount + 1
+                local btn = frame:FindFirstChild("Btn")
+                advanceSpecialNpcDialogPage(frame, btn)
+                task.wait(0.26)
             end
         end
-        if getSpecialNpcMsgFrame() or not frame then
+        if getSpecialNpcMsgFrame() ~= nil or (not frame and not isSpecialQuestStateSatisfied(questId, expectClaim)) then
             rem:FireServer({ "TalkEnd", tostring(npcKey) })
             State.remoteCount = State.remoteCount + 1
-            local sg = getQuestScreenGui()
-            local rawFrame = sg and sg:FindFirstChild("SpecialNpcMsgFrame") or nil
-            if rawFrame and rawFrame:IsA("GuiObject") then
-                rawFrame.Visible = false
-            end
         end
-        task.wait(0.35)
+        if questId then
+            local repDeadline = os.clock() + 1.5
+            while os.clock() < repDeadline do
+                if isSpecialQuestStateSatisfied(questId, expectClaim) then
+                    break
+                end
+                task.wait(0.10)
+            end
+        else
+            task.wait(0.35)
+        end
         if prevCf and (not isSurvivalBusy()) then
             Movement.tpTo(prevCf, { skyPlatform = false })
         end
@@ -20200,7 +20280,7 @@ function QuestService.acceptSpecialQuestNow()
     end
 
     isAcceptingSpecial = true
-    local okTalk, talkErr = runSpecialNpcTalkSequence(targetNpc.key, targetNpc.talkDistance)
+    local okTalk, talkErr = runSpecialNpcTalkSequence(targetNpc.key, targetNpc.talkDistance, targetQuest.id, false)
     isAcceptingSpecial = false
     if not okTalk then
         local untilAt = os.clock() + 30.0
@@ -20234,11 +20314,13 @@ function QuestService.claimSpecialQuestNow()
     lastSpecialClaimAt = now
     local snap = Registry.getLiveEventsSnapshot()
     local readyNpc = nil
+    local readyQuestId = nil
     for _, q in ipairs(snap.quests or {}) do
         if q.started == true and q.done ~= true and q.allMet == true then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id then
                     readyNpc = npc
+                    readyQuestId = q.id
                     break
                 end
             end
@@ -20250,7 +20332,7 @@ function QuestService.claimSpecialQuestNow()
     if not readyNpc then
         return false
     end
-    local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance)
+    local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance, readyQuestId, true)
     if okTalk then
         Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
         return true
@@ -21932,7 +22014,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     if isRetreating then
         if not btOverclockState.wasRetreating then
             btOverclockState.wasRetreating = true
-            if btOverclockState.state == "ACTIVE" then
+            if btOverclockState.state == "ACTIVE" or btOverclockState.activeStepKey == baseKey then
                 if btOverclockState.activeRetreatWindowStartAt == 0 or (nowClock - btOverclockState.activeRetreatWindowStartAt) > 120.0 then
                     btOverclockState.activeRetreatWindowStartAt = nowClock
                     btOverclockState.activeRetreatCount = 1
@@ -22014,6 +22096,49 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             if evaluateBtOverclockDutyCycle(nowClock, bt, btBucket, ladder, bestStepIdx) then
                 stepDownProvenFromGate(ladder, bestStepIdx, bestChainIdx, baseKey, bt, nowClock)
             end
+        elseif btOverclockState.activeStepKey == baseKey and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+            local retreatBurst = (btOverclockState.activeRetreatCount >= 2)
+                and (btOverclockState.activeRetreatWindowStartAt > 0)
+                and ((nowClock - btOverclockState.activeRetreatWindowStartAt) <= 120.0)
+            local winElapsed = (btOverclockState.activeWindowStartAt > 0) and (nowClock - btOverclockState.activeWindowStartAt) or 0
+            if retreatBurst and winElapsed >= 10.0 then
+                local netRate = (bt - btOverclockState.activeWindowStartBT) / math.max(1.0, winElapsed)
+                local prevStep = ladder[bestStepIdx - 1]
+                local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
+                local prevRate = tonumber(btOverclockState.provenStepRates and btOverclockState.provenStepRates[prevKey]) or 0
+                if netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03)) then
+                    btOverclockState.gatedSteps[baseKey] = {
+                        btAtGate = bt,
+                        btBucket = btBucket,
+                        unlockMult = 1.15,
+                    }
+                    clearBtOverclockActiveWindow()
+                    Watcher.recordAction(
+                        "BT_OVERCLOCK",
+                        string.format(
+                            "Step %s duty-cycle gated (net=%s/s, retreats=%d), stepping down -1 to %s",
+                            formatBtStepLabel(baseStep),
+                            State.formatNumber(netRate),
+                            btOverclockState.activeRetreatCount,
+                            formatBtStepLabel(prevStep)
+                        )
+                    )
+                end
+            end
+        end
+        local baseGated = btOverclockState.gatedSteps[baseKey]
+        if baseGated and bt >= baseGated.btAtGate * (tonumber(baseGated.unlockMult) or 1.15) then
+            btOverclockState.gatedSteps[baseKey] = nil
+            baseGated = nil
+        end
+        if baseGated and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+            local downIdx = bestStepIdx - 1
+            btOverclockState.selfHealStepIdx = downIdx
+            btOverclockState.selfHealStepLabel = formatBtStepLabel(ladder[downIdx])
+            btOverclockState.currentStepLabel = formatBtStepLabel(ladder[downIdx])
+            btOverclockState.nextStepLabel = formatBtStepLabel(baseStep)
+            btOverclockState.state = "GATE-LOCKED"
+            return downIdx
         end
         local floorIdx = math.clamp(math.max(bestStepIdx, tonumber(btOverclockState.selfHealStepIdx) or bestStepIdx), 1, #ladder)
         btOverclockState.selfHealStepIdx = floorIdx
@@ -22084,7 +22209,7 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
             if idx > provenIdx then
                 anyEligibleHigher = true
                 local minReq = tonumber(st.minReqBT) or tonumber(st.reqBT) or 0
-                local unlocked = isSameChainHigher or (bt >= minReq)
+                local unlocked = (bt >= minReq)
                 if unlocked then
                     anyUnlockedHigher = true
                     local sKey = string.format("%d:%d", st.chainIdx, st.areaIdx)
@@ -22209,8 +22334,39 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
     else
         btOverclockState.probeStepKey = nil
         btOverclockState.probeStepIdx = 0
-        clearBtOverclockActiveWindow()
+        local baseGated = btOverclockState.gatedSteps[baseKey]
+        if baseGated and bt >= baseGated.btAtGate * (tonumber(baseGated.unlockMult) or 1.15) then
+            btOverclockState.gatedSteps[baseKey] = nil
+            baseGated = nil
+        end
+        if baseGated and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+            clearBtOverclockActiveWindow()
+            chosenIdx = bestStepIdx - 1
+            local prevStep = ladder[chosenIdx]
+            local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
+            if btOverclockState.baselineStepKey == prevKey and btOverclockState.baselineStartAt > 0 and (nowClock - btOverclockState.baselineStartAt) >= 10.0 then
+                local dPrev = bt - (btOverclockState.baselineStartBT or bt)
+                if dPrev > 0 then
+                    btOverclockState.provenStepRates[prevKey] = dPrev / (nowClock - btOverclockState.baselineStartAt)
+                end
+            elseif btOverclockState.baselineStepKey ~= prevKey or btOverclockState.baselineStartAt <= 0 then
+                btOverclockState.baselineStepKey = prevKey
+                btOverclockState.baselineStartAt = nowClock
+                btOverclockState.baselineStartBT = bt
+            end
+            btOverclockState.state = "GATE-LOCKED"
+            btOverclockState.waitReqNeededBT = 0
+            btOverclockState.selfHealStepIdx = chosenIdx
+            btOverclockState.selfHealStepLabel = formatBtStepLabel(prevStep)
+            btOverclockState.lastTrainedStepIdx = chosenIdx
+            btOverclockState.activeStepIdx = chosenIdx
+            btOverclockState.baseStepIdx = bestStepIdx
+            btOverclockState.currentStepLabel = formatBtStepLabel(prevStep)
+            btOverclockState.nextStepLabel = formatBtStepLabel(baseStep)
+            return chosenIdx
+        end
         if nextClimbIdx and ladder[nextClimbIdx] then
+            clearBtOverclockActiveWindow()
             btOverclockState.waitReqNeededBT = 0
             if baselineReady then
                 local hpPct = State.getHpPercent()
@@ -22231,6 +22387,14 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.state = "BASELINING"
             end
         elseif anyEligibleHigher then
+            if btOverclockState.activeStepKey ~= baseKey or btOverclockState.activeWindowStartAt <= 0 then
+                btOverclockState.activeWindowStartAt = nowClock
+                btOverclockState.activeWindowStartBT = bt
+                btOverclockState.activeStepKey = baseKey
+                btOverclockState.activeStepLabel = formatBtStepLabel(baseStep)
+                btOverclockState.activeRetreatCount = 0
+                btOverclockState.activeRetreatWindowStartAt = 0
+            end
             if not anyUnlockedHigher then
                 btOverclockState.state = "WAIT-REQ"
                 btOverclockState.waitReqNeededBT = nextLockedMinReq or 0
@@ -22242,6 +22406,14 @@ local function resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btM
                 btOverclockState.waitReqNeededBT = 0
             end
         else
+            if btOverclockState.activeStepKey ~= baseKey or btOverclockState.activeWindowStartAt <= 0 then
+                btOverclockState.activeWindowStartAt = nowClock
+                btOverclockState.activeWindowStartBT = bt
+                btOverclockState.activeStepKey = baseKey
+                btOverclockState.activeStepLabel = formatBtStepLabel(baseStep)
+                btOverclockState.activeRetreatCount = 0
+                btOverclockState.activeRetreatWindowStartAt = 0
+            end
             btOverclockState.state = "OFF"
             btOverclockState.waitReqNeededBT = 0
         end
@@ -23614,7 +23786,7 @@ local function trainBT()
                         area = area,
                         minReqBT = minReqBT,
                         safeReqBT = safeReqBT,
-                        reqBT = safeReqBT,
+                        reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT,
                         give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
                         isDeath = false,
                     })
@@ -23676,8 +23848,10 @@ local function trainBT()
             resetBtRetreatState()
         end
 
+        local activeTargetIdx = bestStepIdx
         if #ladder > 0 and bestStepIdx > 0 then
             local chosenIdx = resolveBtOverclockStep(ladder, bestStepIdx, bestChainIdx, bt, btMode, btRetreatActive)
+            activeTargetIdx = chosenIdx
             if not btRetreatActive and chosenIdx ~= bestStepIdx and ladder[chosenIdx] then
                 local chosenStep = ladder[chosenIdx]
                 bestArea = chosenStep.area
@@ -23748,23 +23922,25 @@ local function trainBT()
                     State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
                 end
             end
-            local floorIdx = (bestStepIdx > 0 and #ladder > 0)
-                and math.clamp(math.max(bestStepIdx, tonumber(btOverclockState.selfHealStepIdx) or bestStepIdx), 1, #ladder)
+            local floorIdx = (activeTargetIdx > 0 and #ladder > 0)
+                and math.clamp(math.max(activeTargetIdx, tonumber(btOverclockState.selfHealStepIdx) or activeTargetIdx), 1, #ladder)
                 or 0
             if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
-                local emergStep = (floorIdx > 2) and ladder[floorIdx - 2] or nil
+                local emergStep = (floorIdx > 3) and ladder[floorIdx - 3] or nil
                 local emergDmg = (emergStep and emergStep.area) and (tonumber(emergStep.area.damage) or 0) or 0
                 if emergStep and emergStep.area and (not emergStep.isDeath) and (emergDmg <= 0 or bt >= (emergDmg * 10)) then
                     applyLadderStep(emergStep, true)
+                    btOverclockState.currentStepLabel = formatBtStepLabel(emergStep)
                     State.setDoing(
                         string.format("BT Tier-3 Step-Down (%s + Chain #%s)", emergStep.area.label, tostring(emergStep.chainIdx)),
                         "Train BT"
                     )
                 else
+                    btOverclockState.currentStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-3 Base Regen")
                 end
-            elseif btDeepRetreat or (hpPct <= deepPct and floorIdx <= bestStepIdx) then
+            elseif btDeepRetreat or (hpPct <= deepPct and (tonumber(btOverclockState.lastTrainedStepIdx) or 0) <= math.max(1, floorIdx - 1)) then
                 btDeepRetreat = true
                 local deepStep
                 if floorIdx > bestStepIdx then
@@ -23772,15 +23948,17 @@ local function trainBT()
                     btOverclockState.selfHealStepLabel = formatBtStepLabel(ladder[btOverclockState.selfHealStepIdx])
                     deepStep = (floorIdx > 1) and ladder[floorIdx - 1] or nil
                 else
-                    deepStep = (bestStepIdx > 2) and ladder[bestStepIdx - 2] or nil
+                    deepStep = (floorIdx > 2) and ladder[floorIdx - 2] or nil
                 end
                 if deepStep and deepStep.area then
                     applyLadderStep(deepStep, true)
+                    btOverclockState.currentStepLabel = formatBtStepLabel(deepStep)
                     State.setDoing(
                         string.format("BT Tier-2 Step-Down (%s + Chain #%s)", deepStep.area.label, tostring(deepStep.chainIdx)),
                         "Train BT"
                     )
                 else
+                    btOverclockState.currentStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
             else
@@ -23793,11 +23971,13 @@ local function trainBT()
                 end
                 if retreatStep and retreatStep.area then
                     applyLadderStep(retreatStep, false)
+                    btOverclockState.currentStepLabel = formatBtStepLabel(retreatStep)
                     State.setDoing(
                         string.format("BT Step-Down (%s + Chain #%s)", retreatStep.area.label, tostring(retreatStep.chainIdx)),
                         "Train BT"
                     )
                 else
+                    btOverclockState.currentStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Base Regen")
                 end
             end
