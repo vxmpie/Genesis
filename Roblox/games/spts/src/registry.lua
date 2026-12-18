@@ -1576,7 +1576,8 @@ function Registry.findSpecialNpcModel(npcKey)
     if type(npcKey) ~= "string" or #npcKey == 0 then
         return nil, nil
     end
-    local target = Workspace:FindFirstChild(npcKey, true)
+    local specialNpcs = Workspace:FindFirstChild("SpecialNpcs")
+    local target = (specialNpcs and specialNpcs:FindFirstChild(npcKey)) or Workspace:FindFirstChild(npcKey, true)
     if target then
         local part = target:IsA("BasePart") and target
             or target:FindFirstChild("HumanoidRootPart")
@@ -1707,19 +1708,34 @@ function Registry.getLiveEventsSnapshot()
             if released then
                 local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
                 local done = qEntry.Done == true
+                local started = (tonumber(qEntry.No) or 0) > 0
                 local goals = {}
                 local minPct = 100
+                local rawMinPct = 100
                 local allMet = true
                 for _, g in ipairs(qMeta.Goals) do
                     if type(g) == "table" and g.Type == "Stat" and g.Stat then
                         local statCode = STAT_FIELD_TO_CODE[g.Stat] or tostring(g.Stat)
                         local req = tonumber(g.Amount) or 0
-                        local cur = State.getStat(statCode)
-                        if g.FromStart == true and type(qEntry.Start) == "table" then
-                            cur = math.max(0, cur - (tonumber(qEntry.Start[g.Stat]) or 0))
+                        local rawCur = State.getStat(statCode)
+                        local rawPct = (req > 0) and math.min(100, (rawCur / req) * 100) or 100
+                        if rawPct < rawMinPct then
+                            rawMinPct = rawPct
                         end
-                        local pct = (req > 0) and math.min(100, (cur / req) * 100) or 100
-                        local met = (req <= 0) or (cur >= req)
+                        local cur = rawCur
+                        local pct
+                        local met
+                        if g.FromStart == true and not started then
+                            cur = 0
+                            pct = 0
+                            met = false
+                        else
+                            if g.FromStart == true and type(qEntry.Start) == "table" then
+                                cur = math.max(0, rawCur - (tonumber(qEntry.Start[g.Stat]) or 0))
+                            end
+                            pct = (req > 0) and math.min(100, (cur / req) * 100) or 100
+                            met = (req <= 0) or (cur >= req)
+                        end
                         if not met then
                             allMet = false
                         end
@@ -1733,20 +1749,23 @@ function Registry.getLiveEventsSnapshot()
                             req = req,
                             pct = pct,
                             met = met,
+                            fromStart = g.FromStart == true,
                         })
                     end
                 end
                 if #goals == 0 then
                     minPct = 0
+                    rawMinPct = 0
                     allMet = false
                 end
                 table.insert(quests, {
                     id = tostring(qId),
                     name = tostring(qMeta.Name or qId),
                     done = done,
-                    started = (tonumber(qEntry.No) or 0) > 0,
+                    started = started,
                     allMet = allMet,
                     readinessPct = math.floor(minPct * 100) / 100,
+                    statReadinessPct = math.floor(rawMinPct * 100) / 100,
                     goals = goals,
                     reward = qMeta.Reward,
                 })

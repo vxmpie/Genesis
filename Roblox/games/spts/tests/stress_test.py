@@ -3432,6 +3432,50 @@ def test_v5_9_2_ki_remote_saver_and_endgame_preset() -> None:
     )
 
 
+def test_v5_9_3_special_quest_auto_accept_contracts() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+
+    accept_src = quest_src.split("function QuestService.acceptSpecialQuestNow()", 1)[1].split("function QuestService.claimSpecialQuestNow()", 1)[0]
+    claim_src = quest_src.split("function QuestService.claimSpecialQuestNow()", 1)[1].split("function QuestService.claimDailyNow()", 1)[0]
+    step_auto_src = quest_src.split("function QuestService.stepAuto()", 1)[1].split("function QuestService.destroy()", 1)[0]
+    text_src = quest_src.split("function QuestService.getSpecialQuestText()", 1)[1].split("-- --- Natural Sath Dialog Helpers ---", 1)[0]
+    destroy_src = quest_src.split("function QuestService.destroy()", 1)[1]
+    best_preset_block = tab_cmd_src.split("best_afk_farm = {", 1)[1].split("},", 1)[0]
+
+    check(
+        "v5.9.3 Config & Registry: event_auto_accept_enabled = true & SpecialNpcs + FromStart unaccepted guard",
+        "event_auto_accept_enabled = true" in cfg_src
+        and 'Workspace:FindFirstChild("SpecialNpcs")' in reg_src
+        and "if g.FromStart == true and not started then" in reg_src
+        and "statReadinessPct" in reg_src,
+    )
+    check(
+        "v5.9.3 QuestService: acceptSpecialQuestNow, stepAuto wiring, State.isQuestTalking/isSurvivalBusy guards, q.started claim guard, & [Not Accepted]",
+        "function QuestService.acceptSpecialQuestNow()" in quest_src
+        and "State.isQuestTalking" in quest_src
+        and "isSurvivalBusy()" in accept_src
+        and "QuestService.acceptSpecialQuestNow" in step_auto_src
+        and 'Config.get("event_auto_accept_enabled") == true' in step_auto_src
+        and "not isSurvivalBusy()" in step_auto_src
+        and "not State.isQuestTalking" in step_auto_src
+        and "q.started == true and q.done ~= true and q.allMet == true" in claim_src
+        and '"[Not Accepted]"' in text_src
+        and "isAcceptingSpecial = false" in destroy_src
+        and "specialAcceptBackoffUntil = {}" in destroy_src,
+    )
+    check(
+        "v5.9.3 UI & Preset: event_auto_accept_enabled in tab_progression & best_afk_farm friend/squad farm allowlist",
+        "event_auto_accept_enabled" in tab_prog_src
+        and "event_auto_accept_enabled = true" in best_preset_block
+        and "surv_prox_farm_allow_friends = true" in best_preset_block
+        and "surv_prox_farm_allow_squad = true" in best_preset_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3479,6 +3523,7 @@ def main() -> int:
     test_v5_9_stealth_combat_and_blitz_prune_contracts()
     test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts()
     test_v5_9_2_ki_remote_saver_and_endgame_preset()
+    test_v5_9_3_special_quest_auto_accept_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
