@@ -2926,6 +2926,36 @@ def test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts() -> None:
     )
 
 
+def test_v5_7_2_periodic_pacing_and_presence_guard_contracts() -> None:
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+
+    claim_block = quest_src.split("local function claimPeriodic(", 1)[1].split("\nend\n", 1)[0]
+    quest_destroy_block = quest_src.split("function QuestService.destroy()", 1)[1].split("\nend", 1)[0]
+    check(
+        "v5.7.2 QuestService claimPeriodic Pacing: per-bag claimingPeriodic guard + async task.spawn + 0.45s task.wait",
+        "local claimingPeriodic = {}" in quest_src
+        and "claimingPeriodic[dataKey]" in claim_block
+        and "task.spawn(" in claim_block
+        and "task.wait(0.45)" in claim_block
+        and "pcall(" in claim_block
+        and "claimingPeriodic = {}" in quest_destroy_block,
+    )
+
+    presence_block = gear_src.split("local function equipBestPresenceForStat(", 1)[1].split("\nend\n", 1)[0]
+    check(
+        "v5.7.2 GearService Presence Guard: equipBestPresenceForStat skips swap when bestPrimary <= 0",
+        "not bestUid or bestPrimary <= 0" in presence_block,
+    )
+
+    reset_block = combat_src.split("function CombatService.resetTransientState()", 1)[1].split("\nend", 1)[0]
+    check(
+        "v5.7.2 CombatService resetTransientState: calls resetBlitzYieldSnapshot()",
+        "resetBlitzYieldSnapshot()" in reset_block,
+    )
+
+
 def _check_luau_file_syntax_and_varargs(path: Path, rel: str) -> list[str]:
     cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
     errors: list[str] = []
@@ -3130,6 +3160,7 @@ def main() -> int:
     test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts()
     test_v5_7_adaptive_blitz_and_rep_contracts()
     test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts()
+    test_v5_7_2_periodic_pacing_and_presence_guard_contracts()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

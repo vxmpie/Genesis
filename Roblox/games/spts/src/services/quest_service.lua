@@ -36,6 +36,7 @@ local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
 local periodicClaimAttemptAt = {}
+local claimingPeriodic = {}
 local lastSpecialNpcTalkAt = 0
 local lastSpecialClaimAt = 0
 
@@ -706,6 +707,9 @@ local function findPeriodicReq(info, dataKey, qKey)
 end
 
 local function claimPeriodic(remoteTag, dataKey)
+    if claimingPeriodic[dataKey] then
+        return 0
+    end
     local data = State.getClientData()
     local qd = data and data.QuestData or nil
     local bag = type(qd) == "table" and qd[dataKey] or nil
@@ -714,7 +718,7 @@ local function claimPeriodic(remoteTag, dataKey)
     end
     local info = Registry.getDailyWeeklyInfo()
     local now = os.clock()
-    local claimed = 0
+    local readyKeys = {}
     for qKey, entry in pairs(bag) do
         local cdKey = remoteTag .. ":" .. tostring(qKey)
         if type(entry) == "table" and entry.Claim == false and (periodicClaimAttemptAt[cdKey] or 0) <= now then
@@ -724,17 +728,37 @@ local function claimPeriodic(remoteTag, dataKey)
                 req = findPeriodicReq(info, dataKey, qKey)
             end
             if req > 0 and prog >= req then
-                if State.fireRemote({ remoteTag, qKey, "Claim" }) then
-                    periodicClaimAttemptAt[cdKey] = now + 15.0
-                    claimed = claimed + 1
-                end
+                table.insert(readyKeys, qKey)
             end
         end
     end
-    if claimed > 0 then
-        Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
+    if #readyKeys == 0 then
+        return 0
     end
-    return claimed
+    claimingPeriodic[dataKey] = true
+    task.spawn(function()
+        local claimed = 0
+        local ok, err = pcall(function()
+            for idx, qKey in ipairs(readyKeys) do
+                local cdKey = remoteTag .. ":" .. tostring(qKey)
+                if State.fireRemote({ remoteTag, qKey, "Claim" }) then
+                    periodicClaimAttemptAt[cdKey] = os.clock() + 15.0
+                    claimed = claimed + 1
+                end
+                if idx < #readyKeys then
+                    task.wait(0.45)
+                end
+            end
+            if claimed > 0 then
+                Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
+            end
+        end)
+        claimingPeriodic[dataKey] = false
+        if not ok then
+            Watcher.recordAction("QUEST", "claimPeriodic err: " .. tostring(err))
+        end
+    end)
+    return #readyKeys
 end
 
 local function extractPeriodicStatCode(qKey)
@@ -1289,6 +1313,7 @@ function QuestService.destroy()
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}
+    claimingPeriodic = {}
     lastSpecialNpcTalkAt = 0
     lastSpecialClaimAt = 0
 end

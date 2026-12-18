@@ -545,7 +545,7 @@ local function equipBestPresenceForStat(statCode)
         end
     end
 
-    if not bestUid then
+    if not bestUid or bestPrimary <= 0 then
         return true
     end
 

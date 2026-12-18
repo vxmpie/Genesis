@@ -211,16 +211,17 @@ local function endKillingIntent()
     end
 end
 
-function CombatService.resetTransientState()
-    endSoulAttack()
-    endKillingIntent()
-end
-
 local function resetBlitzYieldSnapshot()
     blitzYieldState.zoneId = nil
     blitzYieldState.startShards = 0
     blitzYieldState.startAt = 0
     blitzYieldState.startKills = 0
+end
+
+function CombatService.resetTransientState()
+    endSoulAttack()
+    endKillingIntent()
+    resetBlitzYieldSnapshot()
 end
 
 local function snapshotBlitzZoneArrival(zoneId, now)
