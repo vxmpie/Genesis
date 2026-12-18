@@ -3415,6 +3415,21 @@ function UIHub.attachSettingsTab(window, opts)
                 SaveManager:SetSubFolder(subFolder)
             end
             SaveManager:BuildConfigSection(settingsTab)
+            SaveManager._genesisOnAfterLoad = (type(opts.onAfterConfigLoad) == "function") and opts.onAfterConfigLoad or nil
+            if type(SaveManager.Load) == "function" and not SaveManager._genesisLoadHooked then
+                SaveManager._genesisLoadHooked = true
+                local origLoad = SaveManager.Load
+                SaveManager.Load = function(selfSm, ...)
+                    local res = table.pack(origLoad(selfSm, ...))
+                    if res[1] ~= false then
+                        local cb = (type(selfSm) == "table" and selfSm._genesisOnAfterLoad) or SaveManager._genesisOnAfterLoad
+                        if type(cb) == "function" then
+                            pcall(cb, ...)
+                        end
+                    end
+                    return table.unpack(res, 1, res.n)
+                end
+            end
         end)
     end
 
@@ -3481,6 +3496,9 @@ function UIHub.attachSettingsTab(window, opts)
         end)
         enforceTypographyLock(Library, false)
         applyGenesisChrome(Library, Library and Library._genesisTitle or opts.title or "GENESIS")
+        if type(opts.onAfterConfigLoad) == "function" then
+            pcall(opts.onAfterConfigLoad)
+        end
     end
 
     if type(opts.onTabAdded) == "function" then
@@ -3577,6 +3595,9 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         addDropdown = function()
             return nil
+        end,
+        loadAutoloadConfig = function()
+            return false
         end,
         attachSettingsTab = function()
             return nil
@@ -4122,6 +4143,23 @@ function UIHub.create(opts)
             hookTabTracking(tabObj, tabName)
         end
         return UIHub.attachSettingsTab(self.Window, merged)
+    end
+
+    function hub:loadAutoloadConfig()
+        if not self.SaveManager then
+            return false
+        end
+        local ok = pcall(function()
+            self:ensureIdentity()
+            pcall(self.SaveManager.LoadAutoloadConfig, self.SaveManager)
+        end)
+        enforceTypographyLock(self.Library, false)
+        applyGenesisChrome(self.Library, self.Library and self.Library._genesisTitle or origTitle)
+        local cb = self.SaveManager._genesisOnAfterLoad
+        if type(cb) == "function" then
+            pcall(cb)
+        end
+        return ok
     end
 
     function hub:notify(title, text, duration, icon)

@@ -1209,10 +1209,10 @@ def test_phase2_2_hotfix_contracts() -> None:
         and "currentZoneId == zid" in combat_src,
     )
     check(
-        "Phase 2.2 Empty Confirm: CombatService.step() refreshes zoneArrivedAt and enforces EMPTY_CONFIRM_SEC before blitzZoneClearedAt",
+        "Phase 2.2 Empty Confirm: CombatService.step() refreshes zoneArrivedAt and enforces empty confirm before blitzZoneClearedAt",
         "zoneArrivedAt = os.clock()" in step_src
-        and "(now - v3State.emptyConfirmSinceAt) < EMPTY_CONFIRM_SEC" in step_src
-        and step_src.index("EMPTY_CONFIRM_SEC") < step_src.index("blitzZoneClearedAt[zone.id] = now")
+        and "(now - v3State.emptyConfirmSinceAt) < getEffectiveEmptyConfirmSec(zone.id)" in step_src
+        and step_src.index("getEffectiveEmptyConfirmSec(zone.id)") < step_src.index("blitzZoneClearedAt[zone.id] = now")
         and 'reason == "shard_blitz_fill"' in step_src,
     )
     check(
@@ -2822,7 +2822,7 @@ def test_v5_7_1_blitz_yield_integrity_and_rep_gen_contracts() -> None:
         and "resetBlitzYieldSnapshot()" in retreat_block
         and "resetBlitzYieldSnapshot()" in sidestep_block
         and "function CombatService.resetBlitzYield()" in combat_src
-        and "Blitz Yield:" in strategy_block,
+        and "BLITZ YIELD (SHARDS/HR)" in strategy_block,
     )
 
     reset_block = tab_cmd_src.split('Text = "Reset"', 1)[1].split('Text = "Panic"', 1)[0]
@@ -3113,7 +3113,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         and "hasVisualWitness(zone.position, witnessRadius)" in step_block
         and "CombatService.sidestepCurrentZone(45)" in step_block
         and "0.25 + (math.random() * 0.40)" in switch_block
-        and "[Stealth]" in summary_block,
+        and "Stealth: %s" in summary_block,
     )
 
     check(
@@ -3189,7 +3189,7 @@ def test_v5_9_2_ki_remote_saver_and_endgame_preset() -> None:
         and "(not kiMeltingClose) and stMob and tryFireSoulAttack(" in atk_block
         and "if (not kiMeltingClose)" in atk_block
         and "local sphereHidden = targetZone ~= nil and shouldSuppressSpherePunch(" in summary_block
-        and '"SpherePunch (Stealth-Hidden)"' in summary_block,
+        and '"Sphere (Hidden)"' in summary_block,
     )
     check(
         "v5.9.2 Presets: endgame best_afk_farm & shard_blitz KillingIntent/Stealth without overwriting tr_fallback_stat",
@@ -3478,7 +3478,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.4' in sys_ui_src,
+        and '"SPTS v6.4.2' in sys_ui_src,
     )
 
     check(
@@ -3498,9 +3498,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.4"' in build_src
-        and "Genesis Hub SPTS v6.4 initialized" in init_src
-        and 'or "v6.4"' in watcher_src,
+        and '"version": "v6.4.2"' in build_src
+        and "Genesis Hub SPTS v6.4.2 initialized" in init_src
+        and 'or "v6.4.2"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3518,7 +3518,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
     check(
         "v6.2 Endgame Feature #2 & Witness Parity: getNextLockedZoneReadiness + Strategy/Watcher + Farm allowlist in hasVisualWitness",
         "function CombatService.getNextLockedZoneReadiness()" in combat_src
-        and "CombatService.getNextLockedZoneReadiness()" in strat_block
+        and "CombatService.getNextLockedZoneInfo()" in strat_block
         and "nextZoneReadiness = nextZoneReadiness" in watcher_src
         and 'Config.get("surv_prox_farm_allow_friends") == true' in witness_block
         and 'Config.get("surv_prox_farm_allow_squad") == true' in witness_block,
@@ -3788,7 +3788,7 @@ def test_v6_4_apex_edition() -> None:
         and "opts.loadAutoload ~= false" in ui_hub_src
         and "pcall(SaveManager.LoadAutoloadConfig, SaveManager)" in ui_hub_src
         and "disableSaveManager = false" in settings_block
-        and "loadAutoload = true" in settings_block
+        and "loadAutoload = false" in settings_block
         and "saveIgnoreIndexes = saveIgnoreIndexes" in settings_block
         and "for k in pairs(Config.getAll()) do" in settings_block
         and '"u_remote_spy"' in settings_block
@@ -3808,7 +3808,7 @@ def test_v6_4_apex_edition() -> None:
         and "local function maintainCombatDumbbell()" in combat_src
         and step_block.count("maintainCombatDumbbell()") >= 3
         and "<= 140" not in hook_mob_block
-        and "blitzZoneClearedAt[zid] or zoneClearedAt[zid] or tracker.lastDeathAt[zid]" in hook_mob_block
+        and "blitzZoneClearedAt[zid] or zoneClearedAt[zid]" in hook_mob_block
         and "math.clamp(updated, 2.0, 12.0)" in hook_mob_block
         and "local function hasNonAllyPlayerInServer()" in combat_src
         and "hasNonAllyPlayerInServer()" in switch_block
@@ -3862,8 +3862,103 @@ def test_v6_4_apex_edition() -> None:
     )
 
 
+def test_v6_4_2_final_masterpiece() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+
+    settings_block = ui_src.split("local function attachSettingsTab(", 1)[1].split("-- --- Active-Tab-Gated Refresh Loop ---", 1)[0]
+    check(
+        "v6.4.2 Fix #1 SaveManager Autoload & Manual-Load Re-Sync: ui_hub loadAutoloadConfig/Load hook & ui.lua ui_keybind_menu order",
+        "function hub:loadAutoloadConfig()" in ui_hub_src
+        and "SaveManager._genesisLoadHooked" in ui_hub_src
+        and "SaveManager._genesisOnAfterLoad" in ui_hub_src
+        and "opts.onAfterConfigLoad" in ui_hub_src
+        and "local function enforceSptsAuthority()" in settings_block
+        and "loadAutoload = false" in settings_block
+        and "onAfterConfigLoad = enforceSptsAuthority" in settings_block
+        and '"ui_keybind_menu"' in settings_block
+        and "hub:loadAutoloadConfig()" in settings_block
+        and settings_block.index('"ui_keybind_menu"') < settings_block.index("hub:loadAutoloadConfig()"),
+    )
+
+    resolve_block = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("function TrainService.getNextRankETA()", 1)[0]
+    cmd_goal_block = cmd_ui_src.split("function TabCommand.getLiveGoalSnapshot()", 1)[1].split("local function resolveHeroState()", 1)[0]
+    cmd_eta_block = cmd_ui_src.split("function TabCommand.formatQuestEtaRichText()", 1)[1].split("local function formatWalletReadinessLine()", 1)[0]
+    cmd_char_block = cmd_ui_src.split("function TabCommand.formatCharacterRichText()", 1)[1].split("function TabCommand.formatSessionEventRichText()", 1)[0]
+    tr_eta_block = tr_ui_src.split("function TabTraining.formatQuestEtaLine()", 1)[1].split("local function buildPilotSubTab(", 1)[0]
+    dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
+    check(
+        "v6.4.2 Fix #2 & #3 Unified Zone-Push ETA + Daily/Weekly Priority: train_service, tab_command, tab_training, & watcher",
+        "function TrainService.getActiveZonePushEta()" in train_src
+        and 'questType = "ZonePush"' in train_src
+        and 'preTarget.questType == "Daily" or preTarget.questType == "Weekly"' in resolve_block
+        and resolve_block.index('preTarget.questType == "Daily"') < resolve_block.index('Config.get("tr_auto_push_next_zone")')
+        and cmd_goal_block.index("TrainService.getActiveZonePushEta") < cmd_goal_block.index("QuestService.getActiveTrainingEta")
+        and cmd_eta_block.index("TrainService.getActiveZonePushEta") < cmd_eta_block.index("QuestService.getActiveTrainingEta")
+        and cmd_char_block.index("TrainService.getActiveZonePushEta") < cmd_char_block.index("QuestService.getActiveTrainingEta")
+        and tr_eta_block.index("TrainService.getActiveZonePushEta") < tr_eta_block.index("QuestService.getActiveTrainingEta")
+        and dump_block.index("ts.getActiveZonePushEta") < dump_block.index("qs.getActiveTrainingEta"),
+    )
+
+    readiness_block = combat_src.split("function CombatService.getNextLockedZoneInfo()", 1)[1].split("function CombatService.getStrategySummary()", 1)[0]
+    hook_mob_block = combat_src.split("local function hookTrackedMob(mob)", 1)[1].split("local function hookTrackedMonstersFolder(", 1)[0]
+    strat_block = combat_src.split("function CombatService.getStrategySummary()", 1)[1].split("local function shouldSnapKiCluster(", 1)[0]
+    check(
+        "v6.4.2 Fix #2/#5 & OP #1 CombatService: SoulAttack/Special check, 1.015 BT margin, single-fire EWMA, Wave-Count Clear, KI Cluster-Snap, & 3-block Telemetry",
+        "hasUsableSpecialSkillForZone(nextZone, unlocked, false, pp)" in readiness_block
+        and "unlocked.SoulAttack == true" in readiness_block
+        and "reqBT * 1.015" in readiness_block
+        and "blitzZoneClearedAt[zid] = nil" in hook_mob_block
+        and "zoneClearedAt[zid] = nil" in hook_mob_block
+        and "tracker.lastDeathAt[zid] = nil" in hook_mob_block
+        and "tracker.lastDeathAt[zid]" not in hook_mob_block.split("local refClearedAt =", 1)[1].splitlines()[0]
+        and "zoneWaveSize = {}" in combat_src
+        and "local function getEffectiveEmptyConfirmSec(zoneId)" in combat_src
+        and "local function shouldSnapKiCluster(" in combat_src
+        and "COMBAT ENGINE" in strat_block
+        and "BLITZ YIELD (SHARDS/HR)" in strat_block
+        and "NEXT ZONE READINESS" in strat_block
+        and "box:AddDivider()" in cb_ui_src.split("local function buildStanceSkillsSubTab(", 1)[1].split("local function buildSafetySubTab(", 1)[0],
+    )
+
+    wd_block = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
+    perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
+    check(
+        "v6.4.2 Fix #4 & #6 Watchdog Stage-2 Guard + Pure-Combat Shards & Always-On 60s Auto-GC",
+        "hopRecoveryGraceUntil = 0" in watcher_src
+        and "rateWatchdog.softHealAttemptedAt = now" in wd_block
+        and "rateWatchdog.hopRecoveryGraceUntil = now + 60" in wd_block
+        and "now >= (rateWatchdog.hopRecoveryGraceUntil or 0)" in wd_block
+        and 'pureCombat and "Shards"' in wd_block
+        and "collectgarbage" in perf_fast_block
+        and 'Config.get("perf_extreme_afk")' not in perf_fast_block,
+    )
+
+    step_auto_block = gear_src.split("function GearService.stepAuto()", 1)[1].split("function GearService.destroy()", 1)[0]
+    planner_block = gear_src.split("function GearService.getPackPlannerSummary()", 1)[1].split("-- --- Equipment Controls ---", 1)[0]
+    check(
+        "v6.4.2 OP #2 Smart Collection-First Shard Auto-Roller & Styled Pack Planner",
+        "pack_smart_collection = false" in cfg_src
+        and '"pack_smart_collection"' in prog_ui_src
+        and 'Config.get("pack_smart_collection") == true' in step_auto_block
+        and "for _, mult in ipairs({ 9, 3, 1 }) do" in step_auto_block
+        and "SHARD PACK PLANNER" in planner_block
+        and '#34D399"><b>[READY x9]</b></font>' in planner_block,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.4 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.4.2 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -3914,6 +4009,7 @@ def main() -> int:
     test_v6_3_final_lock_dynamic_and_endgame_audit()
     test_v6_3_1_root_cause_lock()
     test_v6_4_apex_edition()
+    test_v6_4_2_final_masterpiece()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -196,6 +196,7 @@ local DEFAULTS = {
     pack_suppress_popup = true,
     pack_stop_when_owned = false,
     pack_auto_advance = false,
+    pack_smart_collection = false,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
 

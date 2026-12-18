@@ -44,6 +44,7 @@ local rateWatchdog = {
     lastAlertAt = 0,
     softHealAttemptedAt = 0,
     lastHopRecoveryAt = 0,
+    hopRecoveryGraceUntil = 0,
     status = "OK",
     currentRatePerSec = 0,
     ratioPct = 100,
@@ -269,7 +270,9 @@ end
 function Watcher.stepRateWatchdog()
     stepMilestones()
     local now = os.clock()
-    if Config.get("tr_enabled") ~= true or State.paused == true then
+    local trEnabled = Config.get("tr_enabled") == true
+    local pureCombat = (not trEnabled) and (Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true)
+    if ((not trEnabled) and (not pureCombat)) or State.paused == true then
         rateWatchdog.degradedSinceAt = 0
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
@@ -278,7 +281,7 @@ function Watcher.stepRateWatchdog()
     end
 
     local nonTrainReason = nil
-    if State.activeMode == "Combat" and State.isDumbbellMobSync ~= true then
+    if trEnabled and State.activeMode == "Combat" and State.isDumbbellMobSync ~= true then
         nonTrainReason = "Paused (Combat)"
     elseif State.isEvading == true then
         nonTrainReason = "Paused (Evading)"
@@ -297,7 +300,7 @@ function Watcher.stepRateWatchdog()
         return
     end
 
-    local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
+    local activeStat = pureCombat and "Shards" or (State.activeTrainStat or Config.get("tr_stat") or "FS")
     local sessStart = tonumber(State.startedAt) or now
     if activeStat ~= rateWatchdog.stat or sessStart ~= rateWatchdog.sessionStartedAt then
         rateWatchdog.stat = activeStat
@@ -367,6 +370,7 @@ function Watcher.stepRateWatchdog()
             end
             if Config.get("wh_auto_recover") == true
                 and (rateWatchdog.status == "STALLED" or (rateWatchdog.status == "DEGRADED" and curRate <= 0))
+                and now >= (rateWatchdog.hopRecoveryGraceUntil or 0)
             then
                 if rateWatchdog.softHealAttemptedAt == 0 or (now - rateWatchdog.softHealAttemptedAt) >= 300 then
                     rateWatchdog.softHealAttemptedAt = now
@@ -379,7 +383,8 @@ function Watcher.stepRateWatchdog()
                     and (now - rateWatchdog.lastHopRecoveryAt) >= 900
                 then
                     rateWatchdog.lastHopRecoveryAt = now
-                    rateWatchdog.softHealAttemptedAt = 0
+                    rateWatchdog.softHealAttemptedAt = now
+                    rateWatchdog.hopRecoveryGraceUntil = now + 60
                     Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
                     if recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
                         task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
@@ -438,8 +443,14 @@ function Watcher.dumpNow()
         end
     end
     local trainingEta = nil
+    if okTs and type(ts) == "table" and type(ts.getActiveZonePushEta) == "function" then
+        local okZp, zpRes = pcall(ts.getActiveZonePushEta)
+        if okZp and type(zpRes) == "table" then
+            trainingEta = zpRes
+        end
+    end
     local okQs, qs = pcall(require, "services/quest_service")
-    if okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
+    if trainingEta == nil and okQs and type(qs) == "table" and type(qs.getActiveTrainingEta) == "function" then
         local okEta, etaRes = pcall(qs.getActiveTrainingEta)
         if okEta then
             trainingEta = etaRes
@@ -495,7 +506,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -858,7 +869,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -898,6 +909,7 @@ function Watcher.destroy()
     rateWatchdog.degradedSinceAt = 0
     rateWatchdog.softHealAttemptedAt = 0
     rateWatchdog.lastHopRecoveryAt = 0
+    rateWatchdog.hopRecoveryGraceUntil = 0
 end
 
 return Watcher

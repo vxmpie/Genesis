@@ -595,12 +595,10 @@ function PerfService.stepFast()
     elseif lowHpActive then
         suppressLowHealthGui(false)
     end
-    if Config.get("perf_extreme_afk") == true then
-        local now = os.clock()
-        if (now - lastGcStepAt) >= 60.0 then
-            lastGcStepAt = now
-            pcall(collectgarbage, "step", 200)
-        end
+    local now = os.clock()
+    if (now - lastGcStepAt) >= 60.0 then
+        lastGcStepAt = now
+        pcall(collectgarbage, "step", 200)
     end
 end
 

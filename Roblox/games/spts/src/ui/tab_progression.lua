@@ -629,6 +629,7 @@ local function buildPacksShopSubTab(ctx, box)
     Theme.addToggle(box, "pack_suppress_popup", "Hide Roll Popup", "Automatically hide pack claim modal and CraftFrame during rolls")
     Theme.addToggle(box, "pack_stop_when_owned", "Stop When Pack 100% Owned", "Pause auto-roll once every non-Shard item in the selected pack is owned")
     Theme.addToggle(box, "pack_auto_advance", "Auto Advance Next Pack", "Automatically switch to the next unowned pack when current pack is complete")
+    Theme.addToggle(box, "pack_smart_collection", "Smart Cheapest-Incomplete Pack", "Auto-roll cheapest incomplete Shard Pack first with adaptive x9/x3/x1 sizing to maximize Collection Damage Bonus")
     box:AddInput("pack_shard_reserve", {
         Default = tostring(Config.get("pack_shard_reserve") or 0),
         Text = "Shard Reserve Floor",

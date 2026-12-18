@@ -1178,8 +1178,57 @@ function TrainService.getActiveZonePushInfo()
     return zonePushState.activeInfo
 end
 
+function TrainService.getActiveZonePushEta()
+    if Config.get("tr_auto_push_next_zone") ~= true then
+        return nil
+    end
+    local zp = zonePushState.activeInfo
+    if type(zp) ~= "table" and State.activeTrainReason == "zone_push" then
+        TrainService.resolveTargetStat()
+        zp = zonePushState.activeInfo
+    end
+    if type(zp) ~= "table" or not zp.stat then
+        return nil
+    end
+    local stat = tostring(zp.stat)
+    local cur = tonumber(State.getStat(stat)) or tonumber(zp.current) or 0
+    local req = tonumber(zp.req) or 0
+    if req <= 0 then
+        return nil
+    end
+    local remaining = math.max(0, req - cur)
+    local ratePerSec = tonumber(State.getRollingRatePerSec(stat)) or 0
+    if ratePerSec ~= ratePerSec or ratePerSec == math.huge or ratePerSec < 0 then
+        ratePerSec = 0
+    end
+    local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    return {
+        stat = stat,
+        questType = "ZonePush",
+        questLabel = "Zone " .. tostring(zp.zoneId) .. " Push",
+        current = cur,
+        req = req,
+        remaining = remaining,
+        ratePerSec = ratePerSec,
+        etaSec = etaSec,
+        etaText = etaText,
+    }
+end
+
 function TrainService.resolveTargetStat()
     local mode = tostring(Config.get("tr_mode") or "Single Stat")
+    local preTarget = nil
+    if mode == "Quest Priority Auto" or mode == "Main Quest Auto" then
+        preTarget = QuestService.getNextPrioritizedTarget()
+        if preTarget
+            and (preTarget.questType == "Daily" or preTarget.questType == "Weekly")
+            and preTarget.statCode
+        then
+            zonePushState.activeInfo = nil
+            return preTarget.statCode, "priority_" .. string.lower(tostring(preTarget.questType or "quest"))
+        end
+    end
     if Config.get("tr_auto_push_next_zone") == true
         and (mode == "Quest Priority Auto" or mode == "Main Quest Only" or mode == "Main Quest Auto")
         and type(zonePushState.provider) == "function"
@@ -1193,6 +1242,8 @@ function TrainService.resolveTargetStat()
                 pct = (info.needStat == "BT") and (tonumber(info.tankPct) or 0) or (tonumber(info.dpsPct) or 0),
                 tankPct = info.tankPct,
                 dpsPct = info.dpsPct,
+                current = (info.needStat == "BT") and (tonumber(info.bt) or 0) or (tonumber(info.dpsCur) or 0),
+                req = (info.needStat == "BT") and (tonumber(info.reqBT) or 0) or (tonumber(info.dpsReq) or 0),
             }
             return info.needStat, "zone_push"
         end
@@ -1215,7 +1266,7 @@ function TrainService.resolveTargetStat()
     elseif mode == "Main Quest Only" then
         return resolveMainQuestStat()
     elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
-        local target = QuestService.getNextPrioritizedTarget()
+        local target = preTarget or QuestService.getNextPrioritizedTarget()
         if target then
             if target.statCode then
                 return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))

@@ -89,6 +89,7 @@ local tracker = {
     mobConns = {},
     lastDeathAt = {},
     respawnIntervals = {},
+    zoneWaveSize = {},
     stallModel = nil,
     stallLastHp = nil,
     stallLastDmgAt = 0,
@@ -113,6 +114,18 @@ local function getAdaptiveStreamGrace()
         return math.clamp((pingMs / 1000) * 1.5 + 0.25, 0.35, 1.25)
     end
     return BLITZ_STREAM_GRACE
+end
+
+local function getEffectiveEmptyConfirmSec(zoneId)
+    local killsHere = (tonumber(State.mobKills) or 0) - ((blitzYieldState.zoneId == zoneId) and (blitzYieldState.startKills or 0) or 0)
+    local waveSize = tracker.zoneWaveSize[zoneId] or 0
+    if killsHere > 0 and waveSize > 0 and killsHere >= waveSize then
+        return 0.05
+    end
+    if killsHere > 0 then
+        return 0.12
+    end
+    return EMPTY_CONFIRM_SEC
 end
 
 local function pruneRemoteWindow(now)
@@ -650,7 +663,7 @@ local function hookTrackedMob(mob)
         if not zid then
             return
         end
-        local refClearedAt = blitzZoneClearedAt[zid] or zoneClearedAt[zid] or tracker.lastDeathAt[zid]
+        local refClearedAt = blitzZoneClearedAt[zid] or zoneClearedAt[zid]
         if not refClearedAt then
             return
         end
@@ -660,6 +673,9 @@ local function hookTrackedMob(mob)
             local updated = prev and (0.4 * elapsed + 0.6 * prev) or elapsed
             tracker.respawnIntervals[zid] = math.clamp(updated, 2.0, 12.0)
         end
+        blitzZoneClearedAt[zid] = nil
+        zoneClearedAt[zid] = nil
+        tracker.lastDeathAt[zid] = nil
     end
     local now = os.clock()
     local zoneId = resolveMobZoneId(mob)
@@ -1352,7 +1368,7 @@ function CombatService.selectTargetZone(readOnly)
                 end
                 return currentZone, "shard_blitz"
             end
-            if (now - v3State.emptyConfirmSinceAt) < EMPTY_CONFIRM_SEC then
+            if (now - v3State.emptyConfirmSinceAt) < getEffectiveEmptyConfirmSec(currentZone.id) then
                 return currentZone, "shard_blitz"
             end
             if not readOnly then
@@ -2250,13 +2266,17 @@ function CombatService.getNextLockedZoneInfo()
         else
             reqBT = math.min(zoneFs * 10, zoneFs * math.sqrt(minHits / hpBtRatio))
         end
+        reqBT = math.min(zoneFs * 10, reqBT * 1.015)
         tankPct = (bt > zoneFs * 10 or reqBT <= 0) and 100 or math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
     elseif zoneBt > 0 then
         reqBT = zoneBt * 0.4
         tankPct = math.clamp(math.floor((bt / reqBT) * 100), 0, 100)
     end
 
-    local reqPP = (zonePp > 0) and (zonePp * 10) or 0
+    local unlocked = Registry.getUnlockedSkills() or {}
+    local hasSpecialZoneSkill = hasUsableSpecialSkillForZone(nextZone, unlocked, false, pp)
+    local canUsePp = (unlocked.SoulAttack == true and zonePp > 0) or hasSpecialZoneSkill
+    local reqPP = (canUsePp and zonePp > 0) and (zonePp * 10) or 0
     local reqFS = (zoneBt > 0) and math.max(zoneBt, (zoneHp > 0) and (zoneHp / (10 * math.max(dmgMult, 1))) or 0) or 0
     local ppPct = (reqPP > 0) and math.clamp(math.floor((pp / reqPP) * 100), 0, 100) or 0
     local fsPct = (reqFS > 0) and math.clamp(math.floor((fs / reqFS) * 100), 0, 100) or 0
@@ -2322,7 +2342,6 @@ function CombatService.getStrategySummary()
     local fs = tonumber(State.getStat("FS")) or 0
     local pp = tonumber(State.getStat("PP")) or 0
     local mode = tostring(Config.get("cb_skill_mode") or "Auto Smart")
-    local posMode = tostring(Config.get("cb_position_mode") or "Hover Above")
     local priority = "Balanced"
     if mode ~= "Manual" then
         if pp >= fs * 2 then
@@ -2343,14 +2362,25 @@ function CombatService.getStrategySummary()
     local stanceTag = (posMode == "FS Orbit (Close)") and "FS Orbit"
         or ((posMode == "Bullet Kite (Far)") and "Bullet Kite" or posMode)
 
+    local shortNames = {
+        SwordRain = "SwordRain",
+        SlamHammer = "Slam",
+        DragonBreath = "Dragon",
+        QuickSlash = "Slash",
+        PoisonBubble = "Poison",
+        Hellfire = "Hellfire",
+        SoulAttack = "Soul",
+        SpherePunch = "Sphere",
+        BulletPunch = "Bullet",
+    }
     local activeNames = {}
     local checks = { "SwordRain", "SlamHammer", "DragonBreath", "QuickSlash", "PoisonBubble", "Hellfire", "SoulAttack", "SpherePunch", "BulletPunch" }
     for _, name in ipairs(checks) do
         if isSkillAllowed(name, unlocked) then
             if name == "SpherePunch" and sphereHidden == true then
-                table.insert(activeNames, "SpherePunch (Stealth-Hidden)")
+                table.insert(activeNames, "Sphere (Hidden)")
             else
-                table.insert(activeNames, name)
+                table.insert(activeNames, shortNames[name] or name)
             end
         end
     end
@@ -2359,27 +2389,32 @@ function CombatService.getStrategySummary()
     end
 
     local skillList = #activeNames > 0 and table.concat(activeNames, ", ") or "Punch only (quest-locked)"
+    local stealthState = (Config.get("cb_stealth_mode") == true) and "ON" or "OFF"
     local retreatTag = Config.get("cb_hp_retreat_enabled") == true
-        and string.format("Retreat %d%% / Return %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
-        or "HP Retreat OFF"
-    local stealthTag = (Config.get("cb_stealth_mode") == true) and " [Stealth]" or ""
-    local summary = string.format("<b>Strategy:</b> %s (%s | %s)%s\n<b>Active:</b> %s\n<b>Safety:</b> %s", mode, priority, stanceTag, stealthTag, skillList, retreatTag)
+        and string.format("Retreat: %d%% -&gt; %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
+        or "Retreat: OFF"
+
+    local blocks = {}
+    local engineLines = {
+        '<font color="#94A3B8"><b>COMBAT ENGINE</b></font>',
+        string.format('<font color="#F5B82E"><b>%s | %s | %s</b></font>', mode, priority, stanceTag),
+        string.format("Stealth: %s | %s", stealthState, retreatTag),
+        string.format('<font color="#94A3B8">Skills: %s</font>', skillList),
+    }
     if Config.get("cb_multi_zone_sweep") == true then
-        local primaryZone = nil
-        if Config.get("cb_hunt_index_enabled") == true then
-            if activeHuntZoneId ~= nil then
-                primaryZone = findZoneById(Registry.getMonsterZones(), activeHuntZoneId)
-            end
-        else
-            primaryZone = CombatService.selectTargetZone(true)
-        end
         local minZone = tonumber(Config.get("cb_sweep_min_zone")) or 1
-        if primaryZone and minZone >= primaryZone.id then
-            summary = summary .. '\n<font color="#F59E0B">' .. "Sweep blocked: Min Zone (" .. tostring(minZone) .. ") &gt;= Primary Zone (" .. tostring(primaryZone.id) .. ") - lower Sweep Min Zone to 1" .. "</font>"
+        if targetZone and minZone >= targetZone.id then
+            table.insert(
+                engineLines,
+                '<font color="#F59E0B">Sweep blocked: Min Zone (' .. tostring(minZone) .. ") &gt;= Primary Zone (" .. tostring(targetZone.id) .. ") - lower Sweep Min Zone to 1</font>"
+            )
         end
     end
+    table.insert(blocks, table.concat(engineLines, "\n"))
+
     if Config.get("cb_zone_mode") == "Shard Blitz (All Safe)" then
         local blitzRows = CombatService.getBlitzYieldSummary()
+        local pruneSuffix = (lastBlitzPrunedCount > 0) and string.format(" (%d pruned)", lastBlitzPrunedCount) or ""
         if #blitzRows > 0 then
             table.sort(blitzRows, function(a, b)
                 if a.shardsPerHr ~= b.shardsPerHr then
@@ -2387,19 +2422,95 @@ function CombatService.getStrategySummary()
                 end
                 return a.zoneId > b.zoneId
             end)
-            local parts = {}
-            for i = 1, math.min(4, #blitzRows) do
+            local blitzLines = { '<font color="#94A3B8"><b>BLITZ YIELD (SHARDS/HR)</b></font>' }
+            local topParts = {}
+            for i = 1, math.min(2, #blitzRows) do
                 local row = blitzRows[i]
-                table.insert(parts, string.format("Z%s %s/hr", tostring(row.zoneId), State.formatNumber(row.shardsPerHr)))
+                table.insert(topParts, string.format("Z%s: %s/hr", tostring(row.zoneId), State.formatNumber(row.shardsPerHr)))
             end
-            local pruneSuffix = (lastBlitzPrunedCount > 0) and string.format(" (%d pruned)", lastBlitzPrunedCount) or ""
-            summary = summary .. "\n<b>Blitz Yield:</b> " .. table.concat(parts, " | ") .. pruneSuffix
+            table.insert(blitzLines, '<font color="#38BDF8"><b>' .. table.concat(topParts, "  |  ") .. "</b></font>" .. (#blitzRows <= 2 and pruneSuffix or ""))
+            if #blitzRows > 2 then
+                local nextParts = {}
+                for i = 3, math.min(4, #blitzRows) do
+                    local row = blitzRows[i]
+                    table.insert(nextParts, string.format("Z%s: %s/hr", tostring(row.zoneId), State.formatNumber(row.shardsPerHr)))
+                end
+                table.insert(blitzLines, '<font color="#CBD5E1">' .. table.concat(nextParts, "  |  ") .. pruneSuffix .. "</font>")
+            end
+            table.insert(blocks, table.concat(blitzLines, "\n"))
         elseif lastBlitzPrunedCount > 0 then
-            summary = summary .. string.format("\n<b>Blitz Yield:</b> %d low-yield zone(s) pruned", lastBlitzPrunedCount)
+            table.insert(
+                blocks,
+                '<font color="#94A3B8"><b>BLITZ YIELD (SHARDS/HR)</b></font>\n'
+                    .. string.format('<font color="#CBD5E1">%d low-yield zone(s) pruned</font>', lastBlitzPrunedCount)
+            )
         end
     end
-    summary = summary .. "\n<b>Readiness:</b> " .. CombatService.getNextLockedZoneReadiness()
-    return summary
+
+    local function pctColor(p)
+        if p >= 100 then
+            return "#34D399"
+        elseif p >= 80 then
+            return "#F5B82E"
+        end
+        return "#F87171"
+    end
+
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        table.insert(blocks, '<font color="#94A3B8"><b>NEXT ZONE READINESS</b></font>\n<font color="#94A3B8">Monster Zones Loading...</font>')
+    else
+        local info = CombatService.getNextLockedZoneInfo()
+        if not info then
+            table.insert(blocks, '<font color="#94A3B8"><b>NEXT ZONE READINESS</b></font>\n<font color="#34D399"><b>ALL MONSTER ZONES SAFE!</b></font>')
+        else
+            local tankLine = (info.reqBT > 0)
+                and string.format('Tank: <font color="%s"><b>%d%%</b></font> (BT %s/%s)', pctColor(info.tankPct), info.tankPct, State.formatNumber(info.bt), State.formatNumber(info.reqBT))
+                or string.format('Tank: <font color="%s"><b>%d%%</b></font>', pctColor(info.tankPct), info.tankPct)
+            local dpsLine = (info.dpsReq > 0)
+                and string.format('DPS: <font color="%s"><b>%d%%</b></font> (%s %s/%s)', pctColor(info.dpsPct), info.dpsPct, tostring(info.dpsStat), State.formatNumber(info.dpsCur), State.formatNumber(info.dpsReq))
+                or string.format('DPS: <font color="%s"><b>%d%%</b></font>', pctColor(info.dpsPct), info.dpsPct)
+            local needText = "Almost Ready"
+            if info.tankPct < 100 and info.dpsPct < 100 then
+                needText = "BT + " .. tostring(info.dpsStat)
+            elseif info.tankPct < 100 then
+                needText = "BT"
+            elseif info.dpsPct < 100 then
+                needText = tostring(info.dpsStat)
+            end
+            local readyLines = {
+                string.format('<font color="#94A3B8"><b>NEXT ZONE READINESS (ZONE %d)</b></font>', tonumber(info.zoneId) or 0),
+                tankLine,
+                dpsLine,
+                string.format('<font color="#94A3B8">Need: %s</font>', needText),
+            }
+            table.insert(blocks, table.concat(readyLines, "\n"))
+        end
+    end
+
+    return table.concat(blocks, "\n\n")
+end
+
+local function shouldSnapKiCluster(clusterPos, stance, zone, unlocked, pp, hazards)
+    if clusterPos == nil or stance ~= "FS Orbit (Close)" then
+        return false
+    end
+    local zonePp = tonumber(zone and zone.pp) or 0
+    if Config.get("cb_use_killing_intent") ~= true
+        or unlocked.KillingIntent ~= true
+        or pp < 1e8
+        or zonePp <= 0
+        or pp <= zonePp * 1000
+    then
+        return false
+    end
+    if Config.get("cb_stealth_mode") == true
+        and zone and zone.position
+        and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
+    then
+        return false
+    end
+    return isPointSafeFromHazards(clusterPos, 30, hazards)
 end
 
 -- --- Main Step ---
@@ -2839,7 +2950,7 @@ function CombatService.step()
                 State.setDoing("Combat: Confirming " .. zone.label, "Combat")
                 return true
             end
-            if (now - v3State.emptyConfirmSinceAt) < EMPTY_CONFIRM_SEC then
+            if (now - v3State.emptyConfirmSinceAt) < getEffectiveEmptyConfirmSec(zone.id) then
                 positionNearTarget(zone.position, nil, stance)
                 State.setCurrentZone(zone.label)
                 State.setCombatTarget("Confirming clear")
@@ -2898,9 +3009,21 @@ function CombatService.step()
     maintainCombatDumbbell()
 
     local liveMobs = mobs or getActiveZoneLiveMonsters(zone)
+    if #liveMobs > (tracker.zoneWaveSize[zone.id] or 0) then
+        tracker.zoneWaveSize[zone.id] = #liveMobs
+    end
     local clusterPos = pickBestClusterPos(liveMobs, 30)
     local aimPos = activeMob.hrp.Position
-    local _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
+    local anchorCf = nil
+    if shouldSnapKiCluster(clusterPos, stance, zone, unlocked, pp, hazards) then
+        if not DodgeService.isMobBlinking() then
+            Movement.setNoclip(false)
+            anchorCf = CFrame.new(clusterPos + Vector3.new(0, 1.5, 0))
+            Movement.tpTo(anchorCf, { skyPlatform = true })
+        end
+    else
+        _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
+    end
     local liveHp = (activeMob.humanoid and activeMob.humanoid.Health) or activeMob.health or 0
     local liveMaxHp = (activeMob.humanoid and activeMob.humanoid.MaxHealth) or activeMob.maxHealth or 0
     State.setCurrentZone(zone.label)
@@ -2994,6 +3117,7 @@ function CombatService.destroy()
     tracker.initialized = false
     tracker.lastDeathAt = {}
     tracker.respawnIntervals = {}
+    tracker.zoneWaveSize = {}
     tracker.stallModel = nil
     tracker.stallLastHp = nil
     tracker.stallLastDmgAt = 0

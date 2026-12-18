@@ -501,23 +501,26 @@ local function attachSettingsTab(hub, ctx, onUnload)
         addIgnore(proxyKey)
     end
 
+    local function enforceSptsAuthority()
+        if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
+            pcall(UI.universalCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+        end
+        PerfService.setUniversalController(UI.universalCtrl)
+    end
+
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
         disableSaveManager = false,
-        loadAutoload = true,
+        loadAutoload = false,
         saveIgnoreIndexes = saveIgnoreIndexes,
+        onAfterConfigLoad = enforceSptsAuthority,
         description = "Themes, SPTS Auto-Save Config, Keybinds & Server",
         onUnload = onUnload,
         onBeforeTeleport = function()
             Config.flushIfDirty(true)
         end,
     })
-
-    if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
-        pcall(UI.universalCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
-    end
-    PerfService.setUniversalController(UI.universalCtrl)
 
     if settingsTab and settingsTab._menuGroup then
         pcall(function()
@@ -567,6 +570,15 @@ local function attachSettingsTab(hub, ctx, onUnload)
                 end,
             })
         end
+    end
+
+    if type(hub.loadAutoloadConfig) == "function" then
+        hub:loadAutoloadConfig()
+    elseif hub.SaveManager and type(hub.SaveManager.LoadAutoloadConfig) == "function" then
+        pcall(hub.SaveManager.LoadAutoloadConfig, hub.SaveManager)
+        enforceSptsAuthority()
+    else
+        enforceSptsAuthority()
     end
 end
 

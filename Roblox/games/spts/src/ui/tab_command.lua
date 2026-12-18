@@ -202,7 +202,13 @@ function TabCommand.getLiveGoalSnapshot()
 
     local activeStat = select(1, TrainService.resolveTargetStat())
     snap.activeStat = activeStat
-    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+    local okEta, eta = false, nil
+    if okZp and type(zpEta) == "table" then
+        okEta, eta = true, zpEta
+    else
+        okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    end
     if okEta and type(eta) == "table" and eta.stat then
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -316,7 +322,13 @@ end
 
 function TabCommand.formatQuestEtaRichText()
     local activeStat = select(1, TrainService.resolveTargetStat())
-    local okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+    local okEta, eta = false, nil
+    if okZp and type(zpEta) == "table" then
+        okEta, eta = true, zpEta
+    else
+        okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    end
     local lines = {}
     if okEta and type(eta) == "table" then
         local qLabel = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
@@ -446,7 +458,13 @@ function TabCommand.formatCharacterRichText()
     local readinessLine = formatWalletReadinessLine()
     local activeStat = select(1, TrainService.resolveTargetStat())
     local roiStat = resolveAnchoredRoiStat(activeStat)
-    local okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+    local okEta, activeEta = false, nil
+    if okZp and type(zpEta) == "table" then
+        okEta, activeEta = true, zpEta
+    else
+        okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+    end
     local okRoiEta, roiEta = okEta, activeEta
     if roiStat ~= activeStat then
         okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)

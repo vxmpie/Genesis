@@ -231,11 +231,11 @@ function GearService.getPackPlannerSummary()
                 local missing = math.max(0, (tonumber(totalCnt) or 0) - (tonumber(ownedCnt) or 0))
                 local price = tonumber(p.price) or 0
                 local x9Cost = price * 9
-                local readyTag = (x9Cost > 0 and shards >= x9Cost) and " [READY x9]" or ""
+                local readyTag = (x9Cost > 0 and shards >= x9Cost) and ' <font color="#34D399"><b>[READY x9]</b></font>' or ""
                 table.insert(
                     incompleteLines,
                     string.format(
-                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | x9: %s)%s</font>',
+                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | x9: %s)</font>%s',
                         tonumber(p.id) or 0,
                         tonumber(ownedCnt) or 0,
                         tonumber(totalCnt) or 0,
@@ -250,7 +250,7 @@ function GearService.getPackPlannerSummary()
 
     if nextIncompletePackId == nil then
         return string.format(
-            '<font color="#4ADE80"><b>All Shard Packs 100%% Owned!</b></font> (%d/%d | Shards: %s)',
+            '<font color="#94A3B8"><b>SHARD PACK PLANNER</b></font>\n<font color="#34D399"><b>All Shard Packs 100%% Owned!</b></font> (%d/%d | Shards: %s)',
             completedCount,
             totalPacks,
             State.formatNumber(shards)
@@ -258,7 +258,7 @@ function GearService.getPackPlannerSummary()
     end
 
     local header = string.format(
-        '<font color="#F5B82E"><b>Pack Planner:</b> %d/%d Packs 100%%</font> | Shards: %s',
+        '<font color="#94A3B8"><b>SHARD PACK PLANNER</b></font>\n<font color="#F5B82E"><b>%d/%d Packs 100%%</b></font> | Shards: %s',
         completedCount,
         totalPacks,
         State.formatNumber(shards)
@@ -729,9 +729,33 @@ function GearService.stepAuto()
 
     if Config.get("pack_auto_roll") == true and not isAutoRolling and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
         local packId = tonumber(Config.get("pack_id")) or 1
+        local wantSmartCollection = Config.get("pack_smart_collection") == true
         local wantStop = Config.get("pack_stop_when_owned") == true
         local wantAdvance = Config.get("pack_auto_advance") == true
-        if wantStop or wantAdvance then
+        if wantSmartCollection then
+            local data = State.getClientData()
+            local itemCfg = Registry.getItemConfig()
+            local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+            local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+            local bestPack = nil
+            for _, p in ipairs(Registry.getPacks()) do
+                if not GearService.isPackOwned(p.id, ownedGroups) then
+                    local pPrice = tonumber(p.price) or math.huge
+                    local bPrice = bestPack and (tonumber(bestPack.price) or math.huge) or math.huge
+                    if (not bestPack) or pPrice < bPrice or (pPrice == bPrice and (tonumber(p.id) or math.huge) < (tonumber(bestPack.id) or math.huge)) then
+                        bestPack = p
+                    end
+                end
+            end
+            if not bestPack then
+                return
+            end
+            if bestPack.id ~= packId then
+                packId = bestPack.id
+                Config.set("pack_id", packId)
+                Watcher.recordAction("PACK", "Smart Collection selected Pack #" .. tostring(packId))
+            end
+        elseif wantStop or wantAdvance then
             local data = State.getClientData()
             local itemCfg = Registry.getItemConfig()
             local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
@@ -771,6 +795,19 @@ function GearService.stepAuto()
         local reserve = tonumber(Config.get("pack_shard_reserve")) or 0
         local shards = State.getStat("Shards")
         local packPrice = getPackPrice(packId)
+        if wantSmartCollection then
+            local chosenCount = 0
+            for _, mult in ipairs({ 9, 3, 1 }) do
+                if mult <= rollCount and packPrice > 0 and (shards - reserve) >= (packPrice * mult) then
+                    chosenCount = mult
+                    break
+                end
+            end
+            if chosenCount <= 0 then
+                return
+            end
+            rollCount = chosenCount
+        end
         local totalCost = packPrice * rollCount
         if packPrice > 0 and shards >= totalCost and (shards - totalCost) >= reserve then
             isAutoRolling = true

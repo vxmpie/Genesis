@@ -248,6 +248,9 @@ local function buildStanceSkillsSubTab(ctx, box)
     if hub and type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
+    if type(box.AddDivider) == "function" then
+        box:AddDivider()
+    end
     ctx.combatStrategyLabel = Theme.enableRichText(box:AddLabel({
         Text = (okStrat and type(stratInitText) == "string") and stratInitText or "<b>Strategy:</b> Auto Smart",
         DoesWrap = true,
