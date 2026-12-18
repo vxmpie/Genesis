@@ -37,16 +37,19 @@ local function buildPilotSubTab(ctx, box)
     local hub = ctx.hub
     hub:addSectionHeader(box, "AUTOMATION")
     Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
+    local savedMode = tostring(Config.get("tr_mode") or "Quest Priority Auto")
+    if savedMode == "Main Quest Auto" then
+        savedMode = (Config.get("q_follow_priority_in_train") == false) and "Main Quest Only" or "Quest Priority Auto"
+    end
     local modeDd = box:AddDropdown("tr_mode", {
-        Values = { "Main Quest Auto", "Quest Priority Auto", "Single Stat", "Smart Balanced", "Target Queue" },
-        Default = Config.get("tr_mode"),
+        Values = { "Quest Priority Auto", "Main Quest Only", "Single Stat", "Smart Balanced", "Target Queue" },
+        Default = savedMode,
         Text = "Training Mode",
-        Tooltip = "Main Quest Auto / Quest Priority Auto follow prioritized quest stats; Single Stat uses Single Stat Target",
+        Tooltip = "Quest Priority Auto follows Daily > Main > Weekly > Special; Main Quest Only follows Sath Main Quest; Single Stat uses Single Stat Target",
         Callback = function(val)
             Config.set("tr_mode", tostring(val))
         end,
     })
-    Theme.addToggle(box, "q_follow_priority_in_train", "Follow Quest Priority", "Follow Daily > Main > Weekly > Special priority order in Quest Auto modes")
     ctx.trainEtaLabel = Theme.enableRichText(box:AddLabel({
         Text = TabTraining.formatQuestEtaLine(),
         DoesWrap = true,
@@ -94,7 +97,7 @@ end
 
 local function buildBtLadderSubTab(ctx, box)
     local hub = ctx.hub
-    box:AddDropdown("tr_bt_mode", {
+    local btModeDd = box:AddDropdown("tr_bt_mode", {
         Values = { "Safe AFK", "Death-Train" },
         Default = Config.get("tr_bt_mode"),
         Text = "BT Training Mode",
@@ -102,7 +105,9 @@ local function buildBtLadderSubTab(ctx, box)
             Config.set("tr_bt_mode", tostring(val))
         end,
     })
-    Theme.addSlider(box, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    local btSafeDep = hub:addDependencyBox(box)
+    Theme.addSlider(btSafeDep, "tr_bt_safety_mult", "BT Safe Multiplier", 1.5, 5.0, 1, "x")
+    Theme.bindDependency(hub, btSafeDep, { { btModeDd or "tr_bt_mode", "Safe AFK" } })
     ctx.btLadderStatusLabel = box:AddLabel({
         Text = "BT Ladder: Idle",
         DoesWrap = true,
@@ -118,6 +123,7 @@ end
 
 local function buildDualAuxSubTab(ctx, box)
     local hub = ctx.hub
+    hub:addSectionHeader(box, "FS DUMBBELL + MOBS")
     Theme.addToggle(box, "tr_dumbbell_farm_mobs", "Auto Farm Mobs (Dumbbell FS)", "Train FS via Dumbbell while simultaneously farming mobs for Shards & Drops (used when Auto-Train is ON and targeting FS)")
     box:AddDropdown("tr_dumbbell_fallback_spot", {
         Values = { "Best Safe BT Zone (BT+FS)", "Sky Perch (In-Bounds)", "Outside SafeZone" },
@@ -128,6 +134,7 @@ local function buildDualAuxSubTab(ctx, box)
             Config.set("tr_dumbbell_fallback_spot", tostring(val))
         end,
     })
+    hub:addSectionHeader(box, "BT DUAL-TRAIN")
     Theme.addToggle(box, "tr_dual_bt_fs", "Dual-Train FS + BT", "Hold best Dumbbell while soaking in BT pool (auto-disables Body Chain)", function(val)
         if val then
             Theme.syncMutuallyExclusiveToggles(hub, "tr_dual_bt_fs", { "tr_auto_chain" })
@@ -140,6 +147,7 @@ local function buildDualAuxSubTab(ctx, box)
             TrainService.unequipChainIfNeeded()
         end
     end)
+    hub:addSectionHeader(box, "CONCURRENT MS / JF")
     Theme.addToggle(box, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
     box:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },

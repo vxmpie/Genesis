@@ -534,7 +534,7 @@ def test_spts_contracts() -> None:
     check(
         "Contract v4.9: CombatService Sweep blocked warning, UI min zone label, & cb_manual_skills normalization",
         "Sweep blocked: Min Zone (" in combat_src
-        and '"Sweep Min Zone (1=All)"' in ui_src
+        and '"Min Zone ID (1=All)"' in ui_src
         and "values.cb_manual_skills" in cfg_src,
     )
 
@@ -1024,7 +1024,7 @@ def test_update_guard_v4_5() -> None:
         and "State.updateGuardPaused == true" in init_src
         and "updateGuard =" in watcher_src
         and "onUpdateDetected" in ui_src
-        and "Override Update Pause" in ui_src,
+        and "onOverrideUpdatePause" in ui_src,
     )
 
     pull_tool = ROBLOX_DIR / "tools" / "pull_and_audit.py"
@@ -3348,6 +3348,90 @@ def test_v6_0_cleanup_dedup_and_bug_sweep() -> None:
     )
 
 
+def test_v6_1_regressions_single_source_config_and_ui_overhaul() -> None:
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services/gear_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services/train_service.lua").read_text(encoding="utf-8")
+    cmd_ui_src = (SPTS_SRC / "ui/tab_command.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui/tab_training.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui/tab_combat.lua").read_text(encoding="utf-8")
+    surv_ui_src = (SPTS_SRC / "ui/tab_survival.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui/tab_progression.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui/tab_system.lua").read_text(encoding="utf-8")
+
+    roi_decl_pos = cmd_ui_src.find("local function resolveAnchoredRoiStat(")
+    goal_snap_pos = cmd_ui_src.find("function TabCommand.getLiveGoalSnapshot()")
+    check(
+        "v6.1 Regression 1: tab_command defines resolveAnchoredRoiStat strictly BEFORE getLiveGoalSnapshot",
+        roi_decl_pos != -1
+        and goal_snap_pos != -1
+        and roi_decl_pos < goal_snap_pos
+        and 'Text = "Override"' not in cmd_ui_src
+        and 'Text = "AFK Screen"' in cmd_ui_src
+        and "ECONOMY &amp; ROI" in cmd_ui_src
+        and "Auto-Sync: FS Dumbbell + Shard Blitz" in cmd_ui_src
+        and "Auto-Sync: FS Dumbbell + Mob Farm" in cmd_ui_src,
+    )
+
+    presence_block = gear_src.split("function GearService.getActivePresenceInfo()", 1)[1].split("\nend\n", 1)[0]
+    check(
+        "v6.1 Regression 2: gear_service restores local fullStatName in getActivePresenceInfo & removes rareDropCallback",
+        "local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]" in presence_block
+        and "rareDropCallback" not in gear_src
+        and "setRareDropCallback" not in gear_src,
+    )
+
+    duty_block = train_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("local wasDead =", 1)[0]
+    bt_tel_block = train_src.split("function TrainService.getBtLadderTelemetry()", 1)[1].split("\nend\n", 1)[0]
+    resolve_stat_block = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split("\nend\n", 1)[0]
+    check(
+        "v6.1 BT Ladder & Training Modes: nextStepMinReqBT + (Need ...) telemetry & Main Quest Only mode",
+        "nextStepMinReqBT" in duty_block
+        and "WAIT-REQ" not in duty_block
+        and "(Need %s)" in bt_tel_block
+        and 'elseif mode == "Main Quest Only" then' in resolve_stat_block
+        and "return resolveMainQuestStat()" in resolve_stat_block,
+    )
+
+    check(
+        "v6.1 Single Source of Truth Config: ui_hub disableSaveManager + confirmAction & ui.lua SPTS Config (Auto-Save)",
+        "opts.disableSaveManager == true" in ui_hub_src
+        and "function hub:confirmAction(" in ui_hub_src
+        and "disableSaveManager = true" in ui_src
+        and '"SPTS Config (Auto-Save)"' in ui_src
+        and "Config.reset()" in ui_src
+        and "overclock" not in ui_src.lower(),
+    )
+
+    check(
+        "v6.1 Tab 2 & Tab 3 Overhaul: BT Safe AFK Depbox, Main Quest Only, Combat blitzDep/autoSafeDep & exposed Min Zone ID",
+        '"Main Quest Only"' in tr_ui_src
+        and 'Theme.addToggle(box, "q_follow_priority_in_train"' not in tr_ui_src
+        and '{ btModeDd or "tr_bt_mode", "Safe AFK" }' in tr_ui_src
+        and '"FS DUMBBELL + MOBS"' in tr_ui_src
+        and '"BT DUAL-TRAIN"' in tr_ui_src
+        and '"CONCURRENT MS / JF"' in tr_ui_src
+        and 'Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)"' in cb_ui_src
+        and '{ zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" }' in cb_ui_src
+        and '{ zModeDd or "cb_zone_mode", "Auto Best Safe" }' in cb_ui_src
+        and '"PRIORITY & FLOW"' in cb_ui_src
+        and "visual witness" in cb_ui_src,
+    )
+
+    check(
+        "v6.1 Tab 4, 5 & 6 Overhaul: Server Hop Groupbox, paired Upgrades + collapsed Skins, & System Diagnostics & 24/7",
+        '"Server Hop & Crowd Guard"' in surv_ui_src
+        and '"Apply AFK Game Settings"' not in surv_ui_src
+        and '"MANUAL UPGRADES"' in prog_ui_src
+        and "ctx.upgradeBtns.FS, ctx.upgradeBtns.BT = hub:addPairedButtons(" in prog_ui_src
+        and '"gear_show_skins_ui"' in prog_ui_src
+        and '{ showSkinsTog or "gear_show_skins_ui", true }' in prog_ui_src
+        and 'hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")' in sys_ui_src
+        and '"Apply AFK Game Settings"' in sys_ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -3395,6 +3479,7 @@ def main() -> int:
     test_v5_9_3_special_quest_auto_accept_contracts()
     test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts()
     test_v6_0_cleanup_dedup_and_bug_sweep()
+    test_v6_1_regressions_single_source_config_and_ui_overhaul()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

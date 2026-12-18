@@ -3256,7 +3256,8 @@ function UIHub.attachSettingsTab(window, opts)
     opts = opts or {}
     local Library = opts.library or (window and window._genesisLibrary)
     local ThemeManager = opts.themeManager or (window and window._genesisThemeManager)
-    local SaveManager = opts.saveManager or (window and window._genesisSaveManager)
+    local disableSaveManager = opts.disableSaveManager == true
+    local SaveManager = (not disableSaveManager) and (opts.saveManager or (window and window._genesisSaveManager)) or nil
     local folder = opts.folder or "GenesisHub"
     local subFolder = opts.subFolder
 
@@ -3387,7 +3388,7 @@ function UIHub.attachSettingsTab(window, opts)
         })
     end
 
-    if SaveManager and Library then
+    if (not disableSaveManager) and SaveManager and Library then
         pcall(function()
             elevateIdentity()
             SaveManager:SetLibrary(Library)
@@ -3457,7 +3458,7 @@ function UIHub.attachSettingsTab(window, opts)
         end)
     end
 
-    if SaveManager then
+    if (not disableSaveManager) and SaveManager then
         pcall(function()
             elevateIdentity()
             SaveManager:LoadAutoloadConfig()
@@ -3607,6 +3608,12 @@ local function makeFallbackHub(fallbackGui, Library)
             return false
         end,
         showConfirmDialog = function(_, _, _, _, onConfirm)
+            if type(onConfirm) == "function" then
+                onConfirm()
+            end
+            return false
+        end,
+        confirmAction = function(_, _, _, onConfirm)
             if type(onConfirm) == "function" then
                 onConfirm()
             end
@@ -3895,6 +3902,10 @@ function UIHub.create(opts)
 
     function hub:showConfirmDialog(id, title, description, onConfirm, icon)
         return showWindowConfirmDialog(self.Window, id, title, description, onConfirm, icon)
+    end
+
+    function hub:confirmAction(title, description, onConfirm, icon)
+        return showWindowConfirmDialog(self.Window, "ConfirmAction", title, description, onConfirm, icon)
     end
 
     function hub:setKeybindMenuVisible(visible)

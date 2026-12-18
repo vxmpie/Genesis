@@ -70,7 +70,9 @@ function TabCommand.resolveDecisionTrace()
         return "Proximity Dodge (SafeZone)"
     end
     if State.isDumbbellMobSync == true then
-        return "Dumbbell FS+Mobs > " .. (string.find(doing, "Blitz", 1, true) and "Blitz" or "Combat")
+        return string.find(doing, "Blitz", 1, true)
+            and "Auto-Sync: FS Dumbbell + Shard Blitz"
+            or "Auto-Sync: FS Dumbbell + Mob Farm"
     end
     if mode == "Combat" then
         if Config.get("cb_hunt_index_enabled") == true then
@@ -98,6 +100,17 @@ function TabCommand.resolveDecisionTrace()
         return "Idle (No Active Loops)"
     end
     return "Standby / Routing"
+end
+
+local function resolveAnchoredRoiStat(activeStat)
+    local _, _, trainReason, longTerm = State.getRecentTrainStats(20)
+    if (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        and type(longTerm) == "string"
+        and longTerm ~= ""
+    then
+        return longTerm
+    end
+    return activeStat
 end
 
 function TabCommand.getLiveGoalSnapshot()
@@ -395,17 +408,6 @@ local function formatWalletReadinessLine()
     return upText .. " | " .. packText
 end
 
-local function resolveAnchoredRoiStat(activeStat)
-    local _, _, trainReason, longTerm = State.getRecentTrainStats(20)
-    if (trainReason == "priority_daily" or trainReason == "priority_weekly")
-        and type(longTerm) == "string"
-        and longTerm ~= ""
-    then
-        return longTerm
-    end
-    return activeStat
-end
-
 function TabCommand.formatCharacterRichText()
     local s = State.getAllStats() or {}
     local rawDmg = tonumber(State.getDamageMultiplier())
@@ -430,7 +432,7 @@ function TabCommand.formatCharacterRichText()
     local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
-        '<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\nTokens: %s | Shards: %s\n%s\n%s\n%s\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#94A3B8"><b>POWER</b></font>\n<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\n\n<font color="#94A3B8"><b>ECONOMY &amp; ROI</b></font>\nTokens: %s | Shards: %s\n%s\n%s\n%s\n\n<font color="#94A3B8"><b>BOOSTS</b></font>\n<font color="#94A3B8">%s\n%s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -639,15 +641,6 @@ local function buildHeroAndControls(ctx, tab)
     end
 
     hub:addPairedButtons(ctrlBox, {
-        Text = "Override",
-        Tooltip = "Override Update Pause and resume automation",
-        Func = function()
-            State.setUpdateGuardPaused(false, nil)
-            State.setPaused(Config.get("pause_all") == true)
-            Watcher.recordAction("UPDATE_GUARD_OVERRIDE", "User overrode Update Guard pause")
-            hub:notify("Update Guard", "Update Guard pause overridden; automation resumed per Pause All toggle.", 4, "play")
-        end,
-    }, {
         Text = "Refresh",
         Tooltip = "Refresh Discovery: re-scan live SPTS modules and Workspace",
         Func = function()
@@ -659,6 +652,15 @@ local function buildHeroAndControls(ctx, tab)
                 end
             end
             hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
+        end,
+    }, {
+        Text = "AFK Screen",
+        Tooltip = "Toggle OLED AFK Command Screen overlay",
+        Func = function()
+            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+                local nextVis = not ctx.afkOverlay:isVisible()
+                ctx.afkOverlay:setVisible(nextVis)
+            end
         end,
     })
 end

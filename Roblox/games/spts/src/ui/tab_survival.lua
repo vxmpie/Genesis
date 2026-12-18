@@ -38,13 +38,6 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
-    box:AddButton({
-        Text = "Apply AFK Game Settings",
-        Func = function()
-            local sent = TrainService.applyOptimalGameSettings()
-            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
-        end,
-    })
 end
 
 local function buildEvadeCounterSubTab(ctx, box)
@@ -88,7 +81,7 @@ local function buildEvadeCounterSubTab(ctx, box)
     Theme.bindDependency(hub, counterDep, { { counterTog or "surv_auto_counter", true } })
 end
 
-local function buildProximityHopSubTab(ctx, box)
+local function buildProximitySubTab(ctx, box)
     local hub = ctx.hub
     for _, proxProf in ipairs({
         { title = "WHILE TRAINING", prefix = "surv_prox_train_", enableTip = "React when a player enters radius while training outside SafeZone" },
@@ -115,8 +108,10 @@ local function buildProximityHopSubTab(ctx, box)
         end
         Theme.bindDependency(hub, pDep, { { pTog or (proxProf.prefix .. "enabled"), true } })
     end
+end
 
-    hub:addSectionHeader(box, "SERVER HOP")
+local function buildServerHopBox(ctx, box)
+    local hub = ctx.hub
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
     Theme.addSlider(box, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
     box:AddSlider("surv_hop_max_players", {
@@ -525,7 +520,12 @@ function TabSurvival.build(ctx)
         buildEvadeCounterSubTab(ctx, evadeBox)
     end)
     Theme.safeSection(hub, Watcher, "Survival/Prox", function()
-        buildProximityHopSubTab(ctx, proxBox)
+        buildProximitySubTab(ctx, proxBox)
+    end)
+
+    local hopBox = hub:addLeftGroupbox(tab, "Server Hop & Crowd Guard", "server")
+    Theme.safeSection(hub, Watcher, "Survival/ServerHop", function()
+        buildServerHopBox(ctx, hopBox)
     end)
 
     local rightTabbox = hub:addRightTabbox(tab, "Intel & Travel")

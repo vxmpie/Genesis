@@ -91,6 +91,14 @@ local function buildPerfAfkBox(ctx, tab)
             end
         end,
     })
+    perfBox:AddButton({
+        Text = "Apply AFK Game Settings",
+        Tooltip = "Apply optimal SPTS server-side AFK and FX settings",
+        Func = function()
+            local sent = TrainService.applyOptimalGameSettings()
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+        end,
+    })
 end
 
 local function buildDiagnosticsSubTab(ctx, box)
@@ -197,7 +205,7 @@ function TabSystem.build(ctx)
         buildPerfAfkBox(ctx, tab)
     end)
 
-    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & Debug", "terminal")
+    local diagBox = hub:addRightGroupbox(tab, "Diagnostics & 24/7", "terminal")
 
     Theme.safeSection(hub, Watcher, "System/Debug", function()
         buildDiagnosticsSubTab(ctx, diagBox)

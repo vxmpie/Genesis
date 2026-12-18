@@ -136,7 +136,7 @@ local btDutyState = {
     gatedSteps = {},
     baseStepIdx = 0,
     lastBtMulti = 0,
-    waitReqNeededBT = 0,
+    nextStepMinReqBT = 0,
 }
 
 local function formatBtStepLabel(step)
@@ -167,8 +167,14 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.currentStepLabel = "None"
         btDutyState.nextStepLabel = "None"
         btDutyState.selfHealStepLabel = "None"
-        btDutyState.waitReqNeededBT = 0
+        btDutyState.nextStepMinReqBT = 0
         return bestStepIdx
+    end
+
+    local function setNextStepNeed(chosenIdx)
+        local nextStep = ladder[chosenIdx + 1]
+        local nextMinReq = nextStep and (tonumber(nextStep.minReqBT) or tonumber(nextStep.reqBT) or 0) or 0
+        btDutyState.nextStepMinReqBT = (nextMinReq > 0 and bt < nextMinReq) and nextMinReq or 0
     end
 
     local nowClock = os.clock()
@@ -191,11 +197,11 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
     if btMode ~= "Death-Train" then
         btDutyState.state = "SAFE"
         btDutyState.wasRetreating = false
-        btDutyState.waitReqNeededBT = 0
         clearBtDutyActiveWindow()
         btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
         btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
         btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
+        setNextStepNeed(bestStepIdx)
         return bestStepIdx
     end
 
@@ -274,19 +280,18 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
             end
         end
         btDutyState.state = "DUTY-STEPDOWN"
-        btDutyState.waitReqNeededBT = 0
         btDutyState.currentStepLabel = formatBtStepLabel(downStep)
         btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
         btDutyState.selfHealStepLabel = formatBtStepLabel(downStep)
+        setNextStepNeed(downIdx)
         return downIdx
     end
 
-    local minReq = tonumber(baseStep.minReqBT) or tonumber(baseStep.reqBT) or 0
-    btDutyState.state = (bestStepIdx == 1 and minReq > 0 and bt < minReq) and "WAIT-REQ" or "DIRECT"
-    btDutyState.waitReqNeededBT = (btDutyState.state == "WAIT-REQ") and minReq or 0
+    btDutyState.state = "DIRECT"
     btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
     btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
     btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
+    setNextStepNeed(bestStepIdx)
     return bestStepIdx
 end
 local wasDead = false
@@ -941,13 +946,15 @@ function TrainService.getBtLadderTelemetry()
     local ratio = effMaxHp / bt
     local activeNetRate = tonumber(btDutyState.activeNetRatePerSec) or 0
     local modeStateStr = tostring(btDutyState.state or "OFF")
-    if modeStateStr == "WAIT-REQ" and (tonumber(btDutyState.waitReqNeededBT) or 0) > 0 then
-        modeStateStr = string.format("WAIT-REQ (%s)", State.formatNumber(btDutyState.waitReqNeededBT))
+    local nextStepStr = tostring(btDutyState.nextStepLabel or "None")
+    local nextNeed = tonumber(btDutyState.nextStepMinReqBT) or 0
+    if nextStepStr ~= "None" and nextNeed > 0 then
+        nextStepStr = string.format("%s (Need %s)", nextStepStr, State.formatNumber(nextNeed))
     end
     local text = string.format(
         "BT Ladder: %s | Next: %s | Mode: %s | HP/BT: %.2fx",
         tostring(btDutyState.currentStepLabel or "None"),
-        tostring(btDutyState.nextStepLabel or "None"),
+        nextStepStr,
         modeStateStr,
         ratio
     )
@@ -1175,6 +1182,8 @@ function TrainService.resolveTargetStat()
             end
         end
         return lowestStat, "balanced"
+    elseif mode == "Main Quest Only" then
+        return resolveMainQuestStat()
     elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
         if mode == "Quest Priority Auto" or Config.get("q_follow_priority_in_train") == true then
             local target = QuestService.getNextPrioritizedTarget()

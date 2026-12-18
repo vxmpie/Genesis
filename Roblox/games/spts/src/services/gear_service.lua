@@ -25,7 +25,6 @@ local lastPresenceSyncStat = nil
 local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
-local rareDropCallback = nil
 
 local FULL_STAT_NAMES = {
     FS = "FistStrength",
@@ -142,10 +141,6 @@ local function hideClaimPopupIfEnabled()
             end)
         end
     end
-end
-
-function GearService.setRareDropCallback(fn)
-    rareDropCallback = fn
 end
 
 -- --- Pack Ownership Intelligence ---
@@ -592,6 +587,7 @@ function GearService.getActivePresenceInfo()
         or (fallbackName and tostring(fallbackName))
         or (equippedAura ~= nil and tostring(equippedAura) or "None")
     local eqSt = (type(eqMeta) == "table" and type(eqMeta.Stat) == "table") and eqMeta.Stat or {}
+    local fullStatName = FULL_STAT_NAMES[tostring(activeStat)]
     local primaryBonus = fullStatName and (tonumber(eqSt[fullStatName]) or tonumber(eqSt[activeStat]) or 0) or 0
     if primaryBonus == 0 and type(lastEquippedPresence) == "table"
         and tostring(lastEquippedPresence.uid) == tostring(equippedAura)
@@ -625,9 +621,6 @@ function GearService.stepAuto()
 
     local curInvCount = countInventoryItems()
     if lastInvCount >= 0 and curInvCount > lastInvCount then
-        if type(rareDropCallback) == "function" then
-            pcall(rareDropCallback, curInvCount - lastInvCount)
-        end
         if Config.get("gear_auto_best") == true and (now - lastEquipBestAt) >= 3.0 then
             GearService.equipBestNow()
         end
@@ -701,7 +694,6 @@ function GearService.stepAuto()
 end
 
 function GearService.destroy()
-    rareDropCallback = nil
     needShardNpcProximity = false
     isAutoRolling = false
     rollBackoffUntil = 0

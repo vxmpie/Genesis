@@ -342,10 +342,12 @@ local function buildMultipliersSubTab(ctx, box)
         end,
     })
 
+    hub:addSectionHeader(box, "MANUAL UPGRADES")
     ctx.upgradeBtns = {}
-    for _, code in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
-        ctx.upgradeBtns[code] = box:AddButton({
+    local function makeUpgradeBtnSpec(code)
+        return {
             Text = UpgradeService.getButtonLabel(code),
+            Tooltip = "Upgrade " .. code .. " multiplier using Tokens",
             Func = function()
                 local price = UpgradeService.getUpgradeInfo(code)
                 local ok = UpgradeService.upgradeStat(code)
@@ -356,15 +358,18 @@ local function buildMultipliersSubTab(ctx, box)
                     ok and "check" or "alert-triangle"
                 )
             end,
-        })
+        }
     end
-    box:AddButton({
-        Text = "Upgrade Enabled Now",
+    ctx.upgradeBtns.FS, ctx.upgradeBtns.BT = hub:addPairedButtons(box, makeUpgradeBtnSpec("FS"), makeUpgradeBtnSpec("BT"))
+    ctx.upgradeBtns.PP, ctx.upgradeBtns.MS = hub:addPairedButtons(box, makeUpgradeBtnSpec("PP"), makeUpgradeBtnSpec("MS"))
+    ctx.upgradeBtns.JF = select(1, hub:addPairedButtons(box, makeUpgradeBtnSpec("JF"), {
+        Text = "Buy All",
+        Tooltip = "Purchase all affordable enabled multiplier upgrades now",
         Func = function()
             local n = UpgradeService.upgradeAllAffordable()
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
         end,
-    })
+    }))
 end
 
 local function buildGearSkinsSubTab(ctx, box)
@@ -394,6 +399,12 @@ local function buildGearSkinsSubTab(ctx, box)
     })
 
     hub:addSectionHeader(box, "SKIN SLOTS")
+    local showSkinsTog = box:AddToggle("gear_show_skins_ui", {
+        Text = "Show Skin Slot Manager",
+        Default = false,
+        Tooltip = "Expand or collapse Skin Slot Manager controls",
+    })
+    local skinDep = hub:addDependencyBox(box)
 
     local skinLookup = {}
     local function buildSkinOpts()
@@ -414,7 +425,7 @@ local function buildGearSkinsSubTab(ctx, box)
     end
     local skinOpts = buildSkinOpts()
     local selectedSkinOpt = skinOpts[1]
-    local skinDd = box:AddDropdown("gear_skin_select_dd", {
+    local skinDd = skinDep:AddDropdown("gear_skin_select_dd", {
         Values = skinOpts,
         Default = skinOpts[1],
         Text = "Select Skin Item",
@@ -422,7 +433,7 @@ local function buildGearSkinsSubTab(ctx, box)
             selectedSkinOpt = tostring(val)
         end,
     })
-    hub:addPairedButtons(box, {
+    hub:addPairedButtons(skinDep, {
         Text = "Equip Skin",
         Tooltip = "Equip selected skin item",
         Func = function()
@@ -443,7 +454,7 @@ local function buildGearSkinsSubTab(ctx, box)
             end
         end,
     })
-    hub:addPairedButtons(box, {
+    hub:addPairedButtons(skinDep, {
         Text = "Save Set",
         Tooltip = "Save current skin preset",
         Func = function()
@@ -460,7 +471,7 @@ local function buildGearSkinsSubTab(ctx, box)
             end)
         end,
     })
-    box:AddButton({
+    skinDep:AddButton({
         Text = "Refresh Skins List",
         Func = function()
             local fresh = buildSkinOpts()
@@ -471,7 +482,7 @@ local function buildGearSkinsSubTab(ctx, box)
             end
         end,
     })
-    box:AddButton({
+    skinDep:AddButton({
         Text = "Unequip All Skins",
         Risky = true,
         Func = function()
@@ -479,6 +490,7 @@ local function buildGearSkinsSubTab(ctx, box)
             hub:notify("Skins", ok and "Unequipped all skins" or "Unequip all skins failed/throttled", 2, ok and "trash-2" or "alert-triangle")
         end,
     })
+    Theme.bindDependency(hub, skinDep, { { showSkinsTog or "gear_show_skins_ui", true } })
     if type(ctx.dynamicRefreshers) == "table" then
         table.insert(ctx.dynamicRefreshers, function()
             local fresh = buildSkinOpts()

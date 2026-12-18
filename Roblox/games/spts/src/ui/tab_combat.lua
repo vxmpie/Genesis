@@ -58,18 +58,22 @@ local function buildMobBlitzSubTab(ctx, box)
     })
     Theme.bindDependency(hub, manualZoneDep, { { zModeDd or "cb_zone_mode", "Manual" } })
 
-    hub:addSectionHeader(box, "SWEEP & PRIORITY")
-    Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
-    Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
-    local sweepTog = Theme.addToggle(box, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
-    local sweepDep = hub:addDependencyBox(box)
-    Theme.addSlider(sweepDep, "cb_sweep_min_zone", "Sweep Min Zone (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep down to (1 = sweep all lower safe zones)")
-    Theme.bindDependency(hub, sweepDep, { { sweepTog or "cb_multi_zone_sweep", true } })
+    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, 20, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
 
-    Theme.addToggle(box, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
-    Theme.addToggle(box, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
-    Theme.addToggle(box, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    local blitzDep = hub:addDependencyBox(box)
+    Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
+    Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
+    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
+
+    local autoSafeDep = hub:addDependencyBox(box)
+    Theme.addToggle(autoSafeDep, "cb_multi_zone_sweep", "Multi-Zone Sweep", "Sweep lower safe zones when primary zone is empty and snap back on respawn")
+    Theme.bindDependency(hub, autoSafeDep, { { zModeDd or "cb_zone_mode", "Auto Best Safe" } })
+
+    hub:addSectionHeader(box, "PRIORITY & FLOW")
+    Theme.addToggle(box, "cb_quest_override", "Quest Mob Override", "Auto-target Sath quest mob zone when quest needs mob eliminations")
     Theme.addToggle(box, "cb_prioritize_mob_over_train", "Prioritize Mob Farm Over Train", "When both Auto-Train and Mob Farm are ON, farm mobs first and fall back to training during respawn or HP retreat")
+    Theme.addToggle(box, "cb_train_during_respawn", "Train While Respawning", "Run Auto-Train while waiting for zone mobs to respawn")
 end
 
 local function buildHuntIndexSubTab(ctx, box)
@@ -218,7 +222,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.bindDependency(hub, manualSkillDep, { { skillModeDd or "cb_skill_mode", "Manual" } })
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
-    Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP")
+    Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)

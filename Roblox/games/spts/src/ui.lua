@@ -221,7 +221,7 @@ local function registerQuickCommands(hub, ctx)
         return 0
     end
     local cmds = {
-        { id = "mode_best_afk", title = "Mode: Best AFK Farm", subtitle = "Optimal endgame AFK farm, stealth, overclock & ROI", category = "Mode", keywords = "best afk farm preset optimal endgame", run = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
+        { id = "mode_best_afk", title = "Mode: Best AFK Farm", subtitle = "Optimal endgame AFK farm, stealth, Death-Train & ROI", category = "Mode", keywords = "best afk farm preset optimal endgame", run = function() TabCommand.applyPreset(hub, ctx, "best_afk_farm") end },
         { id = "mode_quest", title = "Mode: Quest Pilot", subtitle = "Auto-route training to main quest priority", category = "Mode", keywords = "quest pilot auto train", run = function() TabCommand.applyPreset(hub, ctx, "quest_pilot") end },
         { id = "mode_blitz", title = "Mode: Shard Blitz", subtitle = "Sweep all safe mob zones with dumbbell", category = "Mode", keywords = "shard blitz mob combat", run = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "mode_bt", title = "Mode: BT Death-Train", subtitle = "High-risk BT chain ladder training", category = "Mode", keywords = "bt death train body toughness", run = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
@@ -366,7 +366,8 @@ local function attachSettingsTab(hub, onUnload)
     local settingsTab = hub:attachSettingsTab({
         folder = "GenesisHub",
         subFolder = "SPTS",
-        description = "Themes, SaveManager Profiles, Autoload, Keybinds & Diagnostics",
+        disableSaveManager = true,
+        description = "Themes, SPTS Auto-Save Config, Keybinds & Server",
         onUnload = onUnload,
         onBeforeTeleport = function()
             Config.flushIfDirty(true)
@@ -384,6 +385,39 @@ local function attachSettingsTab(hub, onUnload)
                 end,
             })
         end)
+    end
+
+    if settingsTab then
+        local cfgBox = hub:addLeftGroupbox(settingsTab, "SPTS Config (Auto-Save)", "save")
+        if cfgBox then
+            cfgBox:AddLabel({
+                Text = "Settings auto-save directly to GenesisHub/settings/spts.json (Single Source of Truth).",
+                DoesWrap = true,
+            })
+            hub:addPairedButtons(cfgBox, {
+                Text = "Save Now",
+                Tooltip = "Write current SPTS settings to GenesisHub/settings/spts.json",
+                Func = function()
+                    local ok = Config.save()
+                    hub:notify("SPTS Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
+                end,
+            }, {
+                Text = "Reset Defaults",
+                Tooltip = "Reset all SPTS gameplay settings to default values",
+                Risky = true,
+                Func = function()
+                    hub:confirmAction(
+                        "Reset SPTS Config",
+                        "Reset all SPTS gameplay settings to defaults?",
+                        function()
+                            Config.reset()
+                            hub:notify("SPTS Config", "Reset to defaults (reload hub to refresh UI)", 4, "refresh-cw")
+                        end,
+                        "alert-triangle"
+                    )
+                end,
+            })
+        end
     end
 end
 
