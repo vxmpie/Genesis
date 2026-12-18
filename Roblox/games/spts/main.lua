@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v4",
-    commit = "e45d720",
-    builtAt = "2026-12-18 23:20",
+    version = "v6.2",
+    commit = "b3d063d",
+    builtAt = "2026-12-18 23:47",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b3d063d", date = "2026-12-18", message = "feat(spts): v6.2 Phase 3 final polish, cross-tab dedup, and endgame suite" },
+        { hash = "80df860", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle for v6.1 Phase 2 (e45d720)" },
         { hash = "e45d720", date = "2026-12-18", message = "feat(spts): v6.1 Phase 2 regression fixes, single-source config, and 6-tab UI overhaul" },
         { hash = "5948741", date = "2026-12-18", message = "build(spts): rebuild main.lua for v6.0 phase 1" },
         { hash = "86e3237", date = "2026-12-18", message = "refactor(spts): v6.0 phase 1 cleanup, deduplication, and bug sweep" },
         { hash = "6d87923", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.4 Death-Train and SpecialNpc fixes" },
         { hash = "122ba6a", date = "2026-12-18", message = "fix(spts): direct minReqBT Death-Train selection and SpecialNpc dialog pacing" },
         { hash = "9e7a2c3", date = "2026-12-18", message = "chore(spts): rebuild main.lua bundle (v5.9.3)" },
-        { hash = "027de9a", date = "2026-12-18", message = "feat(spts): add safe auto-accept for Special Quests, fix FromStart telemetry, and allow friends/squad in best_afk_farm" },
-        { hash = "3891690", date = "2026-12-18", message = "build(spts): rebuild main.lua for v5.9.2" },
     },
 }
 end
@@ -3427,6 +3427,7 @@ function UIHub.attachSettingsTab(window, opts)
             Values = { "Off", "This Game", "All Games" },
             Default = readAutoStartMode(),
             Multi = false,
+            Tooltip = "Keep Off if using Executor Auto-Execute (e.g. Delta autoexec) to prevent double-boot on server hop",
             Callback = function(val)
                 if type(val) == "string" then
                     writeAutoStartMode(val)
@@ -6508,7 +6509,7 @@ local function isIntentionalTeleportWindow()
     return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
 end
 
-local function performAntiAfkPulse(nudgeCamera)
+local function performAntiAfkPulse(nudgeCamera, skipTimerResetPulse)
     pcall(function()
         VirtualUser:CaptureController()
         local cam = Workspace.CurrentCamera
@@ -6522,6 +6523,9 @@ local function performAntiAfkPulse(nudgeCamera)
             cam.CFrame = origCf
         end
     end)
+    if skipTimerResetPulse == true then
+        return
+    end
     if VirtualInputManager then
         pcall(function()
             VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
@@ -7548,51 +7552,57 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
         end,
     })
 
-    inspBox:AddInput("u_update_guard_webhook", {
-        Text = "Global Update Webhook URL",
-        Default = tostring(cfg.globalWebhookUrl or ""),
-        Numeric = false,
-        Finished = true,
-        Placeholder = "https://discord.com/api/webhooks/...",
-        Callback = function(val)
-            if Dumper.setGuardSettings then
-                Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
-            end
-        end,
-    })
+    local compactHub = type(opts) == "table" and opts.compactForGameHub == true
+
+    if not compactHub then
+        inspBox:AddInput("u_update_guard_webhook", {
+            Text = "Global Update Webhook URL",
+            Default = tostring(cfg.globalWebhookUrl or ""),
+            Numeric = false,
+            Finished = true,
+            Placeholder = "https://discord.com/api/webhooks/...",
+            Callback = function(val)
+                if Dumper.setGuardSettings then
+                    Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
+                end
+            end,
+        })
+    end
 
     guardStatusLabel = inspBox:AddLabel({
         Text = armedText(cfg.enabled ~= false, cfg.autoPause ~= false),
         DoesWrap = true,
     })
 
-    inspBox:AddButton({
-        Text = "Test Update Alert",
-        Func = function()
-            local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
-            local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
-                and latestCfg.globalWebhookUrl
-                or resolveFallbackWebhook(opts)
-            local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
-                gameName = "Place_" .. tostring(game.PlaceId),
-                placeId = game.PlaceId,
-                placeVersion = placeVer,
-                updatedIso = "",
-            }
-            local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
-                prevVersion = math.max(0, placeVer - 1),
-                remotesAdded = 0,
-                remotesRemoved = 0,
-                modulesAdded = 0,
-                modulesRemoved = 0,
-                modulesChanged = 0,
-                scriptsAdded = 0,
-                scriptsRemoved = 0,
-                scriptsChanged = 0,
-            }, "Test Alert (No Dump)")
-            hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
-        end,
-    })
+    if not compactHub then
+        inspBox:AddButton({
+            Text = "Test Update Alert",
+            Func = function()
+                local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+                local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
+                    and latestCfg.globalWebhookUrl
+                    or resolveFallbackWebhook(opts)
+                local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
+                    gameName = "Place_" .. tostring(game.PlaceId),
+                    placeId = game.PlaceId,
+                    placeVersion = placeVer,
+                    updatedIso = "",
+                }
+                local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
+                    prevVersion = math.max(0, placeVer - 1),
+                    remotesAdded = 0,
+                    remotesRemoved = 0,
+                    modulesAdded = 0,
+                    modulesRemoved = 0,
+                    modulesChanged = 0,
+                    scriptsAdded = 0,
+                    scriptsRemoved = 0,
+                    scriptsChanged = 0,
+                }, "Test Alert (No Dump)")
+                hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
+            end,
+        })
+    end
 
     if type(opts) == "table" and type(opts.onOverrideUpdatePause) == "function" then
         inspBox:AddButton({
@@ -8810,13 +8820,15 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Clipboard", ok and ("Copied GameId: " .. tostring(game.GameId)) or "Clipboard unavailable", 2, "copy")
             end,
         })
-        inspBox:AddButton({
-            Text = "Copy JobId",
-            Func = function()
-                local ok = copyText(game.JobId)
-                hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            inspBox:AddButton({
+                Text = "Copy JobId",
+                Func = function()
+                    local ok = copyText(game.JobId)
+                    hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
+                end,
+            })
+        end
         inspBox:AddButton({
             Text = "Export Console Logs",
             Func = function()
@@ -9300,14 +9312,16 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        perfTab:AddToggle("u_render3d", {
-            Text = "Turn Off 3D (AFK Blackscreen)",
-            Default = false,
-            Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
-            Callback = function(val)
-                applyRender3d(val == true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            perfTab:AddToggle("u_render3d", {
+                Text = "Turn Off 3D (AFK Blackscreen)",
+                Default = false,
+                Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
+                Callback = function(val)
+                    applyRender3d(val == true)
+                end,
+            })
+        end
         perfTab:AddToggle("u_fullbright", {
             Text = "Fullbright & No-Fog",
             Default = false,
@@ -9340,18 +9354,20 @@ function UniversalTab.attach(hub, opts)
                 pro.esp.setEnabled(val == true)
             end,
         })
-        hub:addDropdown(perfTab, "u_fps_cap", {
-            Text = "FPS Cap",
-            Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
-            Default = "60",
-            Multi = false,
-            Callback = function(val)
-                if type(val) == "string" then
-                    state.fpsCap = val
-                    applyFpsCap()
-                end
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            hub:addDropdown(perfTab, "u_fps_cap", {
+                Text = "FPS Cap",
+                Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
+                Default = "60",
+                Multi = false,
+                Callback = function(val)
+                    if type(val) == "string" then
+                        state.fpsCap = val
+                        applyFpsCap()
+                    end
+                end,
+            })
+        end
         pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
     end
 
@@ -9412,25 +9428,27 @@ function UniversalTab.attach(hub, opts)
                 applyUnlockZoom(val == true)
             end,
         })
-        local specNames = getOtherPlayerNames()
-        spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
-            Text = "Spectate Player",
-            Values = specNames,
-            Default = nil,
-            Multi = false,
-            Searchable = true,
-            Callback = function(val)
-                if type(val) == "string" and #val > 0 then
-                    spectatePlayer(val)
-                end
-            end,
-        })
-        camTab:AddButton({
-            Text = "Refresh Players",
-            Func = function()
-                refreshPlayerLists(true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            local specNames = getOtherPlayerNames()
+            spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
+                Text = "Spectate Player",
+                Values = specNames,
+                Default = nil,
+                Multi = false,
+                Searchable = true,
+                Callback = function(val)
+                    if type(val) == "string" and #val > 0 then
+                        spectatePlayer(val)
+                    end
+                end,
+            })
+            camTab:AddButton({
+                Text = "Refresh Players",
+                Func = function()
+                    refreshPlayerLists(true)
+                end,
+            })
+        end
         camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
@@ -9455,38 +9473,40 @@ function UniversalTab.attach(hub, opts)
     local protectTab = socialTabbox and socialTabbox:AddTab("Protect")
 
     if serverTab then
-        local playerNames = getOtherPlayerNames()
-        state.tpTarget = playerNames[1]
-        tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
-            Text = "Player TP",
-            Values = playerNames,
-            Default = playerNames[1],
-            Multi = false,
-            Searchable = true,
-            Callback = function(val)
-                state.tpTarget = val
-            end,
-        })
-        serverTab:AddButton({
-            Text = "Teleport to Player",
-            Func = function()
-                local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
-                local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
-                local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                if targetRoot and myRoot then
-                    myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
-                    hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
-                else
-                    hub:notify("Players", "Target player not found", 2, "alert-triangle")
-                end
-            end,
-        })
-        serverTab:AddButton({
-            Text = "Refresh Players",
-            Func = function()
-                refreshPlayerLists(true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            local playerNames = getOtherPlayerNames()
+            state.tpTarget = playerNames[1]
+            tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
+                Text = "Player TP",
+                Values = playerNames,
+                Default = playerNames[1],
+                Multi = false,
+                Searchable = true,
+                Callback = function(val)
+                    state.tpTarget = val
+                end,
+            })
+            serverTab:AddButton({
+                Text = "Teleport to Player",
+                Func = function()
+                    local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
+                    local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+                    local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    if targetRoot and myRoot then
+                        myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
+                        hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
+                    else
+                        hub:notify("Players", "Target player not found", 2, "alert-triangle")
+                    end
+                end,
+            })
+            serverTab:AddButton({
+                Text = "Refresh Players",
+                Func = function()
+                    refreshPlayerLists(true)
+                end,
+            })
+        end
 
         if type(serverTab.AddDivider) == "function" then
             serverTab:AddDivider("Server Telemetry")
@@ -9531,31 +9551,35 @@ function UniversalTab.attach(hub, opts)
                 end)
             end,
         })
-        attachSmartHop(hub, serverTab, state)
+        if opts.compactForGameHub ~= true then
+            attachSmartHop(hub, serverTab, state)
+        end
     end
 
     if protectTab then
-        protectTab:AddToggle("u_staff_detect", {
-            Text = "Staff / Mod Detector",
-            Default = false,
-            Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
-            Callback = function(val)
-                state.staffDetect = val == true
-                scanAllStaff(true)
-            end,
-        })
-        protectTab:AddToggle("u_staff_autoleave", {
-            Text = "Auto-Leave on Staff",
-            Default = false,
-            Risky = true,
-            Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
-            Callback = function(val)
-                state.staffAutoLeave = val == true
-                if state.staffAutoLeave and state.staffDetect then
+        if opts.compactForGameHub ~= true then
+            protectTab:AddToggle("u_staff_detect", {
+                Text = "Staff / Mod Detector",
+                Default = false,
+                Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
+                Callback = function(val)
+                    state.staffDetect = val == true
                     scanAllStaff(true)
-                end
-            end,
-        })
+                end,
+            })
+            protectTab:AddToggle("u_staff_autoleave", {
+                Text = "Auto-Leave on Staff",
+                Default = false,
+                Risky = true,
+                Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
+                Callback = function(val)
+                    state.staffAutoLeave = val == true
+                    if state.staffAutoLeave and state.staffDetect then
+                        scanAllStaff(true)
+                    end
+                end,
+            })
+        end
         protectTab:AddToggle("u_auto_rejoin", {
             Text = "Auto-Rejoin on Disconnect",
             Default = false,
@@ -9564,30 +9588,32 @@ function UniversalTab.attach(hub, opts)
                 state.autoRejoin = val == true
             end,
         })
-        staffStatusLabel = enableRichText(protectTab:AddLabel({
-            Text = formatStaffStatusText(),
-            DoesWrap = true,
-        }))
+        if opts.compactForGameHub ~= true then
+            staffStatusLabel = enableRichText(protectTab:AddLabel({
+                Text = formatStaffStatusText(),
+                DoesWrap = true,
+            }))
 
-        if type(protectTab.AddDivider) == "function" then
-            protectTab:AddDivider("Streamer / Privacy")
+            if type(protectTab.AddDivider) == "function" then
+                protectTab:AddDivider("Streamer / Privacy")
+            end
+            protectTab:AddToggle("u_streamer_mode", {
+                Text = "Streamer / Privacy Mode",
+                Default = false,
+                Tooltip = "Mask username, JobId, and sensitive telemetry fields",
+                Callback = function(val)
+                    state.streamerMode = val == true
+                    if type(hub.setPrivacyMode) == "function" then
+                        hub:setPrivacyMode(state.streamerMode)
+                    end
+                    if infoLabel and type(infoLabel.SetText) == "function" then
+                        local nextInfo = formatGameInfoText()
+                        lastInfoText = nextInfo
+                        pcall(infoLabel.SetText, infoLabel, nextInfo)
+                    end
+                end,
+            })
         end
-        protectTab:AddToggle("u_streamer_mode", {
-            Text = "Streamer / Privacy Mode",
-            Default = false,
-            Tooltip = "Mask username, JobId, and sensitive telemetry fields",
-            Callback = function(val)
-                state.streamerMode = val == true
-                if type(hub.setPrivacyMode) == "function" then
-                    hub:setPrivacyMode(state.streamerMode)
-                end
-                if infoLabel and type(infoLabel.SetText) == "function" then
-                    local nextInfo = formatGameInfoText()
-                    lastInfoText = nextInfo
-                    pcall(infoLabel.SetText, infoLabel, nextInfo)
-                end
-            end,
-        })
         protectTab:AddToggle("u_panic_hide", {
             Text = "Panic Hide UI",
             Default = false,
@@ -9617,7 +9643,7 @@ function UniversalTab.attach(hub, opts)
                     return
                 end
                 _G.GenesisAntiAfkHandled = now
-                performAntiAfkPulse(false)
+                performAntiAfkPulse(false, opts.skipTimerResetPulse == true)
             end
         end)
         table.insert(connections, pro.antiAfkConn)
@@ -9635,7 +9661,7 @@ function UniversalTab.attach(hub, opts)
                 end
                 if state.antiAfk then
                     _G.GenesisAntiAfkHandled = os.clock()
-                    performAntiAfkPulse(true)
+                    performAntiAfkPulse(true, opts.skipTimerResetPulse == true)
                 end
             end
         end)
@@ -10368,7 +10394,6 @@ local DEFAULTS = {
     q_priority_2 = "Main",
     q_priority_3 = "Weekly",
     q_priority_4 = "Special",
-    q_follow_priority_in_train = true,
     event_auto_farm_enabled = false,
     event_auto_accept_enabled = true,
     event_auto_claim_enabled = true,
@@ -10696,7 +10721,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -14062,12 +14087,14 @@ local function hasVisualWitness(originPos, radius)
     if r <= 0 then
         return false, nil
     end
+    local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
+    local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
     local nearestPlr = nil
     local nearestDist = r
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer
-            and not State.isFriendCached(plr, true)
-            and not KillLogService.isAllySquadMember(plr)
+            and not (allowFriends and State.isFriendCached(plr, true))
+            and not (allowSquad and KillLogService.isAllySquadMember(plr))
         then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -15064,6 +15091,78 @@ function CombatService.getHuntIndexTelemetryText()
     )
 end
 
+function CombatService.getNextLockedZoneReadiness()
+    local zones = Registry.getMonsterZones()
+    if type(zones) ~= "table" or #zones == 0 then
+        return "Monster Zones Loading..."
+    end
+    local highestSafeId = 0
+    for _, z in ipairs(zones) do
+        if CombatService.isZoneSafe(z) and (tonumber(z.id) or 0) > highestSafeId then
+            highestSafeId = tonumber(z.id) or 0
+        end
+    end
+    local nextZone = nil
+    for _, z in ipairs(zones) do
+        local zid = tonumber(z.id) or 0
+        if zid > highestSafeId and not CombatService.isZoneSafe(z) then
+            if not nextZone or zid < (tonumber(nextZone.id) or math.huge) then
+                nextZone = z
+            end
+        end
+    end
+    if not nextZone then
+        return "All Monster Zones Safe!"
+    end
+
+    local fs = tonumber(State.getStat("FS")) or 0
+    local bt = tonumber(State.getStat("BT")) or 0
+    local pp = tonumber(State.getStat("PP")) or 0
+    local zoneFs = tonumber(nextZone.fs) or 0
+    local zoneBt = tonumber(nextZone.bt) or 0
+    local zonePp = tonumber(nextZone.pp) or 0
+    local protectAlive = Config.get("cb_protect_alive_time") ~= false
+    local reqHits = protectAlive and 20 or 12
+    local reqStrong = protectAlive and 4 or 3
+
+    local tankPct = 100
+    if zoneFs > 0 then
+        local mobDmg
+        if bt > zoneFs * 10 then
+            mobDmg = 0
+        elseif bt >= zoneFs and bt >= 1000 then
+            mobDmg = (zoneFs * zoneFs) / math.max(bt, 1)
+        else
+            mobDmg = zoneFs
+        end
+        if mobDmg > 0 then
+            local myMaxHp = State.getEffectiveMaxHp()
+            local hitsToDie = myMaxHp / mobDmg
+            local rh = tonumber(nextZone.rh)
+            if not rh or rh < 1 then
+                rh = 5
+            end
+            local strongestHitsToDie = hitsToDie / (rh * 1.2)
+            local ratio = math.min(hitsToDie / reqHits, strongestHitsToDie / reqStrong)
+            tankPct = math.clamp(math.floor(ratio * 100), 0, 100)
+        end
+    end
+
+    local ppPct = (zonePp > 0) and math.clamp(math.floor((pp / (zonePp * 10)) * 100), 0, 100) or 0
+    local fsPct = (zoneBt > 0) and math.clamp(math.floor((fs / zoneBt) * 100), 0, 100) or 0
+    local dpsPct = math.max(ppPct, fsPct)
+
+    local needHint = "(Almost Ready)"
+    if tankPct < 100 and dpsPct < 100 then
+        needHint = "(Need BT + DPS)"
+    elseif tankPct < 100 then
+        needHint = "(Need BT)"
+    elseif dpsPct < 100 then
+        needHint = "(Need PP/FS)"
+    end
+    return string.format("Next Locked (Zone %d): Tank %d%% | DPS %d%% %s", tonumber(nextZone.id) or 0, tankPct, dpsPct, needHint)
+end
+
 function CombatService.getStrategySummary()
     local unlocked = Registry.getUnlockedSkills() or {}
     local fs = tonumber(State.getStat("FS")) or 0
@@ -15145,6 +15244,7 @@ function CombatService.getStrategySummary()
             summary = summary .. string.format("\n<b>Blitz Yield:</b> %d low-yield zone(s) pruned", lastBlitzPrunedCount)
         end
     end
+    summary = summary .. "\n<b>Readiness:</b> " .. CombatService.getNextLockedZoneReadiness()
     return summary
 end
 
@@ -15887,15 +15987,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         return false
     end
     local myMaxHp = State.getEffectiveMaxHp()
-    local theirChar = attackerPlr.Character
-    local theirHum = theirChar and theirChar:FindFirstChildOfClass("Humanoid")
-    local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
-    local theirMaxHp = 0
-    if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") and tonumber(theirMaxHpVal.Value) and tonumber(theirMaxHpVal.Value) > 0 then
-        theirMaxHp = tonumber(theirMaxHpVal.Value)
-    elseif theirHum and theirHum.MaxHealth > 0 then
-        theirMaxHp = theirHum.MaxHealth
-    end
+    local theirMaxHp = State.getPlayerRealMaxHp(attackerPlr)
     if theirMaxHp <= 0 then
         return false
     end
@@ -16000,41 +16092,6 @@ end
 -- --- Dodge Triggers ---
 function DodgeService.setCounterHandler(fn)
     counterHandler = fn
-end
-
-local function getPlayerRep(plr)
-    if not plr then
-        return 0
-    end
-    local attr = plr:GetAttribute("Reputation")
-    if type(attr) == "number" then
-        return attr
-    end
-    local ls = plr:FindFirstChild("leaderstats")
-    local st = ls and ls:FindFirstChild("Status")
-    if st then
-        if type(st.Value) == "number" then
-            return st.Value
-        end
-        local txt = string.lower(tostring(st.Value or ""))
-        if string.find(txt, "villain", 1, true)
-            or string.find(txt, "criminal", 1, true)
-            or string.find(txt, "lawbreaker", 1, true)
-            or string.find(txt, "devil", 1, true)
-        then
-            return -100
-        end
-        if string.find(txt, "hero", 1, true)
-            or string.find(txt, "guard", 1, true)
-            or string.find(txt, "protect", 1, true)
-        then
-            return 100
-        end
-        if string.find(txt, "innocent", 1, true) then
-            return 0
-        end
-    end
-    return 0
 end
 
 local function hasNearbyThreatPlayer(centerPos, radius)
@@ -16172,7 +16229,7 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
         return false
     end
     local protectGoodRep = Config.get("surv_counter_protect_good_rep") ~= false
-    local skipCounterForGoodRep = protectGoodRep and (getPlayerRep(attackerPlr) >= 0)
+    local skipCounterForGoodRep = protectGoodRep and (State.getPlayerReputation(attackerPlr) >= 0)
     if not skipCounterForGoodRep and Config.get("surv_auto_counter") == true and type(counterHandler) == "function" then
         local okC, countered = pcall(counterHandler, attackerPlr, reason)
         if okC and countered == true then
@@ -16940,6 +16997,60 @@ function GearService.isPackOwned(packId)
         end
     end
     return ownedCount >= #packItems, ownedCount, #packItems
+end
+
+function GearService.getPackPlannerSummary()
+    local packs = Registry.getPacks()
+    local totalPacks = type(packs) == "table" and #packs or 0
+    local shards = tonumber(State.getStat("Shards")) or 0
+    if totalPacks == 0 then
+        return string.format('<font color="#94A3B8"><b>Pack Planner:</b> Loading... | Shards: %s</font>', State.formatNumber(shards)), nil
+    end
+
+    local completedCount = 0
+    local nextIncompletePackId = nil
+    local incompleteLines = {}
+    for _, p in ipairs(packs) do
+        local isDone, ownedCnt, totalCnt = GearService.isPackOwned(p.id)
+        if isDone then
+            completedCount = completedCount + 1
+        else
+            if nextIncompletePackId == nil then
+                nextIncompletePackId = p.id
+            end
+            if #incompleteLines < 4 then
+                local missing = math.max(0, (tonumber(totalCnt) or 0) - (tonumber(ownedCnt) or 0))
+                table.insert(
+                    incompleteLines,
+                    string.format(
+                        '<font color="#CBD5E1">Pack #%d: %d/%d (%d left | %s/roll)</font>',
+                        tonumber(p.id) or 0,
+                        tonumber(ownedCnt) or 0,
+                        tonumber(totalCnt) or 0,
+                        missing,
+                        State.formatNumber(tonumber(p.price) or 0)
+                    )
+                )
+            end
+        end
+    end
+
+    if nextIncompletePackId == nil then
+        return string.format(
+            '<font color="#4ADE80"><b>All Shard Packs 100%% Owned!</b></font> (%d/%d | Shards: %s)',
+            completedCount,
+            totalPacks,
+            State.formatNumber(shards)
+        ), nil
+    end
+
+    local header = string.format(
+        '<font color="#F5B82E"><b>Pack Planner:</b> %d/%d Packs 100%%</font> | Shards: %s',
+        completedCount,
+        totalPacks,
+        State.formatNumber(shards)
+    )
+    return header .. "\n" .. table.concat(incompleteLines, "\n"), nextIncompletePackId
 end
 
 -- --- Equipment Controls ---
@@ -18279,6 +18390,7 @@ local privacyApplied = false
 local vfxNukeApplied = false
 local hideDropVfxApplied = false
 local lowHpActive = false
+local lastGcStepAt = 0
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -18815,6 +18927,13 @@ function PerfService.stepFast()
     elseif lowHpActive then
         suppressLowHealthGui(false)
     end
+    if Config.get("perf_extreme_afk") == true then
+        local now = os.clock()
+        if (now - lastGcStepAt) >= 60.0 then
+            lastGcStepAt = now
+            pcall(collectgarbage, "step", 200)
+        end
+    end
 end
 
 function PerfService.getStats()
@@ -18869,6 +18988,7 @@ function PerfService.destroy()
     vfxNukeApplied = false
     hideDropVfxApplied = false
     potatoApplied = false
+    lastGcStepAt = 0
 end
 
 return PerfService
@@ -20539,13 +20659,7 @@ function RadarService.inspectPlayer(plr)
     local hp = hum and hum.Health or 0
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
-    local maxHpVal = hum and hum:FindFirstChild("MaxHP", true)
-    local maxHp = 0
-    if maxHpVal and maxHpVal:IsA("ValueBase") and tonumber(maxHpVal.Value) and tonumber(maxHpVal.Value) > 0 then
-        maxHp = tonumber(maxHpVal.Value)
-    elseif hum and hum.MaxHealth > 0 then
-        maxHp = hum.MaxHealth
-    end
+    local maxHp = State.getPlayerRealMaxHp(hum)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false
@@ -20726,19 +20840,6 @@ local STALL_BLACKLIST_SEC = 4.5
 local BLACKLIST_DURATION_SEC = 120.0
 local MAX_SKILLS_PER_TICK = 3
 
-local STATUS_REP_FALLBACK = {
-    innocent = 0,
-    protector = 10,
-    guardian = 100,
-    superhero = 1000,
-    hero = 100,
-    lawbreaker = -10,
-    criminal = -100,
-    supervillain = -1000,
-    devilish = -5000,
-    villain = -100,
-}
-
 -- --- Module ---
 local RepService = {}
 
@@ -20815,32 +20916,7 @@ local function endKillingIntent()
 end
 
 -- --- Alignment & Target Safety ---
-function RepService.getPlayerReputation(plr)
-    if not plr then
-        return 0
-    end
-    local okAttr, attr = pcall(function()
-        return plr:GetAttribute("Reputation")
-    end)
-    if okAttr and type(attr) == "number" then
-        return attr
-    end
-    local ls = plr:FindFirstChild("leaderstats")
-    local st = ls and ls:FindFirstChild("Status")
-    if st then
-        local txt = string.lower(tostring(st.Value or ""))
-        if STATUS_REP_FALLBACK[txt] ~= nil then
-            return STATUS_REP_FALLBACK[txt]
-        end
-        if string.find(txt, "villain", 1, true) or string.find(txt, "criminal", 1, true) or string.find(txt, "lawbreaker", 1, true) or string.find(txt, "devil", 1, true) then
-            return -100
-        end
-        if string.find(txt, "hero", 1, true) or string.find(txt, "guard", 1, true) or string.find(txt, "protect", 1, true) then
-            return 100
-        end
-    end
-    return 0
-end
+RepService.getPlayerReputation = State.getPlayerReputation
 
 local function isProtectedTarget(plr)
     local char = plr and plr.Character
@@ -20862,36 +20938,22 @@ local function isProtectedTarget(plr)
     return false
 end
 
-local function getPlayerRealMaxHp(hum)
-    if not hum then
-        return 100
-    end
-    local maxHpVal = hum:FindFirstChild("MaxHP", true)
-    if maxHpVal and maxHpVal:IsA("ValueBase") then
-        local v = tonumber(maxHpVal.Value)
-        if v and v > 0 then
-            return v
-        end
-    end
-    local raw = tonumber(hum.MaxHealth)
-    if raw and raw > 0 then
-        return raw
-    end
-    return 100
-end
-
 local function formatTargetHp(hum)
     local hp = hum and tonumber(hum.Health) or 0
     local humMax = (hum and tonumber(hum.MaxHealth) and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local pct = math.clamp(math.floor((hp / humMax) * 100 + 0.5), 0, 100)
-    return string.format("%d%% / %s", pct, State.formatNumber(getPlayerRealMaxHp(hum)))
+    local realMax = State.getPlayerRealMaxHp(hum)
+    return string.format("%d%% / %s", pct, State.formatNumber(realMax > 0 and realMax or 100))
 end
 
 local function isSafeToEngage(hum, unlocked)
     if Config.get("rep_safe_only") ~= true then
         return true
     end
-    local maxHp = getPlayerRealMaxHp(hum)
+    local maxHp = State.getPlayerRealMaxHp(hum)
+    if maxHp <= 0 then
+        maxHp = 100
+    end
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
     local mult = State.getDamageMultiplier()
     local myFS = State.getStat("FS") * mult
@@ -21091,7 +21153,8 @@ local function selectBestTarget(unlocked)
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
                     if hum and hrp and isSafeToEngage(hum, unlocked) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
-                        local score = getPlayerRealMaxHp(hum) + (dist * 0.25)
+                        local realMax = State.getPlayerRealMaxHp(hum)
+                local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
                         local isRev = prioritizeRevenge and KillLogService.isRevengeTarget(plr)
                         if (isRev and not bestIsRevenge) or (isRev == bestIsRevenge and score < bestScore) then
                             bestIsRevenge = isRev
@@ -22671,21 +22734,18 @@ function TrainService.resolveTargetStat()
     elseif mode == "Main Quest Only" then
         return resolveMainQuestStat()
     elseif mode == "Main Quest Auto" or mode == "Quest Priority Auto" then
-        if mode == "Quest Priority Auto" or Config.get("q_follow_priority_in_train") == true then
-            local target = QuestService.getNextPrioritizedTarget()
-            if target then
-                if target.statCode then
-                    return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
-                elseif target.kind == "extra" then
-                    return nil, "quest_mob"
-                end
+        local target = QuestService.getNextPrioritizedTarget()
+        if target then
+            if target.statCode then
+                return target.statCode, "priority_" .. string.lower(tostring(target.questType or "quest"))
+            elseif target.kind == "extra" then
+                return nil, "quest_mob"
             end
-            if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
-                return nil, "quest_ready"
-            end
-            return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
         end
-        return resolveMainQuestStat()
+        if State.getStat("MainQuestNo") == 0 and Config.get("q_auto_main") == true and not State.isDataDesynced() then
+            return nil, "quest_ready"
+        end
+        return tostring(Config.get("tr_fallback_stat") or "PP"), "quest_ready"
     elseif mode == "Target Queue" then
         local queue = {
             { stat = "FS", key = "tr_target_fs" },
@@ -23829,15 +23889,7 @@ local function checkProximityThreat()
                 local isThreat = true
                 if prof.smartOnly then
                     if not isHostile then
-                        local theirHum = char:FindFirstChildOfClass("Humanoid")
-                        local theirMaxHpVal = theirHum and theirHum:FindFirstChild("MaxHP", true)
-                        local theirMaxHp = 0
-                        if theirMaxHpVal and theirMaxHpVal:IsA("ValueBase") then
-                            local parsed = tonumber(theirMaxHpVal.Value)
-                            if parsed and parsed > 0 then
-                                theirMaxHp = parsed
-                            end
-                        end
+                        local theirMaxHp = State.getPlayerRealMaxHp(char)
                         if theirMaxHp <= 0 or myMaxHp <= 0 then
                             isThreat = true
                         else
@@ -25017,7 +25069,7 @@ end
 function UpgradeService.getButtonLabel(statCode)
     local price, nextMulti = UpgradeService.getUpgradeInfo(statCode)
     if price > 0 and nextMulti > 0 then
-        return string.format("%s -> x%s (%s)", statCode, State.formatNumber(nextMulti), State.formatNumber(price))
+        return string.format("%s x%s (%s)", statCode, State.formatNumber(nextMulti), State.formatNumber(price))
     elseif price > 0 then
         return string.format("%s (%s)", statCode, State.formatNumber(price))
     end
@@ -25763,19 +25815,93 @@ function State.getHpPercent()
     return math.clamp(pct, 0, 100)
 end
 
+local STATUS_REP_FALLBACK = {
+    innocent = 0,
+    protector = 10,
+    guardian = 100,
+    superhero = 1000,
+    hero = 100,
+    lawbreaker = -10,
+    criminal = -100,
+    supervillain = -1000,
+    devilish = -5000,
+    villain = -100,
+}
+
+function State.getPlayerRealMaxHp(plrOrHum)
+    if typeof(plrOrHum) ~= "Instance" then
+        return 0
+    end
+    local hum = nil
+    if plrOrHum:IsA("Humanoid") then
+        hum = plrOrHum
+    elseif plrOrHum:IsA("Player") then
+        local char = plrOrHum.Character
+        hum = char and char:FindFirstChildOfClass("Humanoid")
+    elseif plrOrHum:IsA("Model") then
+        hum = plrOrHum:FindFirstChildOfClass("Humanoid")
+    end
+    if not hum then
+        return 0
+    end
+    local maxHpVal = hum:FindFirstChild("MaxHP", true)
+    if maxHpVal and maxHpVal:IsA("ValueBase") then
+        local v = tonumber(maxHpVal.Value)
+        if v and v > 0 then
+            return v
+        end
+    end
+    local raw = tonumber(hum.MaxHealth)
+    if raw and raw > 0 then
+        return raw
+    end
+    return 0
+end
+
+function State.getPlayerReputation(plr)
+    if not plr then
+        return 0
+    end
+    local okAttr, attr = pcall(function()
+        return plr:GetAttribute("Reputation")
+    end)
+    if okAttr and type(attr) == "number" then
+        return attr
+    end
+    local ls = plr:FindFirstChild("leaderstats")
+    local st = ls and ls:FindFirstChild("Status")
+    if st then
+        if type(st.Value) == "number" then
+            return st.Value
+        end
+        local txt = string.lower(tostring(st.Value or ""))
+        if STATUS_REP_FALLBACK[txt] ~= nil then
+            return STATUS_REP_FALLBACK[txt]
+        end
+        if string.find(txt, "villain", 1, true)
+            or string.find(txt, "criminal", 1, true)
+            or string.find(txt, "lawbreaker", 1, true)
+            or string.find(txt, "devil", 1, true)
+        then
+            return -100
+        end
+        if string.find(txt, "hero", 1, true)
+            or string.find(txt, "guard", 1, true)
+            or string.find(txt, "protect", 1, true)
+        then
+            return 100
+        end
+        if string.find(txt, "innocent", 1, true) then
+            return 0
+        end
+    end
+    return 0
+end
+
 function State.getEffectiveMaxHp()
-    local hum = State.getHumanoid()
-    if hum then
-        local maxHpVal = hum:FindFirstChild("MaxHP", true)
-        if maxHpVal and maxHpVal:IsA("ValueBase") then
-            local v = tonumber(maxHpVal.Value)
-            if v and v > 0 then
-                return v
-            end
-        end
-        if hum.MaxHealth and hum.MaxHealth > 0 then
-            return hum.MaxHealth
-        end
+    local realMax = State.getPlayerRealMaxHp(State.getHumanoid())
+    if realMax > 0 then
+        return realMax
     end
     return State.getStat("BT") * 10
 end
@@ -27233,7 +27359,7 @@ local function buildStanceSkillsSubTab(ctx, box)
             Config.set("cb_position_mode", tostring(val))
         end,
     })
-    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs")
+    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs", nil, "Used by Hover Above and Auto Smart when hovering")
     hub:addSectionHeader(box, "SKILL ROTATION")
     local skillModeDd = box:AddDropdown("cb_skill_mode", {
         Values = { "Auto Smart", "Manual" },
@@ -28058,7 +28184,6 @@ local PRESET_PATCHES = {
             cb_enabled = false,
             cb_hunt_index_enabled = false,
             tr_mode = "Quest Priority Auto",
-            q_follow_priority_in_train = true,
             tr_bt_mode = "Death-Train",
             tr_auto_chain = true,
             tr_bt_hp_retreat = true,
@@ -28140,7 +28265,6 @@ local PRESET_PATCHES = {
             cb_enabled = false,
             cb_hunt_index_enabled = false,
             tr_mode = "Quest Priority Auto",
-            q_follow_priority_in_train = true,
             tr_bt_mode = "Safe AFK",
             tr_bt_hp_retreat = true,
             cb_quest_override = true,
@@ -28719,10 +28843,16 @@ local function buildMultipliersSubTab(ctx, box)
     })
     Theme.bindDependency(hub, cheapestDep, { { buyModeDd or "up_buy_mode", "Cheapest First" } })
 
+    local showPrioTog = box:AddToggle("up_show_prio_ui", {
+        Text = "Show Priority Order (#1-#5)",
+        Default = false,
+        Tooltip = "Expand or collapse custom multiplier priority order (#1-#5)",
+    })
+    local prioDep = hub:addDependencyBox(box)
     local prioChoices = { "PP", "BT", "FS", "MS", "JF", "None" }
     for idx = 1, 5 do
         local key = "up_priority_" .. tostring(idx)
-        box:AddDropdown(key, {
+        prioDep:AddDropdown(key, {
             Values = prioChoices,
             Default = Config.get(key),
             Text = "Priority #" .. tostring(idx),
@@ -28731,6 +28861,7 @@ local function buildMultipliersSubTab(ctx, box)
             end,
         })
     end
+    Theme.bindDependency(hub, prioDep, { { showPrioTog or "up_show_prio_ui", true } })
 
     box:AddInput("up_token_reserve", {
         Default = tostring(Config.get("up_token_reserve") or 0),
@@ -28905,6 +29036,13 @@ end
 
 local function buildPacksShopSubTab(ctx, box)
     local hub = ctx.hub
+    local okPlan, initPlanTxt = pcall(function()
+        return select(1, GearService.getPackPlannerSummary())
+    end)
+    ctx.packPlannerLabel = Theme.enableRichText(box:AddLabel({
+        Text = (okPlan and type(initPlanTxt) == "string") and initPlanTxt or "<b>Pack Planner:</b> Loading...",
+        DoesWrap = true,
+    }))
     local packOpts = {}
     for _, p in ipairs(Registry.getPacks()) do
         table.insert(packOpts, p.label)
@@ -28943,13 +29081,34 @@ local function buildPacksShopSubTab(ctx, box)
             Config.set("pack_shard_reserve", tonumber(val) or 0)
         end,
     })
-    box:AddButton({
-        Text = "Roll Selected Pack Now",
+    hub:addPairedButtons(box, {
+        Text = "Roll Pack",
+        Tooltip = "Roll the currently selected Shard Collector pack now",
         Func = function()
             local id = tonumber(Config.get("pack_id")) or 1
             local cnt = tonumber(Config.get("pack_roll_count")) or 1
             GearService.rollPack(id, cnt)
             hub:notify("Shard Pack", string.format("Rolled Pack #%d x%d", id, cnt), 2, "sparkles")
+        end,
+    }, {
+        Text = "Next Unowned",
+        Tooltip = "Select the lowest incomplete Shard Pack automatically",
+        Func = function()
+            local summaryTxt, nextId = GearService.getPackPlannerSummary()
+            if type(summaryTxt) == "string" and ctx.packPlannerLabel then
+                ctx.setLabelIfChanged("packPlanner", ctx.packPlannerLabel, summaryTxt)
+            end
+            if not nextId then
+                hub:notify("Shard Pack", "All Shard Packs are 100% owned!", 3, "check")
+                return
+            end
+            Config.set("pack_id", nextId)
+            local targetOpt = Theme.findOptionByPattern(ctx.packOpts, nextId, "^#(%d+)")
+            local dd = hub.Options and hub.Options.pack_select_dd
+            if dd and targetOpt and type(dd.SetValue) == "function" then
+                pcall(dd.SetValue, dd, targetOpt)
+            end
+            hub:notify("Shard Pack", string.format("Selected Pack #%d", nextId), 2, "sparkles")
         end,
     })
 
@@ -29104,6 +29263,14 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                         pcall(btn.SetText, btn, txt)
                     end
                 end
+            end
+        end
+        if ctx.packPlannerLabel and Theme.isLabelVisible(ctx.packPlannerLabel) then
+            local okP, planTxt = pcall(function()
+                return select(1, GearService.getPackPlannerSummary())
+            end)
+            if okP and type(planTxt) == "string" then
+                ctx.setLabelIfChanged("packPlanner", ctx.packPlannerLabel, planTxt)
             end
         end
         if ctx.hub and ctx.hub.Options and type(ctx.packOpts) == "table" then
@@ -29765,24 +29932,8 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_streamer_privacy", "Streamer Privacy Mode", "Hide overhead name tag and PlayerList while recording", function(val)
         PerfService.applyStreamerPrivacy(val)
     end)
-    Theme.addToggle(perfBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
 
     hub:addPairedButtons(perfBox, {
-        Text = "Wake 3D",
-        Tooltip = "Restore 3D viewport rendering and close OLED AFK screen",
-        Func = function()
-            Config.set("perf_3d_disabled", false)
-            PerfService.set3dRenderDisabled(false)
-            if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
-                ctx.afkOverlay:setVisible(false)
-            end
-            local tog = hub.Toggles and hub.Toggles.perf_3d_disabled
-            if tog and type(tog.SetValue) == "function" then
-                pcall(tog.SetValue, tog, false)
-            end
-            hub:notify("Render", "3D Rendering restored", 2, "check")
-        end,
-    }, {
         Text = "AFK Screen",
         Tooltip = "Toggle OLED AFK Command Screen overlay manually",
         Func = function()
@@ -29791,9 +29942,8 @@ local function buildPerfAfkBox(ctx, tab)
                 ctx.afkOverlay:setVisible(nextVis)
             end
         end,
-    })
-    perfBox:AddButton({
-        Text = "Apply AFK Game Settings",
+    }, {
+        Text = "AFK Settings",
         Tooltip = "Apply optimal SPTS server-side AFK and FX settings",
         Func = function()
             local sent = TrainService.applyOptimalGameSettings()
@@ -29853,7 +30003,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v5 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.2 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -29861,37 +30011,16 @@ local function buildDiagnosticsSubTab(ctx, box)
             hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Save JSON",
-        Tooltip = "Save GenesisHub/settings/spts.json now",
+        Text = "Force GC",
+        Tooltip = "Run Lua garbage collection now and report freed memory",
         Func = function()
-            local ok = Config.save()
-            hub:notify("Config", ok and "Saved spts.json" or "Save failed", 2, ok and "check" or "alert-triangle")
-        end,
-    })
-
-    if type(box.AddDivider) == "function" then
-        box:AddDivider()
-    end
-
-    ctx.autoStartLabel = Theme.enableRichText(box:AddLabel({
-        Text = TabSystem.formatAutoStartRichText(),
-        DoesWrap = true,
-    }))
-    hub:addPairedButtons(box, {
-        Text = "Auto: SPTS",
-        Tooltip = "Set autostart.json to SPTS (This Game)",
-        Func = function()
-            local ok = State.setAutoStart("This Game")
-            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
-            hub:notify("Auto-Start", ok and "Set autostart.json to SPTS" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
-        end,
-    }, {
-        Text = "Auto: All",
-        Tooltip = "Set autostart.json to All Games",
-        Func = function()
-            local ok = State.setAutoStart("All Games")
-            ctx.setLabelIfChanged("autoStart", ctx.autoStartLabel, TabSystem.formatAutoStartRichText())
-            hub:notify("Auto-Start", ok and "Set autostart.json to All Games" or "Failed to write autostart.json", 3, ok and "check" or "alert-triangle")
+            local okBefore, beforeKb = pcall(collectgarbage, "count")
+            pcall(collectgarbage, "collect")
+            local okAfter, afterKb = pcall(collectgarbage, "count")
+            local freedMb = (okBefore and okAfter and type(beforeKb) == "number" and type(afterKb) == "number")
+                and math.max(0, (beforeKb - afterKb) / 1024)
+                or 0
+            hub:notify("Memory", string.format("GC complete (freed %.2f MB)", freedMb), 3, "cpu")
         end,
     })
 end
@@ -29981,7 +30110,7 @@ local function buildPilotSubTab(ctx, box)
     Theme.addToggle(box, "tr_enabled", "Enable Auto-Train", "Automatically warp, equip tools, and train stats")
     local savedMode = tostring(Config.get("tr_mode") or "Quest Priority Auto")
     if savedMode == "Main Quest Auto" then
-        savedMode = (Config.get("q_follow_priority_in_train") == false) and "Main Quest Only" or "Quest Priority Auto"
+        savedMode = "Quest Priority Auto"
     end
     local modeDd = box:AddDropdown("tr_mode", {
         Values = { "Quest Priority Auto", "Main Quest Only", "Single Stat", "Smart Balanced", "Target Queue" },
@@ -30000,7 +30129,8 @@ local function buildPilotSubTab(ctx, box)
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },
         Default = Config.get("tr_fallback_stat"),
-        Text = "Fallback Stat After Quests",
+        Text = "Fallback Stat (Quest Modes)",
+        Tooltip = "Used by Quest Priority Auto and Main Quest Only once active quest goals are met",
         Callback = function(val)
             Config.set("tr_fallback_stat", tostring(val))
         end,
@@ -30997,6 +31127,8 @@ local function attachUniversalTab(hub)
             dumper = UniversalDumper,
             buildInfo = (okBi and type(BuildInfo) == "table") and BuildInfo or nil,
             onTiming = Watcher.recordTiming,
+            compactForGameHub = true,
+            skipTimerResetPulse = true,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
                     Watcher.recordAction(
@@ -31085,6 +31217,7 @@ local function attachSettingsTab(hub, onUnload)
                 Text = "Settings auto-save directly to GenesisHub/settings/spts.json (Single Source of Truth).",
                 DoesWrap = true,
             })
+            Theme.addToggle(cfgBox, "perf_auto_save", "Auto-Save spts.json", "Automatically save GenesisHub/settings/spts.json on changes")
             hub:addPairedButtons(cfgBox, {
                 Text = "Save Now",
                 Tooltip = "Write current SPTS settings to GenesisHub/settings/spts.json",
@@ -31102,7 +31235,32 @@ local function attachSettingsTab(hub, onUnload)
                         "Reset all SPTS gameplay settings to defaults?",
                         function()
                             Config.reset()
-                            hub:notify("SPTS Config", "Reset to defaults (reload hub to refresh UI)", 4, "refresh-cw")
+                            local defaults = Config.getAll()
+                            for k, v in pairs(defaults) do
+                                if type(v) == "boolean" then
+                                    local tog = hub.Toggles and hub.Toggles[k]
+                                    if tog and type(tog.SetValue) == "function" then
+                                        pcall(tog.SetValue, tog, v)
+                                    end
+                                elseif type(v) == "number" or type(v) == "string" or type(v) == "table" then
+                                    local opt = hub.Options and hub.Options[k]
+                                    if opt and type(opt.SetValue) == "function" then
+                                        pcall(opt.SetValue, opt, v)
+                                    end
+                                end
+                            end
+                            if hub.Toggles then
+                                local dashTr = hub.Toggles.dash_tr_enabled
+                                if dashTr and type(dashTr.SetValue) == "function" then
+                                    pcall(dashTr.SetValue, dashTr, defaults.tr_enabled == true)
+                                end
+                                local dashCb = hub.Toggles.dash_cb_enabled
+                                if dashCb and type(dashCb.SetValue) == "function" then
+                                    pcall(dashCb.SetValue, dashCb, defaults.cb_enabled == true)
+                                end
+                            end
+                            State.setPaused(false)
+                            hub:notify("SPTS Config", "Reset to defaults & synced UI live", 3, "refresh-cw")
                         end,
                         "alert-triangle"
                     )
@@ -31254,7 +31412,7 @@ function UI.init(onUnload)
         splash:setStep(4, "Loading Universal Core...")
         attachUniversalTab(hub)
 
-        splash:setStep(5, "Attaching Settings & SaveManager...")
+        splash:setStep(5, "Attaching Settings & SPTS Config...")
         attachSettingsTab(hub, onUnload)
     end)
     splash:finish()
@@ -31744,11 +31902,20 @@ function Watcher.dumpNow()
         end
     end
     local blitzYield = nil
+    local nextZoneReadiness = nil
     local okCs, cs = pcall(require, "services/combat_service")
-    if okCs and type(cs) == "table" and type(cs.getBlitzYieldSummary) == "function" then
-        local okBy, byRes = pcall(cs.getBlitzYieldSummary)
-        if okBy then
-            blitzYield = byRes
+    if okCs and type(cs) == "table" then
+        if type(cs.getBlitzYieldSummary) == "function" then
+            local okBy, byRes = pcall(cs.getBlitzYieldSummary)
+            if okBy then
+                blitzYield = byRes
+            end
+        end
+        if type(cs.getNextLockedZoneReadiness) == "function" then
+            local okNz, nzRes = pcall(cs.getNextLockedZoneReadiness)
+            if okNz then
+                nextZoneReadiness = nzRes
+            end
         end
     end
 
@@ -31757,7 +31924,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -31805,6 +31972,7 @@ function Watcher.dumpNow()
         presenceAura = presenceAura,
         tokenRoi = tokenRoi,
         blitzYield = blitzYield,
+        nextZoneReadiness = nextZoneReadiness,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
@@ -32119,7 +32287,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
