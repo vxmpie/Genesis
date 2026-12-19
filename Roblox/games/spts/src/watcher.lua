@@ -31,6 +31,8 @@ local renderConn = nil
 local buckets = {}
 local recentActions = {}
 local highSignalActions = {}
+local runtimeErrors = {}
+local runtimeErrorLastLogAt = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
 local recoveryHandlers = nil
@@ -109,6 +111,22 @@ function Watcher.recordTiming(bucket, elapsedSec)
     b.totalMs = b.totalMs + ms
     if ms > b.maxMs then
         b.maxMs = ms
+    end
+end
+
+function Watcher.recordRuntimeError(bucket, err)
+    local key = tostring(bucket or "unknown")
+    local msg = string.sub(tostring(err or "unknown"), 1, 180)
+    local prev = (runtimeErrors[key] and runtimeErrors[key].count) or 0
+    runtimeErrors[key] = {
+        count = prev + 1,
+        lastError = msg,
+        lastAt = os.date("%H:%M:%S"),
+    }
+    local now = os.clock()
+    if (now - (runtimeErrorLastLogAt[key] or 0)) >= 10 then
+        runtimeErrorLastLogAt[key] = now
+        Watcher.recordAction("RUNTIME_ERR", key .. ": " .. msg)
     end
 end
 
@@ -505,7 +523,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.5",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -574,6 +592,7 @@ function Watcher.dumpNow()
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
+        runtimeErrors = runtimeErrors,
         recentActions = recentActions,
     }
     local okEnc, json = pcall(function()
@@ -866,9 +885,18 @@ function Watcher.runSelfTest(services)
         errors = uiErrDetails,
     })
 
+    local runtimeErrTotal = 0
+    for _, entry in pairs(runtimeErrors) do
+        runtimeErrTotal = runtimeErrTotal + (tonumber(entry and entry.count) or 0)
+    end
+    record("Watcher.RuntimeErrors", runtimeErrTotal == 0, {
+        total = runtimeErrTotal,
+        buckets = runtimeErrors,
+    })
+
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.5",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -902,6 +930,8 @@ function Watcher.destroy()
         renderConn = nil
     end
     highSignalActions = {}
+    runtimeErrors = {}
+    runtimeErrorLastLogAt = {}
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}

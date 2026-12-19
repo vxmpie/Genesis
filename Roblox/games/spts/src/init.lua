@@ -105,7 +105,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.4.4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.4.5 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -125,6 +125,9 @@ local function profileCall(bucket, fn)
     local t0 = os.clock()
     local ok, res = pcall(fn)
     Watcher.recordTiming(bucket, os.clock() - t0)
+    if not ok then
+        Watcher.recordRuntimeError(bucket, res)
+    end
     return ok, res
 end
 

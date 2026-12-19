@@ -3479,7 +3479,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.4.4' in sys_ui_src,
+        and '"SPTS v6.4.5' in sys_ui_src,
     )
 
     check(
@@ -3499,9 +3499,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.4.4"' in build_src
-        and "Genesis Hub SPTS v6.4.4 initialized" in init_src
-        and 'or "v6.4.4"' in watcher_src,
+        and '"version": "v6.4.5"' in build_src
+        and "Genesis Hub SPTS v6.4.5 initialized" in init_src
+        and 'or "v6.4.5"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4085,8 +4085,71 @@ def test_v6_4_4_overtier_blitz_and_roots() -> None:
     )
 
 
+def test_v6_4_5_crash_guard_and_observability() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+
+    mark_block = combat_src.split("local function markZoneSwitched(newZoneId)", 1)[1].split("-- --- Event-Driven Respawn Tracker ---", 1)[0]
+    step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    select_block = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
+    interrupt_block = select_block.split("local bestInterrupt = nil", 1)[1].split("return bestInterrupt, \"shard_blitz\"", 1)[0]
+    interrupt_head = select_block.split("local bestInterrupt = nil", 1)[0].splitlines()[-5:]
+    blitz_idle_block = step_block.split('if reason == "shard_blitz_idle" and', 1)[1].split("local mobs = nil", 1)[0]
+    cooling_block = step_block.split('if reason == "shard_blitz_idle" or isZoneConfirmedCooling then', 1)[1].split("maintainCombatDumbbell()\n        positionNearTarget(", 1)[0]
+
+    check(
+        "v6.4.5 Critical #1: markZoneSwitched uses newZoneId with zero zone. refs; step uses zone.id with zero newZoneId",
+        "zoneVisitState.zoneId = newZoneId" in mark_block
+        and "zone." not in mark_block
+        and "zoneVisitState.zoneId = zone.id" in step_block
+        and "newZoneId" not in step_block,
+    )
+
+    check(
+        "v6.4.5 High #3: Preemptive interrupt checks canSwitchZone() and avoids premature resets",
+        "canSwitchZone()" in "\n".join(interrupt_head)
+        and "resetZoneVisitState()" not in interrupt_block
+        and "resetBlitzYieldSnapshot()" not in interrupt_block,
+    )
+
+    check(
+        "v6.4.5 High #3: shard_blitz_idle keeps witness sidestep; isZoneConfirmedCooling hovers in-zone for Blitz/zero-stream",
+        'Config.get("cb_stealth_witness_sidestep") == true' in blitz_idle_block
+        and "hasVisualWitness(zone.position, witnessRadius)" in blitz_idle_block
+        and "CombatService.sidestepCurrentZone(45)" in blitz_idle_block
+        and "if isBlitzMode or (not isStreamingEnabled()) then" in cooling_block
+        and "maintainCombatDumbbell()" in cooling_block
+        and "positionNearTarget(zone.position, nil, stance)" in cooling_block
+        and 'State.setCombatTarget("Respawning (Dumbbell FS)")' in cooling_block
+        and cooling_block.index("maintainCombatDumbbell()") < cooling_block.index("TrainService.stepDumbbellFallback(false)"),
+    )
+
+    profile_block = init_src.split("local function profileCall(bucket, fn)", 1)[1].split("-- --- Fast Loop", 1)[0]
+    dump_block = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("function Watcher.stepAutoDump()", 1)[0]
+    selftest_block = watcher_src.split("function Watcher.runSelfTest(services)", 1)[1].split("function Watcher.destroy()", 1)[0]
+    destroy_block = watcher_src.split("function Watcher.destroy()", 1)[1]
+    check(
+        "v6.4.5 High #2: Runtime error observability in init.lua & watcher.lua + version bump",
+        "Watcher.recordRuntimeError(bucket, res)" in profile_block
+        and "function Watcher.recordRuntimeError(bucket, err)" in watcher_src
+        and "runtimeErrors = {}" in watcher_src
+        and "runtimeErrorLastLogAt = {}" in watcher_src
+        and "runtimeErrors = runtimeErrors" in dump_block
+        and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
+        and "runtimeErrors = {}" in destroy_block
+        and "runtimeErrorLastLogAt = {}" in destroy_block
+        and '"v6.4.5"' in build_src
+        and "v6.4.5" in init_src
+        and '"v6.4.5"' in watcher_src
+        and "v6.4.5" in tab_sys_src,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.4.4 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.4.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4140,6 +4203,7 @@ def main() -> int:
     test_v6_4_2_final_masterpiece()
     test_v6_4_3_root_clean()
     test_v6_4_4_overtier_blitz_and_roots()
+    test_v6_4_5_crash_guard_and_observability()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -418,7 +418,7 @@ local function markZoneSwitched(newZoneId)
             zoneClearedAt[newZoneId] = nil
         end
         resetBlitzYieldSnapshot()
-        zoneVisitState.zoneId = zone.id
+        zoneVisitState.zoneId = newZoneId
         zoneVisitState.startKills = tonumber(State.mobKills) or 0
     end
     zoneArrivedAt = 0
@@ -1373,7 +1373,7 @@ function CombatService.selectTargetZone(readOnly)
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
         if currentZone and CombatService.isZoneSafe(currentZone) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             if #getActiveZoneLiveMonsters(currentZone) > 0 then
-                if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true then
+                if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true and canSwitchZone() then
                     local curYield = zoneYield[currentZone.id]
                     if curYield and (curYield.samples or 0) >= 2 and (curYield.emaShardsPerSec or 0) > 0 then
                         local bestInterrupt = nil
@@ -1392,8 +1392,6 @@ function CombatService.selectTargetZone(readOnly)
                         if bestInterrupt then
                             if not readOnly then
                                 v3State.emptyConfirmSinceAt = 0
-                                resetBlitzYieldSnapshot()
-                                resetZoneVisitState()
                             end
                             return bestInterrupt, "shard_blitz"
                         end
@@ -2814,6 +2812,20 @@ function CombatService.step()
     end
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
+        currentZoneId = zone.id
+        if Config.get("cb_stealth_mode") == true
+            and Config.get("cb_stealth_witness_sidestep") == true
+            and zone and zone.position
+        then
+            local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
+            if hasVisualWitness(zone.position, witnessRadius) and CombatService.sidestepCurrentZone(45) then
+                endSoulAttack()
+                endKillingIntent()
+                activeMob = nil
+                tracker.stallModel = nil
+                return true
+            end
+        end
         endSoulAttack()
         endKillingIntent()
         Movement.setNoclip(false)
@@ -2825,7 +2837,6 @@ function CombatService.step()
         zoneArrivedAt = 0
         resetBlitzYieldSnapshot()
         resetZoneVisitState()
-        currentZoneId = zone.id
         maintainCombatDumbbell()
         local waitStance = resolveEffectiveStance(zone, Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", State.getStat("FS"), State.getStat("PP"))
         positionNearTarget(zone.position, nil, waitStance)
@@ -3083,6 +3094,14 @@ function CombatService.step()
             if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
                 Movement.setNoclip(false)
                 zoneArrivedAt = 0
+                if isBlitzMode or (not isStreamingEnabled()) then
+                    maintainCombatDumbbell()
+                    positionNearTarget(zone.position, nil, stance)
+                    State.setCurrentZone(zone.label)
+                    State.setCombatTarget("Respawning (Dumbbell FS)")
+                    State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
+                    return true
+                end
                 State.setCombatTarget("Respawning (Dumbbell FS)")
                 TrainService.stepDumbbellFallback(false)
                 return true
