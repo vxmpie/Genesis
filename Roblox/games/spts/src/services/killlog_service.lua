@@ -9,7 +9,7 @@ local State = require("state")
 -- --- Constants ---
 local LocalPlayer = Players.LocalPlayer
 local ACTION_COOLDOWN_SEC = 1.0
-local AUTO_REFRESH_SEC = 10.0
+local AUTO_REFRESH_SEC = 30.0
 local REL_CHECK_COOLDOWN_SEC = 60.0
 
 local NON_PLAYER_CAUSE_LABELS = {
@@ -56,6 +56,12 @@ local relStatusText = ""
 local actionCooldowns = {}
 local lastAutoRefreshAt = 0
 local lastRelCheckAt = 0
+local pollState = {
+    uiActive = false,
+    initialLoadedRefreshed = false,
+    lastKnownDeaths = 0,
+    lastKnownKills = 0,
+}
 
 -- --- Helpers ---
 local function formatDefeatCause(row)
@@ -205,13 +211,23 @@ local function bindRemoteEvents()
 end
 
 local function syncAllyFriendlyFire()
+    if not State.isSaveLoaded() then
+        return
+    end
     if Config.get("squad_prevent_ally_dmg") ~= true then
         appliedAllyFriendlyFire = false
         return
     end
     local data = State.getClientData()
-    local settings = type(data) == "table" and data.Settings or nil
-    if (type(settings) == "table" and settings.AllyFriendlyFire == true) or appliedAllyFriendlyFire then
+    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if settings and settings.AllyFriendlyFire == true then
+        appliedAllyFriendlyFire = true
+        return
+    end
+    if settings and settings.AllyFriendlyFire == false then
+        appliedAllyFriendlyFire = false
+    end
+    if appliedAllyFriendlyFire then
         return
     end
     if State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true }) then
@@ -311,13 +327,23 @@ local function bindSquadRemoteEvents()
 end
 
 local function syncSquadPrivacySetting(cfgKey, settingKey)
+    if not State.isSaveLoaded() then
+        return
+    end
     if Config.get(cfgKey) ~= true then
         appliedSquadPrivacy[settingKey] = false
         return
     end
     local data = State.getClientData()
-    local settings = type(data) == "table" and data.Settings or nil
-    if (type(settings) == "table" and settings[settingKey] == true) or appliedSquadPrivacy[settingKey] then
+    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if settings and settings[settingKey] == true then
+        appliedSquadPrivacy[settingKey] = true
+        return
+    end
+    if settings and settings[settingKey] == false then
+        appliedSquadPrivacy[settingKey] = false
+    end
+    if appliedSquadPrivacy[settingKey] then
         return
     end
     if State.fireRemoteThrottled("setting_" .. settingKey, 3.0, { "Setting", settingKey, true }) then
@@ -375,11 +401,16 @@ function KillLogService.removeFromBlackList(uid)
     return fireKillLogAction("Remove", numUid)
 end
 
+function KillLogService.setUiActive(flag)
+    pollState.uiActive = flag == true
+end
+
 function KillLogService.warpToRevenge(uid)
     local numUid = tonumber(uid)
     if not numUid then
         return false, "invalid uid"
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     return fireKillLogAction("Warp", numUid)
 end
 
@@ -651,7 +682,7 @@ function KillLogService.getThreatSummary()
             if KillLogService.isRevengeTarget(plr) then
                 table.insert(revengePlayers, plr)
             end
-            if KillLogService.isBlackListed(plr) then
+            if KillLogService.isBlackListed(plr) and not KillLogService.isAllySquadMember(plr) then
                 table.insert(blackListPlayers, plr)
             end
             if KillLogService.isAllySquadMember(plr) then
@@ -732,9 +763,9 @@ function KillLogService.getSummaryText()
         ))
     end
     if #relStatusText > 0 then
-        table.insert(lines, "Squad Relation: " .. relStatusText)
+        table.insert(lines, "Squad Relation: " .. State.escapeRichText(relStatusText))
     elseif #dataStatusText > 0 then
-        table.insert(lines, "Status: " .. dataStatusText)
+        table.insert(lines, "Status: " .. State.escapeRichText(dataStatusText))
     end
     return table.concat(lines, "\n")
 end
@@ -752,14 +783,23 @@ function KillLogService.init()
     actionCooldowns = {}
     lastAutoRefreshAt = 0
     lastRelCheckAt = 0
+    appliedAllyFriendlyFire = false
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
     }
+    pollState.uiActive = false
+    pollState.initialLoadedRefreshed = false
+    pollState.lastKnownDeaths = tonumber(State.deaths) or 0
+    pollState.lastKnownKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
     resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
-    pcall(KillLogService.refresh)
+    if State.isSaveLoaded() then
+        pollState.initialLoadedRefreshed = true
+        lastAutoRefreshAt = os.clock()
+        pcall(KillLogService.refresh)
+    end
 end
 
 function KillLogService.step()
@@ -768,8 +808,29 @@ function KillLogService.step()
     ensureSquadOnlineFresh()
     syncAllyFriendlyFire()
     syncSquadPrivacy()
+    if not State.isSaveLoaded() then
+        return
+    end
     local now = os.clock()
-    if (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
+    local curDeaths = tonumber(State.deaths) or 0
+    local curKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
+    if not pollState.initialLoadedRefreshed then
+        pollState.initialLoadedRefreshed = true
+        pollState.lastKnownDeaths = curDeaths
+        pollState.lastKnownKills = curKills
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+        return
+    end
+    if curDeaths ~= pollState.lastKnownDeaths or curKills ~= pollState.lastKnownKills then
+        pollState.lastKnownDeaths = curDeaths
+        pollState.lastKnownKills = curKills
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+        return
+    end
+    local shouldPoll = (pollState.uiActive == true) or (Config.get("rep_enabled") == true)
+    if shouldPoll and (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
         lastAutoRefreshAt = now
         KillLogService.refresh()
     end
@@ -798,6 +859,11 @@ function KillLogService.destroy()
     blackListByUid = {}
     actionCooldowns = {}
     lastRelCheckAt = 0
+    appliedAllyFriendlyFire = false
+    pollState.uiActive = false
+    pollState.initialLoadedRefreshed = false
+    pollState.lastKnownDeaths = 0
+    pollState.lastKnownKills = 0
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,

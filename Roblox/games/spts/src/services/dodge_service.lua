@@ -20,6 +20,15 @@ local IGNORED_MOB_ACTIONS = {
     NPCHitAnim = true,
 }
 
+local IGNORED_SPECIAL_VFX = {
+    Cast = true,
+    GateFree = true,
+    GateRepel = true,
+    BurnKill = true,
+    ReapKill = true,
+    GateKill = true,
+}
+
 -- --- State ---
 local DodgeService = {}
 local initialized = false
@@ -29,6 +38,11 @@ local heartbeatConn = nil
 local charHealthConn = nil
 local charDescConn = nil
 local counterHandler = nil
+local campHoldHandler = nil
+local remoteBindState = {
+    remote = nil,
+    conn = nil,
+}
 local trackedProjectiles = {}
 
 local lastMobBlinkAt = 0
@@ -215,6 +229,14 @@ function DodgeService.setCounterHandler(fn)
     counterHandler = fn
 end
 
+function DodgeService.setCampHoldHandler(fn)
+    campHoldHandler = type(fn) == "function" and fn or nil
+end
+
+local function isRepOrCounterActive()
+    return State.isCounterAttacking == true or State.activeMode == "Rep"
+end
+
 local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if State.paused or State.isQuestTalking then
         return
@@ -281,7 +303,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-    local wantHop = (proxAction == "Server Hop")
+    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop")
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
@@ -303,6 +325,12 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     else
         if threatPart then
             trackedThreatPart = threatPart
+        end
+        if wantHop then
+            savedReturnCFrame = nil
+            if not Movement.isInSafeZone() then
+                Movement.tpToSafeZone()
+            end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
     end
@@ -366,8 +394,9 @@ local function handleSoulAttackBeam(inst, deferred)
         local a0 = beam.Attachment0
         local a1 = beam.Attachment1
         if a0 == nil or a1 == nil then
-            if not deferred then
-                task.defer(handleSoulAttackBeam, inst, true)
+            local attempt = type(deferred) == "number" and deferred or (deferred == true and 1 or 0)
+            if attempt < 3 then
+                task.defer(handleSoulAttackBeam, inst, attempt + 1)
             end
             return
         end
@@ -597,7 +626,7 @@ local function handleRemoteClientEvent(...)
         end
     elseif evt == "UseSkill" then
         local targetMatch = args[4] == myChar or args[4] == myHrp or (typeof(args[4]) == "Instance" and args[4]:IsDescendantOf(myChar))
-        if not targetMatch and args[4] == nil then
+        if not targetMatch then
             local pos = nil
             if typeof(args[5]) == "CFrame" then
                 pos = args[5].Position
@@ -623,63 +652,9 @@ local function handleRemoteClientEvent(...)
     elseif evt == "SpecialVFX" then
         local vfxTag = tostring(args[2] or "")
         local subTag = tostring(args[3] or "")
-        if vfxTag == "HellfireChain" and subTag == "Gate" then
-            local casterObj = args[4]
-            local attackerPlr = nil
-            if typeof(casterObj) == "Instance" then
-                if casterObj:IsA("Player") then
-                    attackerPlr = casterObj
-                elseif casterObj:IsA("Model") then
-                    attackerPlr = Players:GetPlayerFromCharacter(casterObj)
-                end
-            end
-            if attackerPlr and attackerPlr ~= LocalPlayer
-                and not State.isFriendCached(attackerPlr, false)
-                and not KillLogService.isAllySquadMember(attackerPlr) then
-                local payload = args[6]
-                local floorPos = type(payload) == "table" and payload.Floor or nil
-                if typeof(floorPos) == "Vector3" and myHrp then
-                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
-                    if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
-                        tryCounterOrDodgePlayer(attackerPlr, nil, "HellGate", 0)
-                    end
-                end
-            end
+        if IGNORED_SPECIAL_VFX[vfxTag] or IGNORED_SPECIAL_VFX[subTag] then
             return
         end
-        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
-            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-        if isPullOrReap then
-            local targetsMe = false
-            local attackerPlr = nil
-            for i = 3, 6 do
-                local v = args[i]
-                if typeof(v) == "Instance" then
-                    if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
-                        targetsMe = true
-                    elseif v:IsA("Player") and v ~= LocalPlayer then
-                        attackerPlr = v
-                    elseif v:IsA("Model") then
-                        local plr = Players:GetPlayerFromCharacter(v)
-                        if plr and plr ~= LocalPlayer then
-                            attackerPlr = plr
-                        end
-                    end
-                end
-            end
-            if targetsMe then
-                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-                    and subTag or vfxTag
-                if not attackerPlr then
-                    attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
-                end
-                if attackerPlr and attackerPlr ~= LocalPlayer then
-                    tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
-                end
-            end
-            return
-        end
-
         local subLow = string.lower(subTag)
         if subLow == "end" or subLow == "stop" or subLow == "clear"
             or subLow == "remove" or subLow == "despawn" or subLow == "cleanup"
@@ -690,36 +665,78 @@ local function handleRemoteClientEvent(...)
         end
 
         local monstersFolder = Workspace:FindFirstChild("Monsters")
-        local genericAttacker = nil
-        local genericTargetsMe = false
-        for i = 3, 6 do
-            local v = args[i]
-            if typeof(v) == "Instance" then
-                if monstersFolder and (v == monstersFolder or v:IsDescendantOf(monstersFolder)) then
-                    return
-                end
-                if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
-                    genericTargetsMe = true
-                elseif not genericAttacker then
-                    local cand = nil
-                    if v:IsA("Player") then
-                        cand = v
-                    elseif v:IsA("Model") then
-                        cand = Players:GetPlayerFromCharacter(v)
-                    end
-                    if cand and cand ~= LocalPlayer
-                        and not State.isFriendCached(cand, false)
-                        and not KillLogService.isAllySquadMember(cand)
-                    then
-                        genericAttacker = cand
+        local casterObj = args[4]
+        local targetObj = args[5]
+        if typeof(casterObj) == "Instance" then
+            if casterObj == myChar or casterObj == LocalPlayer or casterObj:IsDescendantOf(myChar) then
+                return
+            end
+            if monstersFolder and (casterObj == monstersFolder or casterObj:IsDescendantOf(monstersFolder)) then
+                return
+            end
+        end
+        if typeof(targetObj) == "Instance" and monstersFolder and (targetObj == monstersFolder or targetObj:IsDescendantOf(monstersFolder)) then
+            return
+        end
+
+        local function resolvePlayer(obj)
+            if typeof(obj) ~= "Instance" then
+                return nil
+            end
+            if obj:IsA("Player") then
+                return obj
+            elseif obj:IsA("Model") then
+                return Players:GetPlayerFromCharacter(obj)
+            end
+            return nil
+        end
+
+        local casterPlr = resolvePlayer(casterObj)
+        if casterPlr == LocalPlayer then
+            return
+        end
+        local targetMatchesMe = typeof(targetObj) == "Instance"
+            and (targetObj == myChar or targetObj == LocalPlayer or targetObj:IsDescendantOf(myChar))
+
+        if vfxTag == "HellfireChain" and subTag == "Gate" then
+            if casterPlr and casterPlr ~= LocalPlayer
+                and not State.isFriendCached(casterPlr, false)
+                and not KillLogService.isAllySquadMember(casterPlr) then
+                local payload = args[6]
+                local floorPos = type(payload) == "table" and payload.Floor or nil
+                if typeof(floorPos) == "Vector3" and myHrp then
+                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
+                    if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
+                        tryCounterOrDodgePlayer(casterPlr, nil, "HellGate", 0)
                     end
                 end
             end
+            return
         end
-        if genericAttacker then
+        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
+            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+        if isPullOrReap then
+            if targetMatchesMe then
+                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+                    and subTag or vfxTag
+                local attackerPlr = casterPlr
+                if not attackerPlr then
+                    attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+                end
+                if attackerPlr and attackerPlr ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
+                end
+            end
+            return
+        end
+
+        if casterPlr
+            and not State.isFriendCached(casterPlr, false)
+            and not KillLogService.isAllySquadMember(casterPlr)
+        then
             local aoeHit = false
-            if not genericTargetsMe then
-                for i = 4, 7 do
+            if not targetMatchesMe then
+                for i = 5, 7 do
                     local payload = args[i]
                     if type(payload) == "table" then
                         local vPos = payload.Floor or payload.Position or payload.Pos or payload.TargetPos or payload.Center or payload.Origin
@@ -733,8 +750,8 @@ local function handleRemoteClientEvent(...)
                     end
                 end
             end
-            if genericTargetsMe or aoeHit then
-                tryCounterOrDodgePlayer(genericAttacker, nil, "SpecialVFX:" .. vfxTag, 0)
+            if targetMatchesMe or aoeHit then
+                tryCounterOrDodgePlayer(casterPlr, nil, "SpecialVFX:" .. vfxTag, 0)
             end
         end
     end
@@ -763,7 +780,7 @@ local function bindCharacterHealth(char)
         end
     end)
     local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-    if not hum then
+    if not hum or (LocalPlayer and LocalPlayer.Character ~= char) then
         return
     end
     lastHealth = hum.Health
@@ -790,6 +807,9 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
+        if isNearLiveMob(myHrp.Position, 28) then
+            return
+        end
         local nearestThreat = nil
         local bestDist = 260
         for _, plr in ipairs(Players:GetPlayers()) do
@@ -811,6 +831,31 @@ local function bindCharacterHealth(char)
             tryCounterOrDodgePlayer(nearestThreat, nil, "AmbushBurst", 0)
         end
     end)
+end
+
+local function ensureRemoteBound()
+    local remote = State.getRemote()
+    if not remote then
+        return false
+    end
+    if remoteBindState.remote == remote and remoteBindState.conn then
+        return true
+    end
+    if remoteBindState.conn then
+        pcall(function()
+            remoteBindState.conn:Disconnect()
+        end)
+        remoteBindState.conn = nil
+    end
+    remoteBindState.remote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(handleRemoteClientEvent)
+    end)
+    if ok and conn then
+        remoteBindState.conn = conn
+        return true
+    end
+    return false
 end
 
 -- --- Public API ---
@@ -838,10 +883,7 @@ function DodgeService.init()
         end
     end))
 
-    local remote = State.getRemote()
-    if remote then
-        table.insert(connections, remote.OnClientEvent:Connect(handleRemoteClientEvent))
-    end
+    ensureRemoteBound()
 
     if LocalPlayer then
         if LocalPlayer.Character then
@@ -852,11 +894,8 @@ function DodgeService.init()
 end
 
 function DodgeService.step()
-    local myHrp = State.getHRP()
-    if myHrp and myHrp.Anchored == true and not State.paused and not State.isDead and not State.isQuestTalking and not Movement.isInSafeZone() then
-        pcall(function()
-            myHrp.Anchored = false
-        end)
+    if not remoteBindState.conn then
+        ensureRemoteBound()
     end
     if not State.isUltraInstinctDodging then
         return false
@@ -896,6 +935,9 @@ function DodgeService.step()
             trackedThreatPart = nil
             if not Movement.isInSafeZone() then
                 Movement.tpToSafeZone()
+            end
+            if type(campHoldHandler) == "function" then
+                pcall(campHoldHandler, 10.0, "UI Dodge Camp Hold")
             end
             Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")
             return false
@@ -956,6 +998,14 @@ function DodgeService.destroy()
         charDescConn = nil
     end
     counterHandler = nil
+    campHoldHandler = nil
+    if remoteBindState.conn then
+        pcall(function()
+            remoteBindState.conn:Disconnect()
+        end)
+        remoteBindState.conn = nil
+    end
+    remoteBindState.remote = nil
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0

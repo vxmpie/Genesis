@@ -80,8 +80,8 @@ local function isMainQuestReady(q)
     local data = State.getClientData()
     local qd = type(data) == "table" and data.QuestData or nil
     local mq = type(qd) == "table" and qd.MainQuest or nil
-    if type(mq) == "table" and mq.Done == true then
-        return true
+    if type(mq) == "table" then
+        return mq.No == 0 or mq.Done == true
     end
     local reqs = Registry.parseMainQuestReqs(q)
     if #reqs == 0 then
@@ -261,21 +261,24 @@ local function fireSignalConnections(sig, checkFn)
     local lastErr = nil
     for _, conn in ipairs(conns) do
         if conn then
-            if type(conn.Function) == "function" then
-                local okFn, errFn = pcall(conn.Function)
-                if not okFn then
-                    lastErr = tostring(errFn)
+            local firedOk = false
+            if type(conn.Fire) == "function" then
+                local okFire, errFire = pcall(function()
+                    conn:Fire()
+                end)
+                if okFire then
+                    firedOk = true
+                else
+                    lastErr = tostring(errFire)
                 end
                 if checkFn and checkFn() then
                     return count, lastErr
                 end
             end
-            if (not checkFn or not checkFn()) and type(conn.Fire) == "function" then
-                local okFire, errFire = pcall(function()
-                    conn:Fire()
-                end)
-                if not okFire then
-                    lastErr = tostring(errFire)
+            if (not firedOk) and type(conn.Function) == "function" then
+                local okFn, errFn = pcall(conn.Function)
+                if not okFn then
+                    lastErr = tostring(errFn)
                 end
                 if checkFn and checkFn() then
                     return count, lastErr
@@ -425,6 +428,11 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
 end
 
 local function walkToSathNatural(sathPos)
+    local liveWeight = State.getServerMovementStats()
+    if (tonumber(liveWeight) or 0) > 0 then
+        State.fireRemote({ "EquipWeight_Request", 0 })
+        task.wait(0.15)
+    end
     local walkDeadline = os.clock() + 10.0
     local nudged = false
     local hrp = State.getHRP()
@@ -643,11 +651,27 @@ function QuestService.claimMainNow(force)
     end
 
     if not succeeded then
+        local liveFrame = getQuestMsgFrame()
+        if liveFrame then
+            pcall(function()
+                liveFrame.Visible = false
+            end)
+        end
+        local hum = State.getHumanoid()
+        if hum then
+            pcall(function()
+                if hum.WalkSpeed == 0 then
+                    hum.WalkSpeed = 16
+                end
+                if hum.JumpPower == 0 then
+                    hum.JumpPower = 50
+                end
+            end)
+        end
         local cam = Workspace.CurrentCamera
         if cam and cam.CameraType == Enum.CameraType.Scriptable then
             pcall(function()
                 cam.CameraType = Enum.CameraType.Custom
-                local hum = State.getHumanoid()
                 if hum then
                     cam.CameraSubject = hum
                 end

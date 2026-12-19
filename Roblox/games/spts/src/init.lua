@@ -69,6 +69,11 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
     end
     return false
 end)
+DodgeService.setCampHoldHandler(function(durationSec, reason)
+    if type(TrainService.setProxDodgeHold) == "function" then
+        TrainService.setProxDodgeHold(durationSec, reason)
+    end
+end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
 TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
@@ -176,6 +181,9 @@ task.spawn(function()
                     if RepService.needsStep() then
                         local okRep, resRep = profileCall("rep_hunter", RepService.step)
                         handledRep = okRep and resRep == true
+                        if handledRep then
+                            CombatService.resetTransientState()
+                        end
                     end
                     if not handledRep then
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()

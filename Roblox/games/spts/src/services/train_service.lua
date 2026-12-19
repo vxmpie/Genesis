@@ -53,6 +53,21 @@ local concurrentMsJfState = {
     zeroStreak = 0,
     backoffUntil = 0,
     modeKey = "",
+    nextMsAt = 0,
+    nextJfAt = 0,
+}
+local badServerState = {
+    path = "GenesisHub/recent_bad_servers.json",
+    loaded = false,
+    entries = {},
+}
+local privateServerState = {
+    path = "GenesisHub/private_server.json",
+    rejoinAttempted = false,
+    lastFortressAt = 0,
+    lastSavedCode = "",
+    cachedInfo = nil,
+    cachedAt = 0,
 }
 local lastRespawnFireAt = 0
 local lastThreatAlertAt = 0
@@ -1359,7 +1374,7 @@ local function ensureInsideArea(area, statKey)
     if not cf then
         return false
     end
-    local ok = Movement.tpTo(cf, { skyPlatform = useSky })
+    local ok = Movement.tpTo(cf, { skyPlatform = useSky, allowNativeSkillTp = true })
     if ok then
         State.setCurrentZone(area.label)
         State.setFarmAnchor(cf, statKey, nil, area.label)
@@ -1664,7 +1679,7 @@ local function trainBT()
                         safeReqBT = safeReqBT,
                         reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT,
                         give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
-                        isDeath = false,
+                        isDeath = (btMode == "Death-Train" and bt < safeReqBT),
                     })
                 end
             end
@@ -2217,8 +2232,247 @@ local function ensureHopInitFailedListener()
     end
 end
 
+local function ensureBadServersLoaded()
+    if badServerState.loaded then
+        return badServerState.entries
+    end
+    badServerState.loaded = true
+    badServerState.entries = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, badServerState.path)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, badServerState.path)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        badServerState.entries = decoded
+                    end
+                end
+            end
+        end)
+    end
+    return badServerState.entries
+end
+
+local function isBadServerReason(reason)
+    local r = string.lower(tostring(reason or ""))
+    return string.find(r, "witness", 1, true) ~= nil
+        or string.find(r, "camp", 1, true) ~= nil
+        or string.find(r, "threat", 1, true) ~= nil
+        or string.find(r, "ui dodge", 1, true) ~= nil
+        or string.find(r, "grief", 1, true) ~= nil
+end
+
+local function recordBadServer(jobId, reason)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return
+    end
+    local entries = ensureBadServersLoaded()
+    local nowSec = os.time()
+    local kept = {}
+    for _, item in ipairs(entries) do
+        if type(item) == "table" and item.jobId ~= jobId and (tonumber(item.expiresAt) or 0) > nowSec then
+            table.insert(kept, item)
+        end
+    end
+    table.insert(kept, {
+        jobId = jobId,
+        reason = tostring(reason or "bad"),
+        expiresAt = nowSec + 900,
+    })
+    while #kept > 20 do
+        table.remove(kept, 1)
+    end
+    badServerState.entries = kept
+    if type(writefile) == "function" then
+        pcall(function()
+            if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder("GenesisHub")) then
+                makefolder("GenesisHub")
+            end
+            writefile(badServerState.path, HttpService:JSONEncode(kept))
+        end)
+    end
+end
+
+local function getBadServerExpiryMap()
+    local entries = ensureBadServersLoaded()
+    local nowSec = os.time()
+    local map = {}
+    for _, item in ipairs(entries) do
+        if type(item) == "table" and type(item.jobId) == "string" then
+            local exp = tonumber(item.expiresAt) or 0
+            if exp > nowSec then
+                map[item.jobId] = exp
+            end
+        end
+    end
+    return map
+end
+
+local function readSavedPrivateServer()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local ok, res = pcall(function()
+        local okEx, exists = pcall(isfile, privateServerState.path)
+        if not okEx or not exists then
+            return nil
+        end
+        local raw = readfile(privateServerState.path)
+        if type(raw) ~= "string" or #raw == 0 then
+            return nil
+        end
+        local decoded = HttpService:JSONDecode(raw)
+        if type(decoded) == "table" and type(decoded.JoinCode) == "string" and #decoded.JoinCode > 0 then
+            return decoded
+        end
+        return nil
+    end)
+    return ok and res or nil
+end
+
+local function savePrivateServerCode(code)
+    if type(code) ~= "string" or #code == 0 or code == privateServerState.lastSavedCode then
+        return
+    end
+    privateServerState.lastSavedCode = code
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder("GenesisHub")) then
+            makefolder("GenesisHub")
+        end
+        writefile(privateServerState.path, HttpService:JSONEncode({
+            JoinCode = code,
+            savedAt = os.time(),
+        }))
+    end)
+end
+
+function TrainService.getPrivateServerInfo(forceRefresh)
+    local now = os.clock()
+    if (not forceRefresh) and privateServerState.cachedInfo and (now - privateServerState.cachedAt) < 5.0 then
+        return privateServerState.cachedInfo
+    end
+    local info = {
+        isReserved = false,
+        serverType = "Public",
+        joinCode = "",
+        hostId = 0,
+        isLocked = false,
+        isOwner = (LocalPlayer and LocalPlayer:GetAttribute("ServerOwner") == true) or false,
+    }
+    local prevId = nil
+    local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
+    local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    if type(getId) == "function" then
+        local okId, idVal = pcall(getId)
+        if okId and type(idVal) == "number" then
+            prevId = idVal
+        end
+    end
+    pcall(function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local modInst = mods and mods:FindFirstChild("PrivateServer_Module") or nil
+        if modInst and modInst:IsA("ModuleScript") then
+            local okReq, psMod = pcall(require, modInst)
+            if okReq and type(psMod) == "table" and type(psMod.VipServer_Data) == "table" then
+                local vip = psMod.VipServer_Data
+                info.serverType = tostring(vip.ServerType or "Public")
+                info.isReserved = info.serverType == "Reserved"
+                info.joinCode = type(vip.JoinCode) == "string" and vip.JoinCode or (vip.JoinCode ~= nil and tostring(vip.JoinCode) or "")
+                info.hostId = tonumber(vip.HostId) or 0
+                info.isLocked = vip.IsLocked == true
+            end
+        end
+    end)
+    if prevId ~= nil and type(setId) == "function" then
+        pcall(setId, math.max(8, prevId))
+    end
+    if info.isReserved and #info.joinCode > 0 then
+        savePrivateServerCode(info.joinCode)
+    end
+    privateServerState.cachedInfo = info
+    privateServerState.cachedAt = now
+    return info
+end
+
+function TrainService.activatePrivateFortress()
+    local info = TrainService.getPrivateServerInfo(true)
+    if not info.isReserved or not info.isOwner then
+        return false, "not_reserved_owner"
+    end
+    local actions = 0
+    if not info.isLocked then
+        if State.fireRemote({ "PrivateServerRequest", "ToggleLock", nil }) then
+            actions = actions + 1
+        end
+    end
+    if State.fireRemote({ "TogglePVP_Request", false }) then
+        actions = actions + 1
+    end
+    privateServerState.lastFortressAt = os.clock()
+    Watcher.recordAction("PRIVATE", string.format("Private Fortress activated (code=%s, locked=%s)", info.joinCode, tostring(info.isLocked or actions > 0)))
+    return true, info
+end
+
+local function stepPrivateServerFortress()
+    local info = TrainService.getPrivateServerInfo()
+    if info.isReserved then
+        if Config.get("surv_private_auto_fortress") == true and info.isOwner then
+            local now = os.clock()
+            if (not info.isLocked or privateServerState.lastFortressAt == 0) and (now - privateServerState.lastFortressAt) >= 30 then
+                TrainService.activatePrivateFortress()
+            end
+        end
+        return info
+    end
+    if not privateServerState.rejoinAttempted
+        and _G.GenesisFromTeleport == true
+        and Config.get("surv_private_auto_rejoin") == true
+    then
+        privateServerState.rejoinAttempted = true
+        local saved = readSavedPrivateServer()
+        if saved then
+            local ageSec = os.time() - (tonumber(saved.savedAt) or 0)
+            if ageSec >= 0 and ageSec < 7200 and string.match(saved.JoinCode, "^%d%d%d%d%d%d$") then
+                _G.GenesisIntentionalTeleportAt = os.clock()
+                State.fireRemote({ "PrivateServerRequest", "Join", saved.JoinCode })
+                Watcher.recordAction("PRIVATE", "Auto-rejoining Reserved Private Server " .. saved.JoinCode)
+                return info, true
+            end
+        end
+    end
+    return info, false
+end
+
+function TrainService.setProxDodgeHold(durationSec, reason)
+    local dur = math.clamp(tonumber(durationSec) or 10.0, 2.0, 60.0)
+    local now = os.clock()
+    proxDodgeUntil = math.max(proxDodgeUntil, now + dur)
+    if proxWaitStartedAt <= 0 then
+        proxWaitStartedAt = now
+    end
+    if reason then
+        Watcher.recordAction("PROX", tostring(reason))
+    end
+end
+
 function TrainService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
+    local label = tostring(reason or "Server Hop")
+    local isAdminHop = string.find(string.lower(label), "admin", 1, true) ~= nil
+    if (not isAdminHop) and Config.get("surv_private_suppress_hops") == true then
+        local psInfo = TrainService.getPrivateServerInfo()
+        if psInfo.isReserved then
+            Watcher.recordAction("HOP", "Suppressed in Reserved Private Server: " .. label)
+            return false
+        end
+    end
     local now = os.clock()
     if isHopping or (now - lastHopAt) < 15 then
         return false
@@ -2226,9 +2480,11 @@ function TrainService.triggerServerHop(reason, opts)
     if opts.isCrowdHop and now < hopScanCooldownUntil then
         return false
     end
+    if isBadServerReason(label) then
+        recordBadServer(game.JobId, label)
+    end
     lastHopAt = now
     isHopping = true
-    local label = tostring(reason or "Server Hop")
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
     if not State.isDead and not Movement.isInSafeZone() then
@@ -2243,6 +2499,8 @@ function TrainService.triggerServerHop(reason, opts)
             local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
             local currentPlayerCount = #Players:GetPlayers()
 
+            local badMap = getBadServerExpiryMap()
+            local excludedBad = {}
             local candidates = {}
             local cursor = nil
             for _ = 1, 4 do
@@ -2256,14 +2514,20 @@ function TrainService.triggerServerHop(reason, opts)
                     local playing = tonumber(srv.playing) or 0
                     local maxP = tonumber(srv.maxPlayers) or 20
                     if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
-                        table.insert(candidates, {
+                        local item = {
                             id = sid,
                             playing = playing,
                             maxPlayers = maxP,
                             ping = tonumber(srv.ping) or 9999,
-                        })
-                        if playing <= maxPlayersCap then
-                            foundUnderCap = true
+                            badExpiresAt = badMap[sid] or 0,
+                        }
+                        if item.badExpiresAt > 0 then
+                            table.insert(excludedBad, item)
+                        else
+                            table.insert(candidates, item)
+                            if playing <= maxPlayersCap then
+                                foundUnderCap = true
+                            end
                         end
                     end
                 end
@@ -2271,6 +2535,13 @@ function TrainService.triggerServerHop(reason, opts)
                 if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
                     break
                 end
+            end
+
+            if #candidates == 0 and #excludedBad > 0 then
+                table.sort(excludedBad, function(a, b)
+                    return a.badExpiresAt < b.badExpiresAt
+                end)
+                candidates = excludedBad
             end
 
             local function serverScore(s)
@@ -2387,6 +2658,9 @@ end
 
 local function checkProximityThreat()
     if Movement.isInSafeZone() then
+        return false
+    end
+    if State.isCounterAttacking == true or State.activeMode == "Rep" then
         return false
     end
     local myHrp = State.getHRP()
@@ -2749,6 +3023,9 @@ local function isStaffCached(plr)
     if uid == game.CreatorId then
         return true, "CreatorId"
     end
+    if plr:GetAttribute("IsModerator") == true then
+        return true, "IsModerator"
+    end
     local char = plr.Character
     if char and char:FindFirstChild("CST_Admin_FF") ~= nil then
         return true, "CST_Admin_FF"
@@ -2876,11 +3153,14 @@ local function stepSptsTimerReset()
     lastSptsTimerResetAt = now
     task.spawn(function()
         if VirtualInputManager then
-            pcall(function()
+            local okVim = pcall(function()
                 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
                 task.wait(0.05)
                 VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
             end)
+            if okVim then
+                lastInputPingAt = os.clock()
+            end
         end
         if cachedResetTimerConn and cachedResetTimerConn.Connected and type(cachedResetTimerConn.Function) == "function" then
             pcall(cachedResetTimerConn.Function)
@@ -2972,10 +3252,16 @@ local function stepFlingRecovery()
 end
 
 function TrainService.stepSurvival()
+    _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
     ensureRejoinBlocker()
     stepSptsTimerReset()
     verifyPendingLegWeight()
     if checkAdminGuard() then
+        return true
+    end
+    local _, privateRejoining = stepPrivateServerFortress()
+    if privateRejoining then
+        State.setDoing("Rejoining Private Server", "Private")
         return true
     end
     stepHumanInputPing()
@@ -3044,7 +3330,7 @@ function TrainService.stepSurvival()
                 end
                 Watcher.recordAction("RESPAWN", "Skipped return spot (player nearby)")
             else
-                Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
+                Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
                 if State.lastFarmAnchor.toolName then
                     TrainService.equipToolNow(State.lastFarmAnchor.toolName)
                 end
@@ -3192,7 +3478,7 @@ function TrainService.stepSurvival()
                 evadeState.reason = nil
                 State.isEvading = false
                 if State.lastFarmAnchor and State.lastFarmAnchor.cframe then
-                    Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
+                    Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
                 end
                 Watcher.recordAction("EVADE", "HP recovered, resuming farm")
             else
@@ -3357,13 +3643,27 @@ function TrainService.stepConcurrentMsJf()
         concurrentMsJfState.backoffUntil = 0
         concurrentMsJfState.lastMs = State.getStat("MS")
         concurrentMsJfState.lastJf = State.getStat("JF")
+        concurrentMsJfState.nextMsAt = 0
+        concurrentMsJfState.nextJfAt = 0
     end
     if now < concurrentMsJfState.backoffUntil then
         return
     end
-    local lastAnyMsJfAt = math.max(lastConcurrentMsJfAt, lastMsJfAt)
-    if (now - lastAnyMsJfAt) < REMOTE_MS_JF_COOLDOWN then
+    local doMs = now >= (concurrentMsJfState.nextMsAt or 0)
+    local doJf = now >= (concurrentMsJfState.nextJfAt or 0)
+    if not doMs and not doJf then
         return
+    end
+    if doMs then
+        local msInterval = 2.08 + (math.random() * 0.37)
+        concurrentMsJfState.nextMsAt = now + msInterval
+        if (concurrentMsJfState.nextJfAt or 0) <= now then
+            concurrentMsJfState.nextJfAt = now + 0.35 + (math.random() * 0.45)
+            doJf = false
+        end
+    elseif doJf then
+        local jfInterval = 2.08 + (math.random() * 0.37)
+        concurrentMsJfState.nextJfAt = now + jfInterval
     end
     lastConcurrentMsJfAt = now
     lastMsJfAt = now
@@ -3386,9 +3686,12 @@ function TrainService.stepConcurrentMsJf()
     concurrentMsJfState.lastMs = curMs
     concurrentMsJfState.lastJf = curJf
     verifyPendingLegWeight()
-    local bestWeight = ensureDesiredLegWeight()
-    State.fireRemote({ "Add_MS_Request" })
-    State.fireRemote({ "Add_JF_Request" })
+    ensureDesiredLegWeight()
+    if doMs then
+        State.fireRemote({ "Add_MS_Request" })
+    elseif doJf then
+        State.fireRemote({ "Add_JF_Request" })
+    end
 end
 
 function TrainService.cleanupIfIdle()

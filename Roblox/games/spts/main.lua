@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v6.4.5",
-    commit = "83c8329",
-    builtAt = "2026-12-19 09:46",
+    commit = "2864ecb",
+    builtAt = "2026-12-19 10:50",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2864ecb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.5 bundle (commit 83c8329)" },
         { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
         { hash = "72e40fb", date = "2026-12-19", message = "build(spts): bundle v6.4.4 (commit 96445d3)" },
         { hash = "96445d3", date = "2026-12-19", message = "feat(spts): v6.4.4 zero-stream blitz, hover melee filter, and root-clean fixes" },
@@ -38,7 +39,6 @@ return {
         { hash = "a8c7d82", date = "2026-12-19", message = "fix(spts): ship v6.4.3 final root-clean fixes and regression tests" },
         { hash = "a5237eb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.2 main.lua bundle" },
         { hash = "7fff842", date = "2026-12-19", message = "feat(spts): ship v6.4.2 final masterpiece fixes, telemetry overhaul & OP upgrades" },
-        { hash = "00228b0", date = "2026-12-19", message = "chore(spts): rebuild v6.4 Apex Edition main.lua bundle" },
     },
 }
 end
@@ -4750,7 +4750,44 @@ local function attachIncomingSpy()
 end
 
 local function ensureNamecallHook()
-    if namecallHookInstalled then
+    local state = _G.GenesisDumperNamecallState
+    if type(state) ~= "table" then
+        state = {
+            installed = false,
+            delegate = nil,
+        }
+        _G.GenesisDumperNamecallState = state
+    end
+
+    state.delegate = function(self, method, oldNamecall, ...)
+        if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
+            return true, nil
+        end
+
+        if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+            return false, nil
+        end
+
+        if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+            local isEvent = (method == "FireServer" and isRemoteEventLike(self))
+            local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
+            if isEvent or isFunc then
+                local isExec = false
+                if type(checkcaller) == "function" then
+                    local okCaller, res = pcall(checkcaller)
+                    if okCaller then
+                        isExec = res == true
+                    end
+                end
+                recordSpyCall(self, method, "C->S", isExec, ...)
+            end
+        end
+
+        return false, nil
+    end
+
+    if state.installed == true then
+        namecallHookInstalled = true
         return true
     end
     if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(getnamecallmethod) ~= "function" then
@@ -4761,34 +4798,20 @@ local function ensureNamecallHook()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             local method = getnamecallmethod()
-            if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
-                return nil
-            end
-
-            if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
-                return oldNamecall(self, ...)
-            end
-
-            if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
-                local isEvent = (method == "FireServer" and isRemoteEventLike(self))
-                local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
-                if isEvent or isFunc then
-                    local isExec = false
-                    if type(checkcaller) == "function" then
-                        local okCaller, res = pcall(checkcaller)
-                        if okCaller then
-                            isExec = res == true
-                        end
-                    end
-                    recordSpyCall(self, method, "C->S", isExec, ...)
+            local curState = _G.GenesisDumperNamecallState
+            local delegate = type(curState) == "table" and curState.delegate or nil
+            if type(delegate) == "function" then
+                local blocked, retVal = delegate(self, method, oldNamecall, ...)
+                if blocked == true then
+                    return retVal
                 end
             end
-
             return oldNamecall(self, ...)
         end))
     end)
 
     if ok then
+        state.installed = true
         namecallHookInstalled = true
     end
     return ok
@@ -6301,11 +6324,24 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     end
 
     local prevVer = tonumber(entry.lastPlaceVersion) or curVer
-    if not cfg.enabled or curVer == prevVer then
+    if curVer <= 0 or not cfg.enabled or curVer <= prevVer then
         entry.lastCheckedAt = os.date("%Y-%m-%d %X")
         entry.gameName = info.gameName
         entry.cleanName = info.cleanName
         UniversalDumper.saveGuardConfig(cfg)
+        if entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
+            pcall(opts.onUpdateDetected, {
+                updated = true,
+                pendingAudit = true,
+                placeId = info.placeId,
+                gameName = info.gameName,
+                cleanName = info.cleanName,
+                prevVersion = tonumber(entry.prevVersion) or prevVer,
+                newVersion = prevVer,
+                updatedIso = entry.updatedIso or info.updatedIso,
+                autoPause = true,
+            })
+        end
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
@@ -6335,7 +6371,9 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     end
 
     entry.prevVersion = prevVer
-    entry.lastPlaceVersion = curVer
+    if cfg.autoDump ~= true then
+        entry.lastPlaceVersion = curVer
+    end
     entry.updatedIso = info.updatedIso
     entry.lastDetectedAt = os.date("%Y-%m-%d %X")
     entry.pendingAudit = true
@@ -6347,7 +6385,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         autoPause = cfg.autoPause == true,
         placeVersion = curVer,
         prevVersion = prevVer,
-        lastPlaceVersion = curVer,
+        lastPlaceVersion = entry.lastPlaceVersion,
         updated = true,
         dumping = cfg.autoDump == true,
         pendingAudit = true,
@@ -6378,12 +6416,22 @@ function UniversalDumper.checkAndGuardUpdate(opts)
             local freshCfg = UniversalDumper.loadGuardConfig()
             local freshEntry = freshCfg.places[placeKey]
             if type(freshEntry) == "table" then
-                freshEntry.lastDumpDir = okDump and outDir or nil
+                if okDump == true then
+                    freshEntry.lastPlaceVersion = curVer
+                    freshEntry.lastDumpDir = outDir
+                else
+                    freshEntry.lastDumpDir = nil
+                end
                 freshEntry.lastDiffSummary = diffSummary
                 UniversalDumper.saveGuardConfig(freshCfg)
             end
             lastGuardStatus.dumping = false
-            lastGuardStatus.lastDumpDir = okDump and outDir or nil
+            if okDump == true then
+                lastGuardStatus.lastPlaceVersion = curVer
+                lastGuardStatus.lastDumpDir = outDir
+            else
+                lastGuardStatus.lastDumpDir = nil
+            end
             lastGuardStatus.lastDiffSummary = diffSummary
 
             local wh = pickWebhook()
@@ -10359,6 +10407,10 @@ local DEFAULTS = {
     surv_bloxy_guard = true,
     surv_auto_respawn = true,
     surv_auto_rejoin = true,
+    surv_native_skill_tp = true,
+    surv_private_auto_rejoin = true,
+    surv_private_suppress_hops = true,
+    surv_private_auto_fortress = false,
     surv_return_spot = true,
     surv_auto_invis = true,
     surv_auto_conceal_aura = true,
@@ -10784,6 +10836,11 @@ DodgeService.setCounterHandler(function(attackerPlr, reason)
     end
     return false
 end)
+DodgeService.setCampHoldHandler(function(durationSec, reason)
+    if type(TrainService.setProxDodgeHold) == "function" then
+        TrainService.setProxDodgeHold(durationSec, reason)
+    end
+end)
 TrainService.ensureWarnWatcher()
 TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
 TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
@@ -10891,6 +10948,9 @@ task.spawn(function()
                     if RepService.needsStep() then
                         local okRep, resRep = profileCall("rep_hunter", RepService.step)
                         handledRep = okRep and resRep == true
+                        if handledRep then
+                            CombatService.resetTransientState()
+                        end
                     end
                     if not handledRep then
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
@@ -10944,6 +11004,7 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local Config = require("config")
 local Registry = require("registry")
 local State = require("state")
 
@@ -10969,6 +11030,7 @@ local noclipConn = nil
 local noclipOriginalCollide = {}
 local cachedBounds = nil
 local cachedBoundsAt = 0
+local lastNativeSkillTpAt = 0
 
 -- --- Noclip Management ---
 function Movement.setNoclip(enabled)
@@ -11174,6 +11236,36 @@ function Movement.tpTo(targetCFrame, opts)
         Movement.hideSkyPad()
     end
 
+    local dist = (hrp.Position - safeCf.Position).Magnitude
+    local now = os.clock()
+    local nativeCd = State.hasFastSkillSpeed() and 0.45 or 0.95
+    local canNativeTp = Config.get("surv_native_skill_tp") == true
+        and type(opts) == "table"
+        and opts.allowNativeSkillTp == true
+        and dist >= 80
+        and State.getStat("MS") >= 10000
+        and State.getStat("MainQuestNo") >= 9
+        and not State.isSoulAttacking
+        and not State.isKillingIntentActive
+        and (now - lastNativeSkillTpAt) >= nativeCd
+
+    if canNativeTp then
+        lastNativeSkillTpAt = now
+        State.fireRemote({ "Skill_Teleport", safeCf.Position, true })
+        if opts.nonBlocking ~= true then
+            task.wait(0.06)
+        end
+        local curHrp = State.getHRP()
+        if curHrp and (curHrp.Position - safeCf.Position).Magnitude > 18 then
+            pcall(function()
+                curHrp.AssemblyLinearVelocity = Vector3.zero
+                curHrp.AssemblyAngularVelocity = Vector3.zero
+                curHrp.CFrame = safeCf
+            end)
+        end
+        return true
+    end
+
     pcall(function()
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
@@ -11194,7 +11286,7 @@ end
 
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true, allowNativeSkillTp = true })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -11209,7 +11301,7 @@ function Movement.tpToSafeZone()
     Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false, allowNativeSkillTp = true })
     end
     return Movement.tpToSkyPerch()
 end
@@ -11220,7 +11312,7 @@ function Movement.tpToOutsideSafeZone()
     if sz and sz:IsA("BasePart") then
         local offsetX = (sz.Size.X * 0.5) + 18
         local targetPos = sz.Position + Vector3.new(offsetX, 6, 0)
-        return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true })
+        return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true, allowNativeSkillTp = true })
     end
     return Movement.tpToSkyPerch()
 end
@@ -11277,6 +11369,7 @@ end
 function Movement.cleanup()
     Movement.setNoclip(false)
     Movement.invalidateBoundsCache()
+    lastNativeSkillTpAt = 0
     if skyPad then
         pcall(function()
             skyPad:Destroy()
@@ -16568,6 +16661,15 @@ local IGNORED_MOB_ACTIONS = {
     NPCHitAnim = true,
 }
 
+local IGNORED_SPECIAL_VFX = {
+    Cast = true,
+    GateFree = true,
+    GateRepel = true,
+    BurnKill = true,
+    ReapKill = true,
+    GateKill = true,
+}
+
 -- --- State ---
 local DodgeService = {}
 local initialized = false
@@ -16577,6 +16679,11 @@ local heartbeatConn = nil
 local charHealthConn = nil
 local charDescConn = nil
 local counterHandler = nil
+local campHoldHandler = nil
+local remoteBindState = {
+    remote = nil,
+    conn = nil,
+}
 local trackedProjectiles = {}
 
 local lastMobBlinkAt = 0
@@ -16763,6 +16870,14 @@ function DodgeService.setCounterHandler(fn)
     counterHandler = fn
 end
 
+function DodgeService.setCampHoldHandler(fn)
+    campHoldHandler = type(fn) == "function" and fn or nil
+end
+
+local function isRepOrCounterActive()
+    return State.isCounterAttacking == true or State.activeMode == "Rep"
+end
+
 local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if State.paused or State.isQuestTalking then
         return
@@ -16829,7 +16944,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-    local wantHop = (proxAction == "Server Hop")
+    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop")
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
@@ -16851,6 +16966,12 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     else
         if threatPart then
             trackedThreatPart = threatPart
+        end
+        if wantHop then
+            savedReturnCFrame = nil
+            if not Movement.isInSafeZone() then
+                Movement.tpToSafeZone()
+            end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
     end
@@ -16914,8 +17035,9 @@ local function handleSoulAttackBeam(inst, deferred)
         local a0 = beam.Attachment0
         local a1 = beam.Attachment1
         if a0 == nil or a1 == nil then
-            if not deferred then
-                task.defer(handleSoulAttackBeam, inst, true)
+            local attempt = type(deferred) == "number" and deferred or (deferred == true and 1 or 0)
+            if attempt < 3 then
+                task.defer(handleSoulAttackBeam, inst, attempt + 1)
             end
             return
         end
@@ -17145,7 +17267,7 @@ local function handleRemoteClientEvent(...)
         end
     elseif evt == "UseSkill" then
         local targetMatch = args[4] == myChar or args[4] == myHrp or (typeof(args[4]) == "Instance" and args[4]:IsDescendantOf(myChar))
-        if not targetMatch and args[4] == nil then
+        if not targetMatch then
             local pos = nil
             if typeof(args[5]) == "CFrame" then
                 pos = args[5].Position
@@ -17171,63 +17293,9 @@ local function handleRemoteClientEvent(...)
     elseif evt == "SpecialVFX" then
         local vfxTag = tostring(args[2] or "")
         local subTag = tostring(args[3] or "")
-        if vfxTag == "HellfireChain" and subTag == "Gate" then
-            local casterObj = args[4]
-            local attackerPlr = nil
-            if typeof(casterObj) == "Instance" then
-                if casterObj:IsA("Player") then
-                    attackerPlr = casterObj
-                elseif casterObj:IsA("Model") then
-                    attackerPlr = Players:GetPlayerFromCharacter(casterObj)
-                end
-            end
-            if attackerPlr and attackerPlr ~= LocalPlayer
-                and not State.isFriendCached(attackerPlr, false)
-                and not KillLogService.isAllySquadMember(attackerPlr) then
-                local payload = args[6]
-                local floorPos = type(payload) == "table" and payload.Floor or nil
-                if typeof(floorPos) == "Vector3" and myHrp then
-                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
-                    if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
-                        tryCounterOrDodgePlayer(attackerPlr, nil, "HellGate", 0)
-                    end
-                end
-            end
+        if IGNORED_SPECIAL_VFX[vfxTag] or IGNORED_SPECIAL_VFX[subTag] then
             return
         end
-        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
-            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-        if isPullOrReap then
-            local targetsMe = false
-            local attackerPlr = nil
-            for i = 3, 6 do
-                local v = args[i]
-                if typeof(v) == "Instance" then
-                    if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
-                        targetsMe = true
-                    elseif v:IsA("Player") and v ~= LocalPlayer then
-                        attackerPlr = v
-                    elseif v:IsA("Model") then
-                        local plr = Players:GetPlayerFromCharacter(v)
-                        if plr and plr ~= LocalPlayer then
-                            attackerPlr = plr
-                        end
-                    end
-                end
-            end
-            if targetsMe then
-                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-                    and subTag or vfxTag
-                if not attackerPlr then
-                    attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
-                end
-                if attackerPlr and attackerPlr ~= LocalPlayer then
-                    tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
-                end
-            end
-            return
-        end
-
         local subLow = string.lower(subTag)
         if subLow == "end" or subLow == "stop" or subLow == "clear"
             or subLow == "remove" or subLow == "despawn" or subLow == "cleanup"
@@ -17238,36 +17306,78 @@ local function handleRemoteClientEvent(...)
         end
 
         local monstersFolder = Workspace:FindFirstChild("Monsters")
-        local genericAttacker = nil
-        local genericTargetsMe = false
-        for i = 3, 6 do
-            local v = args[i]
-            if typeof(v) == "Instance" then
-                if monstersFolder and (v == monstersFolder or v:IsDescendantOf(monstersFolder)) then
-                    return
-                end
-                if v == myChar or v == LocalPlayer or v:IsDescendantOf(myChar) then
-                    genericTargetsMe = true
-                elseif not genericAttacker then
-                    local cand = nil
-                    if v:IsA("Player") then
-                        cand = v
-                    elseif v:IsA("Model") then
-                        cand = Players:GetPlayerFromCharacter(v)
-                    end
-                    if cand and cand ~= LocalPlayer
-                        and not State.isFriendCached(cand, false)
-                        and not KillLogService.isAllySquadMember(cand)
-                    then
-                        genericAttacker = cand
+        local casterObj = args[4]
+        local targetObj = args[5]
+        if typeof(casterObj) == "Instance" then
+            if casterObj == myChar or casterObj == LocalPlayer or casterObj:IsDescendantOf(myChar) then
+                return
+            end
+            if monstersFolder and (casterObj == monstersFolder or casterObj:IsDescendantOf(monstersFolder)) then
+                return
+            end
+        end
+        if typeof(targetObj) == "Instance" and monstersFolder and (targetObj == monstersFolder or targetObj:IsDescendantOf(monstersFolder)) then
+            return
+        end
+
+        local function resolvePlayer(obj)
+            if typeof(obj) ~= "Instance" then
+                return nil
+            end
+            if obj:IsA("Player") then
+                return obj
+            elseif obj:IsA("Model") then
+                return Players:GetPlayerFromCharacter(obj)
+            end
+            return nil
+        end
+
+        local casterPlr = resolvePlayer(casterObj)
+        if casterPlr == LocalPlayer then
+            return
+        end
+        local targetMatchesMe = typeof(targetObj) == "Instance"
+            and (targetObj == myChar or targetObj == LocalPlayer or targetObj:IsDescendantOf(myChar))
+
+        if vfxTag == "HellfireChain" and subTag == "Gate" then
+            if casterPlr and casterPlr ~= LocalPlayer
+                and not State.isFriendCached(casterPlr, false)
+                and not KillLogService.isAllySquadMember(casterPlr) then
+                local payload = args[6]
+                local floorPos = type(payload) == "table" and payload.Floor or nil
+                if typeof(floorPos) == "Vector3" and myHrp then
+                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
+                    if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
+                        tryCounterOrDodgePlayer(casterPlr, nil, "HellGate", 0)
                     end
                 end
             end
+            return
         end
-        if genericAttacker then
+        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
+            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+        if isPullOrReap then
+            if targetMatchesMe then
+                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+                    and subTag or vfxTag
+                local attackerPlr = casterPlr
+                if not attackerPlr then
+                    attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+                end
+                if attackerPlr and attackerPlr ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
+                end
+            end
+            return
+        end
+
+        if casterPlr
+            and not State.isFriendCached(casterPlr, false)
+            and not KillLogService.isAllySquadMember(casterPlr)
+        then
             local aoeHit = false
-            if not genericTargetsMe then
-                for i = 4, 7 do
+            if not targetMatchesMe then
+                for i = 5, 7 do
                     local payload = args[i]
                     if type(payload) == "table" then
                         local vPos = payload.Floor or payload.Position or payload.Pos or payload.TargetPos or payload.Center or payload.Origin
@@ -17281,8 +17391,8 @@ local function handleRemoteClientEvent(...)
                     end
                 end
             end
-            if genericTargetsMe or aoeHit then
-                tryCounterOrDodgePlayer(genericAttacker, nil, "SpecialVFX:" .. vfxTag, 0)
+            if targetMatchesMe or aoeHit then
+                tryCounterOrDodgePlayer(casterPlr, nil, "SpecialVFX:" .. vfxTag, 0)
             end
         end
     end
@@ -17311,7 +17421,7 @@ local function bindCharacterHealth(char)
         end
     end)
     local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-    if not hum then
+    if not hum or (LocalPlayer and LocalPlayer.Character ~= char) then
         return
     end
     lastHealth = hum.Health
@@ -17338,6 +17448,9 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
+        if isNearLiveMob(myHrp.Position, 28) then
+            return
+        end
         local nearestThreat = nil
         local bestDist = 260
         for _, plr in ipairs(Players:GetPlayers()) do
@@ -17359,6 +17472,31 @@ local function bindCharacterHealth(char)
             tryCounterOrDodgePlayer(nearestThreat, nil, "AmbushBurst", 0)
         end
     end)
+end
+
+local function ensureRemoteBound()
+    local remote = State.getRemote()
+    if not remote then
+        return false
+    end
+    if remoteBindState.remote == remote and remoteBindState.conn then
+        return true
+    end
+    if remoteBindState.conn then
+        pcall(function()
+            remoteBindState.conn:Disconnect()
+        end)
+        remoteBindState.conn = nil
+    end
+    remoteBindState.remote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(handleRemoteClientEvent)
+    end)
+    if ok and conn then
+        remoteBindState.conn = conn
+        return true
+    end
+    return false
 end
 
 -- --- Public API ---
@@ -17386,10 +17524,7 @@ function DodgeService.init()
         end
     end))
 
-    local remote = State.getRemote()
-    if remote then
-        table.insert(connections, remote.OnClientEvent:Connect(handleRemoteClientEvent))
-    end
+    ensureRemoteBound()
 
     if LocalPlayer then
         if LocalPlayer.Character then
@@ -17400,11 +17535,8 @@ function DodgeService.init()
 end
 
 function DodgeService.step()
-    local myHrp = State.getHRP()
-    if myHrp and myHrp.Anchored == true and not State.paused and not State.isDead and not State.isQuestTalking and not Movement.isInSafeZone() then
-        pcall(function()
-            myHrp.Anchored = false
-        end)
+    if not remoteBindState.conn then
+        ensureRemoteBound()
     end
     if not State.isUltraInstinctDodging then
         return false
@@ -17444,6 +17576,9 @@ function DodgeService.step()
             trackedThreatPart = nil
             if not Movement.isInSafeZone() then
                 Movement.tpToSafeZone()
+            end
+            if type(campHoldHandler) == "function" then
+                pcall(campHoldHandler, 10.0, "UI Dodge Camp Hold")
             end
             Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")
             return false
@@ -17504,6 +17639,14 @@ function DodgeService.destroy()
         charDescConn = nil
     end
     counterHandler = nil
+    campHoldHandler = nil
+    if remoteBindState.conn then
+        pcall(function()
+            remoteBindState.conn:Disconnect()
+        end)
+        remoteBindState.conn = nil
+    end
+    remoteBindState.remote = nil
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0
@@ -17975,7 +18118,16 @@ function GearService.rollPack(packId, count, opts)
         local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
         local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
         local isForceRoll = type(opts) == "table" and opts.force == true
-        local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
+        local deferNpcTp = (not isForceRoll) and (
+            State.isCombatEngaged == true
+            or State.isEvading == true
+            or State.isCombatRetreating == true
+            or State.isUltraInstinctDodging == true
+            or State.isQuestTalking == true
+            or State.isDead == true
+            or State.isCounterAttacking == true
+            or State.uiDodgeHopRequested == true
+        )
 
         local function fireNearNpc()
             if not npcPos or not hrp then
@@ -18246,7 +18398,15 @@ function GearService.stepAuto()
         end
     end
 
-    if Config.get("pack_auto_roll") == true and not isAutoRolling and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
+    if Config.get("pack_auto_roll") == true
+        and not isAutoRolling
+        and not State.isQuestTalking
+        and not State.isDead
+        and not State.isCounterAttacking
+        and not State.uiDodgeHopRequested
+        and now >= rollBackoffUntil
+        and (now - lastRollAt) >= 2.0
+    then
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantSmartCollection = Config.get("pack_smart_collection") == true
         local wantStop = Config.get("pack_stop_when_owned") == true
@@ -18367,7 +18527,7 @@ local State = require("state")
 -- --- Constants ---
 local LocalPlayer = Players.LocalPlayer
 local ACTION_COOLDOWN_SEC = 1.0
-local AUTO_REFRESH_SEC = 10.0
+local AUTO_REFRESH_SEC = 30.0
 local REL_CHECK_COOLDOWN_SEC = 60.0
 
 local NON_PLAYER_CAUSE_LABELS = {
@@ -18414,6 +18574,12 @@ local relStatusText = ""
 local actionCooldowns = {}
 local lastAutoRefreshAt = 0
 local lastRelCheckAt = 0
+local pollState = {
+    uiActive = false,
+    initialLoadedRefreshed = false,
+    lastKnownDeaths = 0,
+    lastKnownKills = 0,
+}
 
 -- --- Helpers ---
 local function formatDefeatCause(row)
@@ -18563,13 +18729,23 @@ local function bindRemoteEvents()
 end
 
 local function syncAllyFriendlyFire()
+    if not State.isSaveLoaded() then
+        return
+    end
     if Config.get("squad_prevent_ally_dmg") ~= true then
         appliedAllyFriendlyFire = false
         return
     end
     local data = State.getClientData()
-    local settings = type(data) == "table" and data.Settings or nil
-    if (type(settings) == "table" and settings.AllyFriendlyFire == true) or appliedAllyFriendlyFire then
+    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if settings and settings.AllyFriendlyFire == true then
+        appliedAllyFriendlyFire = true
+        return
+    end
+    if settings and settings.AllyFriendlyFire == false then
+        appliedAllyFriendlyFire = false
+    end
+    if appliedAllyFriendlyFire then
         return
     end
     if State.fireRemoteThrottled("setting_ally_friendly_fire", 3.0, { "Setting", "AllyFriendlyFire", true }) then
@@ -18669,13 +18845,23 @@ local function bindSquadRemoteEvents()
 end
 
 local function syncSquadPrivacySetting(cfgKey, settingKey)
+    if not State.isSaveLoaded() then
+        return
+    end
     if Config.get(cfgKey) ~= true then
         appliedSquadPrivacy[settingKey] = false
         return
     end
     local data = State.getClientData()
-    local settings = type(data) == "table" and data.Settings or nil
-    if (type(settings) == "table" and settings[settingKey] == true) or appliedSquadPrivacy[settingKey] then
+    local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if settings and settings[settingKey] == true then
+        appliedSquadPrivacy[settingKey] = true
+        return
+    end
+    if settings and settings[settingKey] == false then
+        appliedSquadPrivacy[settingKey] = false
+    end
+    if appliedSquadPrivacy[settingKey] then
         return
     end
     if State.fireRemoteThrottled("setting_" .. settingKey, 3.0, { "Setting", settingKey, true }) then
@@ -18733,11 +18919,16 @@ function KillLogService.removeFromBlackList(uid)
     return fireKillLogAction("Remove", numUid)
 end
 
+function KillLogService.setUiActive(flag)
+    pollState.uiActive = flag == true
+end
+
 function KillLogService.warpToRevenge(uid)
     local numUid = tonumber(uid)
     if not numUid then
         return false, "invalid uid"
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     return fireKillLogAction("Warp", numUid)
 end
 
@@ -19009,7 +19200,7 @@ function KillLogService.getThreatSummary()
             if KillLogService.isRevengeTarget(plr) then
                 table.insert(revengePlayers, plr)
             end
-            if KillLogService.isBlackListed(plr) then
+            if KillLogService.isBlackListed(plr) and not KillLogService.isAllySquadMember(plr) then
                 table.insert(blackListPlayers, plr)
             end
             if KillLogService.isAllySquadMember(plr) then
@@ -19090,9 +19281,9 @@ function KillLogService.getSummaryText()
         ))
     end
     if #relStatusText > 0 then
-        table.insert(lines, "Squad Relation: " .. relStatusText)
+        table.insert(lines, "Squad Relation: " .. State.escapeRichText(relStatusText))
     elseif #dataStatusText > 0 then
-        table.insert(lines, "Status: " .. dataStatusText)
+        table.insert(lines, "Status: " .. State.escapeRichText(dataStatusText))
     end
     return table.concat(lines, "\n")
 end
@@ -19110,14 +19301,23 @@ function KillLogService.init()
     actionCooldowns = {}
     lastAutoRefreshAt = 0
     lastRelCheckAt = 0
+    appliedAllyFriendlyFire = false
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
     }
+    pollState.uiActive = false
+    pollState.initialLoadedRefreshed = false
+    pollState.lastKnownDeaths = tonumber(State.deaths) or 0
+    pollState.lastKnownKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
     resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
-    pcall(KillLogService.refresh)
+    if State.isSaveLoaded() then
+        pollState.initialLoadedRefreshed = true
+        lastAutoRefreshAt = os.clock()
+        pcall(KillLogService.refresh)
+    end
 end
 
 function KillLogService.step()
@@ -19126,8 +19326,29 @@ function KillLogService.step()
     ensureSquadOnlineFresh()
     syncAllyFriendlyFire()
     syncSquadPrivacy()
+    if not State.isSaveLoaded() then
+        return
+    end
     local now = os.clock()
-    if (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
+    local curDeaths = tonumber(State.deaths) or 0
+    local curKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
+    if not pollState.initialLoadedRefreshed then
+        pollState.initialLoadedRefreshed = true
+        pollState.lastKnownDeaths = curDeaths
+        pollState.lastKnownKills = curKills
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+        return
+    end
+    if curDeaths ~= pollState.lastKnownDeaths or curKills ~= pollState.lastKnownKills then
+        pollState.lastKnownDeaths = curDeaths
+        pollState.lastKnownKills = curKills
+        lastAutoRefreshAt = now
+        KillLogService.refresh()
+        return
+    end
+    local shouldPoll = (pollState.uiActive == true) or (Config.get("rep_enabled") == true)
+    if shouldPoll and (now - lastAutoRefreshAt) >= AUTO_REFRESH_SEC then
         lastAutoRefreshAt = now
         KillLogService.refresh()
     end
@@ -19156,6 +19377,11 @@ function KillLogService.destroy()
     blackListByUid = {}
     actionCooldowns = {}
     lastRelCheckAt = 0
+    appliedAllyFriendlyFire = false
+    pollState.uiActive = false
+    pollState.initialLoadedRefreshed = false
+    pollState.lastKnownDeaths = 0
+    pollState.lastKnownKills = 0
     appliedSquadPrivacy = {
         HideSquadOnline = false,
         HideSquadPower = false,
@@ -19915,8 +20141,8 @@ local function isMainQuestReady(q)
     local data = State.getClientData()
     local qd = type(data) == "table" and data.QuestData or nil
     local mq = type(qd) == "table" and qd.MainQuest or nil
-    if type(mq) == "table" and mq.Done == true then
-        return true
+    if type(mq) == "table" then
+        return mq.No == 0 or mq.Done == true
     end
     local reqs = Registry.parseMainQuestReqs(q)
     if #reqs == 0 then
@@ -20096,21 +20322,24 @@ local function fireSignalConnections(sig, checkFn)
     local lastErr = nil
     for _, conn in ipairs(conns) do
         if conn then
-            if type(conn.Function) == "function" then
-                local okFn, errFn = pcall(conn.Function)
-                if not okFn then
-                    lastErr = tostring(errFn)
+            local firedOk = false
+            if type(conn.Fire) == "function" then
+                local okFire, errFire = pcall(function()
+                    conn:Fire()
+                end)
+                if okFire then
+                    firedOk = true
+                else
+                    lastErr = tostring(errFire)
                 end
                 if checkFn and checkFn() then
                     return count, lastErr
                 end
             end
-            if (not checkFn or not checkFn()) and type(conn.Fire) == "function" then
-                local okFire, errFire = pcall(function()
-                    conn:Fire()
-                end)
-                if not okFire then
-                    lastErr = tostring(errFire)
+            if (not firedOk) and type(conn.Function) == "function" then
+                local okFn, errFn = pcall(conn.Function)
+                if not okFn then
+                    lastErr = tostring(errFn)
                 end
                 if checkFn and checkFn() then
                     return count, lastErr
@@ -20260,6 +20489,11 @@ local function advanceQuestDialogPage(liveFrame, nextBtn)
 end
 
 local function walkToSathNatural(sathPos)
+    local liveWeight = State.getServerMovementStats()
+    if (tonumber(liveWeight) or 0) > 0 then
+        State.fireRemote({ "EquipWeight_Request", 0 })
+        task.wait(0.15)
+    end
     local walkDeadline = os.clock() + 10.0
     local nudged = false
     local hrp = State.getHRP()
@@ -20478,11 +20712,27 @@ function QuestService.claimMainNow(force)
     end
 
     if not succeeded then
+        local liveFrame = getQuestMsgFrame()
+        if liveFrame then
+            pcall(function()
+                liveFrame.Visible = false
+            end)
+        end
+        local hum = State.getHumanoid()
+        if hum then
+            pcall(function()
+                if hum.WalkSpeed == 0 then
+                    hum.WalkSpeed = 16
+                end
+                if hum.JumpPower == 0 then
+                    hum.JumpPower = 50
+                end
+            end)
+        end
         local cam = Workspace.CurrentCamera
         if cam and cam.CameraType == Enum.CameraType.Scriptable then
             pcall(function()
                 cam.CameraType = Enum.CameraType.Custom
-                local hum = State.getHumanoid()
                 if hum then
                     cam.CameraSubject = hum
                 end
@@ -21394,6 +21644,10 @@ RadarService.INSPECT_TOOLTIP = "Ignores spoofable Rank Badge; enemy FS/PP is ser
 
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
+local spectateState = {
+    removingConn = nil,
+    charConn = nil,
+}
 
 -- --- Player Discovery ---
 function RadarService.getPlayerList()
@@ -21419,6 +21673,9 @@ function RadarService.getPlayerList()
             end
             if KillLogService.isEnemySquadMember(plr) then
                 table.insert(tags, "[ENEMY]")
+            end
+            if plr:GetAttribute("IsModerator") == true then
+                table.insert(tags, "[MOD]")
             end
             local tagSuffix = (#tags > 0) and (" " .. table.concat(tags, " ")) or ""
             local label = string.format("%s (%s)%s", plr.Name, distStr, tagSuffix)
@@ -21499,7 +21756,8 @@ function RadarService.inspectPlayer(plr)
     local maxHp = State.getPlayerRealMaxHp(hum)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
-    local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false
+    local invisAttr = plr:GetAttribute("SPTS_Invisible")
+    local isInvisible = type(invisAttr) == "number" and invisAttr > 0
 
     local equipped = {}
     if char then
@@ -21531,7 +21789,8 @@ function RadarService.inspectPlayer(plr)
         verdictColor = "#60A5FA"
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * 2
-        local ppMelt = hasSoul and localPP >= maxHp * 2
+        local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
+        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP > enemyInvisPP
         if fsOneShot or ppMelt then
             if ppMelt and ((not fsOneShot) or localPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
@@ -21539,7 +21798,7 @@ function RadarService.inspectPlayer(plr)
                 verdict = "YOU CAN 1-SHOT (FS)"
             end
             verdictColor = "#4ADE80"
-        elseif localFS >= maxHp * 0.5 or (hasSoul and localPP >= maxHp * 0.5) then
+        elseif localFS >= maxHp * 0.5 then
             verdict = "EVEN FIGHT"
             verdictColor = "#F5B82E"
         else
@@ -21582,22 +21841,37 @@ function RadarService.formatInspectText(plr)
     return string.format(
         '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s',
         info.verdictColor,
-        info.name,
-        info.displayName,
+        State.escapeRichText(info.name),
+        State.escapeRichText(info.displayName),
         distStr,
         info.verdictColor,
-        info.verdict,
-        info.status,
+        State.escapeRichText(info.verdict),
+        State.escapeRichText(info.status),
         repStr,
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
         hpPct,
         State.formatNumber(info.maxHp),
-        gearStr
+        State.escapeRichText(gearStr)
     )
 end
 
 -- --- Spectate & Teleport ---
+local function clearSpectateConns()
+    if spectateState.removingConn then
+        pcall(function()
+            spectateState.removingConn:Disconnect()
+        end)
+        spectateState.removingConn = nil
+    end
+    if spectateState.charConn then
+        pcall(function()
+            spectateState.charConn:Disconnect()
+        end)
+        spectateState.charConn = nil
+    end
+end
+
 function RadarService.setSpectate(plr)
     local cam = Workspace.CurrentCamera
     if not cam then
@@ -21611,7 +21885,25 @@ function RadarService.setSpectate(plr)
     if not hum then
         return false
     end
+    clearSpectateConns()
     spectatingPlayer = plr
+    spectateState.removingConn = Players.PlayerRemoving:Connect(function(removed)
+        if removed == spectatingPlayer then
+            RadarService.stopSpectate()
+        end
+    end)
+    spectateState.charConn = plr.CharacterAdded:Connect(function(newChar)
+        if spectatingPlayer ~= plr then
+            return
+        end
+        local newHum = newChar:WaitForChild("Humanoid", 5)
+        local curCam = Workspace.CurrentCamera
+        if spectatingPlayer == plr and newHum and curCam then
+            pcall(function()
+                curCam.CameraSubject = newHum
+            end)
+        end
+    end)
     pcall(function()
         cam.CameraSubject = hum
     end)
@@ -21620,6 +21912,7 @@ function RadarService.setSpectate(plr)
 end
 
 function RadarService.stopSpectate()
+    clearSpectateConns()
     spectatingPlayer = nil
     local cam = Workspace.CurrentCamera
     local myHum = State.getHumanoid()
@@ -21643,7 +21936,14 @@ function RadarService.tpToPlayer(plr)
     if not hrp then
         return false
     end
-    local ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = false })
+    local targetHum = plr.Character:FindFirstChildOfClass("Humanoid")
+    local useSky = (targetHum ~= nil and targetHum.FloorMaterial == Enum.Material.Air) or hrp.Position.Y > 180
+    local ok = false
+    if useSky then
+        ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = true })
+    else
+        ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = false })
+    end
     if ok then
         Watcher.recordAction("RADAR", "Teleported to " .. plr.Name)
     end
@@ -21676,6 +21976,7 @@ local LocalPlayer = Players.LocalPlayer
 local STALL_BLACKLIST_SEC = 4.5
 local BLACKLIST_DURATION_SEC = 120.0
 local MAX_SKILLS_PER_TICK = 3
+local MAX_REMOTES_PER_SEC = 12
 
 -- --- Module ---
 local RepService = {}
@@ -21688,12 +21989,20 @@ local engagedLastDmgAt = 0
 local lastDeathCount = 0
 local lastSettingKey = nil
 local switchSyncGen = 0
+local switchSyncReady = true
 local emptySinceAt = 0
 local soulAttacking = false
 local punchHand = "Left"
 local lastSkillAt = {}
 local lastSpecialCastAt = 0
 local blacklistUntil = {}
+local pvpNetState = {
+    remoteHistory = {},
+    specialCdUntil = {},
+    lastSpecialKey = nil,
+    boundRemote = nil,
+    remoteConn = nil,
+}
 local counter = {
     target = nil,
     expiresAt = 0,
@@ -21712,6 +22021,72 @@ end
 
 local function markSkillUsed(skillName)
     lastSkillAt[skillName] = os.clock()
+end
+
+local function consumeRemoteBudget()
+    local now = os.clock()
+    local hist = pvpNetState.remoteHistory
+    for i = #hist, 1, -1 do
+        if (now - hist[i]) >= 1.0 then
+            table.remove(hist, i)
+        end
+    end
+    if #hist >= MAX_REMOTES_PER_SEC then
+        return false
+    end
+    table.insert(hist, now)
+    return true
+end
+
+local function firePvpRemote(payload, markProjectile)
+    if not consumeRemoteBudget() then
+        return false
+    end
+    if markProjectile then
+        State.lastSelfProjectileAt = os.clock()
+    end
+    return State.fireRemote(payload)
+end
+
+local function ensureSpecialRemoteBound()
+    local remote = State.getRemote()
+    if not remote or not remote:IsA("RemoteEvent") then
+        return
+    end
+    if pvpNetState.boundRemote == remote and pvpNetState.remoteConn then
+        return
+    end
+    if pvpNetState.remoteConn then
+        pcall(function()
+            pvpNetState.remoteConn:Disconnect()
+        end)
+        pvpNetState.remoteConn = nil
+    end
+    pvpNetState.boundRemote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(function(arg1, arg2, arg3, arg4)
+            local p1, p3, p4 = arg1, arg3, arg4
+            if type(arg1) == "table" then
+                p1, p3, p4 = arg1[1], arg1[3], arg1[4]
+            end
+            if p1 == "SpecialCastOk" then
+                local cdKey = tostring(p3 or "SpecialSkillAt")
+                local cdSec = tonumber(p4) or 0
+                if cdSec > 0 then
+                    pvpNetState.specialCdUntil[cdKey] = os.clock() + cdSec + 0.04
+                end
+            elseif p1 == "SpecialCooldownWarn" then
+                local warnKey = pvpNetState.lastSpecialKey
+                if warnKey then
+                    local cur = pvpNetState.specialCdUntil[warnKey] or os.clock()
+                    pvpNetState.specialCdUntil[warnKey] = math.max(cur, os.clock()) + 0.35
+                end
+            end
+        end)
+    end)
+    if ok and conn then
+        pvpNetState.remoteConn = conn
+    end
 end
 
 local function endSoulAttack()
@@ -21769,16 +22144,12 @@ local function isSafeToEngage(hum, unlocked)
     end
     local maxHp = State.getPlayerRealMaxHp(hum)
     if maxHp <= 0 then
-        maxHp = 100
+        return false
     end
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
     local mult = State.getDamageMultiplier()
     local myFS = State.getStat("FS") * mult
-    local myPP = State.getStat("PP") * mult
     if myFS >= (maxHp * safetyMult) then
-        return true
-    end
-    if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
         return true
     end
     return false
@@ -21814,8 +22185,10 @@ local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
         end
     end
     if #pending == 0 then
+        switchSyncReady = true
         return
     end
+    switchSyncReady = false
     task.spawn(function()
         for i, item in ipairs(pending) do
             if myGen ~= switchSyncGen then
@@ -21828,6 +22201,9 @@ local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
                     return
                 end
             end
+        end
+        if myGen == switchSyncGen then
+            switchSyncReady = true
         end
     end)
 end
@@ -21924,10 +22300,22 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     end
     local data = State.getClientData()
     local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    local savedHeroes = false
+    if settings and settings.DmgHeroes ~= nil then
+        savedHeroes = settings.DmgHeroes == true
+    end
+    local savedVillains = true
+    if settings and settings.DmgVillains ~= nil then
+        savedVillains = settings.DmgVillains == true
+    end
+    local savedInnocents = false
+    if settings and settings.DmgInnocents ~= nil then
+        savedInnocents = settings.DmgInnocents == true
+    end
     counter.savedSwitches = {
-        DmgHeroes = (settings and settings.DmgHeroes ~= nil) and (settings.DmgHeroes == true) or true,
-        DmgVillains = (settings and settings.DmgVillains ~= nil) and (settings.DmgVillains == true) or true,
-        DmgInnocents = (settings and settings.DmgInnocents ~= nil) and (settings.DmgInnocents == true) or true,
+        DmgHeroes = savedHeroes,
+        DmgVillains = savedVillains,
+        DmgInnocents = savedInnocents,
     }
     local dur = math.clamp(tonumber(timeoutSec) or tonumber(Config.get("surv_auto_counter_timeout")) or 6, 3, 12)
     counter.target = attackerPlr
@@ -22013,6 +22401,10 @@ local function getPvPAimPos(targetHrp)
 end
 
 local function attackPlayer(targetPlr, targetHrp, unlocked)
+    if not switchSyncReady then
+        return
+    end
+    ensureSpecialRemoteBound()
     local targetPos = getPvPAimPos(targetHrp)
     local myChar = State.getCharacter()
     local myHrp = State.getHRP()
@@ -22033,55 +22425,63 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         and myChar:FindFirstChild("KillingIntentPart") == nil
         and isSkillReady("KillingIntent")
     then
-        State.fireRemote({ "Skill_KillingIntent_Start" })
-        counter.killingIntentActive = true
-        State.isKillingIntentActive = true
-        markSkillUsed("KillingIntent")
+        if firePvpRemote({ "Skill_KillingIntent_Start" }, false) then
+            counter.killingIntentActive = true
+            State.isKillingIntentActive = true
+            markSkillUsed("KillingIntent")
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SwordRain and isSkillReady("SwordRain") then
-        State.fireRemote({ "Skill_SwordRain", targetPlr })
-        markSkillUsed("SwordRain")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SwordRain and isSkillReady("SwordRain") then
+        if firePvpRemote({ "Skill_SwordRain", targetPlr }, true) then
+            markSkillUsed("SwordRain")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SlamHammer and isSkillReady("SlamHammer") then
-        State.fireRemote({ "Skill_SlamHammer", targetPlr })
-        markSkillUsed("SlamHammer")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SlamHammer and isSkillReady("SlamHammer") then
+        if firePvpRemote({ "Skill_SlamHammer", targetPlr }, true) then
+            markSkillUsed("SlamHammer")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SoulReap and isSkillReady("SoulReap") then
-        State.fireRemote({ "Skill_SoulReap", targetPlr })
-        markSkillUsed("SoulReap")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SoulReap and isSkillReady("SoulReap") then
+        if firePvpRemote({ "Skill_SoulReap", targetPlr }, true) then
+            markSkillUsed("SoulReap")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.Hellfire and isSkillReady("Hellfire") then
-        State.fireRemote({ "Skill_Hellfire", targetPlr })
-        markSkillUsed("Hellfire")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.Hellfire and isSkillReady("Hellfire") then
+        if firePvpRemote({ "Skill_Hellfire", targetPlr }, true) then
+            markSkillUsed("Hellfire")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.DragonBreath and isSkillReady("DragonBreath") then
-        State.fireRemote({ "Skill_DragonBreath", targetPlr })
-        markSkillUsed("DragonBreath")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.DragonBreath and isSkillReady("DragonBreath") then
+        if firePvpRemote({ "Skill_DragonBreath", targetPlr }, true) then
+            markSkillUsed("DragonBreath")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.QuickSlash and isSkillReady("QuickSlash") then
-        State.fireRemote({ "Skill_QuickSlash", targetPlr })
-        markSkillUsed("QuickSlash")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.QuickSlash and isSkillReady("QuickSlash") then
+        if firePvpRemote({ "Skill_QuickSlash", targetPlr }, true) then
+            markSkillUsed("QuickSlash")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
-        State.fireRemote({ "Skill_PoisonBubble", targetPlr })
-        markSkillUsed("PoisonBubble")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
+        if firePvpRemote({ "Skill_PoisonBubble", targetPlr }, true) then
+            markSkillUsed("PoisonBubble")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and type(unlocked.SpecialSkills) == "table" then
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and type(unlocked.SpecialSkills) == "table" then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             if skillsFired >= MAX_SKILLS_PER_TICK then
@@ -22094,12 +22494,15 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
             local meta = Registry.getSpecialSkillMeta(skillId)
             local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
             local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
-            if (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+            local serverUntil = pvpNetState.specialCdUntil[cdKey] or 0
+            if nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
                 local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
-                State.fireRemote({ "Skill_Special", skillId, targetArg })
-                lastSkillAt[cdKey] = nowSpecial
-                lastSpecialCastAt = nowSpecial
-                skillsFired = skillsFired + 1
+                pvpNetState.lastSpecialKey = cdKey
+                if firePvpRemote({ "Skill_Special", skillId, targetArg }, true) then
+                    lastSkillAt[cdKey] = nowSpecial
+                    lastSpecialCastAt = nowSpecial
+                    skillsFired = skillsFired + 1
+                end
             end
         end
     end
@@ -22113,34 +22516,36 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     then
         local now = os.clock()
         if (not soulAttacking) or counter.soulTargetPlr ~= targetPlr or (now - counter.lastSoulRefreshAt) >= 4.0 then
-            State.fireRemote({ "Skill_SoulAttack_Start", targetPlr })
-            soulAttacking = true
-            State.isSoulAttacking = true
-            counter.soulTargetPlr = targetPlr
-            counter.lastSoulRefreshAt = now
-            markSkillUsed("SoulAttack")
+            if firePvpRemote({ "Skill_SoulAttack_Start", targetPlr }, true) then
+                soulAttacking = true
+                State.isSoulAttacking = true
+                counter.soulTargetPlr = targetPlr
+                counter.lastSoulRefreshAt = now
+                markSkillUsed("SoulAttack")
+                skillsFired = skillsFired + 1
+            end
+        end
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SpherePunch and isSkillReady("SpherePunch") then
+        if firePvpRemote({ "Skill_SpherePunch", targetPos }, true) then
+            markSkillUsed("SpherePunch")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SpherePunch and isSkillReady("SpherePunch") then
-        State.lastSelfProjectileAt = os.clock()
-        State.fireRemote({ "Skill_SpherePunch", targetPos })
-        markSkillUsed("SpherePunch")
-        skillsFired = skillsFired + 1
-    end
-
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.BulletPunch and isSkillReady("BulletPunch") then
-        State.lastSelfProjectileAt = os.clock()
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.BulletPunch and isSkillReady("BulletPunch") then
         punchHand = (punchHand == "Left") and "Right" or "Left"
-        State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
-        markSkillUsed("BulletPunch")
-        skillsFired = skillsFired + 1
+        if firePvpRemote({ "Skill_BulletPunch", punchHand, targetPos }, true) then
+            markSkillUsed("BulletPunch")
+            skillsFired = skillsFired + 1
+        end
     end
 
     local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
         or State.combatStance == "Hover Above"
     if skillsFired < MAX_SKILLS_PER_TICK
+        and dist <= 16
         and unlocked.Punch
         and (not isHoverStance)
         and (not soulAttacking)
@@ -22148,8 +22553,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         and isSkillReady("Punch")
     then
         punchHand = (punchHand == "Left") and "Right" or "Left"
-        State.fireRemote({ "Skill_Punch", punchHand })
-        markSkillUsed("Punch")
+        if firePvpRemote({ "Skill_Punch", punchHand }, false) then
+            markSkillUsed("Punch")
+        end
     end
 end
 
@@ -22352,6 +22758,17 @@ end
 
 function RepService.destroy()
     switchSyncGen = switchSyncGen + 1
+    switchSyncReady = true
+    if pvpNetState.remoteConn then
+        pcall(function()
+            pvpNetState.remoteConn:Disconnect()
+        end)
+        pvpNetState.remoteConn = nil
+    end
+    pvpNetState.boundRemote = nil
+    pvpNetState.remoteHistory = {}
+    pvpNetState.specialCdUntil = {}
+    pvpNetState.lastSpecialKey = nil
     endCounter(false)
     clearEngagement()
     lastSettingKey = nil
@@ -22419,6 +22836,21 @@ local concurrentMsJfState = {
     zeroStreak = 0,
     backoffUntil = 0,
     modeKey = "",
+    nextMsAt = 0,
+    nextJfAt = 0,
+}
+local badServerState = {
+    path = "GenesisHub/recent_bad_servers.json",
+    loaded = false,
+    entries = {},
+}
+local privateServerState = {
+    path = "GenesisHub/private_server.json",
+    rejoinAttempted = false,
+    lastFortressAt = 0,
+    lastSavedCode = "",
+    cachedInfo = nil,
+    cachedAt = 0,
 }
 local lastRespawnFireAt = 0
 local lastThreatAlertAt = 0
@@ -23725,7 +24157,7 @@ local function ensureInsideArea(area, statKey)
     if not cf then
         return false
     end
-    local ok = Movement.tpTo(cf, { skyPlatform = useSky })
+    local ok = Movement.tpTo(cf, { skyPlatform = useSky, allowNativeSkillTp = true })
     if ok then
         State.setCurrentZone(area.label)
         State.setFarmAnchor(cf, statKey, nil, area.label)
@@ -24030,7 +24462,7 @@ local function trainBT()
                         safeReqBT = safeReqBT,
                         reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT,
                         give = chGive * (giveGrowth ^ math.max(0, vIdx - 1)),
-                        isDeath = false,
+                        isDeath = (btMode == "Death-Train" and bt < safeReqBT),
                     })
                 end
             end
@@ -24583,8 +25015,247 @@ local function ensureHopInitFailedListener()
     end
 end
 
+local function ensureBadServersLoaded()
+    if badServerState.loaded then
+        return badServerState.entries
+    end
+    badServerState.loaded = true
+    badServerState.entries = {}
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, badServerState.path)
+            if okEx and exists then
+                local okRd, raw = pcall(readfile, badServerState.path)
+                if okRd and type(raw) == "string" and #raw > 0 then
+                    local okDec, decoded = pcall(function()
+                        return HttpService:JSONDecode(raw)
+                    end)
+                    if okDec and type(decoded) == "table" then
+                        badServerState.entries = decoded
+                    end
+                end
+            end
+        end)
+    end
+    return badServerState.entries
+end
+
+local function isBadServerReason(reason)
+    local r = string.lower(tostring(reason or ""))
+    return string.find(r, "witness", 1, true) ~= nil
+        or string.find(r, "camp", 1, true) ~= nil
+        or string.find(r, "threat", 1, true) ~= nil
+        or string.find(r, "ui dodge", 1, true) ~= nil
+        or string.find(r, "grief", 1, true) ~= nil
+end
+
+local function recordBadServer(jobId, reason)
+    if type(jobId) ~= "string" or #jobId == 0 then
+        return
+    end
+    local entries = ensureBadServersLoaded()
+    local nowSec = os.time()
+    local kept = {}
+    for _, item in ipairs(entries) do
+        if type(item) == "table" and item.jobId ~= jobId and (tonumber(item.expiresAt) or 0) > nowSec then
+            table.insert(kept, item)
+        end
+    end
+    table.insert(kept, {
+        jobId = jobId,
+        reason = tostring(reason or "bad"),
+        expiresAt = nowSec + 900,
+    })
+    while #kept > 20 do
+        table.remove(kept, 1)
+    end
+    badServerState.entries = kept
+    if type(writefile) == "function" then
+        pcall(function()
+            if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder("GenesisHub")) then
+                makefolder("GenesisHub")
+            end
+            writefile(badServerState.path, HttpService:JSONEncode(kept))
+        end)
+    end
+end
+
+local function getBadServerExpiryMap()
+    local entries = ensureBadServersLoaded()
+    local nowSec = os.time()
+    local map = {}
+    for _, item in ipairs(entries) do
+        if type(item) == "table" and type(item.jobId) == "string" then
+            local exp = tonumber(item.expiresAt) or 0
+            if exp > nowSec then
+                map[item.jobId] = exp
+            end
+        end
+    end
+    return map
+end
+
+local function readSavedPrivateServer()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local ok, res = pcall(function()
+        local okEx, exists = pcall(isfile, privateServerState.path)
+        if not okEx or not exists then
+            return nil
+        end
+        local raw = readfile(privateServerState.path)
+        if type(raw) ~= "string" or #raw == 0 then
+            return nil
+        end
+        local decoded = HttpService:JSONDecode(raw)
+        if type(decoded) == "table" and type(decoded.JoinCode) == "string" and #decoded.JoinCode > 0 then
+            return decoded
+        end
+        return nil
+    end)
+    return ok and res or nil
+end
+
+local function savePrivateServerCode(code)
+    if type(code) ~= "string" or #code == 0 or code == privateServerState.lastSavedCode then
+        return
+    end
+    privateServerState.lastSavedCode = code
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(makefolder) == "function" and (type(isfolder) ~= "function" or not isfolder("GenesisHub")) then
+            makefolder("GenesisHub")
+        end
+        writefile(privateServerState.path, HttpService:JSONEncode({
+            JoinCode = code,
+            savedAt = os.time(),
+        }))
+    end)
+end
+
+function TrainService.getPrivateServerInfo(forceRefresh)
+    local now = os.clock()
+    if (not forceRefresh) and privateServerState.cachedInfo and (now - privateServerState.cachedAt) < 5.0 then
+        return privateServerState.cachedInfo
+    end
+    local info = {
+        isReserved = false,
+        serverType = "Public",
+        joinCode = "",
+        hostId = 0,
+        isLocked = false,
+        isOwner = (LocalPlayer and LocalPlayer:GetAttribute("ServerOwner") == true) or false,
+    }
+    local prevId = nil
+    local getId = getthreadidentity or getidentity or (syn and syn.get_thread_identity)
+    local setId = setthreadidentity or setidentity or (syn and syn.set_thread_identity)
+    if type(getId) == "function" then
+        local okId, idVal = pcall(getId)
+        if okId and type(idVal) == "number" then
+            prevId = idVal
+        end
+    end
+    pcall(function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        local modInst = mods and mods:FindFirstChild("PrivateServer_Module") or nil
+        if modInst and modInst:IsA("ModuleScript") then
+            local okReq, psMod = pcall(require, modInst)
+            if okReq and type(psMod) == "table" and type(psMod.VipServer_Data) == "table" then
+                local vip = psMod.VipServer_Data
+                info.serverType = tostring(vip.ServerType or "Public")
+                info.isReserved = info.serverType == "Reserved"
+                info.joinCode = type(vip.JoinCode) == "string" and vip.JoinCode or (vip.JoinCode ~= nil and tostring(vip.JoinCode) or "")
+                info.hostId = tonumber(vip.HostId) or 0
+                info.isLocked = vip.IsLocked == true
+            end
+        end
+    end)
+    if prevId ~= nil and type(setId) == "function" then
+        pcall(setId, math.max(8, prevId))
+    end
+    if info.isReserved and #info.joinCode > 0 then
+        savePrivateServerCode(info.joinCode)
+    end
+    privateServerState.cachedInfo = info
+    privateServerState.cachedAt = now
+    return info
+end
+
+function TrainService.activatePrivateFortress()
+    local info = TrainService.getPrivateServerInfo(true)
+    if not info.isReserved or not info.isOwner then
+        return false, "not_reserved_owner"
+    end
+    local actions = 0
+    if not info.isLocked then
+        if State.fireRemote({ "PrivateServerRequest", "ToggleLock", nil }) then
+            actions = actions + 1
+        end
+    end
+    if State.fireRemote({ "TogglePVP_Request", false }) then
+        actions = actions + 1
+    end
+    privateServerState.lastFortressAt = os.clock()
+    Watcher.recordAction("PRIVATE", string.format("Private Fortress activated (code=%s, locked=%s)", info.joinCode, tostring(info.isLocked or actions > 0)))
+    return true, info
+end
+
+local function stepPrivateServerFortress()
+    local info = TrainService.getPrivateServerInfo()
+    if info.isReserved then
+        if Config.get("surv_private_auto_fortress") == true and info.isOwner then
+            local now = os.clock()
+            if (not info.isLocked or privateServerState.lastFortressAt == 0) and (now - privateServerState.lastFortressAt) >= 30 then
+                TrainService.activatePrivateFortress()
+            end
+        end
+        return info
+    end
+    if not privateServerState.rejoinAttempted
+        and _G.GenesisFromTeleport == true
+        and Config.get("surv_private_auto_rejoin") == true
+    then
+        privateServerState.rejoinAttempted = true
+        local saved = readSavedPrivateServer()
+        if saved then
+            local ageSec = os.time() - (tonumber(saved.savedAt) or 0)
+            if ageSec >= 0 and ageSec < 7200 and string.match(saved.JoinCode, "^%d%d%d%d%d%d$") then
+                _G.GenesisIntentionalTeleportAt = os.clock()
+                State.fireRemote({ "PrivateServerRequest", "Join", saved.JoinCode })
+                Watcher.recordAction("PRIVATE", "Auto-rejoining Reserved Private Server " .. saved.JoinCode)
+                return info, true
+            end
+        end
+    end
+    return info, false
+end
+
+function TrainService.setProxDodgeHold(durationSec, reason)
+    local dur = math.clamp(tonumber(durationSec) or 10.0, 2.0, 60.0)
+    local now = os.clock()
+    proxDodgeUntil = math.max(proxDodgeUntil, now + dur)
+    if proxWaitStartedAt <= 0 then
+        proxWaitStartedAt = now
+    end
+    if reason then
+        Watcher.recordAction("PROX", tostring(reason))
+    end
+end
+
 function TrainService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
+    local label = tostring(reason or "Server Hop")
+    local isAdminHop = string.find(string.lower(label), "admin", 1, true) ~= nil
+    if (not isAdminHop) and Config.get("surv_private_suppress_hops") == true then
+        local psInfo = TrainService.getPrivateServerInfo()
+        if psInfo.isReserved then
+            Watcher.recordAction("HOP", "Suppressed in Reserved Private Server: " .. label)
+            return false
+        end
+    end
     local now = os.clock()
     if isHopping or (now - lastHopAt) < 15 then
         return false
@@ -24592,9 +25263,11 @@ function TrainService.triggerServerHop(reason, opts)
     if opts.isCrowdHop and now < hopScanCooldownUntil then
         return false
     end
+    if isBadServerReason(label) then
+        recordBadServer(game.JobId, label)
+    end
     lastHopAt = now
     isHopping = true
-    local label = tostring(reason or "Server Hop")
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
     if not State.isDead and not Movement.isInSafeZone() then
@@ -24609,6 +25282,8 @@ function TrainService.triggerServerHop(reason, opts)
             local fallbackMode = opts.fallbackMode or Config.get("surv_crowd_hop_fallback") or "Smart (Lower Only)"
             local currentPlayerCount = #Players:GetPlayers()
 
+            local badMap = getBadServerExpiryMap()
+            local excludedBad = {}
             local candidates = {}
             local cursor = nil
             for _ = 1, 4 do
@@ -24622,14 +25297,20 @@ function TrainService.triggerServerHop(reason, opts)
                     local playing = tonumber(srv.playing) or 0
                     local maxP = tonumber(srv.maxPlayers) or 20
                     if type(sid) == "string" and #sid > 0 and sid ~= game.JobId and not State.isServerVisited(sid) and playing > 0 and playing < maxP then
-                        table.insert(candidates, {
+                        local item = {
                             id = sid,
                             playing = playing,
                             maxPlayers = maxP,
                             ping = tonumber(srv.ping) or 9999,
-                        })
-                        if playing <= maxPlayersCap then
-                            foundUnderCap = true
+                            badExpiresAt = badMap[sid] or 0,
+                        }
+                        if item.badExpiresAt > 0 then
+                            table.insert(excludedBad, item)
+                        else
+                            table.insert(candidates, item)
+                            if playing <= maxPlayersCap then
+                                foundUnderCap = true
+                            end
                         end
                     end
                 end
@@ -24637,6 +25318,13 @@ function TrainService.triggerServerHop(reason, opts)
                 if not cursor or #tostring(cursor) == 0 or (preferLowPop and foundUnderCap) then
                     break
                 end
+            end
+
+            if #candidates == 0 and #excludedBad > 0 then
+                table.sort(excludedBad, function(a, b)
+                    return a.badExpiresAt < b.badExpiresAt
+                end)
+                candidates = excludedBad
             end
 
             local function serverScore(s)
@@ -24753,6 +25441,9 @@ end
 
 local function checkProximityThreat()
     if Movement.isInSafeZone() then
+        return false
+    end
+    if State.isCounterAttacking == true or State.activeMode == "Rep" then
         return false
     end
     local myHrp = State.getHRP()
@@ -25115,6 +25806,9 @@ local function isStaffCached(plr)
     if uid == game.CreatorId then
         return true, "CreatorId"
     end
+    if plr:GetAttribute("IsModerator") == true then
+        return true, "IsModerator"
+    end
     local char = plr.Character
     if char and char:FindFirstChild("CST_Admin_FF") ~= nil then
         return true, "CST_Admin_FF"
@@ -25242,11 +25936,14 @@ local function stepSptsTimerReset()
     lastSptsTimerResetAt = now
     task.spawn(function()
         if VirtualInputManager then
-            pcall(function()
+            local okVim = pcall(function()
                 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
                 task.wait(0.05)
                 VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
             end)
+            if okVim then
+                lastInputPingAt = os.clock()
+            end
         end
         if cachedResetTimerConn and cachedResetTimerConn.Connected and type(cachedResetTimerConn.Function) == "function" then
             pcall(cachedResetTimerConn.Function)
@@ -25338,10 +26035,16 @@ local function stepFlingRecovery()
 end
 
 function TrainService.stepSurvival()
+    _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
     ensureRejoinBlocker()
     stepSptsTimerReset()
     verifyPendingLegWeight()
     if checkAdminGuard() then
+        return true
+    end
+    local _, privateRejoining = stepPrivateServerFortress()
+    if privateRejoining then
+        State.setDoing("Rejoining Private Server", "Private")
         return true
     end
     stepHumanInputPing()
@@ -25410,7 +26113,7 @@ function TrainService.stepSurvival()
                 end
                 Watcher.recordAction("RESPAWN", "Skipped return spot (player nearby)")
             else
-                Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
+                Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
                 if State.lastFarmAnchor.toolName then
                     TrainService.equipToolNow(State.lastFarmAnchor.toolName)
                 end
@@ -25558,7 +26261,7 @@ function TrainService.stepSurvival()
                 evadeState.reason = nil
                 State.isEvading = false
                 if State.lastFarmAnchor and State.lastFarmAnchor.cframe then
-                    Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true })
+                    Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
                 end
                 Watcher.recordAction("EVADE", "HP recovered, resuming farm")
             else
@@ -25723,13 +26426,27 @@ function TrainService.stepConcurrentMsJf()
         concurrentMsJfState.backoffUntil = 0
         concurrentMsJfState.lastMs = State.getStat("MS")
         concurrentMsJfState.lastJf = State.getStat("JF")
+        concurrentMsJfState.nextMsAt = 0
+        concurrentMsJfState.nextJfAt = 0
     end
     if now < concurrentMsJfState.backoffUntil then
         return
     end
-    local lastAnyMsJfAt = math.max(lastConcurrentMsJfAt, lastMsJfAt)
-    if (now - lastAnyMsJfAt) < REMOTE_MS_JF_COOLDOWN then
+    local doMs = now >= (concurrentMsJfState.nextMsAt or 0)
+    local doJf = now >= (concurrentMsJfState.nextJfAt or 0)
+    if not doMs and not doJf then
         return
+    end
+    if doMs then
+        local msInterval = 2.08 + (math.random() * 0.37)
+        concurrentMsJfState.nextMsAt = now + msInterval
+        if (concurrentMsJfState.nextJfAt or 0) <= now then
+            concurrentMsJfState.nextJfAt = now + 0.35 + (math.random() * 0.45)
+            doJf = false
+        end
+    elseif doJf then
+        local jfInterval = 2.08 + (math.random() * 0.37)
+        concurrentMsJfState.nextJfAt = now + jfInterval
     end
     lastConcurrentMsJfAt = now
     lastMsJfAt = now
@@ -25752,9 +26469,12 @@ function TrainService.stepConcurrentMsJf()
     concurrentMsJfState.lastMs = curMs
     concurrentMsJfState.lastJf = curJf
     verifyPendingLegWeight()
-    local bestWeight = ensureDesiredLegWeight()
-    State.fireRemote({ "Add_MS_Request" })
-    State.fireRemote({ "Add_JF_Request" })
+    ensureDesiredLegWeight()
+    if doMs then
+        State.fireRemote({ "Add_MS_Request" })
+    elseif doJf then
+        State.fireRemote({ "Add_JF_Request" })
+    end
 end
 
 function TrainService.cleanupIfIdle()

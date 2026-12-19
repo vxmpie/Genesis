@@ -16,6 +16,10 @@ RadarService.INSPECT_TOOLTIP = "Ignores spoofable Rank Badge; enemy FS/PP is ser
 
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
+local spectateState = {
+    removingConn = nil,
+    charConn = nil,
+}
 
 -- --- Player Discovery ---
 function RadarService.getPlayerList()
@@ -41,6 +45,9 @@ function RadarService.getPlayerList()
             end
             if KillLogService.isEnemySquadMember(plr) then
                 table.insert(tags, "[ENEMY]")
+            end
+            if plr:GetAttribute("IsModerator") == true then
+                table.insert(tags, "[MOD]")
             end
             local tagSuffix = (#tags > 0) and (" " .. table.concat(tags, " ")) or ""
             local label = string.format("%s (%s)%s", plr.Name, distStr, tagSuffix)
@@ -121,7 +128,8 @@ function RadarService.inspectPlayer(plr)
     local maxHp = State.getPlayerRealMaxHp(hum)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
-    local isInvisible = (head and head:IsA("BasePart") and head.Transparency >= 0.5) or false
+    local invisAttr = plr:GetAttribute("SPTS_Invisible")
+    local isInvisible = type(invisAttr) == "number" and invisAttr > 0
 
     local equipped = {}
     if char then
@@ -153,7 +161,8 @@ function RadarService.inspectPlayer(plr)
         verdictColor = "#60A5FA"
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * 2
-        local ppMelt = hasSoul and localPP >= maxHp * 2
+        local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
+        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP > enemyInvisPP
         if fsOneShot or ppMelt then
             if ppMelt and ((not fsOneShot) or localPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
@@ -161,7 +170,7 @@ function RadarService.inspectPlayer(plr)
                 verdict = "YOU CAN 1-SHOT (FS)"
             end
             verdictColor = "#4ADE80"
-        elseif localFS >= maxHp * 0.5 or (hasSoul and localPP >= maxHp * 0.5) then
+        elseif localFS >= maxHp * 0.5 then
             verdict = "EVEN FIGHT"
             verdictColor = "#F5B82E"
         else
@@ -204,22 +213,37 @@ function RadarService.formatInspectText(plr)
     return string.format(
         '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s',
         info.verdictColor,
-        info.name,
-        info.displayName,
+        State.escapeRichText(info.name),
+        State.escapeRichText(info.displayName),
         distStr,
         info.verdictColor,
-        info.verdict,
-        info.status,
+        State.escapeRichText(info.verdict),
+        State.escapeRichText(info.status),
         repStr,
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
         hpPct,
         State.formatNumber(info.maxHp),
-        gearStr
+        State.escapeRichText(gearStr)
     )
 end
 
 -- --- Spectate & Teleport ---
+local function clearSpectateConns()
+    if spectateState.removingConn then
+        pcall(function()
+            spectateState.removingConn:Disconnect()
+        end)
+        spectateState.removingConn = nil
+    end
+    if spectateState.charConn then
+        pcall(function()
+            spectateState.charConn:Disconnect()
+        end)
+        spectateState.charConn = nil
+    end
+end
+
 function RadarService.setSpectate(plr)
     local cam = Workspace.CurrentCamera
     if not cam then
@@ -233,7 +257,25 @@ function RadarService.setSpectate(plr)
     if not hum then
         return false
     end
+    clearSpectateConns()
     spectatingPlayer = plr
+    spectateState.removingConn = Players.PlayerRemoving:Connect(function(removed)
+        if removed == spectatingPlayer then
+            RadarService.stopSpectate()
+        end
+    end)
+    spectateState.charConn = plr.CharacterAdded:Connect(function(newChar)
+        if spectatingPlayer ~= plr then
+            return
+        end
+        local newHum = newChar:WaitForChild("Humanoid", 5)
+        local curCam = Workspace.CurrentCamera
+        if spectatingPlayer == plr and newHum and curCam then
+            pcall(function()
+                curCam.CameraSubject = newHum
+            end)
+        end
+    end)
     pcall(function()
         cam.CameraSubject = hum
     end)
@@ -242,6 +284,7 @@ function RadarService.setSpectate(plr)
 end
 
 function RadarService.stopSpectate()
+    clearSpectateConns()
     spectatingPlayer = nil
     local cam = Workspace.CurrentCamera
     local myHum = State.getHumanoid()
@@ -265,7 +308,14 @@ function RadarService.tpToPlayer(plr)
     if not hrp then
         return false
     end
-    local ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = false })
+    local targetHum = plr.Character:FindFirstChildOfClass("Humanoid")
+    local useSky = (targetHum ~= nil and targetHum.FloorMaterial == Enum.Material.Air) or hrp.Position.Y > 180
+    local ok = false
+    if useSky then
+        ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = true })
+    else
+        ok = Movement.tpTo(CFrame.new(hrp.Position + Vector3.new(0, 4, 4)), { skyPlatform = false })
+    end
     if ok then
         Watcher.recordAction("RADAR", "Teleported to " .. plr.Name)
     end

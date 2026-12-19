@@ -456,7 +456,16 @@ function GearService.rollPack(packId, count, opts)
         local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
         local allowProximity = not (type(opts) == "table" and opts.noProximityFallback == true)
         local isForceRoll = type(opts) == "table" and opts.force == true
-        local deferNpcTp = (not isForceRoll) and (State.isCombatEngaged == true or State.isEvading == true or State.isCombatRetreating == true or State.isUltraInstinctDodging == true)
+        local deferNpcTp = (not isForceRoll) and (
+            State.isCombatEngaged == true
+            or State.isEvading == true
+            or State.isCombatRetreating == true
+            or State.isUltraInstinctDodging == true
+            or State.isQuestTalking == true
+            or State.isDead == true
+            or State.isCounterAttacking == true
+            or State.uiDodgeHopRequested == true
+        )
 
         local function fireNearNpc()
             if not npcPos or not hrp then
@@ -727,7 +736,15 @@ function GearService.stepAuto()
         end
     end
 
-    if Config.get("pack_auto_roll") == true and not isAutoRolling and now >= rollBackoffUntil and (now - lastRollAt) >= 2.0 then
+    if Config.get("pack_auto_roll") == true
+        and not isAutoRolling
+        and not State.isQuestTalking
+        and not State.isDead
+        and not State.isCounterAttacking
+        and not State.uiDodgeHopRequested
+        and now >= rollBackoffUntil
+        and (now - lastRollAt) >= 2.0
+    then
         local packId = tonumber(Config.get("pack_id")) or 1
         local wantSmartCollection = Config.get("pack_smart_collection") == true
         local wantStop = Config.get("pack_stop_when_owned") == true

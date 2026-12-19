@@ -15,6 +15,7 @@ local LocalPlayer = Players.LocalPlayer
 local STALL_BLACKLIST_SEC = 4.5
 local BLACKLIST_DURATION_SEC = 120.0
 local MAX_SKILLS_PER_TICK = 3
+local MAX_REMOTES_PER_SEC = 12
 
 -- --- Module ---
 local RepService = {}
@@ -27,12 +28,20 @@ local engagedLastDmgAt = 0
 local lastDeathCount = 0
 local lastSettingKey = nil
 local switchSyncGen = 0
+local switchSyncReady = true
 local emptySinceAt = 0
 local soulAttacking = false
 local punchHand = "Left"
 local lastSkillAt = {}
 local lastSpecialCastAt = 0
 local blacklistUntil = {}
+local pvpNetState = {
+    remoteHistory = {},
+    specialCdUntil = {},
+    lastSpecialKey = nil,
+    boundRemote = nil,
+    remoteConn = nil,
+}
 local counter = {
     target = nil,
     expiresAt = 0,
@@ -51,6 +60,72 @@ end
 
 local function markSkillUsed(skillName)
     lastSkillAt[skillName] = os.clock()
+end
+
+local function consumeRemoteBudget()
+    local now = os.clock()
+    local hist = pvpNetState.remoteHistory
+    for i = #hist, 1, -1 do
+        if (now - hist[i]) >= 1.0 then
+            table.remove(hist, i)
+        end
+    end
+    if #hist >= MAX_REMOTES_PER_SEC then
+        return false
+    end
+    table.insert(hist, now)
+    return true
+end
+
+local function firePvpRemote(payload, markProjectile)
+    if not consumeRemoteBudget() then
+        return false
+    end
+    if markProjectile then
+        State.lastSelfProjectileAt = os.clock()
+    end
+    return State.fireRemote(payload)
+end
+
+local function ensureSpecialRemoteBound()
+    local remote = State.getRemote()
+    if not remote or not remote:IsA("RemoteEvent") then
+        return
+    end
+    if pvpNetState.boundRemote == remote and pvpNetState.remoteConn then
+        return
+    end
+    if pvpNetState.remoteConn then
+        pcall(function()
+            pvpNetState.remoteConn:Disconnect()
+        end)
+        pvpNetState.remoteConn = nil
+    end
+    pvpNetState.boundRemote = remote
+    local ok, conn = pcall(function()
+        return remote.OnClientEvent:Connect(function(arg1, arg2, arg3, arg4)
+            local p1, p3, p4 = arg1, arg3, arg4
+            if type(arg1) == "table" then
+                p1, p3, p4 = arg1[1], arg1[3], arg1[4]
+            end
+            if p1 == "SpecialCastOk" then
+                local cdKey = tostring(p3 or "SpecialSkillAt")
+                local cdSec = tonumber(p4) or 0
+                if cdSec > 0 then
+                    pvpNetState.specialCdUntil[cdKey] = os.clock() + cdSec + 0.04
+                end
+            elseif p1 == "SpecialCooldownWarn" then
+                local warnKey = pvpNetState.lastSpecialKey
+                if warnKey then
+                    local cur = pvpNetState.specialCdUntil[warnKey] or os.clock()
+                    pvpNetState.specialCdUntil[warnKey] = math.max(cur, os.clock()) + 0.35
+                end
+            end
+        end)
+    end)
+    if ok and conn then
+        pvpNetState.remoteConn = conn
+    end
 end
 
 local function endSoulAttack()
@@ -108,16 +183,12 @@ local function isSafeToEngage(hum, unlocked)
     end
     local maxHp = State.getPlayerRealMaxHp(hum)
     if maxHp <= 0 then
-        maxHp = 100
+        return false
     end
     local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
     local mult = State.getDamageMultiplier()
     local myFS = State.getStat("FS") * mult
-    local myPP = State.getStat("PP") * mult
     if myFS >= (maxHp * safetyMult) then
-        return true
-    end
-    if unlocked.SoulAttack and myPP >= (maxHp * 2.0) then
         return true
     end
     return false
@@ -153,8 +224,10 @@ local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
         end
     end
     if #pending == 0 then
+        switchSyncReady = true
         return
     end
+    switchSyncReady = false
     task.spawn(function()
         for i, item in ipairs(pending) do
             if myGen ~= switchSyncGen then
@@ -167,6 +240,9 @@ local function applyDamageSwitches(dmgHeroes, dmgVillains, dmgInnocents)
                     return
                 end
             end
+        end
+        if myGen == switchSyncGen then
+            switchSyncReady = true
         end
     end)
 end
@@ -263,10 +339,22 @@ function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
     end
     local data = State.getClientData()
     local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    local savedHeroes = false
+    if settings and settings.DmgHeroes ~= nil then
+        savedHeroes = settings.DmgHeroes == true
+    end
+    local savedVillains = true
+    if settings and settings.DmgVillains ~= nil then
+        savedVillains = settings.DmgVillains == true
+    end
+    local savedInnocents = false
+    if settings and settings.DmgInnocents ~= nil then
+        savedInnocents = settings.DmgInnocents == true
+    end
     counter.savedSwitches = {
-        DmgHeroes = (settings and settings.DmgHeroes ~= nil) and (settings.DmgHeroes == true) or true,
-        DmgVillains = (settings and settings.DmgVillains ~= nil) and (settings.DmgVillains == true) or true,
-        DmgInnocents = (settings and settings.DmgInnocents ~= nil) and (settings.DmgInnocents == true) or true,
+        DmgHeroes = savedHeroes,
+        DmgVillains = savedVillains,
+        DmgInnocents = savedInnocents,
     }
     local dur = math.clamp(tonumber(timeoutSec) or tonumber(Config.get("surv_auto_counter_timeout")) or 6, 3, 12)
     counter.target = attackerPlr
@@ -352,6 +440,10 @@ local function getPvPAimPos(targetHrp)
 end
 
 local function attackPlayer(targetPlr, targetHrp, unlocked)
+    if not switchSyncReady then
+        return
+    end
+    ensureSpecialRemoteBound()
     local targetPos = getPvPAimPos(targetHrp)
     local myChar = State.getCharacter()
     local myHrp = State.getHRP()
@@ -372,55 +464,63 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         and myChar:FindFirstChild("KillingIntentPart") == nil
         and isSkillReady("KillingIntent")
     then
-        State.fireRemote({ "Skill_KillingIntent_Start" })
-        counter.killingIntentActive = true
-        State.isKillingIntentActive = true
-        markSkillUsed("KillingIntent")
+        if firePvpRemote({ "Skill_KillingIntent_Start" }, false) then
+            counter.killingIntentActive = true
+            State.isKillingIntentActive = true
+            markSkillUsed("KillingIntent")
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SwordRain and isSkillReady("SwordRain") then
-        State.fireRemote({ "Skill_SwordRain", targetPlr })
-        markSkillUsed("SwordRain")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SwordRain and isSkillReady("SwordRain") then
+        if firePvpRemote({ "Skill_SwordRain", targetPlr }, true) then
+            markSkillUsed("SwordRain")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SlamHammer and isSkillReady("SlamHammer") then
-        State.fireRemote({ "Skill_SlamHammer", targetPlr })
-        markSkillUsed("SlamHammer")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SlamHammer and isSkillReady("SlamHammer") then
+        if firePvpRemote({ "Skill_SlamHammer", targetPlr }, true) then
+            markSkillUsed("SlamHammer")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SoulReap and isSkillReady("SoulReap") then
-        State.fireRemote({ "Skill_SoulReap", targetPlr })
-        markSkillUsed("SoulReap")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SoulReap and isSkillReady("SoulReap") then
+        if firePvpRemote({ "Skill_SoulReap", targetPlr }, true) then
+            markSkillUsed("SoulReap")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.Hellfire and isSkillReady("Hellfire") then
-        State.fireRemote({ "Skill_Hellfire", targetPlr })
-        markSkillUsed("Hellfire")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.Hellfire and isSkillReady("Hellfire") then
+        if firePvpRemote({ "Skill_Hellfire", targetPlr }, true) then
+            markSkillUsed("Hellfire")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.DragonBreath and isSkillReady("DragonBreath") then
-        State.fireRemote({ "Skill_DragonBreath", targetPlr })
-        markSkillUsed("DragonBreath")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.DragonBreath and isSkillReady("DragonBreath") then
+        if firePvpRemote({ "Skill_DragonBreath", targetPlr }, true) then
+            markSkillUsed("DragonBreath")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.QuickSlash and isSkillReady("QuickSlash") then
-        State.fireRemote({ "Skill_QuickSlash", targetPlr })
-        markSkillUsed("QuickSlash")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.QuickSlash and isSkillReady("QuickSlash") then
+        if firePvpRemote({ "Skill_QuickSlash", targetPlr }, true) then
+            markSkillUsed("QuickSlash")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
-        State.fireRemote({ "Skill_PoisonBubble", targetPlr })
-        markSkillUsed("PoisonBubble")
-        skillsFired = skillsFired + 1
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.PoisonBubble and isSkillReady("PoisonBubble") then
+        if firePvpRemote({ "Skill_PoisonBubble", targetPlr }, true) then
+            markSkillUsed("PoisonBubble")
+            skillsFired = skillsFired + 1
+        end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and type(unlocked.SpecialSkills) == "table" then
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and type(unlocked.SpecialSkills) == "table" then
         local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             if skillsFired >= MAX_SKILLS_PER_TICK then
@@ -433,12 +533,15 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
             local meta = Registry.getSpecialSkillMeta(skillId)
             local cdKey = meta.cdKey or ("Special_" .. tostring(skillId))
             local cdSec = (meta.cooldown or Registry.getSpecialSkillCooldown(skillId)) * speedMult
-            if (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
+            local serverUntil = pvpNetState.specialCdUntil[cdKey] or 0
+            if nowSpecial >= serverUntil and (nowSpecial - (lastSkillAt[cdKey] or 0)) >= cdSec then
                 local targetArg = (meta.aimPoint == true) and targetPos or targetPlr
-                State.fireRemote({ "Skill_Special", skillId, targetArg })
-                lastSkillAt[cdKey] = nowSpecial
-                lastSpecialCastAt = nowSpecial
-                skillsFired = skillsFired + 1
+                pvpNetState.lastSpecialKey = cdKey
+                if firePvpRemote({ "Skill_Special", skillId, targetArg }, true) then
+                    lastSkillAt[cdKey] = nowSpecial
+                    lastSpecialCastAt = nowSpecial
+                    skillsFired = skillsFired + 1
+                end
             end
         end
     end
@@ -452,34 +555,36 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     then
         local now = os.clock()
         if (not soulAttacking) or counter.soulTargetPlr ~= targetPlr or (now - counter.lastSoulRefreshAt) >= 4.0 then
-            State.fireRemote({ "Skill_SoulAttack_Start", targetPlr })
-            soulAttacking = true
-            State.isSoulAttacking = true
-            counter.soulTargetPlr = targetPlr
-            counter.lastSoulRefreshAt = now
-            markSkillUsed("SoulAttack")
+            if firePvpRemote({ "Skill_SoulAttack_Start", targetPlr }, true) then
+                soulAttacking = true
+                State.isSoulAttacking = true
+                counter.soulTargetPlr = targetPlr
+                counter.lastSoulRefreshAt = now
+                markSkillUsed("SoulAttack")
+                skillsFired = skillsFired + 1
+            end
+        end
+    end
+
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.SpherePunch and isSkillReady("SpherePunch") then
+        if firePvpRemote({ "Skill_SpherePunch", targetPos }, true) then
+            markSkillUsed("SpherePunch")
             skillsFired = skillsFired + 1
         end
     end
 
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.SpherePunch and isSkillReady("SpherePunch") then
-        State.lastSelfProjectileAt = os.clock()
-        State.fireRemote({ "Skill_SpherePunch", targetPos })
-        markSkillUsed("SpherePunch")
-        skillsFired = skillsFired + 1
-    end
-
-    if skillsFired < MAX_SKILLS_PER_TICK and unlocked.BulletPunch and isSkillReady("BulletPunch") then
-        State.lastSelfProjectileAt = os.clock()
+    if skillsFired < MAX_SKILLS_PER_TICK and dist <= 600 and unlocked.BulletPunch and isSkillReady("BulletPunch") then
         punchHand = (punchHand == "Left") and "Right" or "Left"
-        State.fireRemote({ "Skill_BulletPunch", punchHand, targetPos })
-        markSkillUsed("BulletPunch")
-        skillsFired = skillsFired + 1
+        if firePvpRemote({ "Skill_BulletPunch", punchHand, targetPos }, true) then
+            markSkillUsed("BulletPunch")
+            skillsFired = skillsFired + 1
+        end
     end
 
     local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
         or State.combatStance == "Hover Above"
     if skillsFired < MAX_SKILLS_PER_TICK
+        and dist <= 16
         and unlocked.Punch
         and (not isHoverStance)
         and (not soulAttacking)
@@ -487,8 +592,9 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
         and isSkillReady("Punch")
     then
         punchHand = (punchHand == "Left") and "Right" or "Left"
-        State.fireRemote({ "Skill_Punch", punchHand })
-        markSkillUsed("Punch")
+        if firePvpRemote({ "Skill_Punch", punchHand }, false) then
+            markSkillUsed("Punch")
+        end
     end
 end
 
@@ -691,6 +797,17 @@ end
 
 function RepService.destroy()
     switchSyncGen = switchSyncGen + 1
+    switchSyncReady = true
+    if pvpNetState.remoteConn then
+        pcall(function()
+            pvpNetState.remoteConn:Disconnect()
+        end)
+        pvpNetState.remoteConn = nil
+    end
+    pvpNetState.boundRemote = nil
+    pvpNetState.remoteHistory = {}
+    pvpNetState.specialCdUntil = {}
+    pvpNetState.lastSpecialKey = nil
     endCounter(false)
     clearEngagement()
     lastSettingKey = nil

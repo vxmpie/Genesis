@@ -438,7 +438,44 @@ local function attachIncomingSpy()
 end
 
 local function ensureNamecallHook()
-    if namecallHookInstalled then
+    local state = _G.GenesisDumperNamecallState
+    if type(state) ~= "table" then
+        state = {
+            installed = false,
+            delegate = nil,
+        }
+        _G.GenesisDumperNamecallState = state
+    end
+
+    state.delegate = function(self, method, oldNamecall, ...)
+        if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
+            return true, nil
+        end
+
+        if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+            return false, nil
+        end
+
+        if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+            local isEvent = (method == "FireServer" and isRemoteEventLike(self))
+            local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
+            if isEvent or isFunc then
+                local isExec = false
+                if type(checkcaller) == "function" then
+                    local okCaller, res = pcall(checkcaller)
+                    if okCaller then
+                        isExec = res == true
+                    end
+                end
+                recordSpyCall(self, method, "C->S", isExec, ...)
+            end
+        end
+
+        return false, nil
+    end
+
+    if state.installed == true then
+        namecallHookInstalled = true
         return true
     end
     if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(getnamecallmethod) ~= "function" then
@@ -449,34 +486,20 @@ local function ensureNamecallHook()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             local method = getnamecallmethod()
-            if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
-                return nil
-            end
-
-            if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
-                return oldNamecall(self, ...)
-            end
-
-            if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
-                local isEvent = (method == "FireServer" and isRemoteEventLike(self))
-                local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
-                if isEvent or isFunc then
-                    local isExec = false
-                    if type(checkcaller) == "function" then
-                        local okCaller, res = pcall(checkcaller)
-                        if okCaller then
-                            isExec = res == true
-                        end
-                    end
-                    recordSpyCall(self, method, "C->S", isExec, ...)
+            local curState = _G.GenesisDumperNamecallState
+            local delegate = type(curState) == "table" and curState.delegate or nil
+            if type(delegate) == "function" then
+                local blocked, retVal = delegate(self, method, oldNamecall, ...)
+                if blocked == true then
+                    return retVal
                 end
             end
-
             return oldNamecall(self, ...)
         end))
     end)
 
     if ok then
+        state.installed = true
         namecallHookInstalled = true
     end
     return ok
@@ -1989,11 +2012,24 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     end
 
     local prevVer = tonumber(entry.lastPlaceVersion) or curVer
-    if not cfg.enabled or curVer == prevVer then
+    if curVer <= 0 or not cfg.enabled or curVer <= prevVer then
         entry.lastCheckedAt = os.date("%Y-%m-%d %X")
         entry.gameName = info.gameName
         entry.cleanName = info.cleanName
         UniversalDumper.saveGuardConfig(cfg)
+        if entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
+            pcall(opts.onUpdateDetected, {
+                updated = true,
+                pendingAudit = true,
+                placeId = info.placeId,
+                gameName = info.gameName,
+                cleanName = info.cleanName,
+                prevVersion = tonumber(entry.prevVersion) or prevVer,
+                newVersion = prevVer,
+                updatedIso = entry.updatedIso or info.updatedIso,
+                autoPause = true,
+            })
+        end
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
@@ -2023,7 +2059,9 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     end
 
     entry.prevVersion = prevVer
-    entry.lastPlaceVersion = curVer
+    if cfg.autoDump ~= true then
+        entry.lastPlaceVersion = curVer
+    end
     entry.updatedIso = info.updatedIso
     entry.lastDetectedAt = os.date("%Y-%m-%d %X")
     entry.pendingAudit = true
@@ -2035,7 +2073,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         autoPause = cfg.autoPause == true,
         placeVersion = curVer,
         prevVersion = prevVer,
-        lastPlaceVersion = curVer,
+        lastPlaceVersion = entry.lastPlaceVersion,
         updated = true,
         dumping = cfg.autoDump == true,
         pendingAudit = true,
@@ -2066,12 +2104,22 @@ function UniversalDumper.checkAndGuardUpdate(opts)
             local freshCfg = UniversalDumper.loadGuardConfig()
             local freshEntry = freshCfg.places[placeKey]
             if type(freshEntry) == "table" then
-                freshEntry.lastDumpDir = okDump and outDir or nil
+                if okDump == true then
+                    freshEntry.lastPlaceVersion = curVer
+                    freshEntry.lastDumpDir = outDir
+                else
+                    freshEntry.lastDumpDir = nil
+                end
                 freshEntry.lastDiffSummary = diffSummary
                 UniversalDumper.saveGuardConfig(freshCfg)
             end
             lastGuardStatus.dumping = false
-            lastGuardStatus.lastDumpDir = okDump and outDir or nil
+            if okDump == true then
+                lastGuardStatus.lastPlaceVersion = curVer
+                lastGuardStatus.lastDumpDir = outDir
+            else
+                lastGuardStatus.lastDumpDir = nil
+            end
             lastGuardStatus.lastDiffSummary = diffSummary
 
             local wh = pickWebhook()

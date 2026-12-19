@@ -3,6 +3,7 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
+local Config = require("config")
 local Registry = require("registry")
 local State = require("state")
 
@@ -28,6 +29,7 @@ local noclipConn = nil
 local noclipOriginalCollide = {}
 local cachedBounds = nil
 local cachedBoundsAt = 0
+local lastNativeSkillTpAt = 0
 
 -- --- Noclip Management ---
 function Movement.setNoclip(enabled)
@@ -233,6 +235,36 @@ function Movement.tpTo(targetCFrame, opts)
         Movement.hideSkyPad()
     end
 
+    local dist = (hrp.Position - safeCf.Position).Magnitude
+    local now = os.clock()
+    local nativeCd = State.hasFastSkillSpeed() and 0.45 or 0.95
+    local canNativeTp = Config.get("surv_native_skill_tp") == true
+        and type(opts) == "table"
+        and opts.allowNativeSkillTp == true
+        and dist >= 80
+        and State.getStat("MS") >= 10000
+        and State.getStat("MainQuestNo") >= 9
+        and not State.isSoulAttacking
+        and not State.isKillingIntentActive
+        and (now - lastNativeSkillTpAt) >= nativeCd
+
+    if canNativeTp then
+        lastNativeSkillTpAt = now
+        State.fireRemote({ "Skill_Teleport", safeCf.Position, true })
+        if opts.nonBlocking ~= true then
+            task.wait(0.06)
+        end
+        local curHrp = State.getHRP()
+        if curHrp and (curHrp.Position - safeCf.Position).Magnitude > 18 then
+            pcall(function()
+                curHrp.AssemblyLinearVelocity = Vector3.zero
+                curHrp.AssemblyAngularVelocity = Vector3.zero
+                curHrp.CFrame = safeCf
+            end)
+        end
+        return true
+    end
+
     pcall(function()
         hrp.AssemblyLinearVelocity = Vector3.zero
         hrp.AssemblyAngularVelocity = Vector3.zero
@@ -253,7 +285,7 @@ end
 
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true, allowNativeSkillTp = true })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -268,7 +300,7 @@ function Movement.tpToSafeZone()
     Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false, allowNativeSkillTp = true })
     end
     return Movement.tpToSkyPerch()
 end
@@ -279,7 +311,7 @@ function Movement.tpToOutsideSafeZone()
     if sz and sz:IsA("BasePart") then
         local offsetX = (sz.Size.X * 0.5) + 18
         local targetPos = sz.Position + Vector3.new(offsetX, 6, 0)
-        return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true })
+        return Movement.tpTo(CFrame.new(targetPos), { skyPlatform = true, allowNativeSkillTp = true })
     end
     return Movement.tpToSkyPerch()
 end
@@ -336,6 +368,7 @@ end
 function Movement.cleanup()
     Movement.setNoclip(false)
     Movement.invalidateBoundsCache()
+    lastNativeSkillTpAt = 0
     if skyPad then
         pcall(function()
             skyPad:Destroy()

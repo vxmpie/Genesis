@@ -2397,11 +2397,12 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
     surv_block = train_src.split("function TrainService.stepSurvival()", 1)[1].split("function TrainService.isConcurrentMsJfBlocked()", 1)[0]
 
     check(
-        "v5.5 TrainService: unequipTrainingLocks in trainMSorJF & non-Fly trainBT + coordinated MS/JF cooldown",
+        "v5.5 TrainService: unequipTrainingLocks in trainMSorJF & non-Fly trainBT + staggered MS/JF timers",
         "TrainService.unequipTrainingLocks()" in train_ms_jf_block
         and "TrainService.unequipTrainingLocks()" in train_bt_block
         and "lastConcurrentMsJfAt = now" in train_ms_jf_block
-        and "math.max(lastConcurrentMsJfAt, lastMsJfAt)" in conc_block
+        and "concurrentMsJfState.nextMsAt" in conc_block
+        and "concurrentMsJfState.nextJfAt" in conc_block
         and "lastMsJfAt = now" in conc_block,
     )
     check(
@@ -4148,6 +4149,145 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
     )
 
 
+def test_v7_0_wave1_safety_and_stealth() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    reconnect_src = (UTILS_DIR / "reconnect.lua").read_text(encoding="utf-8")
+    loader_src = (ROBLOX_DIR / "loader.lua").read_text(encoding="utf-8")
+
+    fire_sig_block = quest_src.split("local function fireSignalConnections(", 1)[1].split("local function clickGuiButton(", 1)[0]
+    mq_ready_block = quest_src.split("local function isMainQuestReady(", 1)[1].split("function QuestService.isMainQuestReady()", 1)[0]
+    walk_sath_block = quest_src.split("local function walkToSathNatural(", 1)[1].split("-- --- Manual & Auto Claimers ---", 1)[0]
+    claim_main_block = quest_src.split("function QuestService.claimMainNow(", 1)[1].split("local function findPeriodicReq(", 1)[0]
+    check(
+        "v7.0 Wave 1: QuestTalkStartHackCheck & MainQuest strictness (quest_service + gear_service)",
+        "local firedOk = false" in fire_sig_block
+        and "if (not firedOk) and type(conn.Function)" in fire_sig_block
+        and "return mq.No == 0 or mq.Done == true" in mq_ready_block
+        and '"EquipWeight_Request", 0' in walk_sath_block
+        and "liveFrame.Visible = false" in claim_main_block
+        and "hum.WalkSpeed = 16" in claim_main_block
+        and "State.isQuestTalking == true" in gear_src
+        and "State.isCounterAttacking == true" in gear_src
+        and "State.uiDodgeHopRequested == true" in gear_src,
+    )
+
+    staff_block = train_src.split("local function isStaffCached(", 1)[1].split("local function checkAdminGuard(", 1)[0]
+    reset_timer_block = train_src.split("local function stepSptsTimerReset()", 1)[1].split("local function checkKillLogThreat()", 1)[0]
+    conc_block = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split("function TrainService.cleanupIfIdle()", 1)[0]
+    check(
+        "v7.0 Wave 1: TrainService IsModerator, shared InputPing, staggered MS/JF, dynamic BT isDeath, bad server blacklist",
+        'GetAttribute("IsModerator") == true' in staff_block
+        and "lastInputPingAt = os.clock()" in reset_timer_block
+        and "2.08 + (math.random() * 0.37)" in conc_block
+        and "0.35 + (math.random() * 0.45)" in conc_block
+        and "isDeath = (btMode == \"Death-Train\" and bt < safeReqBT)" in train_src
+        and "GenesisHub/recent_bad_servers.json" in train_src
+        and "expiresAt = nowSec + 900" in train_src
+        and "if State.isCounterAttacking == true or State.activeMode == \"Rep\" then" in train_src
+        and "function TrainService.setProxDodgeHold(" in train_src,
+    )
+
+    check(
+        "v7.0 Wave 1: KillLogService smart polling, save-loaded Setting sync, revenge TP stamp, & RichText escape",
+        "local AUTO_REFRESH_SEC = 30.0" in killlog_src
+        and "function KillLogService.setUiActive(" in killlog_src
+        and "State.isSaveLoaded()" in killlog_src
+        and "appliedAllyFriendlyFire = false" in killlog_src.split("function KillLogService.destroy()", 1)[1]
+        and "_G.GenesisIntentionalTeleportAt = os.clock()" in killlog_src.split("function KillLogService.warpToRevenge(", 1)[1].split("function KillLogService.toggleTag(", 1)[0]
+        and "and not KillLogService.isAllySquadMember(plr)" in killlog_src.split("function KillLogService.getThreatSummary()", 1)[1].split("function KillLogService.getSummaryText()", 1)[0]
+        and "State.escapeRichText(relStatusText)" in killlog_src
+        and "State.escapeRichText(dataStatusText)" in killlog_src,
+    )
+
+    dodge_step_block = dodge_src.split("function DodgeService.step()", 1)[1].split("function DodgeService.isDodging()", 1)[0]
+    vfx_block = dodge_src.split('elseif evt == "SpecialVFX" then', 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    check(
+        "v7.0 Wave 1: DodgeService removes Anchored override, strict SpecialVFX, lazy RemoteEvent, campHoldHandler",
+        "myHrp.Anchored = false" not in dodge_step_block
+        and "ensureRemoteBound()" in dodge_step_block
+        and "IGNORED_SPECIAL_VFX" in vfx_block
+        and "GateRepel = true" in dodge_src
+        and "BurnKill = true" in dodge_src
+        and "function DodgeService.setCampHoldHandler(" in dodge_src
+        and "campHoldHandler" in dodge_step_block
+        and "LocalPlayer.Character ~= char" in dodge_src
+        and "isNearLiveMob(myHrp.Position, 28)" in dodge_src
+        and "attempt < 3" in dodge_src,
+    )
+
+    safe_engage_block = rep_src.split("local function isSafeToEngage(", 1)[1].split("local function matchesSide(", 1)[0]
+    engage_block = rep_src.split("function RepService.engageCounterTarget(", 1)[1].split("function RepService.hasActiveCounter()", 1)[0]
+    atk_block = rep_src.split("local function attackPlayer(", 1)[1].split("-- --- Telemetry", 1)[0]
+    check(
+        "v7.0 Wave 1: RepService savedSwitches fix, safe engage, remote cap, ranges, & init preemption reset",
+        "if maxHp <= 0 then\n        return false" in safe_engage_block
+        and "myPP >= (maxHp * 2.0)" not in safe_engage_block
+        and "local savedHeroes = false" in engage_block
+        and "local savedInnocents = false" in engage_block
+        and "if not switchSyncReady then" in atk_block
+        and "MAX_REMOTES_PER_SEC = 12" in rep_src
+        and "dist <= 600" in atk_block
+        and "dist <= 16" in atk_block
+        and "SpecialCastOk" in rep_src
+        and "SpecialCooldownWarn" in rep_src
+        and "if handledRep then\n                            CombatService.resetTransientState()" in init_src
+        and "DodgeService.setCampHoldHandler(" in init_src,
+    )
+
+    check(
+        "v7.0 Wave 1: RadarService PP melt, SPTS_Invisible, [MOD], RichText escape, spectate cleanup, airborne skyPlatform",
+        "local enemyInvisPP = type(invisAttr) == \"number\" and invisAttr > 0 and invisAttr or nil" in radar_src
+        and "local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP > enemyInvisPP" in radar_src
+        and '"[MOD]"' in radar_src
+        and "State.escapeRichText(info.name)" in radar_src
+        and "Players.PlayerRemoving:Connect(" in radar_src
+        and "plr.CharacterAdded:Connect(" in radar_src
+        and "skyPlatform = true" in radar_src.split("function RadarService.tpToPlayer(", 1)[1],
+    )
+
+    check(
+        "v7.0 Wave 1: Native Skill_Teleport & Private Server Fortress core",
+        "surv_native_skill_tp = true" in cfg_src
+        and "surv_private_auto_rejoin = true" in cfg_src
+        and "surv_private_suppress_hops = true" in cfg_src
+        and "surv_private_auto_fortress = false" in cfg_src
+        and 'require("config")' in mov_src
+        and '"Skill_Teleport"' in mov_src
+        and "allowNativeSkillTp = true" in mov_src
+        and "function TrainService.getPrivateServerInfo(" in train_src
+        and "function TrainService.activatePrivateFortress()" in train_src
+        and "GenesisHub/private_server.json" in train_src
+        and '"PrivateServerRequest"' in train_src
+        and '"TogglePVP_Request"' in train_src,
+    )
+
+    check(
+        "v7.0 Wave 1: Update Guard, __namecall dedup, & reconnect.lua hardening",
+        "_G.GenesisDumperNamecallState" in dumper_src
+        and "curVer <= 0 or not cfg.enabled or curVer <= prevVer" in dumper_src
+        and "entry.pendingAudit == true and cfg.autoPause == true" in dumper_src
+        and "if okDump == true then" in dumper_src
+        and "_G.GenesisAutoRejoinEnabled == false" in reconnect_src
+        and "_G.GenesisReconnectStop = Reconnect.Stop" in reconnect_src
+        and "#Players:GetPlayers() > 1" in reconnect_src
+        and "hbFailStreak >= 3" in reconnect_src
+        and "cdn.jsdelivr.net" in reconnect_src
+        and "GenesisHub/cache/spts_main.lua" in reconnect_src
+        and "_G.GenesisReconnectStop" in loader_src
+        and "_G.GenesisAutoRejoinEnabled = Config.get(\"surv_auto_rejoin\") ~= false" in train_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v6.4.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -4204,6 +4344,7 @@ def main() -> int:
     test_v6_4_3_root_clean()
     test_v6_4_4_overtier_blitz_and_roots()
     test_v6_4_5_crash_guard_and_observability()
+    test_v7_0_wave1_safety_and_stealth()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

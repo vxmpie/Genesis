@@ -16,8 +16,16 @@ local LocalPlayer = Players.LocalPlayer
 local isReconnecting = false
 local initialized = false
 local heartbeatInFlight = false
+local runtimeState = {
+    active = false,
+    sessionToken = 0,
+    connections = {},
+    hbFailStreak = 0,
+}
 
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
+local CDN_LOADER_URL = "https://cdn.jsdelivr.net/gh/vxmpie/Genesis@main/Roblox/loader.lua"
+local LOCAL_CACHE_FALLBACK = "GenesisHub/cache/spts_main.lua"
 local AUTOSTART_FILE = "GenesisHub/autostart.json"
 local DIAGNOSTICS_DIR = "GenesisHub/diagnostics"
 local REJOIN_HISTORY_FILE = "GenesisHub/diagnostics/rejoin_history.json"
@@ -158,8 +166,8 @@ local function sendDashboardHeartbeat(status, extra)
         heartbeatInFlight = true
 
         task.spawn(function()
-            pcall(function()
-                req({
+            local okReq, resp = pcall(function()
+                return req({
                     Url = "http://10.0.2.2:7700/api/bot/heartbeat",
                     Method = "POST",
                     Headers = { ["Content-Type"] = "application/json" },
@@ -167,6 +175,12 @@ local function sendDashboardHeartbeat(status, extra)
                     Timeout = 3,
                 })
             end)
+            local okStatus = okReq and (resp == nil or type(resp) ~= "table" or (tonumber(resp.StatusCode or resp.status) or 200) < 400)
+            if okStatus then
+                runtimeState.hbFailStreak = 0
+            else
+                runtimeState.hbFailStreak = runtimeState.hbFailStreak + 1
+            end
             heartbeatInFlight = false
         end)
     end)
@@ -237,9 +251,11 @@ local function queueScriptOnTeleport()
             return
         end
         _G.GenesisTeleportQueued = true
-        local code = '_G.GenesisFromTeleport=true;loadstring(game:HttpGet("'
-            .. LOADER_URL
-            .. '?t="..tostring(os.time())))()'
+        local code = "_G.GenesisFromTeleport=true;pcall(function()"
+            .. "local s;local ok=pcall(function()s=game:HttpGet('" .. LOADER_URL .. "?t='..tostring(os.time()))end);"
+            .. "if not ok or type(s)~='string' or #s<128 then ok=pcall(function()s=game:HttpGet('" .. CDN_LOADER_URL .. "?t='..tostring(os.time()))end) end;"
+            .. "if (not ok or type(s)~='string' or #s<128) and type(isfile)=='function' and isfile('" .. LOCAL_CACHE_FALLBACK .. "') then s=readfile('" .. LOCAL_CACHE_FALLBACK .. "') end;"
+            .. "if type(s)=='string' and #s>=128 then local f=loadstring(s);if type(f)=='function' then f() end end end)"
         qot(code)
     end)
 end
@@ -249,6 +265,9 @@ local function isIntentionalTeleportWindow()
 end
 
 local function executeRejoin(reason)
+    if _G.GenesisAutoRejoinEnabled == false then
+        return
+    end
     if _G.GenesisIntentionalLeave == true or _G.GenesisRejoining == true or isReconnecting then
         return
     end
@@ -295,7 +314,7 @@ local function executeRejoin(reason)
             warn("[GENESIS AUTO-RECONNECT] Teleport attempt " .. attempt .. "/6...")
             _G.GenesisIntentionalTeleportAt = os.clock()
             local success = pcall(function()
-                if jobId and #jobId > 0 and #Players:GetPlayers() <= 1 then
+                if jobId and #jobId > 0 and #Players:GetPlayers() > 1 then
                     TeleportService:TeleportToPlaceInstance(placeId, jobId, LocalPlayer)
                 else
                     TeleportService:Teleport(placeId, LocalPlayer)
@@ -320,18 +339,36 @@ function Reconnect.SyncAutoStart()
     queueScriptOnTeleport()
 end
 
+function Reconnect.Stop()
+    runtimeState.active = false
+    runtimeState.sessionToken = runtimeState.sessionToken + 1
+    for _, conn in ipairs(runtimeState.connections) do
+        pcall(function()
+            conn:Disconnect()
+        end)
+    end
+    runtimeState.connections = {}
+    initialized = false
+    _G.GenesisReconnectStarted = false
+end
+
 function Reconnect.Start()
     if initialized or _G.GenesisReconnectStarted then
         return
     end
     initialized = true
     _G.GenesisReconnectStarted = true
+    runtimeState.active = true
+    runtimeState.hbFailStreak = 0
+    runtimeState.sessionToken = runtimeState.sessionToken + 1
+    local myToken = runtimeState.sessionToken
+    _G.GenesisReconnectStop = Reconnect.Stop
 
     print("[GENESIS] Universal Smart Auto-Reconnect & Anti-AFK Active.")
     queueScriptOnTeleport()
 
     pcall(function()
-        LocalPlayer.Idled:Connect(function()
+        local conn = LocalPlayer.Idled:Connect(function()
             local now = os.clock()
             if _G.GenesisAntiAfkHandled and (now - _G.GenesisAntiAfkHandled) < 2 then
                 return
@@ -346,10 +383,11 @@ function Reconnect.Start()
                 VirtualUser:Button2Up(Vector2.new(0, 0), cf)
             end)
         end)
+        table.insert(runtimeState.connections, conn)
     end)
 
     pcall(function()
-        GuiService.ErrorMessageChanged:Connect(function(errorMessage)
+        local conn = GuiService.ErrorMessageChanged:Connect(function(errorMessage)
             if errorMessage and #errorMessage > 0 then
                 if string.find(tostring(errorMessage), "DisconnectClientInitiated", 1, true) or isIntentionalTeleportWindow() then
                     return
@@ -360,15 +398,16 @@ function Reconnect.Start()
                 executeRejoin("GuiService Error: " .. tostring(errorMessage))
             end
         end)
+        table.insert(runtimeState.connections, conn)
     end)
 
     task.spawn(function()
         pcall(function()
             local promptGui = CoreGui:WaitForChild("RobloxPromptGui", 10)
-            if promptGui then
+            if promptGui and runtimeState.active and runtimeState.sessionToken == myToken then
                 local promptOverlay = promptGui:WaitForChild("promptOverlay", 10)
-                if promptOverlay then
-                    promptOverlay.ChildAdded:Connect(function(child)
+                if promptOverlay and runtimeState.active and runtimeState.sessionToken == myToken then
+                    local conn = promptOverlay.ChildAdded:Connect(function(child)
                         if child and child.Name == "ErrorPrompt" then
                             if isIntentionalTeleportWindow() then
                                 return
@@ -381,6 +420,7 @@ function Reconnect.Start()
                             executeRejoin("Roblox ErrorPrompt: " .. detail)
                         end
                     end)
+                    table.insert(runtimeState.connections, conn)
                 end
             end
         end)
@@ -389,7 +429,12 @@ function Reconnect.Start()
     task.spawn(function()
         sendDashboardHeartbeat("playing")
 
-        while task.wait(15) do
+        while runtimeState.active and runtimeState.sessionToken == myToken do
+            local interval = (runtimeState.hbFailStreak >= 3) and 60 or 15
+            task.wait(interval)
+            if not runtimeState.active or runtimeState.sessionToken ~= myToken then
+                break
+            end
             if not isReconnecting then
                 sendDashboardHeartbeat("playing")
             end
