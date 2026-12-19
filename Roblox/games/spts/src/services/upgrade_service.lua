@@ -1,5 +1,6 @@
 -- --- Modules ---
 local Config = require("config")
+local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 
@@ -141,12 +142,12 @@ function UpgradeService.getAllowedStats()
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
         local syncLabel = "ROI"
-        if trainReason == "zone_push" and VALID_STAT_SET[primary] then
+        if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
             if pushPrice > 0 then
                 seen[primary] = true
                 table.insert(allowed, primary)
-                syncLabel = "ZonePush->" .. primary
+                syncLabel = (trainReason == "breakpoint_push" and "Breakpoint->" or "ZonePush->") .. primary
             end
         end
         local scored = {}
@@ -166,9 +167,16 @@ function UpgradeService.getAllowedStats()
                     elseif code == longTerm then
                         activeBoost = 2.5
                     end
+                    local bpBoost = 1.0
+                    local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
+                        and Registry.getNextTrainingBreakpoint(code)
+                        or nil
+                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 and (tonumber(bp.progressPct) or 0) >= 35 then
+                        bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
+                    end
                     local baseEtaSec = 3600
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
-                    local roiScore = (etaSavedSec * activeBoost) / math.max(price, 1)
+                    local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)
                     table.insert(scored, { code = code, score = roiScore, order = idx })
                 end
             end

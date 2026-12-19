@@ -1379,9 +1379,9 @@ end
 local SKILL_BASE_COOLDOWNS = {
     SwordRain = 1.05,
     SlamHammer = 1.05,
-    DragonBreath = 1.6,
-    QuickSlash = 1.2,
-    PoisonBubble = 1.8,
+    DragonBreath = 1.02,
+    QuickSlash = 1.02,
+    PoisonBubble = 1.02,
     Hellfire = 1.05,
     SoulReap = 1.05,
     KillingIntent = 0.25,
@@ -1968,6 +1968,110 @@ function Registry.getLiveEventsSnapshot()
     cache.liveEvents = snap
     cache.liveEventsAt = now
     return snap
+end
+
+-- --- Step-Function Training Breakpoints ---
+function Registry.getNextTrainingBreakpoint(statCode)
+    local stat = tostring(statCode or "")
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local mq = tonumber(State.getStat("MainQuestNo")) or 0
+    local curGive = 1
+    local bestNext = nil
+
+    local function consider(req, give, reqMq, label)
+        local r = tonumber(req) or 0
+        local g = tonumber(give) or 0
+        local m = tonumber(reqMq) or 0
+        if g <= 0 then
+            return
+        end
+        if mq >= m and curVal >= r then
+            if g > curGive then
+                curGive = g
+            end
+        elseif mq >= m and r > curVal then
+            if (not bestNext) or r < bestNext.req or (r == bestNext.req and g > bestNext.give) then
+                bestNext = { req = r, give = g, label = tostring(label or stat) }
+            end
+        end
+    end
+
+    if stat == "FS" then
+        local areas = Registry.getTrainingAreas("FS")
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part then
+                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+            end
+        end
+        local dumbbells = Registry.getDumbbells()
+        for _, db in ipairs(dumbbells) do
+            consider(db.reqStat, db.give, db.reqMainQuest, db.label)
+        end
+    elseif stat == "BT" then
+        local areas = Registry.getTrainingAreas("BT")
+        local verifiedAreas = {}
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part then
+                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                if mq >= (tonumber(area.reqMainQuest) or 0) then
+                    table.insert(verifiedAreas, area)
+                end
+            end
+        end
+        local chains = Registry.getBodyChains()
+        for _, ch in ipairs(chains) do
+            local reqMulti = tonumber(ch.reqMulti) or 0
+            local areaStart = tonumber(ch.areaStartBT) or 0
+            local baseReq = (areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0))
+            local reqGrowth = tonumber(ch.reqGrowth) or 2.65
+            local chGive = math.max(1, tonumber(ch.give) or 1)
+            local giveGrowth = tonumber(ch.giveGrowth) or 2
+            local chReqMq = tonumber(ch.reqMainQuest) or 0
+            if #verifiedAreas > 0 then
+                for vIdx, area in ipairs(verifiedAreas) do
+                    local stepReq = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
+                    local stepGive = chGive * (giveGrowth ^ math.max(0, vIdx - 1))
+                    local stepLabel = string.format("%s + %s", tostring(area.name or ("BT #" .. tostring(vIdx))), tostring(ch.label or ("Chain #" .. tostring(ch.id))))
+                    consider(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
+                end
+            else
+                consider(baseReq, chGive, chReqMq, ch.label)
+            end
+        end
+    elseif stat == "PP" then
+        local areas = Registry.getTrainingAreas("PP")
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part then
+                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+            end
+        end
+    elseif stat == "MS" or stat == "JF" then
+        local weights = Registry.getLegWeights()
+        for _, w in ipairs(weights) do
+            local req = (stat == "MS") and (tonumber(w.reqMS) or tonumber(w.reqStat) or 0) or (tonumber(w.reqJF) or tonumber(w.reqStat) or 0)
+            local tierId = tonumber(w.id) or 0
+            local give = (tierId > 0) and (2 ^ tierId) or 1
+            consider(req, give, 0, w.label)
+        end
+    else
+        return nil
+    end
+
+    if not bestNext or bestNext.req <= curVal or bestNext.give <= curGive then
+        return nil
+    end
+
+    local safeCurGive = math.max(curGive, 1)
+    return {
+        stat = stat,
+        label = bestNext.label,
+        req = bestNext.req,
+        current = curVal,
+        progressPct = math.clamp((curVal / bestNext.req) * 100, 0, 100),
+        curGive = curGive,
+        nextGive = bestNext.give,
+        jumpMult = bestNext.give / safeCurGive,
+    }
 end
 
 function Registry.getDiscoveredCounts()

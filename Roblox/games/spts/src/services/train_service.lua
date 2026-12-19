@@ -1300,12 +1300,12 @@ function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
         or Config.get("tr_auto_push_next_zone") ~= true
-        or (trMode ~= "Quest Priority Auto" and trMode ~= "Main Quest Only" and trMode ~= "Main Quest Auto")
+        or (trMode ~= "Quest Priority Auto" and trMode ~= "Main Quest Only" and trMode ~= "Main Quest Auto" and trMode ~= "Smart Balanced")
     then
         return nil
     end
     local zp = zonePushState.activeInfo
-    if type(zp) ~= "table" and State.activeTrainReason == "zone_push" then
+    if type(zp) ~= "table" and (State.activeTrainReason == "zone_push" or State.activeTrainReason == "breakpoint_push") then
         TrainService.resolveTargetStat()
         zp = zonePushState.activeInfo
     end
@@ -1325,6 +1325,19 @@ function TrainService.getActiveZonePushEta()
     end
     local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
     local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    if zp.kind == "breakpoint" then
+        return {
+            stat = stat,
+            questType = "BreakpointPush",
+            questLabel = string.format("%s (x%.1f)", tostring(zp.label or (stat .. " Breakpoint")), tonumber(zp.jumpMult) or 1),
+            current = cur,
+            req = req,
+            remaining = remaining,
+            ratePerSec = ratePerSec,
+            etaSec = etaSec,
+            etaText = etaText,
+        }
+    end
     return {
         stat = stat,
         questType = "ZonePush",
@@ -1368,6 +1381,43 @@ function TrainService.resolveTargetStat()
                 req = (info.needStat == "BT") and (tonumber(info.reqBT) or 0) or (tonumber(info.dpsReq) or 0),
             }
             return info.needStat, "zone_push"
+        end
+    end
+    if Config.get("tr_auto_push_next_zone") == true
+        and (mode == "Quest Priority Auto" or mode == "Main Quest Auto" or mode == "Main Quest Only" or mode == "Smart Balanced")
+        and type(Registry.getNextTrainingBreakpoint) == "function"
+    then
+        local minPct = tonumber(Config.get("tr_zone_push_min_pct")) or 80
+        local bestBp = nil
+        local bestScore = -1
+        for _, s in ipairs({ "FS", "BT", "PP" }) do
+            local bp = Registry.getNextTrainingBreakpoint(s)
+            if type(bp) == "table" then
+                local jm = tonumber(bp.jumpMult) or 0
+                local pct = tonumber(bp.progressPct) or 0
+                local qualified = (jm >= 5 and pct >= math.max(70, minPct)) or (jm >= 10 and pct >= 65)
+                if qualified then
+                    local score = jm * pct
+                    if score > bestScore then
+                        bestScore = score
+                        bestBp = bp
+                    end
+                end
+            end
+        end
+        if bestBp then
+            zonePushState.activeInfo = {
+                kind = "breakpoint",
+                stat = bestBp.stat,
+                label = bestBp.label,
+                jumpMult = bestBp.jumpMult,
+                pct = bestBp.progressPct,
+                current = bestBp.current,
+                req = bestBp.req,
+                curGive = bestBp.curGive,
+                nextGive = bestBp.nextGive,
+            }
+            return bestBp.stat, "breakpoint_push"
         end
     end
     zonePushState.activeInfo = nil

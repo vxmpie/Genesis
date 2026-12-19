@@ -3904,8 +3904,9 @@ def test_v6_4_apex_edition() -> None:
         "v6.4 Smart ROI (Min ETA) & Ping-Weighted Low-Pop Server Scorer",
         '"Smart ROI (Min ETA)"' in prog_ui_src
         and 'buyMode == "Smart ROI (Min ETA)"' in up_src
-        and "local roiScore = (etaSavedSec * activeBoost) / math.max(price, 1)" in up_src
-        and '"ZonePush->" .. primary' in up_src
+        and "local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)" in up_src
+        and '"ZonePush->"' in up_src
+        and '"Breakpoint->"' in up_src
         and "local function serverScore(s)" in hop_block
         and "(s.playing * 100) + (p * 0.5) + pen" in hop_block
         and "return sa < sb" in hop_block,
@@ -4817,8 +4818,9 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
     )
 
     check(
-        "v7.0.3 #4: CombatService Shard Blitz minKeep=3 floor, effCd >= 8.0s, reprobe >= 180s, & 1-mob EMA guard",
-        "local minKeep = math.min(3, #safeZones)" in prune_fn
+        "v7.0.3 #4: CombatService Shard Blitz 35% yield floor, effCd >= 8.0s, reprobe >= 180s, & 1-mob EMA guard",
+        "local RELATIVE_YIELD_FLOOR = 0.35" in prune_fn
+        and "local minKeep = math.min(3, #safeZones)" not in prune_fn
         and "tracker.waveRespawnIntervals[it.zone.id]" in prune_fn
         and "sumClearSec = sumClearSec + clearSec + 0.60" in prune_fn
         and "trialRate > selectedRate * 1.02" in prune_fn
@@ -5187,6 +5189,68 @@ def test_phase2_v1_35_runtime_hygiene() -> None:
     )
 
 
+def test_phase3_v1_35_smart_farming_engine() -> None:
+    registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+
+    cd_block = registry_src.split("local SKILL_BASE_COOLDOWNS = {", 1)[1].split("}", 1)[0]
+    check(
+        "Phase 3 v1.35: SKILL_BASE_COOLDOWNS aligns DragonBreath, QuickSlash, PoisonBubble to 1.02",
+        "DragonBreath = 1.02" in cd_block
+        and "QuickSlash = 1.02" in cd_block
+        and "PoisonBubble = 1.02" in cd_block
+        and "State.hasFastSkillSpeed() and 0.5 or 1.0" in registry_src,
+    )
+
+    check(
+        "Phase 3 v1.35: Registry.getNextTrainingBreakpoint exists & acyclic require in upgrade_service",
+        "function Registry.getNextTrainingBreakpoint(statCode)" in registry_src
+        and "jumpMult = bestNext.give / safeCurGive" in registry_src
+        and "Registry.getNextTrainingBreakpoint(" in train_src
+        and "Registry.getNextTrainingBreakpoint(" in upgrade_src
+        and 'local Registry = require("registry")' in upgrade_src
+        and 'require("services/train_service")' not in upgrade_src
+        and 'require("services/combat_service")' not in upgrade_src
+        and 'require("services/' not in registry_src,
+    )
+
+    prune_fn = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split(
+        "function CombatService.selectTargetZone(", 1
+    )[0]
+    check(
+        "Phase 3 v1.35: pruneBlitzSafeZones enforces 35% relative yield floor without minKeep=3 override",
+        "local RELATIVE_YIELD_FLOOR = 0.35" in prune_fn
+        and "local topRate = sampled[1].entry.emaShardsPerSec or 0" in prune_fn
+        and "candRate < yieldFloor" in prune_fn
+        and "local minKeep = math.min(3, #safeZones)" not in prune_fn
+        and "forceKeep" not in prune_fn
+        and "trialRate > selectedRate * 1.02" in prune_fn,
+    )
+
+    resolve_fn = train_src.split("function TrainService.resolveTargetStat()", 1)[1].split(
+        "function TrainService.getNextRankETA()", 1
+    )[0]
+    eta_fn = train_src.split("function TrainService.getActiveZonePushEta()", 1)[1].split(
+        "function TrainService.resolveTargetStat()", 1
+    )[0]
+    allowed_fn = upgrade_src.split("function UpgradeService.getAllowedStats()", 1)[1].split(
+        "function UpgradeService.getAutoStatusText()", 1
+    )[0]
+    check(
+        "Phase 3 v1.35: train_service handles breakpoint_push & upgrade_service applies bpBoost ROI",
+        '"breakpoint_push"' in resolve_fn
+        and 'kind = "breakpoint"' in resolve_fn
+        and '"breakpoint_push"' in eta_fn
+        and 'zp.kind == "breakpoint"' in eta_fn
+        and 'trainReason == "breakpoint_push"' in allowed_fn
+        and '"Breakpoint->"' in allowed_fn
+        and "bpBoost" in allowed_fn
+        and "(etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)" in allowed_fn,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.0.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5254,6 +5318,7 @@ def main() -> int:
     test_v7_0_5_parallel_blitz_and_bbgui_fix()
     test_phase1_v1_35_core_compatibility()
     test_phase2_v1_35_runtime_hygiene()
+    test_phase3_v1_35_smart_farming_engine()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

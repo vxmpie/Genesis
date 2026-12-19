@@ -1480,7 +1480,7 @@ local function pruneBlitzSafeZones(safeZones)
             topZoneId = zid
         end
     end
-    local minKeep = math.min(3, #safeZones)
+    local RELATIVE_YIELD_FLOOR = 0.35
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -1502,6 +1502,9 @@ local function pruneBlitzSafeZones(safeZones)
         end
         return (tonumber(a.zone.id) or 0) > (tonumber(b.zone.id) or 0)
     end)
+
+    local topRate = sampled[1].entry.emaShardsPerSec or 0
+    local yieldFloor = topRate * RELATIVE_YIELD_FLOOR
 
     local function netRate(items)
         local sumWaveShards = 0
@@ -1530,20 +1533,28 @@ local function pruneBlitzSafeZones(safeZones)
     for i = 2, #sampled do
         local cand = sampled[i]
         local candId = tonumber(cand.zone.id) or 0
+        local candRate = cand.entry.emaShardsPerSec or 0
         local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
-        local forceKeep = (#pruned + #unsampled) < minKeep
-        local trial = {}
-        for _, s in ipairs(selected) do
-            table.insert(trial, s)
-        end
-        table.insert(trial, cand)
-        local trialRate = netRate(trial)
-        if forceKeep or dueForReprobe or trialRate > selectedRate * 1.02 then
-            selected = trial
-            selectedRate = trialRate
-            table.insert(pruned, cand.zone)
+        if candRate < yieldFloor then
+            if dueForReprobe then
+                table.insert(pruned, cand.zone)
+            else
+                prunedCount = prunedCount + 1
+            end
         else
-            prunedCount = prunedCount + 1
+            local trial = {}
+            for _, s in ipairs(selected) do
+                table.insert(trial, s)
+            end
+            table.insert(trial, cand)
+            local trialRate = netRate(trial)
+            if dueForReprobe or trialRate > selectedRate * 1.02 then
+                selected = trial
+                selectedRate = trialRate
+                table.insert(pruned, cand.zone)
+            else
+                prunedCount = prunedCount + 1
+            end
         end
     end
     for _, z in ipairs(unsampled) do
