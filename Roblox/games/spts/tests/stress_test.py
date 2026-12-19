@@ -3169,7 +3169,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         "v7.0 W3 Marginal-Yield Blitz Auto-Prune & UI/Command Preset Wiring",
         "local function pruneBlitzSafeZones(" in combat_src
         and "(entry.samples or 0) >= 3" in combat_src
-        and "trialRate > selectedRate * 1.05" in combat_src
+        and "trialRate > selectedRate * 1.02" in combat_src
         and "pruneBlitzSafeZones(safeZones)" in select_block
         and "lastBlitzPrunedCount" in summary_block
         and '"cb_blitz_prune_low_yield"' in tab_combat_src
@@ -3196,7 +3196,7 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
         "cb_blitz_prune_low_yield = true" in config_src
         and "if #safeZones <= 2 then" in prune_block
         and "local function netRate(items)" in prune_block
-        and "trialRate > selectedRate * 1.05" in prune_block,
+        and "trialRate > selectedRate * 1.02" in prune_block,
     )
     check(
         "v5.9.1 DPS-Aware SpherePunch & Witness-Gated KillingIntent",
@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.0.2"' in build_src
-        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
-        and 'or "v7.0.2"' in watcher_src,
+        and '"version": "v7.0.3"' in build_src
+        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
+        and 'or "v7.0.3"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3863,7 +3863,7 @@ def test_v6_4_apex_edition() -> None:
         and "hasNonAllyPlayerInServer()" in switch_block
         and "entry.emaClearSec" in combat_src
         and "entry.emaWaveShards" in combat_src
-        and "trialRate > selectedRate * 1.05" in prune_block
+        and "trialRate > selectedRate * 1.02" in prune_block
         and "cb_blitz_prune_low_yield = true" in cfg_src,
     )
 
@@ -4190,10 +4190,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.0.2"' in build_src
-        and "v7.0.2" in init_src
-        and '"v7.0.2"' in watcher_src
-        and "v7.0.2" in tab_sys_src,
+        and '"v7.0.3"' in build_src
+        and "v7.0.3" in init_src
+        and '"v7.0.3"' in watcher_src
+        and "v7.0.3" in tab_sys_src,
     )
 
 
@@ -4602,10 +4602,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.0.2"' in build_src
-        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
-        and 'or "v7.0.2"' in watcher_src
-        and 'or "v7.0.2"' in sy_ui_src,
+        and '"version": "v7.0.3"' in build_src
+        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
+        and 'or "v7.0.3"' in watcher_src
+        and 'or "v7.0.3"' in sy_ui_src,
     )
 
 
@@ -4664,21 +4664,21 @@ def test_v7_0_1_audit_hotfixes() -> None:
     )
 
     check(
-        "v7.0.1 Hotfix #5: CombatService empty-primary dual-perch fallback, 1.05s/1.05x Blitz prune, & tooltip",
+        "v7.0.1 Hotfix #5: CombatService empty-primary dual-perch fallback, 0.60s/1.02x Blitz prune, & tooltip",
         "if primaryMob ~= nil then" in step_block
         and "_, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)" in step_block
-        and "sumClearSec = sumClearSec + clearSec + 1.05" in prune_block
-        and "trialRate > selectedRate * 1.05" in prune_block
+        and "sumClearSec = sumClearSec + clearSec + 0.60" in prune_block
+        and "trialRate > selectedRate * 1.02" in prune_block
         and "under 25%" not in cb_ui_src
         and "Marginal-Yield Cycle Optimizer" in cb_ui_src,
     )
 
     check(
-        "v7.0.2 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.2"' in build_src
-        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
-        and 'or "v7.0.2"' in watcher_src
-        and 'or "v7.0.2"' in sy_ui_src,
+        "v7.0.3 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.3"' in build_src
+        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
+        and 'or "v7.0.3"' in watcher_src
+        and 'or "v7.0.3"' in sy_ui_src,
     )
 
 
@@ -4705,15 +4705,15 @@ def test_v7_0_2_anti_explosion_defense() -> None:
         and "local isHostile = isVillain" in prox_fn
         and "math.min(myMaxHp, rawBtHp)" in prox_fn
         and 'Config.get("cb_stealth_mode") == true' in prox_fn
-        and 'math.min(tonumber(Config.get("cb_stealth_witness_radius")) or 450, 450)' in prox_fn,
+        and "math.min(witnessRadius, 450)" in prox_fn,
     )
 
     check(
-        "v7.0.2 #1b: DodgeService canEndurePlayerAttack blocks Villains, sz >= 5, & raw BT HP baseline",
+        "v7.0.2 #1b: DodgeService canEndurePlayerAttack blocks Villains, sz >= 4, & raw BT HP baseline",
         "State.getPlayerReputation(attackerPlr) < 0" in endure_fn
-        and "if sz >= 5 then" in endure_fn
+        and "if sz >= 4 then" in endure_fn
         and "math.min(myMaxHp, rawBtHp)" in endure_fn
-        and "baselineHp * (endurancePct / 100)" in endure_fn,
+        and "baselineHp * (effPct / 100)" in endure_fn,
     )
 
     check(
@@ -4731,7 +4731,7 @@ def test_v7_0_2_anti_explosion_defense() -> None:
     check(
         "v7.0.2 #3: DodgeService SpecialVFX Cast/BasePart/nil-attacker, UseSkill 50/45, & CreateDamageBbGui",
         "Cast = true" not in dodge_src
-        and 'elseif obj:IsA("BasePart") then' in remote_fn
+        and 'elseif obj:IsA("BasePart") then' in dodge_src
         and 'if subTag == "Cast" then' in remote_fn
         and '"SpecialCast:" .. vfxTag' in remote_fn
         and "if attackerPlr ~= LocalPlayer then" in remote_fn
@@ -4757,15 +4757,88 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.2"' in build_src
-        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
-        and 'or "v7.0.2"' in watcher_src
-        and 'or "v7.0.2"' in sy_ui_src,
+        '"version": "v7.0.3"' in build_src
+        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
+        and 'or "v7.0.3"' in watcher_src
+        and 'or "v7.0.3"' in sy_ui_src,
+    )
+
+
+def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
+    move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    sky_fn = move_src.split("function Movement.tpToSkyPerch()", 1)[1].split("function Movement.isAtSkyPerch(", 1)[0]
+    safe_fn = move_src.split("function Movement.tpToSafeZone()", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
+    outside_fn = move_src.split("function Movement.tpToOutsideSafeZone()", 1)[1].split("function Movement.recoverFromFling()", 1)[0]
+    endure_fn = dodge_src.split("local function canEndurePlayerAttack(", 1)[1].split("local function resolveProjectileAttacker(", 1)[0]
+    blast_fn = dodge_src.split("local function isBlastEffectName(", 1)[1].split("local function hasNearbyNonAllyPlayer(", 1)[0]
+    effects_fn = dodge_src.split("local function hookEffectsFolder(", 1)[1].split("local function handleRemoteClientEvent(", 1)[0]
+    remote_fn = dodge_src.split("local function handleRemoteClientEvent(", 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    prox_fn = train_src.split("local function checkProximityThreat()", 1)[1].split("function TrainService.stepBootAndNotices()", 1)[0]
+    yield_fn = combat_src.split("local function recordBlitzZoneYield(", 1)[1].split("function CombatService.cleanupIfIdle()", 1)[0]
+    prune_fn = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split("function CombatService.selectTargetZone(", 1)[0]
+
+    check(
+        "v7.0.3 #1: Movement emergency escapes use 0ms CFrame (no allowNativeSkillTp)",
+        "allowNativeSkillTp" not in sky_fn
+        and "allowNativeSkillTp" not in safe_fn
+        and "allowNativeSkillTp = true" in outside_fn,
+    )
+
+    check(
+        "v7.0.3 #2: DodgeService shared resolvePlayerFromObj, UseSkill nil-attacker, blast lower-case, & endure clamp",
+        "local function resolvePlayerFromObj(obj)" in dodge_src
+        and "resolvePlayerFromObj(attackerObj)" in remote_fn
+        and "resolvePlayerFromObj(casterObj)" in remote_fn
+        and "elseif attackerPlr ~= LocalPlayer then" in remote_fn
+        and "if (not hasEnemyNearby) and distToMe <= 12 and vel.Magnitude >= 8 then" in effects_fn
+        and "string.lower(name)" in blast_fn
+        and '"explos"' in dodge_src
+        and '"hammer"' in dodge_src
+        and '"sword"' in dodge_src
+        and "if sz >= 4 then" in endure_fn
+        and "math.min(tonumber(Config.get(\"surv_ui_endurance_pct\")) or 50, 50)" in endure_fn
+        and "local effPct = (endurancePct == 50) and 25 or endurancePct" in endure_fn,
+    )
+
+    check(
+        "v7.0.3 #3: TrainService active hunter skipZoneSidestep, 100-stud glass-cannon, & 320-stud stealth warn",
+        "local skipZoneSidestep = isHostile" in prox_fn
+        and "distExact <= 120 or proxLoopCount >= 1" in prox_fn
+        and "if isFarming and (not hasSafeShield) and distExact <= 100 then" in prox_fn
+        and "math.min(witnessRadius, 320)" in prox_fn,
+    )
+
+    check(
+        "v7.0.3 #4: CombatService Shard Blitz minKeep=3 floor, effCd >= 8.0s, reprobe >= 180s, & 1-mob EMA guard",
+        "local minKeep = math.min(3, #safeZones)" in prune_fn
+        and "local effCd = math.max(cd * math.max(1, waveSize * 0.65), BLITZ_RESPAWN_COOLDOWN, 8.0)" in prune_fn
+        and "sumClearSec = sumClearSec + clearSec + 0.60" in prune_fn
+        and "trialRate > selectedRate * 1.02" in prune_fn
+        and "dueForReprobe" in prune_fn
+        and ">= 180" in prune_fn
+        and "entry.lastSampleAt = sampleNow" in yield_fn
+        and "killsDelta == 1 and (tracker.zoneWaveSize[zoneId] or 1) >= 2 and dt >= 2.5" in yield_fn,
+    )
+
+    check(
+        "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.3"' in build_src
+        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
+        and 'or "v7.0.3"' in watcher_src
+        and 'or "v7.0.3"' in sy_ui_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.0.2 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.0.3 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4826,6 +4899,7 @@ def main() -> int:
     test_v7_0_wave4_protocols_economy_and_ui()
     test_v7_0_1_audit_hotfixes()
     test_v7_0_2_anti_explosion_defense()
+    test_v7_0_3_instant_escape_and_blitz_floor()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

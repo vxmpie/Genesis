@@ -285,7 +285,7 @@ end
 
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true, allowNativeSkillTp = true })
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -300,7 +300,7 @@ function Movement.tpToSafeZone()
     Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false, allowNativeSkillTp = true })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
     end
     return Movement.tpToSkyPerch()
 end

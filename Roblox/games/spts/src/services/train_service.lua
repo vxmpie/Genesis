@@ -2784,8 +2784,13 @@ local function checkProximityThreat()
             myMaxHp = math.min(myMaxHp, rawBtHp)
         end
     end
-    local villainRadius = (isFarming and Config.get("cb_stealth_mode") == true)
-        and math.max(prof.radius, math.min(tonumber(Config.get("cb_stealth_witness_radius")) or 450, 450))
+    local stealthActive = isFarming and Config.get("cb_stealth_mode") == true
+    local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
+    local villainRadius = stealthActive
+        and math.max(prof.radius, math.min(witnessRadius, 450))
+        or prof.radius
+    local stealthWarnRadius = stealthActive
+        and math.max(prof.radius, math.min(witnessRadius, 320))
         or prof.radius
     for _, plr in ipairs(Players:GetPlayers()) do
         local skipPlr = (plr == LocalPlayer)
@@ -2796,6 +2801,7 @@ local function checkProximityThreat()
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local distExact = (hrp.Position - myHrp.Position).Magnitude
+                local hasSafeShield = char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil
                 local isVillain = (State.getPlayerReputation(plr) < 0)
                     and (not State.isFriendCached(plr, false))
                     and (not KillLogService.isAllySquadMember(plr))
@@ -2803,13 +2809,20 @@ local function checkProximityThreat()
                     or KillLogService.isBlackListed(plr)
                     or KillLogService.isEnemySquadMember(plr)
                     or KillLogService.isRevengeTarget(plr)
-                local effRadius = isVillain and villainRadius or prof.radius
+                local effRadius = isVillain and villainRadius or ((stealthActive and not hasSafeShield) and stealthWarnRadius or prof.radius)
                 if distExact <= effRadius then
                     local isThreat = true
-                    if prof.smartOnly then
+                    local theirMaxHp = 0
+                    if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
+                        theirMaxHp = State.getPlayerRealMaxHp(char)
+                    end
+                    if distExact > prof.radius and (not isVillain) then
+                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5))
+                    elseif prof.smartOnly then
                         if not isHostile then
-                            local theirMaxHp = State.getPlayerRealMaxHp(char)
-                            if theirMaxHp <= 0 or myMaxHp <= 0 then
+                            if isFarming and (not hasSafeShield) and distExact <= 100 then
+                                isThreat = true
+                            elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                 isThreat = true
                             else
                                 isThreat = theirMaxHp >= (myMaxHp * 0.5)
@@ -2819,9 +2832,11 @@ local function checkProximityThreat()
                     if isThreat then
                         local dist = math.floor(distExact)
                         local now = os.clock()
+                        local skipZoneSidestep = isHostile
+                            or (prof.action == "Server Hop" and (not hasSafeShield) and (distExact <= 120 or proxLoopCount >= 1))
                         if isFarming == true
                             and Config.get("surv_prox_farm_zone_sidestep") == true
-                            and (not isHostile)
+                            and (not skipZoneSidestep)
                             and type(farmZoneSidestepHandler) == "function"
                         then
                             local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)

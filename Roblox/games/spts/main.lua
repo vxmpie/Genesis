@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.0.2",
-    commit = "ca2e7f4",
-    builtAt = "2026-12-19 16:05",
+    version = "v7.0.3",
+    commit = "3c5cfa1",
+    builtAt = "2026-12-19 17:06",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "3c5cfa1", date = "2026-12-19", message = "fix(spts): v7.0.2 harden anti-explosion dodge, villain/glass-cannon prox guard, SpecialVFX cast dodge, & blitz wait height" },
         { hash = "ca2e7f4", date = "2026-12-19", message = "fix(spts): v7.0.1 hotfix table-packed Inv_Handler, Wing collections, Panic Hide float restore, SpecialNpc talk guard, & Blitz prune" },
         { hash = "fb3f6ef", date = "2026-12-19", message = "feat(spts): release v7.0.0 apex sovereign (wave 4 protocols, economy, ui polish, & w3 fixes)" },
         { hash = "caf3834", date = "2026-12-19", message = "feat(spts): v7.0 wave 3 combat v4, dual perch, piercing bulletpunch, & w2 fixes" },
@@ -38,7 +39,6 @@ return {
         { hash = "6ce5353", date = "2026-12-19", message = "feat(spts): v7.0 wave 1 anti-ban hardening, native skill tp, & private fortress core" },
         { hash = "2864ecb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.5 bundle (commit 83c8329)" },
         { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
-        { hash = "72e40fb", date = "2026-12-19", message = "build(spts): bundle v6.4.4 (commit 96445d3)" },
     },
 }
 end
@@ -11111,7 +11111,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.3 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -11526,7 +11526,7 @@ end
 
 function Movement.tpToSkyPerch()
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true, allowNativeSkillTp = true })
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -11541,7 +11541,7 @@ function Movement.tpToSafeZone()
     Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false, allowNativeSkillTp = true })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
     end
     return Movement.tpToSkyPerch()
 end
@@ -13904,8 +13904,13 @@ local function recordBlitzZoneYield(zoneId, now)
         return
     end
     local dt = math.min(60, math.max(1.0, (now or os.clock()) - blitzYieldState.startAt))
+    if killsDelta == 1 and (tracker.zoneWaveSize[zoneId] or 1) >= 2 and dt >= 2.5 then
+        resetBlitzYieldSnapshot()
+        return
+    end
     local dShards = math.max(0, curShards - blitzYieldState.startShards)
     local instRate = dShards / dt
+    local sampleNow = now or os.clock()
     local entry = zoneYield[zoneId]
     if not entry then
         entry = {
@@ -13915,6 +13920,7 @@ local function recordBlitzZoneYield(zoneId, now)
             emaWaveShards = 0,
             totalShards = 0,
             totalSec = 0,
+            lastSampleAt = sampleNow,
         }
         zoneYield[zoneId] = entry
     end
@@ -13930,6 +13936,7 @@ local function recordBlitzZoneYield(zoneId, now)
     entry.samples = entry.samples + 1
     entry.totalShards = entry.totalShards + dShards
     entry.totalSec = entry.totalSec + dt
+    entry.lastSampleAt = sampleNow
     resetBlitzYieldSnapshot()
 end
 
@@ -15038,6 +15045,15 @@ local function pruneBlitzSafeZones(safeZones)
     if #safeZones <= 2 then
         return safeZones, 0
     end
+    local now = os.clock()
+    local topZoneId = 0
+    for _, z in ipairs(safeZones) do
+        local zid = tonumber(z.id) or 0
+        if zid > topZoneId then
+            topZoneId = zid
+        end
+    end
+    local minKeep = math.min(3, #safeZones)
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -15068,10 +15084,12 @@ local function pruneBlitzSafeZones(safeZones)
             local clearSec = math.max(0.5, tonumber(it.entry.emaClearSec) or 2.0)
             local waveShards = tonumber(it.entry.emaWaveShards) or ((it.entry.emaShardsPerSec or 0) * clearSec)
             sumWaveShards = sumWaveShards + waveShards
-            sumClearSec = sumClearSec + clearSec + 1.05
+            sumClearSec = sumClearSec + clearSec + 0.60
             local cd = tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN
-            if cd > maxRespawnCd then
-                maxRespawnCd = cd
+            local waveSize = tonumber(tracker.zoneWaveSize[it.zone.id]) or 2
+            local effCd = math.max(cd * math.max(1, waveSize * 0.65), BLITZ_RESPAWN_COOLDOWN, 8.0)
+            if effCd > maxRespawnCd then
+                maxRespawnCd = effCd
             end
         end
         local denom = math.max(sumClearSec, maxRespawnCd, 0.5)
@@ -15084,13 +15102,16 @@ local function pruneBlitzSafeZones(safeZones)
     local prunedCount = 0
     for i = 2, #sampled do
         local cand = sampled[i]
+        local candId = tonumber(cand.zone.id) or 0
+        local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
+        local forceKeep = (#pruned + #unsampled) < minKeep
         local trial = {}
         for _, s in ipairs(selected) do
             table.insert(trial, s)
         end
         table.insert(trial, cand)
         local trialRate = netRate(trial)
-        if trialRate > selectedRate * 1.05 then
+        if forceKeep or dueForReprobe or trialRate > selectedRate * 1.02 then
             selected = trial
             selectedRate = trialRate
             table.insert(pruned, cand.zone)
@@ -17439,13 +17460,28 @@ local SPECIAL_HIT_SUBTAGS = {
 }
 
 local BLAST_NAME_PATTERNS = {
-    "SPTS_AHP",
-    "Sphere",
-    "Orb",
-    "VFX",
-    "Meteor",
-    "Fire",
-    "Blast",
+    "spts_ahp",
+    "sphere",
+    "orb",
+    "vfx",
+    "meteor",
+    "fire",
+    "blast",
+    "ball",
+    "energy",
+    "bullet",
+    "shock",
+    "beam",
+    "explos",
+    "bomb",
+    "slash",
+    "flame",
+    "ice",
+    "chain",
+    "reap",
+    "gate",
+    "hammer",
+    "sword",
 }
 
 local IGNORED_COSMETIC_VFX = {
@@ -17516,6 +17552,21 @@ local function getInstancePos(inst)
     return nil
 end
 
+local function resolvePlayerFromObj(obj)
+    if typeof(obj) ~= "Instance" then
+        return nil
+    end
+    if obj:IsA("Player") then
+        return obj
+    elseif obj:IsA("Model") then
+        return Players:GetPlayerFromCharacter(obj)
+    elseif obj:IsA("BasePart") then
+        local m = obj:FindFirstAncestorOfClass("Model")
+        return m and Players:GetPlayerFromCharacter(m) or nil
+    end
+    return nil
+end
+
 local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if attackerPlr == LocalPlayer then
         return true
@@ -17536,7 +17587,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         return false
     end
     local sz = tonumber(projSizeMag) or 0
-    if sz >= 5 then
+    if sz >= 4 then
         return false
     end
     if reason == "SoulAttackBeam"
@@ -17555,8 +17606,9 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if theirMaxHp <= 0 or baselineHp <= 0 then
         return false
     end
-    local endurancePct = tonumber(Config.get("surv_ui_endurance_pct")) or 50
-    if theirMaxHp >= baselineHp * (endurancePct / 100) then
+    local endurancePct = math.min(tonumber(Config.get("surv_ui_endurance_pct")) or 50, 50)
+    local effPct = (endurancePct == 50) and 25 or endurancePct
+    if theirMaxHp >= baselineHp * (effPct / 100) then
         return false
     end
     return true
@@ -17593,8 +17645,9 @@ local function isBlastEffectName(name)
     if type(name) ~= "string" or #name == 0 then
         return false
     end
+    local low = string.lower(name)
     for _, pat in ipairs(BLAST_NAME_PATTERNS) do
-        if string.find(name, pat, 1, true) ~= nil then
+        if string.find(low, pat, 1, true) ~= nil then
             return true
         end
     end
@@ -18119,7 +18172,7 @@ local function hookEffectsFolder(effects)
                 return
             end
         end
-        if distToMe <= 12 and vel.Magnitude >= 8 then
+        if (not hasEnemyNearby) and distToMe <= 12 and vel.Magnitude >= 8 then
             if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
                 return
             end
@@ -18199,7 +18252,7 @@ local function handleRemoteClientEvent(...)
         local attackerObj = args[3]
         local monsters = Workspace:FindFirstChild("Monsters")
         local isMobAttacker = typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters)
-        local attackerPlr = (not isMobAttacker and typeof(attackerObj) == "Instance") and Players:GetPlayerFromCharacter(attackerObj) or nil
+        local attackerPlr = (not isMobAttacker) and resolvePlayerFromObj(attackerObj) or nil
         if (not targetMatch) and attackerPlr and attackerPlr ~= LocalPlayer
             and not State.isFriendCached(attackerPlr, false)
             and not KillLogService.isAllySquadMember(attackerPlr)
@@ -18213,7 +18266,7 @@ local function handleRemoteClientEvent(...)
         if targetMatch then
             if isMobAttacker then
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
-            elseif attackerPlr and attackerPlr ~= LocalPlayer then
+            elseif attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
             end
         end
@@ -18260,22 +18313,7 @@ local function handleRemoteClientEvent(...)
             return
         end
 
-        local function resolvePlayer(obj)
-            if typeof(obj) ~= "Instance" then
-                return nil
-            end
-            if obj:IsA("Player") then
-                return obj
-            elseif obj:IsA("Model") then
-                return Players:GetPlayerFromCharacter(obj)
-            elseif obj:IsA("BasePart") then
-                local m = obj:FindFirstAncestorOfClass("Model")
-                return m and Players:GetPlayerFromCharacter(m) or nil
-            end
-            return nil
-        end
-
-        local casterPlr = resolvePlayer(casterObj)
+        local casterPlr = resolvePlayerFromObj(casterObj)
         if casterPlr == LocalPlayer then
             return
         end
@@ -27383,8 +27421,13 @@ local function checkProximityThreat()
             myMaxHp = math.min(myMaxHp, rawBtHp)
         end
     end
-    local villainRadius = (isFarming and Config.get("cb_stealth_mode") == true)
-        and math.max(prof.radius, math.min(tonumber(Config.get("cb_stealth_witness_radius")) or 450, 450))
+    local stealthActive = isFarming and Config.get("cb_stealth_mode") == true
+    local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
+    local villainRadius = stealthActive
+        and math.max(prof.radius, math.min(witnessRadius, 450))
+        or prof.radius
+    local stealthWarnRadius = stealthActive
+        and math.max(prof.radius, math.min(witnessRadius, 320))
         or prof.radius
     for _, plr in ipairs(Players:GetPlayers()) do
         local skipPlr = (plr == LocalPlayer)
@@ -27395,6 +27438,7 @@ local function checkProximityThreat()
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             if hrp then
                 local distExact = (hrp.Position - myHrp.Position).Magnitude
+                local hasSafeShield = char:FindFirstChild("SafeZoneShield") ~= nil or char:FindFirstChildOfClass("ForceField") ~= nil
                 local isVillain = (State.getPlayerReputation(plr) < 0)
                     and (not State.isFriendCached(plr, false))
                     and (not KillLogService.isAllySquadMember(plr))
@@ -27402,13 +27446,20 @@ local function checkProximityThreat()
                     or KillLogService.isBlackListed(plr)
                     or KillLogService.isEnemySquadMember(plr)
                     or KillLogService.isRevengeTarget(plr)
-                local effRadius = isVillain and villainRadius or prof.radius
+                local effRadius = isVillain and villainRadius or ((stealthActive and not hasSafeShield) and stealthWarnRadius or prof.radius)
                 if distExact <= effRadius then
                     local isThreat = true
-                    if prof.smartOnly then
+                    local theirMaxHp = 0
+                    if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
+                        theirMaxHp = State.getPlayerRealMaxHp(char)
+                    end
+                    if distExact > prof.radius and (not isVillain) then
+                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5))
+                    elseif prof.smartOnly then
                         if not isHostile then
-                            local theirMaxHp = State.getPlayerRealMaxHp(char)
-                            if theirMaxHp <= 0 or myMaxHp <= 0 then
+                            if isFarming and (not hasSafeShield) and distExact <= 100 then
+                                isThreat = true
+                            elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                 isThreat = true
                             else
                                 isThreat = theirMaxHp >= (myMaxHp * 0.5)
@@ -27418,9 +27469,11 @@ local function checkProximityThreat()
                     if isThreat then
                         local dist = math.floor(distExact)
                         local now = os.clock()
+                        local skipZoneSidestep = isHostile
+                            or (prof.action == "Server Hop" and (not hasSafeShield) and (distExact <= 120 or proxLoopCount >= 1))
                         if isFarming == true
                             and Config.get("surv_prox_farm_zone_sidestep") == true
-                            and (not isHostile)
+                            and (not skipZoneSidestep)
                             and type(farmZoneSidestepHandler) == "function"
                         then
                             local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
@@ -33976,7 +34029,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.2"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.3"
 end
 
 function TabSystem.formatHealthRichText()
@@ -36537,7 +36590,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -36910,7 +36963,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

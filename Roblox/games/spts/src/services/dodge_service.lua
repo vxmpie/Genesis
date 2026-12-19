@@ -41,13 +41,28 @@ local SPECIAL_HIT_SUBTAGS = {
 }
 
 local BLAST_NAME_PATTERNS = {
-    "SPTS_AHP",
-    "Sphere",
-    "Orb",
-    "VFX",
-    "Meteor",
-    "Fire",
-    "Blast",
+    "spts_ahp",
+    "sphere",
+    "orb",
+    "vfx",
+    "meteor",
+    "fire",
+    "blast",
+    "ball",
+    "energy",
+    "bullet",
+    "shock",
+    "beam",
+    "explos",
+    "bomb",
+    "slash",
+    "flame",
+    "ice",
+    "chain",
+    "reap",
+    "gate",
+    "hammer",
+    "sword",
 }
 
 local IGNORED_COSMETIC_VFX = {
@@ -118,6 +133,21 @@ local function getInstancePos(inst)
     return nil
 end
 
+local function resolvePlayerFromObj(obj)
+    if typeof(obj) ~= "Instance" then
+        return nil
+    end
+    if obj:IsA("Player") then
+        return obj
+    elseif obj:IsA("Model") then
+        return Players:GetPlayerFromCharacter(obj)
+    elseif obj:IsA("BasePart") then
+        local m = obj:FindFirstAncestorOfClass("Model")
+        return m and Players:GetPlayerFromCharacter(m) or nil
+    end
+    return nil
+end
+
 local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if attackerPlr == LocalPlayer then
         return true
@@ -138,7 +168,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         return false
     end
     local sz = tonumber(projSizeMag) or 0
-    if sz >= 5 then
+    if sz >= 4 then
         return false
     end
     if reason == "SoulAttackBeam"
@@ -157,8 +187,9 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if theirMaxHp <= 0 or baselineHp <= 0 then
         return false
     end
-    local endurancePct = tonumber(Config.get("surv_ui_endurance_pct")) or 50
-    if theirMaxHp >= baselineHp * (endurancePct / 100) then
+    local endurancePct = math.min(tonumber(Config.get("surv_ui_endurance_pct")) or 50, 50)
+    local effPct = (endurancePct == 50) and 25 or endurancePct
+    if theirMaxHp >= baselineHp * (effPct / 100) then
         return false
     end
     return true
@@ -195,8 +226,9 @@ local function isBlastEffectName(name)
     if type(name) ~= "string" or #name == 0 then
         return false
     end
+    local low = string.lower(name)
     for _, pat in ipairs(BLAST_NAME_PATTERNS) do
-        if string.find(name, pat, 1, true) ~= nil then
+        if string.find(low, pat, 1, true) ~= nil then
             return true
         end
     end
@@ -721,7 +753,7 @@ local function hookEffectsFolder(effects)
                 return
             end
         end
-        if distToMe <= 12 and vel.Magnitude >= 8 then
+        if (not hasEnemyNearby) and distToMe <= 12 and vel.Magnitude >= 8 then
             if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
                 return
             end
@@ -801,7 +833,7 @@ local function handleRemoteClientEvent(...)
         local attackerObj = args[3]
         local monsters = Workspace:FindFirstChild("Monsters")
         local isMobAttacker = typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters)
-        local attackerPlr = (not isMobAttacker and typeof(attackerObj) == "Instance") and Players:GetPlayerFromCharacter(attackerObj) or nil
+        local attackerPlr = (not isMobAttacker) and resolvePlayerFromObj(attackerObj) or nil
         if (not targetMatch) and attackerPlr and attackerPlr ~= LocalPlayer
             and not State.isFriendCached(attackerPlr, false)
             and not KillLogService.isAllySquadMember(attackerPlr)
@@ -815,7 +847,7 @@ local function handleRemoteClientEvent(...)
         if targetMatch then
             if isMobAttacker then
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
-            elseif attackerPlr and attackerPlr ~= LocalPlayer then
+            elseif attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
             end
         end
@@ -862,22 +894,7 @@ local function handleRemoteClientEvent(...)
             return
         end
 
-        local function resolvePlayer(obj)
-            if typeof(obj) ~= "Instance" then
-                return nil
-            end
-            if obj:IsA("Player") then
-                return obj
-            elseif obj:IsA("Model") then
-                return Players:GetPlayerFromCharacter(obj)
-            elseif obj:IsA("BasePart") then
-                local m = obj:FindFirstAncestorOfClass("Model")
-                return m and Players:GetPlayerFromCharacter(m) or nil
-            end
-            return nil
-        end
-
-        local casterPlr = resolvePlayer(casterObj)
+        local casterPlr = resolvePlayerFromObj(casterObj)
         if casterPlr == LocalPlayer then
             return
         end

@@ -285,8 +285,13 @@ local function recordBlitzZoneYield(zoneId, now)
         return
     end
     local dt = math.min(60, math.max(1.0, (now or os.clock()) - blitzYieldState.startAt))
+    if killsDelta == 1 and (tracker.zoneWaveSize[zoneId] or 1) >= 2 and dt >= 2.5 then
+        resetBlitzYieldSnapshot()
+        return
+    end
     local dShards = math.max(0, curShards - blitzYieldState.startShards)
     local instRate = dShards / dt
+    local sampleNow = now or os.clock()
     local entry = zoneYield[zoneId]
     if not entry then
         entry = {
@@ -296,6 +301,7 @@ local function recordBlitzZoneYield(zoneId, now)
             emaWaveShards = 0,
             totalShards = 0,
             totalSec = 0,
+            lastSampleAt = sampleNow,
         }
         zoneYield[zoneId] = entry
     end
@@ -311,6 +317,7 @@ local function recordBlitzZoneYield(zoneId, now)
     entry.samples = entry.samples + 1
     entry.totalShards = entry.totalShards + dShards
     entry.totalSec = entry.totalSec + dt
+    entry.lastSampleAt = sampleNow
     resetBlitzYieldSnapshot()
 end
 
@@ -1419,6 +1426,15 @@ local function pruneBlitzSafeZones(safeZones)
     if #safeZones <= 2 then
         return safeZones, 0
     end
+    local now = os.clock()
+    local topZoneId = 0
+    for _, z in ipairs(safeZones) do
+        local zid = tonumber(z.id) or 0
+        if zid > topZoneId then
+            topZoneId = zid
+        end
+    end
+    local minKeep = math.min(3, #safeZones)
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -1449,10 +1465,12 @@ local function pruneBlitzSafeZones(safeZones)
             local clearSec = math.max(0.5, tonumber(it.entry.emaClearSec) or 2.0)
             local waveShards = tonumber(it.entry.emaWaveShards) or ((it.entry.emaShardsPerSec or 0) * clearSec)
             sumWaveShards = sumWaveShards + waveShards
-            sumClearSec = sumClearSec + clearSec + 1.05
+            sumClearSec = sumClearSec + clearSec + 0.60
             local cd = tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN
-            if cd > maxRespawnCd then
-                maxRespawnCd = cd
+            local waveSize = tonumber(tracker.zoneWaveSize[it.zone.id]) or 2
+            local effCd = math.max(cd * math.max(1, waveSize * 0.65), BLITZ_RESPAWN_COOLDOWN, 8.0)
+            if effCd > maxRespawnCd then
+                maxRespawnCd = effCd
             end
         end
         local denom = math.max(sumClearSec, maxRespawnCd, 0.5)
@@ -1465,13 +1483,16 @@ local function pruneBlitzSafeZones(safeZones)
     local prunedCount = 0
     for i = 2, #sampled do
         local cand = sampled[i]
+        local candId = tonumber(cand.zone.id) or 0
+        local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
+        local forceKeep = (#pruned + #unsampled) < minKeep
         local trial = {}
         for _, s in ipairs(selected) do
             table.insert(trial, s)
         end
         table.insert(trial, cand)
         local trialRate = netRate(trial)
-        if trialRate > selectedRate * 1.05 then
+        if forceKeep or dueForReprobe or trialRate > selectedRate * 1.02 then
             selected = trial
             selectedRate = trialRate
             table.insert(pruned, cand.zone)
