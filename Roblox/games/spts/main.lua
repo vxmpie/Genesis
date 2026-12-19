@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v6.4.4",
-    commit = "96445d3",
-    builtAt = "2026-12-19 09:30",
+    version = "v6.4.5",
+    commit = "83c8329",
+    builtAt = "2026-12-19 09:46",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
+        { hash = "72e40fb", date = "2026-12-19", message = "build(spts): bundle v6.4.4 (commit 96445d3)" },
         { hash = "96445d3", date = "2026-12-19", message = "feat(spts): v6.4.4 zero-stream blitz, hover melee filter, and root-clean fixes" },
         { hash = "a32a1e4", date = "2026-12-19", message = "build(spts): rebuild main.lua for v6.4.3 (a8c7d82)" },
         { hash = "a8c7d82", date = "2026-12-19", message = "fix(spts): ship v6.4.3 final root-clean fixes and regression tests" },
         { hash = "a5237eb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.2 main.lua bundle" },
         { hash = "7fff842", date = "2026-12-19", message = "feat(spts): ship v6.4.2 final masterpiece fixes, telemetry overhaul & OP upgrades" },
         { hash = "00228b0", date = "2026-12-19", message = "chore(spts): rebuild v6.4 Apex Edition main.lua bundle" },
-        { hash = "df6ac96", date = "2026-12-19", message = "feat(spts): ship v6.4 Apex Edition (dual-layer SaveManager, Hyper-Blitz, Zone-Push, Watchdog, Smart ROI, Ping-Weighted Hop)" },
-        { hash = "8ba0d5a", date = "2026-12-19", message = "chore(spts): rebuild main.lua bundle for v6.3.1 (5ae50de)" },
     },
 }
 end
@@ -10820,7 +10820,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.4.4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v6.4.5 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -10840,6 +10840,9 @@ local function profileCall(bucket, fn)
     local t0 = os.clock()
     local ok, res = pcall(fn)
     Watcher.recordTiming(bucket, os.clock() - t0)
+    if not ok then
+        Watcher.recordRuntimeError(bucket, res)
+    end
     return ok, res
 end
 
@@ -13676,7 +13679,7 @@ local function markZoneSwitched(newZoneId)
             zoneClearedAt[newZoneId] = nil
         end
         resetBlitzYieldSnapshot()
-        zoneVisitState.zoneId = zone.id
+        zoneVisitState.zoneId = newZoneId
         zoneVisitState.startKills = tonumber(State.mobKills) or 0
     end
     zoneArrivedAt = 0
@@ -14631,7 +14634,7 @@ function CombatService.selectTargetZone(readOnly)
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
         if currentZone and CombatService.isZoneSafe(currentZone) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             if #getActiveZoneLiveMonsters(currentZone) > 0 then
-                if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true then
+                if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true and canSwitchZone() then
                     local curYield = zoneYield[currentZone.id]
                     if curYield and (curYield.samples or 0) >= 2 and (curYield.emaShardsPerSec or 0) > 0 then
                         local bestInterrupt = nil
@@ -14650,8 +14653,6 @@ function CombatService.selectTargetZone(readOnly)
                         if bestInterrupt then
                             if not readOnly then
                                 v3State.emptyConfirmSinceAt = 0
-                                resetBlitzYieldSnapshot()
-                                resetZoneVisitState()
                             end
                             return bestInterrupt, "shard_blitz"
                         end
@@ -16072,6 +16073,20 @@ function CombatService.step()
     end
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
+        currentZoneId = zone.id
+        if Config.get("cb_stealth_mode") == true
+            and Config.get("cb_stealth_witness_sidestep") == true
+            and zone and zone.position
+        then
+            local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
+            if hasVisualWitness(zone.position, witnessRadius) and CombatService.sidestepCurrentZone(45) then
+                endSoulAttack()
+                endKillingIntent()
+                activeMob = nil
+                tracker.stallModel = nil
+                return true
+            end
+        end
         endSoulAttack()
         endKillingIntent()
         Movement.setNoclip(false)
@@ -16083,7 +16098,6 @@ function CombatService.step()
         zoneArrivedAt = 0
         resetBlitzYieldSnapshot()
         resetZoneVisitState()
-        currentZoneId = zone.id
         maintainCombatDumbbell()
         local waitStance = resolveEffectiveStance(zone, Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", State.getStat("FS"), State.getStat("PP"))
         positionNearTarget(zone.position, nil, waitStance)
@@ -16341,6 +16355,14 @@ function CombatService.step()
             if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
                 Movement.setNoclip(false)
                 zoneArrivedAt = 0
+                if isBlitzMode or (not isStreamingEnabled()) then
+                    maintainCombatDumbbell()
+                    positionNearTarget(zone.position, nil, stance)
+                    State.setCurrentZone(zone.label)
+                    State.setCombatTarget("Respawning (Dumbbell FS)")
+                    State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
+                    return true
+                end
                 State.setCombatTarget("Respawning (Dumbbell FS)")
                 TrainService.stepDumbbellFallback(false)
                 return true
@@ -31139,7 +31161,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v6.4.4 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS v6.4.5 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -32861,6 +32883,8 @@ local renderConn = nil
 local buckets = {}
 local recentActions = {}
 local highSignalActions = {}
+local runtimeErrors = {}
+local runtimeErrorLastLogAt = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
 local recoveryHandlers = nil
@@ -32939,6 +32963,22 @@ function Watcher.recordTiming(bucket, elapsedSec)
     b.totalMs = b.totalMs + ms
     if ms > b.maxMs then
         b.maxMs = ms
+    end
+end
+
+function Watcher.recordRuntimeError(bucket, err)
+    local key = tostring(bucket or "unknown")
+    local msg = string.sub(tostring(err or "unknown"), 1, 180)
+    local prev = (runtimeErrors[key] and runtimeErrors[key].count) or 0
+    runtimeErrors[key] = {
+        count = prev + 1,
+        lastError = msg,
+        lastAt = os.date("%H:%M:%S"),
+    }
+    local now = os.clock()
+    if (now - (runtimeErrorLastLogAt[key] or 0)) >= 10 then
+        runtimeErrorLastLogAt[key] = now
+        Watcher.recordAction("RUNTIME_ERR", key .. ": " .. msg)
     end
 end
 
@@ -33335,7 +33375,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.5",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -33404,6 +33444,7 @@ function Watcher.dumpNow()
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
+        runtimeErrors = runtimeErrors,
         recentActions = recentActions,
     }
     local okEnc, json = pcall(function()
@@ -33696,9 +33737,18 @@ function Watcher.runSelfTest(services)
         errors = uiErrDetails,
     })
 
+    local runtimeErrTotal = 0
+    for _, entry in pairs(runtimeErrors) do
+        runtimeErrTotal = runtimeErrTotal + (tonumber(entry and entry.count) or 0)
+    end
+    record("Watcher.RuntimeErrors", runtimeErrTotal == 0, {
+        total = runtimeErrTotal,
+        buckets = runtimeErrors,
+    })
+
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.5",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -33732,6 +33782,8 @@ function Watcher.destroy()
         renderConn = nil
     end
     highSignalActions = {}
+    runtimeErrors = {}
+    runtimeErrorLastLogAt = {}
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
