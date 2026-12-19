@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.1.1",
-    commit = "f24c9ce",
-    builtAt = "2026-12-20 01:56",
+    commit = "c7a4f78",
+    builtAt = "2026-12-20 02:34",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "c7a4f78", date = "2026-12-20", message = "fix(spts): v7.2.0 Phase 1 safety, Head9/10-proof stealth, power intel, and ChromeSanity" },
+        { hash = "b34f5ce", date = "2026-12-20", message = "build(spts): rebuild main.lua bundle for v7.1.1 (f24c9ce)" },
         { hash = "f24c9ce", date = "2026-12-20", message = "fix(spts): v7.1.1 dumbbell spam loop, blitz idle-fill pruning, power decode & verify harness" },
         { hash = "d9f4e5a", date = "2026-12-20", message = "feat(spts): add Verify v1.35 Phase 1-5 live verification harness and --verify-only pull mode" },
         { hash = "b418ed4", date = "2026-12-20", message = "build(spts): rebuild main.lua for v7.1.0" },
         { hash = "482de08", date = "2026-12-20", message = "feat(spts): v7.1.0 Phase 5 predictive combat and glass-cannon sniper" },
         { hash = "c3ca409", date = "2026-12-20", message = "build(spts): rebuild main.lua for phase 4 (a5ede69)" },
         { hash = "a5ede69", date = "2026-12-20", message = "feat(spts): phase 4 v1.35 power intel, f2p guard, and auto-buy x2 skill speed" },
-        { hash = "a61a955", date = "2026-12-20", message = "chore(spts): rebuild main.lua for phase 3 v1.35 smart farming engine" },
-        { hash = "f41dada", date = "2026-12-20", message = "feat(spts): phase 3 v1.35 cooldowns, 35% blitz yield floor, and breakpoint engine" },
     },
 }
 end
@@ -14998,15 +14998,7 @@ function CombatService.isZoneSafe(zone)
 end
 
 local function isLocalInvisible()
-    local char = State.getCharacter()
-    if char and char:GetAttribute("SPTS_Invisible") == true then
-        return true
-    end
-    local head = char and char:FindFirstChild("Head")
-    if head and head:IsA("BasePart") and head.Transparency >= 0.5 then
-        return true
-    end
-    return false
+    return State.isLocalInvisible()
 end
 
 local function findBestSniperSkill(zone, unlocked, pp)
@@ -18273,6 +18265,11 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     end
     local pRatio = State.getPlayerPowerRatio(attackerPlr)
     if pRatio ~= nil and pRatio >= (effPct / 100) then
+        return false
+    end
+    local invisAttr = attackerPlr:GetAttribute("SPTS_Invisible")
+    local myRawPP = tonumber(State.getStat("PP")) or 0
+    if type(invisAttr) == "number" and myRawPP > 0 and invisAttr >= (myRawPP * 10) then
         return false
     end
     return true
@@ -24719,7 +24716,10 @@ local Watcher = require("watcher")
 -- --- Module ---
 local RadarService = {}
 
-RadarService.INSPECT_TOOLTIP = "Uses real replicated MaxHP and decoded SPTS_CP / SPTS_MK Total Power (no spoofable Rank Badge)."
+RadarService.INSPECT_TOOLTIP = "Uses real replicated MaxHP, multi-signal Power Intel (SPTS_CP/MK, SPTS_Invisible PP, Leaderboard TP), and raw PP Soul thresholds (no spoofable Rank Badge)."
+
+local PVP_SOUL_DRAIN_RATIO = 10
+local PVP_SOUL_MELT_RATIO = 111
 
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
@@ -24833,13 +24833,13 @@ function RadarService.inspectPlayer(plr)
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
-    local estTotalPower, rawLog = State.getPlayerDecodedPower(plr)
+    local estTotalPower, rawLog, powerSource = State.getPlayerDecodedPower(plr)
     local powerRatio = State.getPlayerPowerRatio(plr)
     local isGlassCannon = (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
-    local isInvisible = type(invisAttr) == "number" and invisAttr > 0
+    local isInvisible = State.isPlayerInvisible(plr)
 
     local equipped = {}
     if char then
@@ -24859,10 +24859,13 @@ function RadarService.inspectPlayer(plr)
 
     local dmgMult = State.getDamageMultiplier()
     local localFS = State.getStat("FS") * dmgMult
-    local localPP = State.getStat("PP") * dmgMult
+    local rawLocalPP = State.getStat("PP")
+    local localPP = rawLocalPP * dmgMult
     local unlocked = Registry.getUnlockedSkills()
     local hasSoul = unlocked and unlocked.SoulAttack == true
-    local effectiveOffense = hasSoul and math.max(localFS, localPP * 0.5) or localFS
+    local effectiveOffense = hasSoul and math.max(localFS, rawLocalPP * 0.5) or localFS
+    local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
+    local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
@@ -24871,10 +24874,12 @@ function RadarService.inspectPlayer(plr)
         verdictColor = "#60A5FA"
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * 2
-        local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
-        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP >= enemyInvisPP * 10
-        if fsOneShot or ppMelt then
-            if ppMelt and ((not fsOneShot) or localPP > localFS) then
+        local ppMelt = hasSoul and enemyInvisPP ~= nil and rawLocalPP >= (enemyInvisPP * PVP_SOUL_MELT_RATIO)
+        if enemyCanMeltUs then
+            verdict = "HIGH REFLECT / DANGER"
+            verdictColor = "#F87171"
+        elseif fsOneShot or ppMelt then
+            if ppMelt and ((not fsOneShot) or rawLocalPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
             else
                 verdict = "YOU CAN 1-SHOT (FS)"
@@ -24887,7 +24892,7 @@ function RadarService.inspectPlayer(plr)
             verdict = "HIGH REFLECT / DANGER"
             verdictColor = "#F87171"
         end
-        if powerRatio ~= nil then
+        if powerRatio ~= nil and (not enemyCanMeltUs) then
             if powerRatio >= 1.5 and (not fsOneShot) and (not ppMelt) then
                 verdict = "HIGH REFLECT / DANGER"
                 verdictColor = "#F87171"
@@ -24913,8 +24918,10 @@ function RadarService.inspectPlayer(plr)
         maxHp = maxHp,
         estTotalPower = estTotalPower,
         rawLog = rawLog,
+        powerSource = powerSource,
         powerRatio = powerRatio,
         isGlassCannon = isGlassCannon,
+        enemyCanMeltUs = enemyCanMeltUs,
         effectiveOffense = effectiveOffense,
         dist = dist,
         inSafeZone = inSafeZone,
@@ -28899,7 +28906,12 @@ local function checkProximityThreat()
                     if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
                         theirMaxHp = State.getPlayerRealMaxHp(char)
                     end
-                    if distExact > prof.radius and (not isVillain) then
+                    local enemyInvisPP = plr:GetAttribute("SPTS_Invisible")
+                    local myRawPP = tonumber(State.getStat("PP")) or 0
+                    local soulThreat = type(enemyInvisPP) == "number" and myRawPP > 0 and enemyInvisPP >= (myRawPP * 10)
+                    if soulThreat then
+                        isThreat = true
+                    elseif distExact > prof.radius and (not isVillain) then
                         isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                     elseif prof.smartOnly then
                         if not isHostile then
@@ -29898,9 +29910,8 @@ function TrainService.stepSurvival()
         local nowInvis = os.clock()
         if skills.Invisible and (nowInvis - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
-            local head = char and char:FindFirstChild("Head")
-            if head and head:IsA("BasePart") then
-                if head.Transparency < 0.5 then
+            if char then
+                if not State.isLocalInvisible() then
                     lastInvisAt = nowInvis
                     State.fireRemote({ "Skill_Invisible" })
                 elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN
@@ -30958,6 +30969,12 @@ local timeCoinState = {
     loaded = false,
     passes = {},
 }
+local powerIntelCache = {
+    lbMap = {},
+    lbRefreshedAt = 0,
+    lbCount = 0,
+    lbIntervalSec = 45,
+}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -31177,6 +31194,38 @@ local function extractTrailingNumberToken(text)
 end
 
 -- --- Player & Character Helpers ---
+function State.isPlayerInvisible(plr)
+    if typeof(plr) ~= "Instance" or not plr:IsA("Player") then
+        return false
+    end
+    local okAttr, attr = pcall(function()
+        return plr:GetAttribute("SPTS_Invisible")
+    end)
+    if okAttr then
+        if (type(attr) == "number" and attr > 0) or attr == true then
+            return true
+        end
+        if attr == 0 or attr == false then
+            return false
+        end
+    end
+    local char = plr.Character
+    if not char then
+        return false
+    end
+    for _, partName in ipairs({ "UpperTorso", "Torso", "LowerTorso", "LeftUpperArm", "Left Arm" }) do
+        local part = char:FindFirstChild(partName)
+        if part and part:IsA("BasePart") and part.Transparency >= 0.5 then
+            return true
+        end
+    end
+    return false
+end
+
+function State.isLocalInvisible()
+    return State.isPlayerInvisible(LocalPlayer)
+end
+
 function State.getCharacter()
     return LocalPlayer and LocalPlayer.Character or nil
 end
@@ -31317,21 +31366,128 @@ function State.getPlayerRawPowerValues(plrOrChar)
     return nil, nil, nil
 end
 
+local function refreshTotalPowerLeaderboard(now)
+    local curNow = tonumber(now) or os.clock()
+    if powerIntelCache.lbRefreshedAt > 0 and (curNow - powerIntelCache.lbRefreshedAt) < powerIntelCache.lbIntervalSec then
+        return
+    end
+    powerIntelCache.lbRefreshedAt = curNow
+    local newMap = {}
+    local count = 0
+    pcall(function()
+        local ws = game:GetService("Workspace")
+        local lbFolder = ws and ws:FindFirstChild("Leaderboards")
+        if not lbFolder then
+            return
+        end
+        local tpPart = lbFolder:FindFirstChild("TotalPowerLeaderBoardPart")
+            or lbFolder:FindFirstChild("TotalPowerLeaderboardPart")
+            or lbFolder:FindFirstChild("TotalPower")
+        if not tpPart then
+            for _, child in ipairs(lbFolder:GetChildren()) do
+                local n = string.lower(tostring(child.Name or ""))
+                if string.find(n, "totalpower", 1, true) or string.find(n, "total_power", 1, true) then
+                    tpPart = child
+                    break
+                end
+            end
+        end
+        if not tpPart then
+            return
+        end
+        local rowNames = {}
+        local rowPowers = {}
+        for _, desc in ipairs(tpPart:GetDescendants()) do
+            if desc:IsA("TextLabel") then
+                local txt = tostring(desc.Text or "")
+                if #txt > 0 then
+                    local parentKey = desc.Parent
+                    local nm = string.lower(tostring(desc.Name or ""))
+                    if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
+                        rowNames[parentKey] = txt
+                    elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                        local parsed = State.parseShorthand(txt)
+                        if parsed and parsed > 0 and parsed == parsed and parsed ~= math.huge then
+                            rowPowers[parentKey] = parsed
+                        end
+                    end
+                end
+            end
+        end
+        for parentKey, rawName in pairs(rowNames) do
+            local pVal = rowPowers[parentKey]
+            if pVal and pVal > 0 then
+                local cleanName = string.lower(string.match(rawName, "^%s*(.-)%s*$") or rawName)
+                cleanName = string.gsub(cleanName, "^@", "")
+                if #cleanName > 0 and newMap[cleanName] == nil then
+                    newMap[cleanName] = pVal
+                    count = count + 1
+                end
+            end
+        end
+    end)
+    if count > 0 or powerIntelCache.lbCount == 0 then
+        powerIntelCache.lbMap = newMap
+        powerIntelCache.lbCount = count
+    end
+end
+
+function State.getLeaderboardPowerCount()
+    return powerIntelCache.lbCount or 0
+end
+
 function State.getPlayerDecodedPower(plrOrChar)
     local cp, mk = State.getPlayerRawPowerValues(plrOrChar)
-    if not cp or not mk or cp ~= cp or mk ~= mk or cp == math.huge or cp == -math.huge or mk == math.huge or mk == -math.huge then
-        return nil, nil
+    if cp and mk and cp == cp and mk == mk and cp ~= math.huge and cp ~= -math.huge and mk ~= math.huge and mk ~= -math.huge then
+        local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
+        if rawLog == rawLog and rawLog ~= math.huge and rawLog ~= -math.huge then
+            local clampedLog = math.clamp(rawLog, -308, 308)
+            local estTotalPower = 10 ^ clampedLog
+            if estTotalPower == estTotalPower and estTotalPower ~= math.huge and estTotalPower ~= -math.huge then
+                return estTotalPower, rawLog, "SPTS_CP/MK"
+            end
+            return nil, rawLog, "SPTS_CP/MK"
+        end
     end
-    local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
-    if rawLog ~= rawLog or rawLog == math.huge or rawLog == -math.huge then
-        return nil, nil
+    local plr = nil
+    local char = nil
+    if typeof(plrOrChar) == "Instance" then
+        if plrOrChar:IsA("Player") then
+            plr = plrOrChar
+            char = plrOrChar.Character
+        elseif plrOrChar:IsA("Model") then
+            char = plrOrChar
+            pcall(function()
+                plr = Players:GetPlayerFromCharacter(char)
+            end)
+        end
     end
-    local clampedLog = math.clamp(rawLog, -308, 308)
-    local estTotalPower = 10 ^ clampedLog
-    if estTotalPower ~= estTotalPower or estTotalPower == math.huge or estTotalPower == -math.huge then
-        return nil, rawLog
+    if plr then
+        local okInv, invisAttr = pcall(function()
+            return plr:GetAttribute("SPTS_Invisible")
+        end)
+        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
+            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
+            local estTP = math.max(invisAttr, realMaxHp > 0 and (realMaxHp / 10) or 0)
+            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
+                return estTP, math.log10(math.max(estTP, 1)), "SPTS_Invisible"
+            end
+        end
+        refreshTotalPowerLeaderboard(os.clock())
+        local lbTp = nil
+        local lowerName = string.lower(tostring(plr.Name or ""))
+        local lowerDisplay = string.lower(tostring(plr.DisplayName or ""))
+        if #lowerName > 0 then
+            lbTp = powerIntelCache.lbMap[lowerName]
+        end
+        if lbTp == nil and #lowerDisplay > 0 then
+            lbTp = powerIntelCache.lbMap[lowerDisplay]
+        end
+        if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
+            return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
+        end
     end
-    return estTotalPower, rawLog
+    return nil, nil, nil
 end
 
 function State.getPlayerPowerRatio(plr)
@@ -32770,6 +32926,9 @@ function State.destroy()
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}
+    powerIntelCache.lbMap = {}
+    powerIntelCache.lbRefreshedAt = 0
+    powerIntelCache.lbCount = 0
     State.resetRollingSamples()
 end
 
@@ -37959,10 +38118,25 @@ local function collectPhase1(trainSvc, dodgeSvc)
         end
     end)
 
+    local lp = Players.LocalPlayer
+    local headTransparency = nil
+    pcall(function()
+        local char = lp and lp.Character
+        local head = char and char:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            headTransparency = head.Transparency
+        end
+    end)
+
     return {
         saveLoaded = safeCall(State.isSaveLoaded) == true,
         dataDesynced = safeCall(State.isDataDesynced) == true,
         restartGui = restartGui,
+        stealth = {
+            isLocalInvisible = safeCall(State.isLocalInvisible) == true,
+            invisAttr = lp and lp:GetAttribute("SPTS_Invisible") or nil,
+            headTransparency = headTransparency,
+        },
         weights = {
             equippedWeight = data and data.EquippedWeight or nil,
             equippedDumbbell = data and (data.EquippedFSWeight or data.FSWeight) or nil,
@@ -38114,7 +38288,11 @@ local function collectPhase4(radarSvc, upgradeSvc)
     local playersAudit = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= lp then
-            local estTP, rawLog = safeCall(State.getPlayerDecodedPower, plr)
+            local estTP, rawLog, pwrSrc = nil, nil, nil
+            local okDec, dTp, dLog, dSrc = pcall(State.getPlayerDecodedPower, plr)
+            if okDec then
+                estTP, rawLog, pwrSrc = dTp, dLog, dSrc
+            end
             local ratio = safeCall(State.getPlayerPowerRatio, plr)
             local insp = radarSvc and safeCall(radarSvc.inspectPlayer, plr) or nil
             local rawCP, rawMK, rawSrc = nil, nil, nil
@@ -38127,11 +38305,13 @@ local function collectPhase4(radarSvc, upgradeSvc)
                 rawCP = rawCP,
                 rawMK = rawMK,
                 rawSource = rawSrc,
+                powerSource = pwrSrc or (insp and insp.powerSource) or "none",
                 maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
                 estTotalPower = estTP,
                 rawLog = rawLog,
                 powerRatio = ratio,
                 isGlassCannon = insp and insp.isGlassCannon == true or false,
+                enemyCanMeltUs = insp and insp.enemyCanMeltUs == true or false,
                 verdict = insp and insp.verdict or "",
                 inSafeZone = insp and insp.inSafeZone == true or false,
             })
@@ -38139,16 +38319,17 @@ local function collectPhase4(radarSvc, upgradeSvc)
     end
 
     local myRawCP, myRawMK, myRawSrc = nil, nil, nil
-    local myEstTP, myRawLog = nil, nil
+    local myEstTP, myRawLog, myPowerSource = nil, nil, nil
     if lp then
         local okRaw, cVal, mVal, sVal = pcall(State.getPlayerRawPowerValues, lp)
         if okRaw then
             myRawCP, myRawMK, myRawSrc = cVal, mVal, sVal
         end
-        local okMy, tpVal, logVal = pcall(State.getPlayerDecodedPower, lp)
+        local okMy, tpVal, logVal, srcVal = pcall(State.getPlayerDecodedPower, lp)
         if okMy then
             myEstTP = tpVal
             myRawLog = logVal
+            myPowerSource = srcVal
         end
     end
 
@@ -38160,12 +38341,14 @@ local function collectPhase4(radarSvc, upgradeSvc)
 
     return {
         serverPowerAudit = {
+            leaderboardCacheCount = safeCall(State.getLeaderboardPowerCount) or 0,
             otherPlayers = playersAudit,
             localPlayer = {
                 rawCP = myRawCP,
                 rawMK = myRawMK,
                 rawSource = myRawSrc,
                 rawSourceFound = (myRawCP ~= nil and myRawMK ~= nil),
+                powerSource = myPowerSource or "none",
                 myTP = tonumber(safeCall(State.getStat, "TP")) or 0,
                 myMaxHp = tonumber(safeCall(State.getEffectiveMaxHp)) or 0,
                 myEstTP = myEstTP,
@@ -38272,6 +38455,14 @@ local function buildSummaryChecks(report)
         decodeFinite = isFiniteNumber(lp.myTP)
     end
     record("localPowerDecodeFinite", decodeFinite, lp)
+
+    local pwrSource = tostring(lp.powerSource or "none")
+    local pwrIntelOk = (pwrSource == "SPTS_CP/MK") or (pwrSource == "SPTS_Invisible") or (pwrSource == "Leaderboard")
+    record("powerIntelSource", pwrIntelOk, {
+        source = pwrSource,
+        rawSourceFound = lp.rawSourceFound == true,
+        leaderboardCacheCount = tonumber(report.phase4.serverPowerAudit.leaderboardCacheCount) or 0,
+    })
 
     local sniperOk = true
     local sniperEnabled = report.phase5.sniper.configEnabled == true
@@ -39584,38 +39775,41 @@ function Watcher.runSelfTest(services)
         record("DodgeService.Status", true, dodgeSvc.getStats())
     end
 
-    if type(svc.getChromeDiagnostics) == "function" then
-        local okChrome, chrome = pcall(svc.getChromeDiagnostics)
-        if okChrome and type(chrome) == "table" then
-            if chrome.isFallback == true then
-                record("UI.ChromeSanity", true, { skipped = "fallback_hub" })
-            else
-                local chromeOk = (chrome.mainFrameFound == true)
-                    and (chrome.goldRimVisible == true)
-                    and (chrome.titleFound == true)
-                    and (chrome.titleTextFits == true)
-                record("UI.ChromeSanity", chromeOk, chrome)
-            end
-        else
-            record("UI.ChromeSanity", false, { error = tostring(chrome) })
-        end
-    end
-
-    local uiVisible = false
+    local uiVisible = true
     local uiRefresh = nil
-    if type(svc.getUiRefreshHealth) == "function" then
-        local okRh, rh = pcall(svc.getUiRefreshHealth)
-        if okRh and type(rh) == "table" then
-            uiRefresh = rh
-        end
-    end
     if type(perfMetaProvider) == "function" then
         local okMeta, meta = pcall(perfMetaProvider)
         if okMeta and type(meta) == "table" then
             uiVisible = meta.uiVisible == true
-            if uiRefresh == nil and type(meta.uiRefresh) == "table" then
+            if type(meta.uiRefresh) == "table" then
                 uiRefresh = meta.uiRefresh
             end
+        end
+    end
+
+    if type(svc.getChromeDiagnostics) == "function" then
+        local okChrome, chrome = pcall(svc.getChromeDiagnostics)
+        if okChrome and type(chrome) == "table" then
+            if chrome.isFallback == true then
+                record("UI.ChromeSanity", true, { skipped = "fallback_hub", uiVisible = uiVisible })
+            else
+                local rimOk = (not uiVisible) or (chrome.goldRimVisible == true)
+                local chromeOk = (chrome.mainFrameFound == true)
+                    and rimOk
+                    and (chrome.titleFound == true)
+                    and (chrome.titleTextFits == true)
+                chrome.uiVisible = uiVisible
+                record("UI.ChromeSanity", chromeOk, chrome)
+            end
+        else
+            record("UI.ChromeSanity", false, { error = tostring(chrome), uiVisible = uiVisible })
+        end
+    end
+
+    if type(svc.getUiRefreshHealth) == "function" then
+        local okRh, rh = pcall(svc.getUiRefreshHealth)
+        if okRh and type(rh) == "table" then
+            uiRefresh = rh
         end
     end
     if type(uiRefresh) == "table" then
