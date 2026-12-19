@@ -598,8 +598,11 @@ function KillLogService.getRecentDefeats(limit)
     local maxRows = math.max(1, tonumber(limit) or 5)
     local rows = {}
     if type(defeatLogData) == "table" then
-        for _, row in pairs(defeatLogData) do
+        local idx = 0
+        local iter = (#defeatLogData > 0) and ipairs or pairs
+        for _, row in iter(defeatLogData) do
             if type(row) == "table" and (tonumber(row.K) or 0) > 0 then
+                idx = idx + 1
                 local isEnv = type(row.X) == "string" and #row.X > 0
                 local cause = isEnv and formatDefeatCause(row) or "Player"
                 local name = isEnv and cause or tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
@@ -610,21 +613,43 @@ function KillLogService.getRecentDefeats(limit)
                     time = tonumber(row.T) or 0,
                     aliveLostMin = tonumber(row.AT) or 0,
                     isAfk = row.TR == true,
+                    _idx = idx,
                 })
             end
         end
     end
     table.sort(rows, function(a, b)
-        return (a.time or 0) > (b.time or 0)
-    end)
-    if #rows > maxRows then
-        local trimmed = {}
-        for i = 1, maxRows do
-            trimmed[i] = rows[i]
+        local tA = a.time or 0
+        local tB = b.time or 0
+        if tA ~= tB then
+            return tA > tB
         end
-        return trimmed
+        local atA = a.aliveLostMin or 0
+        local atB = b.aliveLostMin or 0
+        if atA ~= atB then
+            return atA > atB
+        end
+        local cA = a.count or 0
+        local cB = b.count or 0
+        if cA ~= cB then
+            return cA > cB
+        end
+        return (a._idx or 0) < (b._idx or 0)
+    end)
+    local outCount = math.min(#rows, maxRows)
+    local trimmed = {}
+    for i = 1, outCount do
+        local r = rows[i]
+        trimmed[i] = {
+            name = r.name,
+            count = r.count,
+            cause = r.cause,
+            time = r.time,
+            aliveLostMin = r.aliveLostMin,
+            isAfk = r.isAfk,
+        }
     end
-    return rows
+    return trimmed
 end
 
 function KillLogService.getBlackListEntries()

@@ -238,7 +238,7 @@ local function isBlastEffectName(name)
     return false
 end
 
-local function hasNearbyNonAllyPlayer(pos, maxDist)
+local function hasNearbyNonAllyPlayer(pos, maxDist, requireOutsideSafe)
     local limit = tonumber(maxDist) or 650
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer
@@ -246,9 +246,12 @@ local function hasNearbyNonAllyPlayer(pos, maxDist)
             and not State.isFriendCached(plr, false)
             and not KillLogService.isAllySquadMember(plr)
         then
-            local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
-            local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
-            if pHum and pHum.Health > 0 and pHrp and (pHrp.Position - pos).Magnitude <= limit then
+            local pChar = plr.Character
+            local pInSafe = requireOutsideSafe == true
+                and (pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil)
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            if (not pInSafe) and pHum and pHum.Health > 0 and pHrp and (pHrp.Position - pos).Magnitude <= limit then
                 return true
             end
         end
@@ -884,16 +887,27 @@ local function handleRemoteClientEvent(...)
                 })
             end
             local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
-            local isSignificant = (dmgAmount > 0 and dmgAmount >= State.getEffectiveMaxHp() * 0.10)
-                or iconId == 2429890961
-                or iconId == 2429890438
-            if (not State.isBtDamaging)
-                and isSignificant
-                and ((not hasNearbyDamagingMob(myHrp.Position, hoverMobRad)) or hasNearbyNonAllyPlayer(myHrp.Position, 650))
-            then
-                local attacker = resolveProjectileAttacker(myHrp.Position, nil)
-                if attacker ~= LocalPlayer then
-                    tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+            local maxHp = State.getEffectiveMaxHp()
+            local isSignificant
+            if dmgAmount > 0 and maxHp > 0 then
+                isSignificant = dmgAmount >= (maxHp * 0.10)
+            else
+                isSignificant = (iconId == 2429890961 or iconId == 2429890438)
+            end
+            local nearMob = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
+            local nearExposedPlayer = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
+            local nearClosePlayer = hasNearbyNonAllyPlayer(myHrp.Position, 300, true)
+            local likelyPlayerHit = (not nearMob)
+                or nearClosePlayer
+                or (nearExposedPlayer and maxHp > 0 and dmgAmount >= (maxHp * 0.18))
+            if (not State.isBtDamaging) and isSignificant then
+                if likelyPlayerHit then
+                    local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+                    if attacker ~= LocalPlayer then
+                        tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+                    end
+                elseif nearMob then
+                    triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
                 end
             end
         end

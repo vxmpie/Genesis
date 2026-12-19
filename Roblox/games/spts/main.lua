@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.0.4",
-    commit = "53940c0",
-    builtAt = "2026-12-19 17:50",
+    version = "v7.0.5",
+    commit = "0321475",
+    builtAt = "2026-12-19 18:06",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "0321475", date = "2026-12-19", message = "fix(spts): v7.0.4 fix frozen ui_refresh, CreateDamageBbGui/SpecialVFX/SafeZone/reflect deaths, & death forensics" },
         { hash = "53940c0", date = "2026-12-19", message = "fix(watchdog): derive presence fallback from live watchdog state instead of Offline" },
         { hash = "506fe2e", date = "2026-12-19", message = "fix(watchdog): enforce disconnect-only rejoin and add server join modes" },
         { hash = "58941f0", date = "2026-12-19", message = "fix(spts): v7.0.3 0ms SafeZone escape, Hero/Innocent & UseSkill dodge fix, & Shard Blitz minKeep floor" },
@@ -38,7 +39,6 @@ return {
         { hash = "ca2e7f4", date = "2026-12-19", message = "fix(spts): v7.0.1 hotfix table-packed Inv_Handler, Wing collections, Panic Hide float restore, SpecialNpc talk guard, & Blitz prune" },
         { hash = "fb3f6ef", date = "2026-12-19", message = "feat(spts): release v7.0.0 apex sovereign (wave 4 protocols, economy, ui polish, & w3 fixes)" },
         { hash = "caf3834", date = "2026-12-19", message = "feat(spts): v7.0 wave 3 combat v4, dual perch, piercing bulletpunch, & w2 fixes" },
-        { hash = "dc71fe1", date = "2026-12-19", message = "feat(spts): v7.0 wave 2 ram leak eradication, 60fps unlock, modern_nightgrade kill switch, & w1 fixes" },
     },
 }
 end
@@ -11129,7 +11129,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.5 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13750,6 +13750,7 @@ local tracker = {
     mobConns = {},
     lastDeathAt = {},
     respawnIntervals = {},
+    waveRespawnIntervals = {},
     zoneWaveSize = {},
     stallModel = nil,
     stallLastHp = nil,
@@ -15157,9 +15158,9 @@ local function pruneBlitzSafeZones(safeZones)
             local waveShards = tonumber(it.entry.emaWaveShards) or ((it.entry.emaShardsPerSec or 0) * clearSec)
             sumWaveShards = sumWaveShards + waveShards
             sumClearSec = sumClearSec + clearSec + 0.60
-            local cd = tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN
-            local waveSize = tonumber(tracker.zoneWaveSize[it.zone.id]) or 2
-            local effCd = math.max(cd * math.max(1, waveSize * 0.65), BLITZ_RESPAWN_COOLDOWN, 8.0)
+            local measuredWave = tonumber(tracker.waveRespawnIntervals[it.zone.id])
+            local fallbackCd = (tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN) + 2.5
+            local effCd = measuredWave and math.clamp(measuredWave, 5.0, 14.0) or math.clamp(fallbackCd, 7.5, 11.5)
             if effCd > maxRespawnCd then
                 maxRespawnCd = effCd
             end
@@ -15320,6 +15321,14 @@ function CombatService.selectTargetZone(readOnly)
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
             if (z.id ~= currentZoneId or #safeZones == 1) and #getZoneLiveMonstersByRadius(z) > 0 then
+                if not readOnly and blitzZoneClearedAt[z.id] then
+                    local elapsed = now - blitzZoneClearedAt[z.id]
+                    if elapsed >= 3.0 and elapsed <= 25.0 then
+                        local prev = tracker.waveRespawnIntervals[z.id]
+                        tracker.waveRespawnIntervals[z.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
+                    end
+                    blitzZoneClearedAt[z.id] = nil
+                end
                 local better, ts = isBetterBlitzZone(z, bestLive, bestLiveVisitedAt, adaptiveYield)
                 if better then
                     bestLiveVisitedAt = ts
@@ -17210,6 +17219,13 @@ function CombatService.step()
     end
 
     zoneClearedAt[zone.id] = nil
+    if blitzZoneClearedAt[zone.id] then
+        local elapsed = os.clock() - blitzZoneClearedAt[zone.id]
+        if elapsed >= 3.0 and elapsed <= 25.0 then
+            local prev = tracker.waveRespawnIntervals[zone.id]
+            tracker.waveRespawnIntervals[zone.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
+        end
+    end
     blitzZoneClearedAt[zone.id] = nil
     if zoneVisitState.zoneId ~= zone.id then
         zoneVisitState.zoneId = zone.id
@@ -17392,6 +17408,7 @@ function CombatService.getBlitzYieldSummary()
                 zoneId = zId,
                 samples = entry.samples,
                 shardsPerHr = math.floor((entry.emaShardsPerSec or 0) * 3600 + 0.5),
+                waveRespawnSec = tracker.waveRespawnIntervals[zId] and (math.floor(tracker.waveRespawnIntervals[zId] * 10) / 10) or nil,
             })
         end
     end
@@ -17447,6 +17464,7 @@ function CombatService.destroy()
     tracker.initialized = false
     tracker.lastDeathAt = {}
     tracker.respawnIntervals = {}
+    tracker.waveRespawnIntervals = {}
     tracker.zoneWaveSize = {}
     tracker.stallModel = nil
     tracker.stallLastHp = nil
@@ -17731,7 +17749,7 @@ local function isBlastEffectName(name)
     return false
 end
 
-local function hasNearbyNonAllyPlayer(pos, maxDist)
+local function hasNearbyNonAllyPlayer(pos, maxDist, requireOutsideSafe)
     local limit = tonumber(maxDist) or 650
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= LocalPlayer
@@ -17739,9 +17757,12 @@ local function hasNearbyNonAllyPlayer(pos, maxDist)
             and not State.isFriendCached(plr, false)
             and not KillLogService.isAllySquadMember(plr)
         then
-            local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
-            local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
-            if pHum and pHum.Health > 0 and pHrp and (pHrp.Position - pos).Magnitude <= limit then
+            local pChar = plr.Character
+            local pInSafe = requireOutsideSafe == true
+                and (pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil)
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            if (not pInSafe) and pHum and pHum.Health > 0 and pHrp and (pHrp.Position - pos).Magnitude <= limit then
                 return true
             end
         end
@@ -18377,16 +18398,27 @@ local function handleRemoteClientEvent(...)
                 })
             end
             local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
-            local isSignificant = (dmgAmount > 0 and dmgAmount >= State.getEffectiveMaxHp() * 0.10)
-                or iconId == 2429890961
-                or iconId == 2429890438
-            if (not State.isBtDamaging)
-                and isSignificant
-                and ((not hasNearbyDamagingMob(myHrp.Position, hoverMobRad)) or hasNearbyNonAllyPlayer(myHrp.Position, 650))
-            then
-                local attacker = resolveProjectileAttacker(myHrp.Position, nil)
-                if attacker ~= LocalPlayer then
-                    tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+            local maxHp = State.getEffectiveMaxHp()
+            local isSignificant
+            if dmgAmount > 0 and maxHp > 0 then
+                isSignificant = dmgAmount >= (maxHp * 0.10)
+            else
+                isSignificant = (iconId == 2429890961 or iconId == 2429890438)
+            end
+            local nearMob = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
+            local nearExposedPlayer = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
+            local nearClosePlayer = hasNearbyNonAllyPlayer(myHrp.Position, 300, true)
+            local likelyPlayerHit = (not nearMob)
+                or nearClosePlayer
+                or (nearExposedPlayer and maxHp > 0 and dmgAmount >= (maxHp * 0.18))
+            if (not State.isBtDamaging) and isSignificant then
+                if likelyPlayerHit then
+                    local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+                    if attacker ~= LocalPlayer then
+                        tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+                    end
+                elseif nearMob then
+                    triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
                 end
             end
         end
@@ -20419,8 +20451,11 @@ function KillLogService.getRecentDefeats(limit)
     local maxRows = math.max(1, tonumber(limit) or 5)
     local rows = {}
     if type(defeatLogData) == "table" then
-        for _, row in pairs(defeatLogData) do
+        local idx = 0
+        local iter = (#defeatLogData > 0) and ipairs or pairs
+        for _, row in iter(defeatLogData) do
             if type(row) == "table" and (tonumber(row.K) or 0) > 0 then
+                idx = idx + 1
                 local isEnv = type(row.X) == "string" and #row.X > 0
                 local cause = isEnv and formatDefeatCause(row) or "Player"
                 local name = isEnv and cause or tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
@@ -20431,21 +20466,43 @@ function KillLogService.getRecentDefeats(limit)
                     time = tonumber(row.T) or 0,
                     aliveLostMin = tonumber(row.AT) or 0,
                     isAfk = row.TR == true,
+                    _idx = idx,
                 })
             end
         end
     end
     table.sort(rows, function(a, b)
-        return (a.time or 0) > (b.time or 0)
-    end)
-    if #rows > maxRows then
-        local trimmed = {}
-        for i = 1, maxRows do
-            trimmed[i] = rows[i]
+        local tA = a.time or 0
+        local tB = b.time or 0
+        if tA ~= tB then
+            return tA > tB
         end
-        return trimmed
+        local atA = a.aliveLostMin or 0
+        local atB = b.aliveLostMin or 0
+        if atA ~= atB then
+            return atA > atB
+        end
+        local cA = a.count or 0
+        local cB = b.count or 0
+        if cA ~= cB then
+            return cA > cB
+        end
+        return (a._idx or 0) < (b._idx or 0)
+    end)
+    local outCount = math.min(#rows, maxRows)
+    local trimmed = {}
+    for i = 1, outCount do
+        local r = rows[i]
+        trimmed[i] = {
+            name = r.name,
+            count = r.count,
+            cause = r.cause,
+            time = r.time,
+            aliveLostMin = r.aliveLostMin,
+            isAfk = r.isAfk,
+        }
     end
-    return rows
+    return trimmed
 end
 
 function KillLogService.getBlackListEntries()
@@ -34339,7 +34396,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.4"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.5"
 end
 
 function TabSystem.formatHealthRichText()
@@ -37060,7 +37117,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.5",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -37459,7 +37516,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.5",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

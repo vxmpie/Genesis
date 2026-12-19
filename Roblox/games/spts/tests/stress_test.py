@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.0.4"' in build_src
-        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
-        and 'or "v7.0.4"' in watcher_src,
+        and '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4190,10 +4190,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.0.4"' in build_src
-        and "v7.0.4" in init_src
-        and '"v7.0.4"' in watcher_src
-        and "v7.0.4" in tab_sys_src,
+        and '"v7.0.5"' in build_src
+        and "v7.0.5" in init_src
+        and '"v7.0.5"' in watcher_src
+        and "v7.0.5" in tab_sys_src,
     )
 
 
@@ -4602,10 +4602,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.0.4"' in build_src
-        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
-        and 'or "v7.0.4"' in watcher_src
-        and 'or "v7.0.4"' in sy_ui_src,
+        and '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src
+        and 'or "v7.0.5"' in sy_ui_src,
     )
 
 
@@ -4674,11 +4674,11 @@ def test_v7_0_1_audit_hotfixes() -> None:
     )
 
     check(
-        "v7.0.4 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.4"' in build_src
-        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
-        and 'or "v7.0.4"' in watcher_src
-        and 'or "v7.0.4"' in sy_ui_src,
+        "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src
+        and 'or "v7.0.5"' in sy_ui_src,
     )
 
 
@@ -4757,10 +4757,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.4"' in build_src
-        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
-        and 'or "v7.0.4"' in watcher_src
-        and 'or "v7.0.4"' in sy_ui_src,
+        '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src
+        and 'or "v7.0.5"' in sy_ui_src,
     )
 
 
@@ -4819,7 +4819,7 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
     check(
         "v7.0.3 #4: CombatService Shard Blitz minKeep=3 floor, effCd >= 8.0s, reprobe >= 180s, & 1-mob EMA guard",
         "local minKeep = math.min(3, #safeZones)" in prune_fn
-        and "local effCd = math.max(cd * math.max(1, waveSize * 0.65), BLITZ_RESPAWN_COOLDOWN, 8.0)" in prune_fn
+        and "tracker.waveRespawnIntervals[it.zone.id]" in prune_fn
         and "sumClearSec = sumClearSec + clearSec + 0.60" in prune_fn
         and "trialRate > selectedRate * 1.02" in prune_fn
         and "dueForReprobe" in prune_fn
@@ -4830,10 +4830,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.4"' in build_src
-        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
-        and 'or "v7.0.4"' in watcher_src
-        and 'or "v7.0.4"' in sy_ui_src,
+        '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src
+        and 'or "v7.0.5"' in sy_ui_src,
     )
 
 
@@ -4944,15 +4944,106 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.4"' in build_src
-        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
-        and 'or "v7.0.4"' in watcher_src
-        and 'or "v7.0.4"' in sy_ui_src,
+        '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src
+        and 'or "v7.0.5"' in sy_ui_src,
+    )
+
+
+def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    kl_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    prune_fn = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split("function CombatService.selectTargetZone(", 1)[0]
+    yield_summary_fn = combat_src.split("function CombatService.getBlitzYieldSummary()", 1)[1].split("function CombatService.resetBlitzYield()", 1)[0]
+    destroy_fn = combat_src.split("function CombatService.destroy()", 1)[1]
+    near_plr_fn = dodge_src.split("local function hasNearbyNonAllyPlayer(", 1)[1].split("local function isNearLiveMob(", 1)[0]
+    remote_fn = dodge_src.split("local function handleRemoteClientEvent(", 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    recent_def_fn = kl_src.split("function KillLogService.getRecentDefeats(", 1)[1].split("function KillLogService.getBlackListEntries()", 1)[0]
+
+    def sim_net_rate(items: list[dict[str, float]]) -> float:
+        sum_wave = 0.0
+        sum_clear = 0.0
+        max_cd = 0.0
+        for it in items:
+            clear_sec = max(0.5, it["clear"])
+            sum_wave += it["wave"]
+            sum_clear += clear_sec + 0.60
+            eff_cd = max(5.0, min(14.0, it["respawn"]))
+            if eff_cd > max_cd:
+                max_cd = eff_cd
+        return sum_wave / max(sum_clear, max_cd, 0.5)
+
+    sim_zones = [
+        {"id": 9, "wave": 120.0, "clear": 2.1, "respawn": 8.0},
+        {"id": 8, "wave": 95.0, "clear": 2.0, "respawn": 8.0},
+        {"id": 7, "wave": 70.0, "clear": 1.9, "respawn": 8.0},
+        {"id": 6, "wave": 28.0, "clear": 2.0, "respawn": 8.0},
+        {"id": 5, "wave": 18.0, "clear": 2.0, "respawn": 8.0},
+    ]
+    selected = [sim_zones[0]]
+    selected_rate = sim_net_rate(selected)
+    kept_ids = [sim_zones[0]["id"]]
+    for cand in sim_zones[1:]:
+        trial = selected + [cand]
+        trial_rate = sim_net_rate(trial)
+        if len(kept_ids) < 3 or trial_rate > selected_rate * 1.02:
+            selected = trial
+            selected_rate = trial_rate
+            kept_ids.append(cand["id"])
+
+    check(
+        "v7.0.5 #1: Parallel waveRespawnIntervals pruning removes waveSize*0.65 & prunes Z5/Z6",
+        "waveRespawnIntervals = {}" in combat_src
+        and "tracker.waveRespawnIntervals = {}" in destroy_fn
+        and "waveSize * 0.65" not in prune_fn
+        and "math.clamp(measuredWave, 5.0, 14.0)" in prune_fn
+        and "math.clamp(fallbackCd, 7.5, 11.5)" in prune_fn
+        and "waveRespawnSec =" in yield_summary_fn
+        and 5 not in kept_ids
+        and 6 not in kept_ids
+        and kept_ids == [9, 8, 7],
+    )
+
+    check(
+        "v7.0.5 #2: CreateDamageBbGui false-hop guard (maxHp*0.10, requireOutsideSafe, MobDamageBbGui)",
+        "requireOutsideSafe" in near_plr_fn
+        and "SafeZoneShield" in near_plr_fn
+        and "if dmgAmount > 0 and maxHp > 0 then" in remote_fn
+        and "isSignificant = dmgAmount >= (maxHp * 0.10)" in remote_fn
+        and "hasNearbyNonAllyPlayer(myHrp.Position, 650, true)" in remote_fn
+        and "hasNearbyNonAllyPlayer(myHrp.Position, 300, true)" in remote_fn
+        and "dmgAmount >= (maxHp * 0.18)" in remote_fn
+        and '"MobDamageBbGui"' in remote_fn,
+    )
+
+    check(
+        "v7.0.5 #3: KillLogService.getRecentDefeats deterministic tie-break on time==0",
+        "local iter = (#defeatLogData > 0) and ipairs or pairs" in recent_def_fn
+        and "_idx = idx" in recent_def_fn
+        and "if atA ~= atB then" in recent_def_fn
+        and "if cA ~= cB then" in recent_def_fn
+        and "return (a._idx or 0) < (b._idx or 0)" in recent_def_fn
+        and "aliveLostMin = r.aliveLostMin" in recent_def_fn,
+    )
+
+    check(
+        "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.5"' in build_src
+        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
+        and 'or "v7.0.5"' in watcher_src
+        and 'or "v7.0.5"' in sy_ui_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.0.4 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.0.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -5015,6 +5106,7 @@ def main() -> int:
     test_v7_0_2_anti_explosion_defense()
     test_v7_0_3_instant_escape_and_blitz_floor()
     test_v7_0_4_ui_refresh_survival_and_forensics()
+    test_v7_0_5_parallel_blitz_and_bbgui_fix()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

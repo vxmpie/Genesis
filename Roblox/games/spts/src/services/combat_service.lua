@@ -104,6 +104,7 @@ local tracker = {
     mobConns = {},
     lastDeathAt = {},
     respawnIntervals = {},
+    waveRespawnIntervals = {},
     zoneWaveSize = {},
     stallModel = nil,
     stallLastHp = nil,
@@ -1511,9 +1512,9 @@ local function pruneBlitzSafeZones(safeZones)
             local waveShards = tonumber(it.entry.emaWaveShards) or ((it.entry.emaShardsPerSec or 0) * clearSec)
             sumWaveShards = sumWaveShards + waveShards
             sumClearSec = sumClearSec + clearSec + 0.60
-            local cd = tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN
-            local waveSize = tonumber(tracker.zoneWaveSize[it.zone.id]) or 2
-            local effCd = math.max(cd * math.max(1, waveSize * 0.65), BLITZ_RESPAWN_COOLDOWN, 8.0)
+            local measuredWave = tonumber(tracker.waveRespawnIntervals[it.zone.id])
+            local fallbackCd = (tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN) + 2.5
+            local effCd = measuredWave and math.clamp(measuredWave, 5.0, 14.0) or math.clamp(fallbackCd, 7.5, 11.5)
             if effCd > maxRespawnCd then
                 maxRespawnCd = effCd
             end
@@ -1674,6 +1675,14 @@ function CombatService.selectTargetZone(readOnly)
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
             if (z.id ~= currentZoneId or #safeZones == 1) and #getZoneLiveMonstersByRadius(z) > 0 then
+                if not readOnly and blitzZoneClearedAt[z.id] then
+                    local elapsed = now - blitzZoneClearedAt[z.id]
+                    if elapsed >= 3.0 and elapsed <= 25.0 then
+                        local prev = tracker.waveRespawnIntervals[z.id]
+                        tracker.waveRespawnIntervals[z.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
+                    end
+                    blitzZoneClearedAt[z.id] = nil
+                end
                 local better, ts = isBetterBlitzZone(z, bestLive, bestLiveVisitedAt, adaptiveYield)
                 if better then
                     bestLiveVisitedAt = ts
@@ -3564,6 +3573,13 @@ function CombatService.step()
     end
 
     zoneClearedAt[zone.id] = nil
+    if blitzZoneClearedAt[zone.id] then
+        local elapsed = os.clock() - blitzZoneClearedAt[zone.id]
+        if elapsed >= 3.0 and elapsed <= 25.0 then
+            local prev = tracker.waveRespawnIntervals[zone.id]
+            tracker.waveRespawnIntervals[zone.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
+        end
+    end
     blitzZoneClearedAt[zone.id] = nil
     if zoneVisitState.zoneId ~= zone.id then
         zoneVisitState.zoneId = zone.id
@@ -3746,6 +3762,7 @@ function CombatService.getBlitzYieldSummary()
                 zoneId = zId,
                 samples = entry.samples,
                 shardsPerHr = math.floor((entry.emaShardsPerSec or 0) * 3600 + 0.5),
+                waveRespawnSec = tracker.waveRespawnIntervals[zId] and (math.floor(tracker.waveRespawnIntervals[zId] * 10) / 10) or nil,
             })
         end
     end
@@ -3801,6 +3818,7 @@ function CombatService.destroy()
     tracker.initialized = false
     tracker.lastDeathAt = {}
     tracker.respawnIntervals = {}
+    tracker.waveRespawnIntervals = {}
     tracker.zoneWaveSize = {}
     tracker.stallModel = nil
     tracker.stallLastHp = nil
