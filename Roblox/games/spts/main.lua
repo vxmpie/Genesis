@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.0.5",
-    commit = "f41dada",
-    builtAt = "2026-12-20 00:32",
+    commit = "a5ede69",
+    builtAt = "2026-12-20 00:37",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "a5ede69", date = "2026-12-20", message = "feat(spts): phase 4 v1.35 power intel, f2p guard, and auto-buy x2 skill speed" },
+        { hash = "a61a955", date = "2026-12-20", message = "chore(spts): rebuild main.lua for phase 3 v1.35 smart farming engine" },
         { hash = "f41dada", date = "2026-12-20", message = "feat(spts): phase 3 v1.35 cooldowns, 35% blitz yield floor, and breakpoint engine" },
         { hash = "3928726", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for phase 2 v1.35 (523c3eb)" },
         { hash = "523c3eb", date = "2026-12-20", message = "fix(spts): phase 2 v1.35 cpu kill-switches, fps cap restore, and dodge-safe gc" },
         { hash = "8373e3a", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for 4f0dc9f" },
         { hash = "4f0dc9f", date = "2026-12-20", message = "fix(spts): harden v1.35 equip verification, boot guard, and dodge filtering" },
         { hash = "ba7dbf7", date = "2026-12-19", message = "fix(spts): v7.0.5 fix parallel blitz pruning, CreateDamageBbGui false-hop guard, & KillLog defeat sort" },
-        { hash = "0321475", date = "2026-12-19", message = "fix(spts): v7.0.4 fix frozen ui_refresh, CreateDamageBbGui/SpecialVFX/SafeZone/reflect deaths, & death forensics" },
-        { hash = "53940c0", date = "2026-12-19", message = "fix(watchdog): derive presence fallback from live watchdog state instead of Offline" },
     },
 }
 end
@@ -10689,6 +10689,7 @@ local DEFAULTS = {
     surv_admin_guard = true,
     surv_admin_action = "Pause & Alert",
     surv_threat_alert_action = "Alert Only",
+    surv_f2p_guard = true,
     squad_prevent_ally_dmg = true,
     squad_hide_online = false,
     squad_hide_power = false,
@@ -10770,6 +10771,7 @@ local DEFAULTS = {
     event_auto_claim_enabled = true,
     event_min_readiness_pct = 1,
     up_auto_multi = false,
+    up_auto_buy_x2_skill_speed = false,
     up_buy_mode = "Match Active Training",
     up_strict_priority = true,
     up_priority_1 = "PP",
@@ -17821,6 +17823,10 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if theirMaxHp >= baselineHp * (effPct / 100) then
         return false
     end
+    local pRatio = State.getPlayerPowerRatio(attackerPlr)
+    if pRatio ~= nil and pRatio >= (effPct / 100) then
+        return false
+    end
     return true
 end
 
@@ -24265,7 +24271,7 @@ local Watcher = require("watcher")
 -- --- Module ---
 local RadarService = {}
 
-RadarService.INSPECT_TOOLTIP = "Ignores spoofable Rank Badge; enemy FS/PP is server-private."
+RadarService.INSPECT_TOOLTIP = "Uses real replicated MaxHP and decoded SPTS_CP / SPTS_MK Total Power (no spoofable Rank Badge)."
 
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
@@ -24379,6 +24385,9 @@ function RadarService.inspectPlayer(plr)
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
+    local estTotalPower, rawLog = State.getPlayerDecodedPower(plr)
+    local powerRatio = State.getPlayerPowerRatio(plr)
+    local isGlassCannon = (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
@@ -24430,6 +24439,20 @@ function RadarService.inspectPlayer(plr)
             verdict = "HIGH REFLECT / DANGER"
             verdictColor = "#F87171"
         end
+        if powerRatio ~= nil then
+            if powerRatio >= 1.5 and (not fsOneShot) and (not ppMelt) then
+                verdict = "HIGH REFLECT / DANGER"
+                verdictColor = "#F87171"
+            elseif powerRatio >= 0.5 and isGlassCannon then
+                if powerRatio >= 2.0 then
+                    verdict = "HIGH REFLECT / DANGER"
+                    verdictColor = "#F87171"
+                elseif (localFS < maxHp * 2) or ((not fsOneShot) and (not ppMelt)) then
+                    verdict = "EVEN FIGHT"
+                    verdictColor = "#F5B82E"
+                end
+            end
+        end
     end
 
     return {
@@ -24440,6 +24463,10 @@ function RadarService.inspectPlayer(plr)
         hp = hp,
         hpPct = hpPct,
         maxHp = maxHp,
+        estTotalPower = estTotalPower,
+        rawLog = rawLog,
+        powerRatio = powerRatio,
+        isGlassCannon = isGlassCannon,
         effectiveOffense = effectiveOffense,
         dist = dist,
         inSafeZone = inSafeZone,
@@ -24463,8 +24490,10 @@ function RadarService.formatInspectText(plr)
     local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     local hpPct = tonumber(info.hpPct) or 0
+    local estTpStr = info.estTotalPower ~= nil and State.formatNumber(info.estTotalPower) or "?"
+    local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     return string.format(
-        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s',
+        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
         info.verdictColor,
         State.escapeRichText(info.name),
         State.escapeRichText(info.displayName),
@@ -24477,6 +24506,8 @@ function RadarService.formatInspectText(plr)
         info.isInvisible and "Yes" or "No",
         hpPct,
         State.formatNumber(info.maxHp),
+        estTpStr,
+        gcTag,
         State.escapeRichText(gearStr)
     )
 end
@@ -25508,6 +25539,8 @@ local tsState = {
     lastWeightFireAt = 0,
     proxLastThreatPlr = nil,
     cachedAuraVisible = false,
+    lastF2pGuardAt = 0,
+    lastF2pGuardApplied = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -28331,7 +28364,7 @@ local function checkProximityThreat()
                         theirMaxHp = State.getPlayerRealMaxHp(char)
                     end
                     if distExact > prof.radius and (not isVillain) then
-                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5))
+                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                     elseif prof.smartOnly then
                         if not isHostile then
                             if isFarming and (not hasSafeShield) and distExact <= 100 then
@@ -28339,7 +28372,7 @@ local function checkProximityThreat()
                             elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                 isThreat = true
                             else
-                                isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                                isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                             end
                         end
                     end
@@ -29012,11 +29045,48 @@ local function stepFlingRecovery()
     return false
 end
 
+function TrainService.applyF2pGiftGuard(enabled)
+    local blockGifts = enabled == true
+    local acceptVal = not blockGifts
+    local ok = State.fireRemote({ "Setting", "AcceptGifts", acceptVal })
+    if ok then
+        tsState.lastF2pGuardAt = os.clock()
+        tsState.lastF2pGuardApplied = blockGifts
+        Watcher.recordAction("SAFETY", blockGifts and "F2P Guard ON: AcceptGifts = false" or "F2P Guard OFF: AcceptGifts = true")
+    end
+    return ok
+end
+
+function TrainService.syncF2pGiftGuard()
+    if Config.get("surv_f2p_guard") ~= true or not State.isSaveLoaded() then
+        return false
+    end
+    local data = State.getClientData()
+    local settings = (type(data) == "table" and type(data.Settings) == "table") and data.Settings or nil
+    local acceptGifts = settings and settings.AcceptGifts or nil
+    if acceptGifts == false then
+        tsState.lastF2pGuardApplied = true
+        return false
+    end
+    local now = os.clock()
+    if (now - (tsState.lastF2pGuardAt or 0)) < 15.0 then
+        return false
+    end
+    tsState.lastF2pGuardAt = now
+    local ok = State.fireRemote({ "Setting", "AcceptGifts", false })
+    if ok then
+        tsState.lastF2pGuardApplied = true
+        Watcher.recordAction("SAFETY", "F2P Guard enforced: AcceptGifts = false")
+    end
+    return ok
+end
+
 function TrainService.stepSurvival()
     _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
     ensureRejoinBlocker()
     stepSptsTimerReset()
     verifyPendingLegWeight()
+    TrainService.syncF2pGiftGuard()
     if checkAdminGuard() then
         return true
     end
@@ -29606,6 +29676,9 @@ end
 
 -- ================= MODULE: services/upgrade_service =================
 __modules["services/upgrade_service"] = function(require)
+-- --- Services ---
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 -- --- Modules ---
 local Config = require("config")
 local Registry = require("registry")
@@ -29623,6 +29696,11 @@ local UpgradeService = {}
 local lastUpgradeAt = 0
 local isUpgrading = false
 local upgradeBackoffUntil = {}
+local tcBuyState = {
+    lastBuyAttemptAt = 0,
+    lastStateRefreshAt = 0,
+    buyInFlight = false,
+}
 
 -- --- Helpers ---
 local function parseNumeric(val)
@@ -30089,11 +30167,100 @@ function UpgradeService.upgradeAllAffordable()
     return bought
 end
 
+-- --- Time Coins Pass ---
+function UpgradeService.getTimeCoinStatusText()
+    local tc = State.getTimeCoinInfo()
+    local x2 = type(tc) == "table" and tc.x2SkillSpeed or nil
+    if State.hasFastSkillSpeed() or (x2 and x2.owned == true) then
+        return "x2 Skill Speed: OWNED"
+    end
+    if type(tc) ~= "table" or tc.loaded ~= true then
+        return "Time Coins: Loading..."
+    end
+    local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
+    local coins = math.max(0, tonumber(tc.coins) or 0)
+    local shortfall = math.max(0, price - coins)
+    local nextMin = math.max(0, tonumber(tc.nextCoinMin) or 0)
+    return string.format("Time Coins: %d/%d (Need %d | Next %dm)", coins, price, shortfall, nextMin)
+end
+
+function UpgradeService.buyX2SkillSpeedNow()
+    if tcBuyState.buyInFlight or State.hasFastSkillSpeed() then
+        return false, "Already owned or buy in flight"
+    end
+    local tc = State.getTimeCoinInfo()
+    if type(tc) ~= "table" or tc.loaded ~= true then
+        return false, "Time Coin state not loaded"
+    end
+    local x2 = tc.x2SkillSpeed
+    if x2 and x2.owned == true then
+        return false, "x2 Skill Speed already owned"
+    end
+    local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
+    if (tonumber(tc.coins) or 0) < price then
+        return false, string.format("Need %d TC (%d/%d)", price - (tonumber(tc.coins) or 0), tonumber(tc.coins) or 0, price)
+    end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    tcBuyState.buyInFlight = true
+    tcBuyState.lastBuyAttemptAt = os.clock()
+    local okFire, err = pcall(function()
+        tcRemote:FireServer("BuyPass", "x2SkillSpeed")
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("UPGRADE", string.format("Fired TimeCoinRemote BuyPass x2SkillSpeed (%d/%d TC)", tonumber(tc.coins) or 0, price))
+        task.delay(1.5, function()
+            pcall(function()
+                if tcRemote.Parent then
+                    tcRemote:FireServer("State")
+                end
+            end)
+            tcBuyState.buyInFlight = false
+        end)
+        return true, "BuyPass sent"
+    end
+    tcBuyState.buyInFlight = false
+    return false, tostring(err)
+end
+
+local function stepAutoTimeCoinPass(now)
+    if Config.get("up_auto_buy_x2_skill_speed") ~= true or State.hasFastSkillSpeed() then
+        return
+    end
+    local tc = State.getTimeCoinInfo()
+    local x2 = type(tc) == "table" and tc.x2SkillSpeed or nil
+    if x2 and x2.owned == true then
+        return
+    end
+    local refreshInterval = (type(tc) == "table" and tc.loaded == true) and 60.0 or 15.0
+    if (now - tcBuyState.lastStateRefreshAt) >= refreshInterval then
+        tcBuyState.lastStateRefreshAt = now
+        local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+        if tcRemote and tcRemote:IsA("RemoteEvent") then
+            pcall(function()
+                tcRemote:FireServer("State")
+            end)
+        end
+    end
+    if type(tc) == "table" and tc.loaded == true and (not (x2 and x2.owned)) then
+        local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
+        if (tonumber(tc.coins) or 0) >= price and (now - tcBuyState.lastBuyAttemptAt) >= 30.0 and (not tcBuyState.buyInFlight) then
+            task.spawn(function()
+                pcall(UpgradeService.buyX2SkillSpeedNow)
+            end)
+        end
+    end
+end
+
 function UpgradeService.stepAuto()
+    local now = os.clock()
+    stepAutoTimeCoinPass(now)
     if Config.get("up_auto_multi") ~= true or isUpgrading then
         return
     end
-    local now = os.clock()
     if (now - lastUpgradeAt) < 1.2 then
         return
     end
@@ -30139,6 +30306,7 @@ end
 function UpgradeService.destroy()
     isUpgrading = false
     upgradeBackoffUntil = {}
+    tcBuyState.buyInFlight = false
 end
 
 return UpgradeService
@@ -30561,6 +30729,78 @@ function State.getPlayerRealMaxHp(plrOrHum)
         return raw
     end
     return 0
+end
+
+function State.getPlayerDecodedPower(plrOrChar)
+    if typeof(plrOrChar) ~= "Instance" then
+        return nil, nil
+    end
+    local char = nil
+    if plrOrChar:IsA("Player") then
+        char = plrOrChar.Character
+    elseif plrOrChar:IsA("Model") then
+        char = plrOrChar
+    end
+    if not char then
+        return nil, nil
+    end
+    local cpVal = char:FindFirstChild("SPTS_CP")
+    local mkVal = char:FindFirstChild("SPTS_MK")
+    if not (cpVal and cpVal:IsA("ValueBase") and mkVal and mkVal:IsA("ValueBase")) then
+        return nil, nil
+    end
+    local cp = tonumber(cpVal.Value)
+    local mk = tonumber(mkVal.Value)
+    if not cp or not mk or cp ~= cp or mk ~= mk or cp == math.huge or cp == -math.huge or mk == math.huge or mk == -math.huge then
+        return nil, nil
+    end
+    local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
+    if rawLog ~= rawLog or rawLog == math.huge or rawLog == -math.huge then
+        return nil, nil
+    end
+    local clampedLog = math.clamp(rawLog, -308, 308)
+    local estTotalPower = 10 ^ clampedLog
+    if estTotalPower ~= estTotalPower or estTotalPower == math.huge or estTotalPower == -math.huge then
+        return nil, rawLog
+    end
+    return estTotalPower, rawLog
+end
+
+function State.getPlayerPowerRatio(plr)
+    if not plr then
+        return nil
+    end
+    local theirTP, theirLog = State.getPlayerDecodedPower(plr)
+    if theirLog == nil and theirTP == nil then
+        return nil
+    end
+    local myTP, myLog = nil, nil
+    if LocalPlayer and LocalPlayer.Character then
+        myTP, myLog = State.getPlayerDecodedPower(LocalPlayer)
+    end
+    if theirLog ~= nil then
+        if myLog == nil then
+            local statTP = tonumber(State.getStat("TP")) or 0
+            if statTP > 0 and statTP == statTP and statTP ~= math.huge then
+                myLog = math.log10(math.max(statTP, 1))
+            end
+        end
+        if myLog ~= nil then
+            local diff = math.clamp(theirLog - myLog, -30, 30)
+            local ratio = 10 ^ diff
+            if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
+                return ratio
+            end
+        end
+    end
+    if theirTP ~= nil and theirTP == theirTP and theirTP ~= math.huge then
+        local denom = math.max((myTP and myTP > 0 and myTP) or (tonumber(State.getStat("TP")) or 0), 1)
+        local ratio = theirTP / denom
+        if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
+            return ratio
+        end
+    end
+    return nil
 end
 
 function State.getPlayerReputation(plr)
@@ -33878,6 +34118,21 @@ local function buildMultipliersSubTab(ctx, box)
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
         end,
     }))
+
+    hub:addSectionHeader(box, "TIME COINS PASS")
+    ctx.timeCoinStatusLabel = box:AddLabel({
+        Text = UpgradeService.getTimeCoinStatusText(),
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "up_auto_buy_x2_skill_speed", "Auto-Buy x2 Skill Speed (799 TC)", "Automatically buy x2SkillSpeed via TimeCoinRemote once Time Coins reach price")
+    box:AddButton({
+        Text = "Buy x2 Skill Speed",
+        Tooltip = "Purchase x2SkillSpeed pass now using Time Coins",
+        Func = function()
+            local ok, msg = UpgradeService.buyX2SkillSpeedNow()
+            hub:notify("Time Coins", ok and "Purchased x2 Skill Speed!" or tostring(msg), 3, ok and "check" or "alert-triangle")
+        end,
+    })
 end
 
 local function buildGearSkinsSubTab(ctx, box)
@@ -34266,6 +34521,12 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                 ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, txt)
             end
         end
+        if ctx.timeCoinStatusLabel and Theme.isLabelVisible(ctx.timeCoinStatusLabel) then
+            local ok, txt = pcall(UpgradeService.getTimeCoinStatusText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("timeCoinStatus", ctx.timeCoinStatusLabel, txt)
+            end
+        end
     end
 
     if (now - (lastRefreshAt["progTier3"] or 0)) >= 4.0 then
@@ -34360,6 +34621,9 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
+    Theme.addToggle(box, "surv_f2p_guard", "F2P Leaderboard Guard (Block Gifts)", "Keep server setting AcceptGifts = false to protect F2P Leaderboard eligibility", function(val)
+        TrainService.applyF2pGiftGuard(val)
+    end)
 end
 
 local function buildEvadeCounterSubTab(ctx, box)
@@ -34424,7 +34688,7 @@ local function buildProximitySubTab(ctx, box)
         })
         Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
         Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP Threat)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP or TP)", "Ignore players under 50% of your MaxHP or Total Power; always react to BlackList/Enemy/Revenge")
         if proxProf.prefix == "surv_prox_farm_" then
             Theme.addToggle(pDep, "surv_prox_farm_zone_sidestep", "Sidestep Occupied Zone (45s)", "Skip to another safe mob zone for 45s before hopping when non-hostile player enters radius")
         end
@@ -34541,14 +34805,18 @@ local function resolveRadarHeroState(plr)
     end
     local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local hpPct = tonumber(info.hpPct) or 0
+    local estTpStr = info.estTotalPower ~= nil and State.formatNumber(info.estTotalPower) or "?"
+    local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     local metrics = string.format(
-        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s",
+        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s",
         Theme.escapeRichText(info.status),
         Theme.escapeRichText(repStr),
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
         hpPct,
         State.formatNumber(info.maxHp),
+        estTpStr,
+        gcTag,
         Theme.escapeRichText(gearStr)
     )
     return {
