@@ -5381,6 +5381,61 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
     )
 
 
+def test_verify_v135_harness() -> None:
+    verify_path = SPTS_SRC / "verify_v135.lua"
+    check("Verify v1.35: verify_v135.lua exists", verify_path.is_file())
+    if not verify_path.is_file():
+        return
+    verify_src = verify_path.read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    pull_src = (ROBLOX_DIR / "tools" / "pull_and_audit.py").read_text(encoding="utf-8")
+    main_src = (SPTS_DIR / "main.lua").read_text(encoding="utf-8") if (SPTS_DIR / "main.lua").is_file() else ""
+
+    check(
+        "Verify v1.35: phases 1-5, meta/health/summaryChecks, lock & guaranteed restore",
+        "function VerifyV135.run(services)" in verify_src
+        and "verifyState.running" in verify_src
+        and "GenesisHub/diagnostics/spts_verify_v135.json" in verify_src
+        and "local phase1 =" in verify_src
+        and "local phase2 =" in verify_src
+        and "local phase3 =" in verify_src
+        and "local phase4 =" in verify_src
+        and "local phase5 =" in verify_src
+        and "perfSvc.set3dRenderDisabled(before.renderDisabled)" in verify_src
+        and "perfSvc.applyExtremeAfk(false)" in verify_src
+        and "fpsRecovered" in verify_src
+        and "serverPowerAudit" in verify_src
+        and "sniperSafeGuardIntact" in verify_src
+        and "localPlayer" in verify_src
+        and "trendHistory" in verify_src,
+    )
+    check(
+        "Verify v1.35: bundled into main.lua",
+        '__modules["verify_v135"]' in main_src,
+    )
+    check(
+        "Verify v1.35: tab_system.lua button runs async via task.spawn",
+        'local VerifyV135 = require("verify_v135")' in sy_ui_src
+        and 'Text = "Verify v1.35"' in sy_ui_src
+        and "task.spawn(function()" in sy_ui_src
+        and "pcall(VerifyV135.run" in sy_ui_src,
+    )
+    check(
+        "Verify v1.35: watcher.lua exports getTrendHistory() & dumps trendHistory",
+        "function Watcher.getTrendHistory()" in watcher_src
+        and "trendHistory = Watcher.getTrendHistory()" in watcher_src
+        and "sampleTrendHistory()" in watcher_src,
+    )
+    check(
+        "Verify v1.35: pull_and_audit.py supports --verify-only & pulls spts_verify_v135.json",
+        '"--verify-only"' in pull_src
+        and "spts_verify_v135.json" in pull_src
+        and "last_death.json" in pull_src
+        and "V135_VERIFY_BUNDLE.json" in pull_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.1.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5452,6 +5507,7 @@ def main() -> int:
     test_phase4_v1_35_power_f2p_timecoin()
     test_phase5_v1_35_predictive_and_sniper()
     test_bundle_builds()
+    test_verify_v135_harness()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

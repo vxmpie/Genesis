@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.1.0",
-    commit = "482de08",
-    builtAt = "2026-12-20 00:47",
+    commit = "b418ed4",
+    builtAt = "2026-12-20 01:01",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b418ed4", date = "2026-12-20", message = "build(spts): rebuild main.lua for v7.1.0" },
         { hash = "482de08", date = "2026-12-20", message = "feat(spts): v7.1.0 Phase 5 predictive combat and glass-cannon sniper" },
         { hash = "c3ca409", date = "2026-12-20", message = "build(spts): rebuild main.lua for phase 4 (a5ede69)" },
         { hash = "a5ede69", date = "2026-12-20", message = "feat(spts): phase 4 v1.35 power intel, f2p guard, and auto-buy x2 skill speed" },
@@ -38,7 +39,6 @@ return {
         { hash = "f41dada", date = "2026-12-20", message = "feat(spts): phase 3 v1.35 cooldowns, 35% blitz yield floor, and breakpoint engine" },
         { hash = "3928726", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for phase 2 v1.35 (523c3eb)" },
         { hash = "523c3eb", date = "2026-12-20", message = "fix(spts): phase 2 v1.35 cpu kill-switches, fps cap restore, and dodge-safe gc" },
-        { hash = "8373e3a", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for 4f0dc9f" },
     },
 }
 end
@@ -35687,6 +35687,7 @@ local RadarService = require("services/radar_service")
 local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
+local VerifyV135 = require("verify_v135")
 local Theme = require("ui/theme")
 local okBi, BuildInfo = pcall(require, "build_info")
 
@@ -35868,6 +35869,39 @@ local function buildDiagnosticsSubTab(ctx, box)
                 3,
                 "cpu"
             )
+        end,
+    })
+
+    box:AddButton({
+        Text = "Verify v1.35",
+        Tooltip = "Run automated non-destructive Phase 1-5 live verification probe (~8s)",
+        Func = function()
+            hub:notify("Verify v1.35", "Running automated Phase 1-5 probe (~8s)...", 3, "cpu")
+            task.spawn(function()
+                local okCall, ok, summary = pcall(VerifyV135.run, {
+                    State = State,
+                    Registry = Registry,
+                    Config = Config,
+                    TrainService = TrainService,
+                    CombatService = CombatService,
+                    RepService = RepService,
+                    QuestService = QuestService,
+                    UpgradeService = UpgradeService,
+                    GearService = GearService,
+                    KillLogService = KillLogService,
+                    RadarService = RadarService,
+                    PerfService = PerfService,
+                    getChromeDiagnostics = function()
+                        return hub:getChromeDiagnostics()
+                    end,
+                })
+                if not okCall then
+                    Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
+                    hub:notify("Verify v1.35", tostring(ok), 5, "alert-triangle")
+                    return
+                end
+                hub:notify("Verify v1.35", tostring(summary), 5, ok and "check" or "alert-triangle")
+            end)
         end,
     })
 end
@@ -37647,6 +37681,573 @@ end
 return UI
 end
 
+-- ================= MODULE: verify_v135 =================
+__modules["verify_v135"] = function(require)
+-- --- Services ---
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+
+-- --- Modules ---
+local Config = require("config")
+local Registry = require("registry")
+local State = require("state")
+local Watcher = require("watcher")
+local okBi, BuildInfo = pcall(require, "build_info")
+
+-- --- Constants ---
+local HUB_DIR = "GenesisHub"
+local DIAG_DIR = "GenesisHub/diagnostics"
+local VERIFY_PATH = "GenesisHub/diagnostics/spts_verify_v135.json"
+
+-- --- Module ---
+local VerifyV135 = {}
+
+local verifyState = {
+    running = false,
+}
+
+-- --- Helpers ---
+local function ensureDirs()
+    if type(makefolder) == "function" then
+        pcall(makefolder, HUB_DIR)
+        pcall(makefolder, DIAG_DIR)
+    end
+end
+
+local function isFiniteNumber(v)
+    return type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge
+end
+
+local function safeCall(fn, ...)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, res = pcall(fn, ...)
+    if ok then
+        return res
+    end
+    return nil
+end
+
+local function resolveService(svc, key, modulePath)
+    local found = svc and svc[key]
+    if type(found) == "table" then
+        return found
+    end
+    local okMod, mod = pcall(require, modulePath)
+    if okMod and type(mod) == "table" then
+        return mod
+    end
+    return nil
+end
+
+local function getEffectsCount()
+    local ok, count = pcall(function()
+        local fx = Workspace:FindFirstChild("Effects")
+        return fx and #fx:GetChildren() or 0
+    end)
+    if ok and type(count) == "number" then
+        return count
+    end
+    return 0
+end
+
+local function getWorkspaceChildCount()
+    local ok, count = pcall(function()
+        return #Workspace:GetChildren()
+    end)
+    if ok and type(count) == "number" then
+        return count
+    end
+    return 0
+end
+
+local function collectPhase1(trainSvc, dodgeSvc)
+    local data = safeCall(State.getClientData)
+    local restartGui = {
+        exists = false,
+        enabled = false,
+        okBtnVisible = false,
+        okBtnText = "",
+    }
+    pcall(function()
+        local lp = Players.LocalPlayer
+        local pg = lp and lp:FindFirstChildOfClass("PlayerGui")
+        local gui = pg and pg:FindFirstChild("RestartNoticeGui")
+        if gui then
+            restartGui.exists = true
+            restartGui.enabled = gui:IsA("ScreenGui") and gui.Enabled == true or false
+            local okBtn = gui:FindFirstChild("OkBtn", true) or gui:FindFirstChild("OK", true)
+            if okBtn and okBtn:IsA("GuiButton") then
+                restartGui.okBtnVisible = okBtn.Visible == true
+                restartGui.okBtnText = tostring(okBtn.Text or "")
+            end
+        end
+    end)
+
+    local dodgeStats = dodgeSvc and safeCall(dodgeSvc.getStats) or nil
+    local liveBt = tonumber(safeCall(State.getStat, "BT")) or 0
+    local totalMobs = 0
+    local zeroDmgMobs = 0
+    pcall(function()
+        local monsters = Workspace:FindFirstChild("Monsters")
+        if not monsters then
+            return
+        end
+        for _, mob in ipairs(monsters:GetChildren()) do
+            if mob:IsA("Model") then
+                local hum = mob:FindFirstChildOfClass("Humanoid")
+                if hum and hum.Health > 0 then
+                    totalMobs = totalMobs + 1
+                    local mobFsVal = mob:FindFirstChild("FS") or mob:FindFirstChild("FistStrength")
+                    local mobFs = (mobFsVal and mobFsVal:IsA("ValueBase")) and (tonumber(mobFsVal.Value) or 0) or 0
+                    if mobFs > 0 and liveBt > (mobFs * 10) then
+                        zeroDmgMobs = zeroDmgMobs + 1
+                    end
+                end
+            end
+        end
+    end)
+
+    return {
+        saveLoaded = safeCall(State.isSaveLoaded) == true,
+        dataDesynced = safeCall(State.isDataDesynced) == true,
+        restartGui = restartGui,
+        weights = {
+            equippedWeight = data and data.EquippedWeight or nil,
+            equippedDumbbell = data and (data.EquippedFSWeight or data.FSWeight) or nil,
+            equippedChain = data and (data.EquippedBTWeight or data.BTWeight) or nil,
+            btRetreat = trainSvc and safeCall(trainSvc.getBtRetreatState) or nil,
+            btLadder = trainSvc and safeCall(trainSvc.getBtLadderTelemetry) or nil,
+        },
+        dodgeZeroDmg = {
+            totalLiveMobs = totalMobs,
+            zeroDamageMobs = zeroDmgMobs,
+            dodgeStats = dodgeStats,
+        },
+    }
+end
+
+local function samplePerfSnapshot(perfSvc)
+    local snap = safeCall(Watcher.getPerfSnapshot) or {}
+    local pStats = perfSvc and safeCall(perfSvc.getStats) or {}
+    return {
+        fps = tonumber(snap.fps) or 0,
+        ramMB = tonumber(snap.ramMB) or 0,
+        renderDisabled = type(pStats) == "table" and pStats.renderDisabled == true or false,
+    }
+end
+
+local function collectPhase2(perfSvc)
+    local before = samplePerfSnapshot(perfSvc)
+    local during3dOff = { fps = before.fps, ramMB = before.ramMB }
+    local afterRestore = { renderDisabled = before.renderDisabled, fps = before.fps, ramMB = before.ramMB }
+    local renderProbeError = nil
+
+    if perfSvc and type(perfSvc.set3dRenderDisabled) == "function" then
+        local okProbe, errProbe = pcall(function()
+            perfSvc.set3dRenderDisabled(true)
+            task.wait(1.5)
+            local mid = samplePerfSnapshot(perfSvc)
+            during3dOff = { fps = mid.fps, ramMB = mid.ramMB }
+        end)
+        local okRestore, errRestore = pcall(function()
+            perfSvc.set3dRenderDisabled(before.renderDisabled)
+            task.wait(2.2)
+            afterRestore = samplePerfSnapshot(perfSvc)
+        end)
+        if not okProbe then
+            renderProbeError = tostring(errProbe)
+        elseif not okRestore then
+            renderProbeError = tostring(errRestore)
+        end
+    end
+
+    local fpsRecovered = (before.renderDisabled == true) or (afterRestore.fps >= 25)
+
+    local perfBefore = perfSvc and safeCall(perfSvc.getStats) or {}
+    local perfDuringAfk = perfBefore
+    local perfAfterRestore = perfBefore
+    local alreadyActive = (type(perfBefore) == "table" and perfBefore.potatoApplied == true)
+    local afkProbeError = nil
+
+    if perfSvc and type(perfSvc.applyExtremeAfk) == "function" and not alreadyActive then
+        local okAfk, errAfk = pcall(function()
+            perfSvc.applyExtremeAfk(true)
+            task.wait(0.6)
+            perfDuringAfk = safeCall(perfSvc.getStats) or {}
+        end)
+        local okAfkRestore, errAfkRestore = pcall(function()
+            perfSvc.applyExtremeAfk(false)
+            perfAfterRestore = safeCall(perfSvc.getStats) or {}
+        end)
+        if not okAfk then
+            afkProbeError = tostring(errAfk)
+        elseif not okAfkRestore then
+            afkProbeError = tostring(errAfkRestore)
+        end
+    end
+
+    local latestPerf = (type(perfAfterRestore) == "table" and perfAfterRestore) or perfBefore or {}
+    return {
+        renderProbe = {
+            before = before,
+            during3dOff = during3dOff,
+            afterRestore = afterRestore,
+            fpsRecovered = fpsRecovered,
+            error = renderProbeError,
+        },
+        extremeAfkProbe = {
+            alreadyActive = alreadyActive,
+            before = perfBefore,
+            duringAfk = perfDuringAfk,
+            afterRestore = perfAfterRestore,
+            error = afkProbeError,
+        },
+        workspaceChildren = getWorkspaceChildCount(),
+        effectsChildCount = getEffectsCount(),
+        perfStats = {
+            nukedCount = tonumber(latestPerf.nukedCount) or 0,
+            cpuFxSuppressedCount = tonumber(latestPerf.cpuFxSuppressedCount) or 0,
+            staleEffectsPurged = tonumber(latestPerf.staleEffectsPurged) or 0,
+        },
+        trendHistory = safeCall(Watcher.getTrendHistory) or {},
+    }
+end
+
+local function collectPhase3(combatSvc, trainSvc, upgradeSvc)
+    local cooldowns = {
+        DragonBreath = safeCall(Registry.getSkillCooldown, "DragonBreath"),
+        QuickSlash = safeCall(Registry.getSkillCooldown, "QuickSlash"),
+        PoisonBubble = safeCall(Registry.getSkillCooldown, "PoisonBubble"),
+        fastSkillSpeed = safeCall(State.hasFastSkillSpeed) == true,
+    }
+    local breakpoints = {}
+    for _, statCode in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+        breakpoints[statCode] = safeCall(Registry.getNextTrainingBreakpoint, statCode)
+    end
+    local trainingEta = trainSvc and safeCall(trainSvc.getActiveZonePushEta) or nil
+    local roiStat = State.activeTrainStat
+    local tokenRoi = upgradeSvc and safeCall(upgradeSvc.getTokenRoiInfo, roiStat, trainingEta) or nil
+
+    return {
+        cooldowns = cooldowns,
+        blitzYield = combatSvc and safeCall(combatSvc.getBlitzYieldSummary) or nil,
+        breakpoints = breakpoints,
+        activeTrainStat = State.activeTrainStat,
+        activeTrainReason = State.activeTrainReason,
+        trainingEta = trainingEta,
+        tokenRoi = tokenRoi,
+    }
+end
+
+local function collectPhase4(radarSvc, upgradeSvc)
+    local lp = Players.LocalPlayer
+    local playersAudit = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp then
+            local estTP, rawLog = safeCall(State.getPlayerDecodedPower, plr)
+            local ratio = safeCall(State.getPlayerPowerRatio, plr)
+            local insp = radarSvc and safeCall(radarSvc.inspectPlayer, plr) or nil
+            local char = plr.Character
+            local cpVal = char and char:FindFirstChild("SPTS_CP")
+            local mkVal = char and char:FindFirstChild("SPTS_MK")
+            table.insert(playersAudit, {
+                name = plr.Name,
+                rawCP = (cpVal and cpVal:IsA("ValueBase")) and tonumber(cpVal.Value) or nil,
+                rawMK = (mkVal and mkVal:IsA("ValueBase")) and tonumber(mkVal.Value) or nil,
+                maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
+                estTotalPower = estTP,
+                rawLog = rawLog,
+                powerRatio = ratio,
+                isGlassCannon = insp and insp.isGlassCannon == true or false,
+                verdict = insp and insp.verdict or "",
+                inSafeZone = insp and insp.inSafeZone == true or false,
+            })
+        end
+    end
+
+    local myChar = lp and lp.Character or nil
+    local myCpVal = myChar and myChar:FindFirstChild("SPTS_CP")
+    local myMkVal = myChar and myChar:FindFirstChild("SPTS_MK")
+    local myEstTP, myRawLog = nil, nil
+    if lp then
+        local okMy, tpVal, logVal = pcall(State.getPlayerDecodedPower, lp)
+        if okMy then
+            myEstTP = tpVal
+            myRawLog = logVal
+        end
+    end
+
+    local data = safeCall(State.getClientData)
+    local serverAcceptGifts = nil
+    if type(data) == "table" and type(data.Settings) == "table" then
+        serverAcceptGifts = data.Settings.AcceptGifts
+    end
+
+    return {
+        serverPowerAudit = {
+            otherPlayers = playersAudit,
+            localPlayer = {
+                rawCP = (myCpVal and myCpVal:IsA("ValueBase")) and tonumber(myCpVal.Value) or nil,
+                rawMK = (myMkVal and myMkVal:IsA("ValueBase")) and tonumber(myMkVal.Value) or nil,
+                myTP = tonumber(safeCall(State.getStat, "TP")) or 0,
+                myMaxHp = tonumber(safeCall(State.getEffectiveMaxHp)) or 0,
+                myEstTP = myEstTP,
+                myRawLog = myRawLog,
+            },
+        },
+        f2pGuard = {
+            configEnabled = Config.get("surv_f2p_guard") == true,
+            serverAcceptGifts = serverAcceptGifts,
+        },
+        timeCoins = {
+            configAutoBuy = Config.get("up_auto_buy_x2_skill_speed") == true,
+            statusText = upgradeSvc and safeCall(upgradeSvc.getTimeCoinStatusText) or "",
+            fastSkillSpeed = safeCall(State.hasFastSkillSpeed) == true,
+            raw = safeCall(State.getTimeCoinInfo),
+        },
+    }
+end
+
+local function collectPhase5(combatSvc)
+    local unlocked = safeCall(Registry.getUnlockedSkills) or {}
+    local unlockedSpecialSkills = {}
+    if type(unlocked) == "table" then
+        for skillId, isUnlocked in pairs(unlocked) do
+            if isUnlocked == true then
+                local meta = safeCall(Registry.getSpecialSkillMeta, skillId)
+                if type(meta) == "table" then
+                    table.insert(unlockedSpecialSkills, {
+                        id = tostring(skillId),
+                        clickRange = meta.clickRange,
+                        monsterRatio = meta.monsterRatio,
+                        cooldown = safeCall(Registry.getSpecialSkillCooldown, skillId) or meta.cooldown,
+                    })
+                end
+            end
+        end
+    end
+
+    local zoneMatrix = {}
+    local zones = safeCall(Registry.getMonsterZones) or {}
+    for _, z in ipairs(zones) do
+        table.insert(zoneMatrix, {
+            id = z.id,
+            label = tostring(z.label or z.id or ""),
+            isSafe = combatSvc and safeCall(combatSvc.isZoneSafe, z) == true or false,
+            isSniperEligible = combatSvc and safeCall(combatSvc.isZoneSniperEligible, z, true) == true or false,
+        })
+    end
+
+    return {
+        predictive = {
+            configEnabled = Config.get("cb_predictive_combat") == true,
+            strategySummary = combatSvc and safeCall(combatSvc.getStrategySummary) or "",
+            rates = safeCall(State.getSessionRates),
+            mobKills = tonumber(State.mobKills) or 0,
+        },
+        sniper = {
+            configEnabled = Config.get("cb_glass_cannon_sniper") == true,
+            stats = combatSvc and safeCall(combatSvc.getSniperStats) or nil,
+            unlockedSpecialSkills = unlockedSpecialSkills,
+            zoneMatrix = zoneMatrix,
+        },
+    }
+end
+
+local function buildSummaryChecks(report)
+    local checks = {}
+    local passed = 0
+    local failed = 0
+
+    local function record(name, ok, detail)
+        local isOk = ok == true
+        if isOk then
+            passed = passed + 1
+        else
+            failed = failed + 1
+        end
+        table.insert(checks, {
+            name = name,
+            ok = isOk,
+            detail = detail,
+        })
+    end
+
+    record("versionIs710", report.meta.version == "v7.1.0", report.meta.version)
+    record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
+    record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
+    record("fpsRecoveredFrom3dOff", report.phase2.renderProbe.fpsRecovered == true, report.phase2.renderProbe.afterRestore.fps)
+
+    local cd = report.phase3.cooldowns
+    local cdOk = isFiniteNumber(cd.DragonBreath) and cd.DragonBreath > 0
+        and isFiniteNumber(cd.QuickSlash) and cd.QuickSlash > 0
+        and isFiniteNumber(cd.PoisonBubble) and cd.PoisonBubble > 0
+    record("cooldownsAligned", cdOk, cd)
+
+    local f2p = report.phase4.f2pGuard
+    local f2pOk = (not f2p.configEnabled) or (f2p.serverAcceptGifts == false)
+    record("f2pAcceptGiftsDisabled", f2pOk, f2p)
+
+    local lp = report.phase4.serverPowerAudit.localPlayer
+    local decodeFinite = (lp.myEstTP == nil and isFiniteNumber(lp.myTP))
+        or isFiniteNumber(lp.myEstTP)
+        or isFiniteNumber(lp.myRawLog)
+    record("localPowerDecodeFinite", decodeFinite, lp)
+
+    local sniperOk = true
+    local sniperEnabled = report.phase5.sniper.configEnabled == true
+    for _, row in ipairs(report.phase5.sniper.zoneMatrix) do
+        if row.isSafe == true and row.isSniperEligible == true then
+            sniperOk = false
+            break
+        end
+        if (not sniperEnabled) and row.isSniperEligible == true then
+            sniperOk = false
+            break
+        end
+    end
+    record("sniperSafeGuardIntact", sniperOk, { enabled = sniperEnabled, zones = #report.phase5.sniper.zoneMatrix })
+
+    return checks, passed, failed
+end
+
+-- --- Public API ---
+function VerifyV135.run(services)
+    if verifyState.running then
+        return false, "Verify v1.35 already running", nil
+    end
+    verifyState.running = true
+
+    local okRun, okOut, summaryOut, reportOut = pcall(function()
+        local svc = type(services) == "table" and services or {}
+        local perfSvc = resolveService(svc, "PerfService", "services/perf_service")
+        local combatSvc = resolveService(svc, "CombatService", "services/combat_service")
+        local dodgeSvc = resolveService(svc, "DodgeService", "services/dodge_service")
+        local trainSvc = resolveService(svc, "TrainService", "services/train_service")
+        local radarSvc = resolveService(svc, "RadarService", "services/radar_service")
+        local upgradeSvc = resolveService(svc, "UpgradeService", "services/upgrade_service")
+
+        local uptimeSec = math.floor(math.max(0, os.clock() - (State.startedAt or os.clock())) * 10) / 10
+        local elapsedMin = math.max(1 / 60, uptimeSec / 60)
+        local remoteCount = tonumber(State.remoteCount) or 0
+        local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
+
+        local meta = {
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
+            commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
+            placeVersion = tonumber(game.PlaceVersion) or 0,
+            timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+            uptimeSec = uptimeSec,
+            remotesPerMin = remotesPerMin,
+            remoteCount = remoteCount,
+            activeMode = tostring(State.activeMode or "Idle"),
+            doing = tostring(State.doing or ""),
+            currentZone = tostring(State.currentZone or ""),
+        }
+
+        local phase1 = collectPhase1(trainSvc, dodgeSvc)
+        local phase2 = collectPhase2(perfSvc)
+        local phase3 = collectPhase3(combatSvc, trainSvc, upgradeSvc)
+        local phase4 = collectPhase4(radarSvc, upgradeSvc)
+        local phase5 = collectPhase5(combatSvc)
+
+        local stOk, stSummary, stReport = Watcher.runSelfTest(svc)
+        local failedChecks = {}
+        local bootUiErrorCount = 0
+        if type(stReport) == "table" and type(stReport.checks) == "table" then
+            for _, ch in ipairs(stReport.checks) do
+                if ch.name == "Watcher.BootUiErrors" and type(ch.detail) == "table" then
+                    bootUiErrorCount = tonumber(ch.detail.count) or 0
+                end
+                if ch.ok ~= true then
+                    table.insert(failedChecks, {
+                        name = ch.name,
+                        detail = ch.detail,
+                    })
+                end
+            end
+        end
+
+        local rtErrTotal = select(1, Watcher.getRuntimeErrorTotal())
+        local lastDeathReport = nil
+        if type(isfile) == "function" and type(readfile) == "function" then
+            pcall(function()
+                if isfile("GenesisHub/diagnostics/last_death.json") then
+                    local raw = readfile("GenesisHub/diagnostics/last_death.json")
+                    if type(raw) == "string" and #raw > 0 then
+                        lastDeathReport = HttpService:JSONDecode(raw)
+                    end
+                end
+            end)
+        end
+
+        local health = {
+            passed = type(stReport) == "table" and (tonumber(stReport.passed) or 0) or (stOk and 1 or 0),
+            failed = type(stReport) == "table" and (tonumber(stReport.failed) or 0) or (stOk and 0 or 1),
+            failedChecks = failedChecks,
+            selfTestSummary = tostring(stSummary or ""),
+            runtimeErrors = tonumber(rtErrTotal) or 0,
+            bootUiErrorCount = bootUiErrorCount,
+            deaths = tonumber(State.deaths) or 0,
+            griefDeaths = tonumber(State.griefDeaths) or 0,
+            lastDeathReport = lastDeathReport,
+        }
+
+        local report = {
+            meta = meta,
+            phase1 = phase1,
+            phase2 = phase2,
+            phase3 = phase3,
+            phase4 = phase4,
+            phase5 = phase5,
+            health = health,
+        }
+
+        local summaryChecks, passed, failed = buildSummaryChecks(report)
+        report.summaryChecks = summaryChecks
+        report.passed = passed
+        report.failed = failed
+
+        local savedPath = nil
+        if type(writefile) == "function" then
+            ensureDirs()
+            local okEnc, json = pcall(function()
+                return HttpService:JSONEncode(report)
+            end)
+            if okEnc and type(json) == "string" then
+                local okWrite = pcall(writefile, VERIFY_PATH, json)
+                if okWrite then
+                    savedPath = VERIFY_PATH
+                end
+            end
+        end
+
+        local summary = string.format(
+            "Verify v1.35: %d/%d passed (%d failed)%s",
+            passed,
+            passed + failed,
+            failed,
+            savedPath and (" -> " .. savedPath) or ""
+        )
+        Watcher.recordAction("VERIFY_V135", summary)
+        return failed == 0, summary, report
+    end)
+
+    verifyState.running = false
+    if not okRun then
+        local errMsg = "Verify v1.35 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V135_ERR", errMsg)
+        return false, errMsg, nil
+    end
+    return okOut, summaryOut, reportOut
+end
+
+return VerifyV135
+end
+
 -- ================= MODULE: watcher =================
 __modules["watcher"] = function(require)
 -- --- Services ---
@@ -37672,6 +38273,8 @@ local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
 local MAX_HIGH_SIGNAL = 30
 local FPS_SLOTS = 60
+local TREND_INTERVAL = 60
+local MAX_TREND_ENTRIES = 15
 
 -- --- Module ---
 local Watcher = {}
@@ -37693,6 +38296,10 @@ local deathForensicsState = {
     events = {},
     lastReport = nil,
     lastDodgeReason = "None",
+}
+local trendState = {
+    lastSampleAt = 0,
+    entries = {},
 }
 
 local rateWatchdog = {
@@ -38500,6 +39107,7 @@ function Watcher.dumpNow()
             recentDefeats = KillLogService.getRecentDefeats(5),
         },
         lastDeathReport = deathForensicsState.lastReport,
+        trendHistory = Watcher.getTrendHistory(),
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
@@ -38520,7 +39128,66 @@ function Watcher.dumpNow()
     return false, tostring(err)
 end
 
+local function sampleTrendHistory()
+    local now = os.clock()
+    if trendState.lastSampleAt > 0 and (now - trendState.lastSampleAt) < TREND_INTERVAL then
+        return
+    end
+    trendState.lastSampleAt = now
+    local elapsedMin = math.floor((math.max(0, now - (State.startedAt or now)) / 60) * 10) / 10
+    local okWs, wsCount = pcall(function()
+        return #Workspace:GetChildren()
+    end)
+    local effectsCount = 0
+    local okEf, efCount = pcall(function()
+        local fx = Workspace:FindFirstChild("Effects")
+        return fx and #fx:GetChildren() or 0
+    end)
+    if okEf and type(efCount) == "number" then
+        effectsCount = efCount
+    end
+    local stalePurged = 0
+    local okPs, ps = pcall(require, "services/perf_service")
+    if okPs and type(ps) == "table" and type(ps.getStats) == "function" then
+        local okSt, st = pcall(ps.getStats)
+        if okSt and type(st) == "table" then
+            stalePurged = tonumber(st.staleEffectsPurged) or 0
+        end
+    end
+    table.insert(trendState.entries, {
+        tMin = elapsedMin,
+        fps = computeFps(),
+        ramMB = getRamMB(),
+        workspaceChildren = okWs and wsCount or 0,
+        effectsCount = effectsCount,
+        staleEffectsPurged = stalePurged,
+        kills = tonumber(State.mobKills) or 0,
+        shards = tonumber(State.getStat("Shards")) or 0,
+    })
+    if #trendState.entries > MAX_TREND_ENTRIES then
+        table.remove(trendState.entries, 1)
+    end
+end
+
+function Watcher.getTrendHistory()
+    local copy = {}
+    for i, entry in ipairs(trendState.entries) do
+        copy[i] = {
+            tMin = entry.tMin,
+            fps = entry.fps,
+            ramMB = entry.ramMB,
+            workspaceChildren = entry.workspaceChildren,
+            effectsCount = entry.effectsCount,
+            staleEffectsPurged = entry.staleEffectsPurged,
+            kills = entry.kills,
+            shards = entry.shards,
+        }
+    end
+    return copy
+end
+
 function Watcher.stepAutoDump()
+    sampleTrendHistory()
     if (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         Watcher.dumpNow()
     end
@@ -38870,6 +39537,8 @@ function Watcher.destroy()
     deathForensicsState.events = {}
     deathForensicsState.lastReport = nil
     deathForensicsState.lastDodgeReason = "None"
+    trendState.lastSampleAt = 0
+    trendState.entries = {}
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}

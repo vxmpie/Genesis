@@ -12,6 +12,7 @@ local RadarService = require("services/radar_service")
 local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
+local VerifyV135 = require("verify_v135")
 local Theme = require("ui/theme")
 local okBi, BuildInfo = pcall(require, "build_info")
 
@@ -193,6 +194,39 @@ local function buildDiagnosticsSubTab(ctx, box)
                 3,
                 "cpu"
             )
+        end,
+    })
+
+    box:AddButton({
+        Text = "Verify v1.35",
+        Tooltip = "Run automated non-destructive Phase 1-5 live verification probe (~8s)",
+        Func = function()
+            hub:notify("Verify v1.35", "Running automated Phase 1-5 probe (~8s)...", 3, "cpu")
+            task.spawn(function()
+                local okCall, ok, summary = pcall(VerifyV135.run, {
+                    State = State,
+                    Registry = Registry,
+                    Config = Config,
+                    TrainService = TrainService,
+                    CombatService = CombatService,
+                    RepService = RepService,
+                    QuestService = QuestService,
+                    UpgradeService = UpgradeService,
+                    GearService = GearService,
+                    KillLogService = KillLogService,
+                    RadarService = RadarService,
+                    PerfService = PerfService,
+                    getChromeDiagnostics = function()
+                        return hub:getChromeDiagnostics()
+                    end,
+                })
+                if not okCall then
+                    Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
+                    hub:notify("Verify v1.35", tostring(ok), 5, "alert-triangle")
+                    return
+                end
+                hub:notify("Verify v1.35", tostring(summary), 5, ok and "check" or "alert-triangle")
+            end)
         end,
     })
 end

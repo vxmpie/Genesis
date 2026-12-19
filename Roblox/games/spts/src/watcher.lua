@@ -21,6 +21,8 @@ local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
 local MAX_HIGH_SIGNAL = 30
 local FPS_SLOTS = 60
+local TREND_INTERVAL = 60
+local MAX_TREND_ENTRIES = 15
 
 -- --- Module ---
 local Watcher = {}
@@ -42,6 +44,10 @@ local deathForensicsState = {
     events = {},
     lastReport = nil,
     lastDodgeReason = "None",
+}
+local trendState = {
+    lastSampleAt = 0,
+    entries = {},
 }
 
 local rateWatchdog = {
@@ -849,6 +855,7 @@ function Watcher.dumpNow()
             recentDefeats = KillLogService.getRecentDefeats(5),
         },
         lastDeathReport = deathForensicsState.lastReport,
+        trendHistory = Watcher.getTrendHistory(),
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
@@ -869,7 +876,66 @@ function Watcher.dumpNow()
     return false, tostring(err)
 end
 
+local function sampleTrendHistory()
+    local now = os.clock()
+    if trendState.lastSampleAt > 0 and (now - trendState.lastSampleAt) < TREND_INTERVAL then
+        return
+    end
+    trendState.lastSampleAt = now
+    local elapsedMin = math.floor((math.max(0, now - (State.startedAt or now)) / 60) * 10) / 10
+    local okWs, wsCount = pcall(function()
+        return #Workspace:GetChildren()
+    end)
+    local effectsCount = 0
+    local okEf, efCount = pcall(function()
+        local fx = Workspace:FindFirstChild("Effects")
+        return fx and #fx:GetChildren() or 0
+    end)
+    if okEf and type(efCount) == "number" then
+        effectsCount = efCount
+    end
+    local stalePurged = 0
+    local okPs, ps = pcall(require, "services/perf_service")
+    if okPs and type(ps) == "table" and type(ps.getStats) == "function" then
+        local okSt, st = pcall(ps.getStats)
+        if okSt and type(st) == "table" then
+            stalePurged = tonumber(st.staleEffectsPurged) or 0
+        end
+    end
+    table.insert(trendState.entries, {
+        tMin = elapsedMin,
+        fps = computeFps(),
+        ramMB = getRamMB(),
+        workspaceChildren = okWs and wsCount or 0,
+        effectsCount = effectsCount,
+        staleEffectsPurged = stalePurged,
+        kills = tonumber(State.mobKills) or 0,
+        shards = tonumber(State.getStat("Shards")) or 0,
+    })
+    if #trendState.entries > MAX_TREND_ENTRIES then
+        table.remove(trendState.entries, 1)
+    end
+end
+
+function Watcher.getTrendHistory()
+    local copy = {}
+    for i, entry in ipairs(trendState.entries) do
+        copy[i] = {
+            tMin = entry.tMin,
+            fps = entry.fps,
+            ramMB = entry.ramMB,
+            workspaceChildren = entry.workspaceChildren,
+            effectsCount = entry.effectsCount,
+            staleEffectsPurged = entry.staleEffectsPurged,
+            kills = entry.kills,
+            shards = entry.shards,
+        }
+    end
+    return copy
+end
+
 function Watcher.stepAutoDump()
+    sampleTrendHistory()
     if (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         Watcher.dumpNow()
     end
@@ -1219,6 +1285,8 @@ function Watcher.destroy()
     deathForensicsState.events = {}
     deathForensicsState.lastReport = nil
     deathForensicsState.lastDodgeReason = "None"
+    trendState.lastSampleAt = 0
+    trendState.entries = {}
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}
