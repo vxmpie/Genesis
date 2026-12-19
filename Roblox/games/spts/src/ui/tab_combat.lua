@@ -57,6 +57,9 @@ local function buildMobBlitzSubTab(ctx, box)
         Default = Theme.findOptionByPattern(zoneOpts, Config.get("cb_manual_zone"), "Zone (%d+)"),
         Text = "Manual Monster Zone",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             local id = tonumber(string.match(tostring(val), "Zone (%d+)")) or 1
             Config.set("cb_manual_zone", id)
         end,
@@ -81,6 +84,7 @@ local function buildMobBlitzSubTab(ctx, box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
     Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
     Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    Theme.addToggle(blitzDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
     Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
 
     local autoSafeDep = hub:addDependencyBox(box)
@@ -122,6 +126,9 @@ local function buildHuntIndexSubTab(ctx, box)
         Default = Theme.findOptionByPattern(targetOpts, savedZoneId, "Zone (%d+)"),
         Text = "Target Hunt Index",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             local id = tonumber(string.match(tostring(val), "Zone (%d+)"))
             Config.set("cb_hunt_index_target", id and ("Zone " .. tostring(id)) or "Auto Lowest")
         end,
@@ -133,6 +140,10 @@ local function buildHuntIndexSubTab(ctx, box)
             local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.cb_hunt_index_target
             if dd and type(dd.SetValues) == "function" then
                 pcall(dd.SetValues, dd, fresh)
+                local saved = tostring(Config.get("cb_hunt_index_target") or "Auto Lowest")
+                local zid = tonumber(string.match(saved, "Zone (%d+)"))
+                local matched = zid and Theme.findOptionByPattern(fresh, zid, "Zone (%d+)") or "Auto Lowest"
+                pcall(dd.SetValue, dd, matched)
             end
         end)
     end
@@ -242,6 +253,7 @@ local function buildStanceSkillsSubTab(ctx, box)
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
     Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
+    Theme.addToggle(box, "cb_auto_max_skill_lvl", "Auto Max Skill LVL", "When Skill_LVL_Selector_Pass is owned, step BulletPunch (6), SpherePunch (10), and SoulAttack (10) up automatically")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)

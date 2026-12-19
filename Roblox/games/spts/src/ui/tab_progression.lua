@@ -411,7 +411,7 @@ local function buildMultipliersSubTab(ctx, box)
         Numeric = true,
         Finished = true,
         Callback = function(val)
-            Config.set("up_token_reserve", tonumber(val) or 0)
+            Config.set("up_token_reserve", math.max(0, tonumber(val) or 0))
         end,
     })
 
@@ -602,6 +602,9 @@ local function buildPacksShopSubTab(ctx, box)
         Default = Theme.findOptionByPattern(packOpts, Config.get("pack_id"), "^#(%d+)"),
         Text = "Shard Collector Pack",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             local id = tonumber(string.match(tostring(val), "^#(%d+)")) or 1
             Config.set("pack_id", id)
         end,
@@ -636,7 +639,7 @@ local function buildPacksShopSubTab(ctx, box)
         Numeric = true,
         Finished = true,
         Callback = function(val)
-            Config.set("pack_shard_reserve", tonumber(val) or 0)
+            Config.set("pack_shard_reserve", math.max(0, tonumber(val) or 0))
         end,
     })
     hub:addPairedButtons(box, {
@@ -838,7 +841,7 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                 ctx.setLabelIfChanged("loadout", ctx.loadoutLabel, txt)
             end
         end
-        if type(ctx.upgradeBtns) == "table" then
+        if type(ctx.upgradeBtns) == "table" and ctx.upgradeStatusLabel and Theme.isLabelVisible(ctx.upgradeStatusLabel) then
             for code, btn in pairs(ctx.upgradeBtns) do
                 if type(btn) == "table" and type(btn.SetText) == "function" then
                     local txt = UpgradeService.getButtonLabel(code)
@@ -861,7 +864,10 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
             local dd = ctx.hub.Options.pack_select_dd
             local targetOpt = Theme.findOptionByPattern(ctx.packOpts, Config.get("pack_id"), "^#(%d+)")
             if dd and targetOpt and dd.Value ~= targetOpt and type(dd.SetValue) == "function" then
+                local prevSup = ctx.suppressDynamicCallback
+                ctx.suppressDynamicCallback = true
                 pcall(dd.SetValue, dd, targetOpt)
+                ctx.suppressDynamicCallback = prevSup
             end
         end
     end

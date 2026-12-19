@@ -265,8 +265,8 @@ function TabCommand.getLiveGoalSnapshot()
     return snap
 end
 
-local function resolveHeroState()
-    local snap = TabCommand.getLiveGoalSnapshot()
+local function resolveHeroState(sharedSnap)
+    local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
     local mode, doing = snap.mode, snap.doing
     local tag, state, accent = snap.statusTag, snap.statusState, snap.accent
     local hpPct = snap.hpPct
@@ -303,13 +303,7 @@ local function resolveHeroState()
     if string.find(doing, "Blitz", 1, true) then
         heroTitle = "Shard Blitz"
     elseif doing ~= "" and doing ~= "Idle" and doing ~= mode then
-        if string.find(string.lower(doing), string.lower(mode), 1, true) then
-            heroTitle = doing
-        elseif string.find(string.lower(mode), "train", 1, true) and string.find(string.lower(doing), "train", 1, true) then
-            heroTitle = doing
-        else
-            heroTitle = doing
-        end
+        heroTitle = doing
     end
     return {
         title = heroTitle,
@@ -447,14 +441,29 @@ function TabCommand.formatCharacterRichText()
     local rawDmg = tonumber(State.getDamageMultiplier())
     local dmgMult = Theme.isFiniteNum(rawDmg) and rawDmg or 1
     local tc = State.getTimeCoinInfo() or {}
-    local tcLine = tc.loaded
-        and string.format(
-            "Time Coins: %s (+%d/hr, next ~%dm)",
+    local tcLine = "Time Coins: Syncing..."
+    if tc.loaded then
+        local x2 = type(tc.x2SkillSpeed) == "table" and tc.x2SkillSpeed or nil
+        local x2Tag = ""
+        if x2 then
+            if x2.owned == true then
+                x2Tag = " | x2SkillSpeed: OWNED"
+            elseif (tonumber(x2.price) or 0) > 0 then
+                if x2.affordable == true then
+                    x2Tag = string.format(" | x2SkillSpeed: READY (%s TC)", State.formatNumber(x2.price))
+                else
+                    x2Tag = string.format(" | x2SkillSpeed: %s TC (-%s)", State.formatNumber(x2.price), State.formatNumber(x2.shortfall or 0))
+                end
+            end
+        end
+        tcLine = string.format(
+            "Time Coins: %s (+%d/hr, next ~%dm)%s",
             State.formatNumber(tc.coins),
             tonumber(tc.coinsPerHour) or 0,
-            tonumber(tc.nextCoinMin) or 0
+            tonumber(tc.nextCoinMin) or 0,
+            x2Tag
         )
-        or "Time Coins: Syncing..."
+    end
     local readinessLine = formatWalletReadinessLine()
     local activeStat = select(1, TrainService.resolveTargetStat())
     local roiStat = resolveAnchoredRoiStat(activeStat)
@@ -647,6 +656,7 @@ local function buildHeroAndControls(ctx, tab)
             State.proxDodgeCount = 0
             State.uiDodgeCount = 0
             State.mobDodgeCount = 0
+            State.remoteCount = 0
             ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, TabCommand.formatCharacterRichText())
             ctx.setLabelIfChanged("cmdSession", ctx.cmdSessionLabel, TabCommand.formatSessionEventRichText())
             hub:notify("Session", "Session baseline reset", 2, "refresh-cw")
@@ -807,6 +817,10 @@ local PRESET_PATCHES = {
             tr_bt_mode = "Safe AFK",
             tr_bt_hp_retreat = true,
             cb_quest_override = true,
+            q_auto_main = true,
+            q_auto_daily = true,
+            q_auto_weekly = true,
+            up_auto_multi = true,
             up_buy_mode = "Match Active Training",
         },
     },
@@ -826,6 +840,7 @@ local PRESET_PATCHES = {
             cb_stealth_mode = true,
             cb_stealth_witness_sidestep = true,
             cb_use_killing_intent = true,
+            cb_blitz_adaptive_yield = true,
             cb_blitz_prune_low_yield = true,
         },
     },
@@ -851,6 +866,7 @@ local PRESET_PATCHES = {
         icon = "trophy",
         patch = {
             pause_all = false,
+            tr_enabled = false,
             cb_hunt_index_enabled = true,
             cb_hunt_index_target = "Auto Lowest",
             cb_hunt_index_after = "Continue Next Index",
@@ -867,6 +883,7 @@ local PRESET_PATCHES = {
             perf_extreme_afk = true,
             perf_vfx_nuke = true,
             perf_hide_drop_vfx = true,
+            cb_stealth_mode = true,
             surv_auto_invis = true,
             surv_auto_conceal_aura = true,
             surv_human_input_ping = true,
@@ -993,9 +1010,10 @@ function TabCommand.build(ctx)
     end)
 end
 
-function TabCommand.refresh(ctx, now, lastRefreshAt)
+function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
+    local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
     if ctx.cmdHeroCard then
-        local h = resolveHeroState()
+        local h = resolveHeroState(snap)
         pcall(function()
             ctx.cmdHeroCard:setTitle(h.title)
             ctx.cmdHeroCard:setStatus(h.tag, h.state)
@@ -1005,7 +1023,6 @@ function TabCommand.refresh(ctx, now, lastRefreshAt)
     end
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
-        local snap = TabCommand.getLiveGoalSnapshot()
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
         pcall(ctx.cmdSparkChart.setColor, ctx.cmdSparkChart, snap.barColor)
         if ctx.cmdSparkMetricKey ~= snap.metricKey then

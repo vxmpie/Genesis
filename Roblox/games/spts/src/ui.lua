@@ -60,14 +60,14 @@ local function formatCompactActivity(doing, mode)
     return raw ~= "" and raw or mode
 end
 
-local function updateMiniHud(ctx, perf)
+local function updateMiniHud(ctx, perf, sharedSnap)
     local pill = ctx.miniHudPill
     if not pill or Config.get("ui_mini_hud") ~= true then
         return
     end
     pcall(function()
         local fps = math.floor(tonumber(perf and perf.fps) or 0)
-        local snap = TabCommand.getLiveGoalSnapshot()
+        local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
         local activeLabel = formatCompactActivity(snap.doing, snap.mode)
 
         if type(pill.setStatus) == "function" then
@@ -184,13 +184,13 @@ local function setupAfkOverlay(hub)
     return ov
 end
 
-local function updateAfkOverlay(ctx, perf)
+local function updateAfkOverlay(ctx, perf, sharedSnap)
     local ov = ctx.afkOverlay
     if not ov or type(ov.isVisible) ~= "function" or not ov:isVisible() then
         return
     end
     pcall(function()
-        local snap = TabCommand.getLiveGoalSnapshot()
+        local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
         local gains = State.getSessionGains() or {}
         local gainsText = string.format(
             "Kills +%s | Shards +%s\nTP +%s",
@@ -237,14 +237,14 @@ local function registerQuickCommands(hub, ctx)
         { id = "mode_index", title = "Mode: Hunt Index", subtitle = "Auto-hunt lowest incomplete index set", category = "Mode", keywords = "hunt index collection", run = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
         { id = "mode_potato", title = "Mode: Potato Stealth", subtitle = "Extreme AFK, VFX nuke, invis & anti-rejoin", category = "Mode", keywords = "potato stealth afk low fps", run = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
         { id = "act_pause", title = "Pause / Resume All", subtitle = "Toggle automation loops", category = "Action", keywords = "pause resume stop start", run = function() togglePauseAll(hub) end },
-        { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp to SafeZone and pause all", category = "Action", keywords = "panic safezone flee evade", run = function() TrainService.panicSafeZone(); Config.set("pause_all", true); State.setPaused(true) end },
+        { id = "act_panic", title = "Panic SafeZone", subtitle = "Warp to SafeZone and pause all", category = "Action", keywords = "panic safezone flee evade", run = function() TrainService.panicSafeZone(); Config.set("pause_all", true); State.setPaused(true); local tog = hub.Toggles and hub.Toggles.pause_all; if tog and type(tog.SetValue) == "function" then pcall(tog.SetValue, tog, true) end end },
         { id = "act_hop", title = "Low-Pop Server Hop", subtitle = "Hop to a smaller public server", category = "Action", keywords = "server hop low pop", run = function() TrainService.triggerServerHop("Command Palette Hop") end },
         { id = "act_afk", title = "Toggle OLED AFK Screen", subtitle = "Show or hide ultra-low overhead overlay", category = "Action", keywords = "oled afk overlay 3d screen", run = function() if ctx.afkOverlay then ctx.afkOverlay:setVisible(not ctx.afkOverlay:isVisible()) end end },
         { id = "act_claim_main", title = "Claim Sath Main Quest", subtitle = "Attempt to claim main quest reward", category = "Action", keywords = "claim sath main quest", run = function() QuestService.claimMainNow(true) end },
         { id = "act_claim_dw", title = "Claim Daily & Weekly", subtitle = "Claim ready DLQ and WLQ rewards", category = "Action", keywords = "claim daily weekly quest dlq wlq", run = function() QuestService.claimDailyNow(); QuestService.claimWeeklyNow() end },
         { id = "act_equip_best", title = "Equip Best Gear", subtitle = "Auto-equip highest multiplier gear", category = "Action", keywords = "equip best gear wing armor", run = function() GearService.equipBestNow() end },
         { id = "act_selftest", title = "Run Live Self-Test", subtitle = "Execute Watcher diagnostics suite", category = "Action", keywords = "self test diagnostics debug", run = function() Watcher.runSelfTest({ State = State, Registry = Registry, Config = Config, TrainService = TrainService, CombatService = CombatService, RepService = RepService, QuestService = QuestService, UpgradeService = UpgradeService, GearService = GearService, KillLogService = KillLogService, RadarService = RadarService, PerfService = PerfService, getChromeDiagnostics = function() return hub:getChromeDiagnostics() end }) end },
-        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); Movement.invalidateBoundsCache(); State.requestDataRefresh(); if type(ctx.dynamicRefreshers) == "table" then for _, fn in ipairs(ctx.dynamicRefreshers) do pcall(fn) end end end },
+        { id = "act_refresh", title = "Refresh Discovery", subtitle = "Re-scan live SPTS modules & Workspace", category = "Action", keywords = "refresh discovery rescan registry", run = function() Registry.refresh(); Movement.invalidateBoundsCache(); State.requestDataRefresh(); if type(ctx.dynamicRefreshers) == "table" then ctx.suppressDynamicCallback = true; for _, fn in ipairs(ctx.dynamicRefreshers) do pcall(fn) end; ctx.suppressDynamicCallback = false end end },
         { id = "tp_safe", title = "TP: SafeZone", subtitle = "Teleport inside SafeZone shield", category = "Teleport", keywords = "tp teleport safezone", run = function() Movement.tpToSafeZone() end },
         { id = "tp_sky", title = "TP: Sky Perch", subtitle = "In-bounds high-altitude evade perch", category = "Teleport", keywords = "tp teleport sky perch", run = function() Movement.tpToSkyPerch() end },
         { id = "tp_outside", title = "TP: Outside SafeZone", subtitle = "Step outside for Rank/Token ticks", category = "Teleport", keywords = "tp teleport outside safezone", run = function() Movement.tpToOutsideSafeZone() end },
@@ -270,27 +270,30 @@ local function registerQuickCommands(hub, ctx)
     end)
     pcall(function()
         for _, statKey in ipairs({ "FS", "BT", "PP" }) do
-            local bestArea = nil
-            for _, area in ipairs(Registry.getTrainingAreas(statKey)) do
-                if area.part and Registry.canUseTrainingArea(area, statKey) then
-                    bestArea = area
-                end
-            end
-            if bestArea then
-                table.insert(cmds, {
-                    id = "tp_top_" .. string.lower(statKey),
-                    title = "TP: Top " .. statKey .. " Area",
-                    subtitle = tostring(bestArea.label or bestArea.name or statKey),
-                    category = "Teleport",
-                    keywords = "tp teleport top " .. string.lower(statKey) .. " " .. tostring(bestArea.name or ""),
-                    run = function()
-                        local cf, useSky = Registry.computeSafeStandCFrame(bestArea.part, statKey)
+            local sKey = statKey
+            table.insert(cmds, {
+                id = "tp_top_" .. string.lower(sKey),
+                title = "TP: Top " .. sKey .. " Area",
+                subtitle = "Warp to highest unlocked " .. sKey .. " training zone",
+                category = "Teleport",
+                keywords = "tp teleport top " .. string.lower(sKey) .. " area train",
+                run = function()
+                    local bestArea = nil
+                    for _, area in ipairs(Registry.getTrainingAreas(sKey)) do
+                        if area.part and Registry.canUseTrainingArea(area, sKey) then
+                            bestArea = area
+                        end
+                    end
+                    if bestArea then
+                        local cf, useSky = Registry.computeSafeStandCFrame(bestArea.part, sKey)
                         if cf then
                             Movement.tpTo(cf, { skyPlatform = useSky })
                         end
-                    end,
-                })
-            end
+                    else
+                        hub:notify("Teleport", "No unlocked " .. sKey .. " area found", 3, "alert-triangle")
+                    end
+                end,
+            })
         end
     end)
     hub:registerCommands(cmds)
@@ -334,6 +337,10 @@ local function attachUniversalTab(hub, ctx)
             onTiming = Watcher.recordTiming,
             compactForGameHub = true,
             skipTimerResetPulse = true,
+            getFps = function()
+                local perf = Watcher.getPerfSnapshot()
+                return tonumber(perf and perf.fps) or 0
+            end,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
                     Watcher.recordAction(
@@ -420,7 +427,11 @@ local function syncUiToConfig(hub, ctx, cfgTable)
         elseif type(v) == "number" or type(v) == "string" then
             local opt = hub.Options and hub.Options[k]
             if opt and type(opt.SetValue) == "function" then
-                pcall(opt.SetValue, opt, v)
+                if opt.Type == "Input" then
+                    pcall(opt.SetValue, opt, tostring(v))
+                else
+                    pcall(opt.SetValue, opt, v)
+                end
             end
         end
     end
@@ -581,7 +592,10 @@ local function attachSettingsTab(hub, ctx, onUnload)
                             Config.reset()
                             local defaults = Config.getAll()
                             syncUiToConfig(hub, ctx, defaults)
-                            State.setPaused(false)
+                            if ctx and ctx.cmdPresetGrid and type(ctx.cmdPresetGrid.setActive) == "function" then
+                                pcall(ctx.cmdPresetGrid.setActive, ctx.cmdPresetGrid, nil)
+                            end
+                            State.setPaused(State.updateGuardPaused == true)
                             hub:notify("SPTS Config", "Reset to defaults & synced UI live", 3, "refresh-cw")
                         end,
                         "alert-triangle"
@@ -625,7 +639,7 @@ local function syncCoreToggles(hub)
     end
 end
 
-local function refreshActiveTab(ctx, lastRefreshAt)
+local function refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
     local hub = ctx.hub
     if not hub or type(hub.isVisible) ~= "function" or not hub:isVisible() then
         return
@@ -634,7 +648,7 @@ local function refreshActiveTab(ctx, lastRefreshAt)
     local now = os.clock()
     local refresher = TAB_REFRESHERS[activeTab]
     if type(refresher) == "function" then
-        pcall(refresher, ctx, now, lastRefreshAt)
+        pcall(refresher, ctx, now, lastRefreshAt, sharedSnap)
     end
     syncCoreToggles(hub)
 end
@@ -644,10 +658,10 @@ local function startLiveRefreshLoop(ctx)
     if ctx.hub and type(ctx.hub.onTabChanged) == "function" then
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
-            refreshActiveTab(ctx, lastRefreshAt)
+            refreshActiveTab(ctx, lastRefreshAt, nil)
         end)
     end
-    task.spawn(function()
+    UI.refreshThread = task.spawn(function()
         local lastAfkAt = 0
         while UI.running and State.running do
             local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
@@ -656,15 +670,17 @@ local function startLiveRefreshLoop(ctx)
             if mainVisible or miniVisible or afkVisible then
                 local t0 = os.clock()
                 local perf = Watcher.getPerfSnapshot()
+                local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
+                local sharedSnap = okSnap and liveSnap or nil
                 if miniVisible then
-                    updateMiniHud(ctx, perf)
+                    updateMiniHud(ctx, perf, sharedSnap)
                 end
                 if mainVisible then
-                    refreshActiveTab(ctx, lastRefreshAt)
+                    refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
                 end
                 if afkVisible and (t0 - lastAfkAt) >= 2.0 then
                     lastAfkAt = t0
-                    updateAfkOverlay(ctx, perf)
+                    updateAfkOverlay(ctx, perf, sharedSnap)
                 end
                 Watcher.recordTiming("ui_refresh", os.clock() - t0)
             end
@@ -674,7 +690,7 @@ local function startLiveRefreshLoop(ctx)
 end
 
 local function schedulePostBootDynamicRefresh(hub, ctx)
-    task.spawn(function()
+    UI.postBootThread = task.spawn(function()
         local deadline = os.clock() + 15.0
         while UI.running and State.running and not State.isSaveLoaded() and os.clock() < deadline do
             task.wait(0.5)
@@ -694,9 +710,11 @@ local function schedulePostBootDynamicRefresh(hub, ctx)
             Registry.refresh()
             Movement.invalidateBoundsCache()
             if type(ctx.dynamicRefreshers) == "table" then
+                ctx.suppressDynamicCallback = true
                 for _, fn in ipairs(ctx.dynamicRefreshers) do
                     pcall(fn)
                 end
+                ctx.suppressDynamicCallback = false
             end
             registerQuickCommands(hub, ctx)
         end
@@ -719,6 +737,17 @@ function UI.init(onUnload)
     bindServices(hub)
 
     if hub.isFallback then
+        if UniversalDumper and type(UniversalDumper.checkAndGuardUpdate) == "function" then
+            pcall(function()
+                UniversalDumper.checkAndGuardUpdate({
+                    autoPause = true,
+                    onUpdateDetected = function(ev)
+                        State.setUpdateGuardPaused(true, ev)
+                        Watcher.recordAction("UPDATE_GUARD", string.format("Fallback Update Guard v%s -> v%s", tostring(ev and ev.prevVersion or "?"), tostring(ev and ev.newVersion or "?")))
+                    end,
+                })
+            end)
+        end
         hub:notify("GENESIS", "Obsidian unavailable, running headless", 4)
         return
     end
@@ -790,6 +819,14 @@ end
 
 function UI.destroy()
     UI.running = false
+    if UI.refreshThread then
+        pcall(task.cancel, UI.refreshThread)
+        UI.refreshThread = nil
+    end
+    if UI.postBootThread then
+        pcall(task.cancel, UI.postBootThread)
+        UI.postBootThread = nil
+    end
     if UI.ctx and type(UI.ctx.radarConns) == "table" then
         for _, c in ipairs(UI.ctx.radarConns) do
             pcall(function()

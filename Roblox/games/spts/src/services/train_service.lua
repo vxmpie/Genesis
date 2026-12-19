@@ -69,28 +69,42 @@ local privateServerState = {
     cachedInfo = nil,
     cachedAt = 0,
 }
-local lastRespawnFireAt = 0
-local lastThreatAlertAt = 0
-local lastThreatEvadeAt = 0
-local lastThreatHopAt = 0
-local lastIntroSkipAt = 0
-local lastRestartClaimAt = 0
-local lastHopAt = 0
+local tsState = {
+    lastRespawnFireAt = 0,
+    lastThreatAlertAt = 0,
+    lastThreatEvadeAt = 0,
+    lastThreatHopAt = 0,
+    lastIntroSkipAt = 0,
+    lastRestartClaimAt = 0,
+    lastHopAt = 0,
+    hopScanCooldownUntil = 0,
+    crowdOverSince = 0,
+    activeHopCandidates = nil,
+    activeHopIndex = 0,
+    hopInitFailedConn = nil,
+    lastFlyAttemptAt = 0,
+    lastFlyExitAt = 0,
+    lastSptsTimerResetAt = 0,
+    lastRejoinBlockLogAt = 0,
+    lastWarpLogAt = 0,
+    lastWarpStatKey = "",
+    btWarpSuppressedCount = 0,
+    adminAlertedUserIds = {},
+    warnConn = nil,
+    btFlyManaged = false,
+    nextInputPingAt = 0,
+    lastWeightFireAt = 0,
+    proxLastThreatPlr = nil,
+    cachedAuraVisible = false,
+}
 local isHopping = false
 local hopShieldUntil = 0
-local hopScanCooldownUntil = 0
-local crowdOverSince = 0
 local lastRespawnAt = 0
-local activeHopCandidates = nil
-local activeHopIndex = 0
-local hopInitFailedConn = nil
 local proxDodgeUntil = 0
 local proxWaitStartedAt = 0
 local proxLoopCount = 0
 local proxLoopWindowStart = 0
-local proxLastThreatPlr = nil
 local appliedWeightIdx = -1
-local lastWeightFireAt = 0
 local appliedChainIdx = -1
 local appliedDumbbellIdx = -1
 local gearState = {
@@ -105,7 +119,6 @@ local weightVerifyPending = nil
 local rejoinBlockerInstalled = false
 local cachedResetTimerConn = nil
 local lastAuraCheckAt = 0
-local cachedAuraVisible = false
 local currentDeathTrainActive = false
 local btRetreatActive = false
 local btDeepRetreat = false
@@ -114,9 +127,6 @@ local btTier1EnteredAt = 0
 local btTier1EntryHpPct = 100
 local btTier2EnteredAt = 0
 local btTier2EntryHpPct = 100
-local lastWarpLogAt = 0
-local lastWarpStatKey = ""
-local btWarpSuppressedCount = 0
 local BT_WARP_LOG_COOLDOWN = 90.0
 
 local evadeState = {
@@ -321,18 +331,10 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
     return bestStepIdx
 end
 local wasDead = false
-local warnConn = nil
-local lastFlyAttemptAt = 0
-local lastFlyExitAt = 0
 local lastDumbbellLiftAt = 0
-local lastSptsTimerResetAt = 0
-local lastRejoinBlockLogAt = 0
-local btFlyManaged = false
-local nextInputPingAt = 0
 local lastInputPingAt = 0
 local staffCache = {}
 local staffPending = {}
-local adminAlertedUserIds = {}
 
 function TrainService.setToggleSync(fn)
     toggleSyncFn = fn
@@ -383,10 +385,10 @@ local function exitRealFly(force)
             bp:Destroy()
         end
     end
-    if (force == true or btFlyManaged) and isGameFlying() then
+    if (force == true or tsState.btFlyManaged) and isGameFlying() then
         local now = os.clock()
-        if (now - lastFlyExitAt) >= 0.50 then
-            lastFlyExitAt = now
+        if (now - tsState.lastFlyExitAt) >= 0.50 then
+            tsState.lastFlyExitAt = now
             local char = State.getCharacter()
             local hum = State.getHumanoid()
             if char and hum then
@@ -401,7 +403,7 @@ local function exitRealFly(force)
             end
         end
     end
-    btFlyManaged = false
+    tsState.btFlyManaged = false
 end
 
 local function ensureRealFly()
@@ -409,10 +411,10 @@ local function ensureRealFly()
         return true
     end
     local now = os.clock()
-    if (now - lastFlyAttemptAt) < 1.5 then
+    if (now - tsState.lastFlyAttemptAt) < 1.5 then
         return false
     end
-    lastFlyAttemptAt = now
+    tsState.lastFlyAttemptAt = now
 
     local char = State.getCharacter()
     local hum = State.getHumanoid()
@@ -458,7 +460,7 @@ local function ensureRealFly()
     end
 
     if isGameFlying() then
-        btFlyManaged = true
+        tsState.btFlyManaged = true
         return true
     end
     return false
@@ -589,7 +591,7 @@ local function stepDownWeight(currentTier, reason)
     sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
     weightVerifyPending = nil
     appliedWeightIdx = -1
-    lastWeightFireAt = 0
+    tsState.lastWeightFireAt = 0
     TrainService.applyLegWeightNow(steppedDown)
     Watcher.recordAction("WEIGHT", string.format("%s -> stepped down to Tier %d", tostring(reason), steppedDown))
 end
@@ -633,14 +635,14 @@ local function handleWarnText(txt)
 end
 
 function TrainService.ensureWarnWatcher()
-    if warnConn then
+    if tsState.warnConn then
         return
     end
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local warnLbl = sg and sg:FindFirstChild("WarnTxt")
     if warnLbl and warnLbl:IsA("TextLabel") then
-        warnConn = warnLbl:GetPropertyChangedSignal("Text"):Connect(function()
+        tsState.warnConn = warnLbl:GetPropertyChangedSignal("Text"):Connect(function()
             handleWarnText(warnLbl.Text)
         end)
     end
@@ -659,13 +661,13 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
         return true
     end
     local now = os.clock()
-    if liveWeight ~= target and (now - lastWeightFireAt) < WEIGHT_REFIRE_COOLDOWN then
+    if liveWeight ~= target and (now - tsState.lastWeightFireAt) < WEIGHT_REFIRE_COOLDOWN then
         return false
     end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
     if ok then
         appliedWeightIdx = target
-        lastWeightFireAt = now
+        tsState.lastWeightFireAt = now
         if target > 0 and type(verifyOpts) == "table" then
             weightVerifyPending = {
                 tier = target,
@@ -1138,6 +1140,12 @@ function TrainService.isWeekendX2PivotActive()
     return active
 end
 
+local SKILL_LVL_MAX = {
+    BulletPunch = 6,
+    SpherePunch = 10,
+    SoulAttack = 10,
+}
+
 function TrainService.stepAutoMaxSkillLevel()
     if Config.get("cb_auto_max_skill_lvl") ~= true then
         return false
@@ -1146,7 +1154,11 @@ function TrainService.stepAutoMaxSkillLevel()
         return false
     end
     local data = State.getClientData()
-    if type(data) ~= "table" or data.Skill_LVL_Selector_Pass ~= true then
+    local hasPass = type(data) == "table" and (
+        (type(data.Inventory) == "table" and data.Inventory.Skill_LVL_Selector_Pass == true)
+        or data.Skill_LVL_Selector_Pass == true
+    )
+    if not hasPass then
         return false
     end
     local now = os.clock()
@@ -1160,15 +1172,16 @@ function TrainService.stepAutoMaxSkillLevel()
     end
     for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
+        local maxLv = SKILL_LVL_MAX[skillName] or 10
         local attempts = sl.attempts[skillName] or 0
-        if curLv >= 10 then
+        if curLv >= maxLv then
             sl.attempts[skillName] = 0
         elseif attempts < 12 then
             sl.lastFireAt = now
             sl.attempts[skillName] = attempts + 1
             local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
             if ok then
-                Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d", skillName, curLv, curLv + 1))
+                Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d", skillName, curLv, math.min(maxLv, curLv + 1)))
             end
             return true
         end
@@ -1447,18 +1460,18 @@ local function ensureInsideArea(area, statKey)
         State.setCurrentZone(area.label)
         State.setFarmAnchor(cf, statKey, nil, area.label)
         local nowWarp = os.clock()
-        if statKey == "BT" and lastWarpStatKey == "BT" and (nowWarp - lastWarpLogAt) < BT_WARP_LOG_COOLDOWN then
-            btWarpSuppressedCount = btWarpSuppressedCount + 1
+        if statKey == "BT" and tsState.lastWarpStatKey == "BT" and (nowWarp - tsState.lastWarpLogAt) < BT_WARP_LOG_COOLDOWN then
+            tsState.btWarpSuppressedCount = tsState.btWarpSuppressedCount + 1
         else
             local suffix = ""
-            if statKey == "BT" and btWarpSuppressedCount > 0 then
-                suffix = string.format(" (x%d cycles)", btWarpSuppressedCount + 1)
-                btWarpSuppressedCount = 0
+            if statKey == "BT" and tsState.btWarpSuppressedCount > 0 then
+                suffix = string.format(" (x%d cycles)", tsState.btWarpSuppressedCount + 1)
+                tsState.btWarpSuppressedCount = 0
             elseif statKey ~= "BT" then
-                btWarpSuppressedCount = 0
+                tsState.btWarpSuppressedCount = 0
             end
-            lastWarpLogAt = nowWarp
-            lastWarpStatKey = statKey
+            tsState.lastWarpLogAt = nowWarp
+            tsState.lastWarpStatKey = statKey
             Watcher.recordAction("WARP", string.format("%s -> %s%s", statKey, area.label, suffix))
         end
     end
@@ -2261,22 +2274,22 @@ local function fetchPublicServersPage(cursor)
 end
 
 local function ensureHopInitFailedListener()
-    if hopInitFailedConn then
+    if tsState.hopInitFailedConn then
         return
     end
     local okConn, conn = pcall(function()
         return TeleportService.TeleportInitFailed:Connect(function(_, result, errMsg)
-            if not activeHopCandidates or activeHopIndex <= 0 then
+            if not tsState.activeHopCandidates or tsState.activeHopIndex <= 0 then
                 return
             end
-            local failedSrv = activeHopCandidates[activeHopIndex]
+            local failedSrv = tsState.activeHopCandidates[tsState.activeHopIndex]
             if failedSrv and failedSrv.id then
                 State.markServerVisited(failedSrv.id)
                 Watcher.recordAction("HOP", "Teleport failed (" .. tostring(result) .. "), retrying next")
             end
-            if activeHopIndex < math.min(#activeHopCandidates, 4) then
-                activeHopIndex = activeHopIndex + 1
-                local nextSrv = activeHopCandidates[activeHopIndex]
+            if tsState.activeHopIndex < math.min(#tsState.activeHopCandidates, 4) then
+                tsState.activeHopIndex = tsState.activeHopIndex + 1
+                local nextSrv = tsState.activeHopCandidates[tsState.activeHopIndex]
                 if nextSrv and nextSrv.id then
                     State.markServerVisited(nextSrv.id)
                     hopShieldUntil = os.clock() + 14.0
@@ -2287,8 +2300,8 @@ local function ensureHopInitFailedListener()
                     return
                 end
             end
-            activeHopCandidates = nil
-            activeHopIndex = 0
+            tsState.activeHopCandidates = nil
+            tsState.activeHopIndex = 0
             hopShieldUntil = 0
             if errMsg and #errMsg > 0 then
                 Watcher.recordAction("HOP", "All hop candidates failed: " .. tostring(errMsg))
@@ -2296,7 +2309,7 @@ local function ensureHopInitFailedListener()
         end)
     end)
     if okConn and conn then
-        hopInitFailedConn = conn
+        tsState.hopInitFailedConn = conn
     end
 end
 
@@ -2547,16 +2560,16 @@ function TrainService.triggerServerHop(reason, opts)
         end
     end
     local now = os.clock()
-    if isHopping or (now - lastHopAt) < 15 then
+    if isHopping or (now - tsState.lastHopAt) < 15 then
         return false
     end
-    if opts.isCrowdHop and now < hopScanCooldownUntil then
+    if opts.isCrowdHop and now < tsState.hopScanCooldownUntil then
         return false
     end
     if isBadServerReason(label) then
         recordBadServer(game.JobId, label)
     end
-    lastHopAt = now
+    tsState.lastHopAt = now
     isHopping = true
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
@@ -2640,7 +2653,7 @@ function TrainService.triggerServerHop(reason, opts)
                 end
                 if #selectedList == 0 then
                     if fallbackMode == "Strict (<= Cap Only)" then
-                        hopScanCooldownUntil = os.clock() + 60
+                        tsState.hopScanCooldownUntil = os.clock() + 60
                         Watcher.recordAction("HOP", "Stay: no server <= " .. maxPlayersCap .. " plrs (Strict)")
                         notify("Server Hop", "No server <= " .. maxPlayersCap .. " plrs; staying (60s cooldown)", 3, "shield")
                         return
@@ -2651,7 +2664,7 @@ function TrainService.triggerServerHop(reason, opts)
                             end
                         end
                         if #selectedList == 0 then
-                            hopScanCooldownUntil = os.clock() + 60
+                            tsState.hopScanCooldownUntil = os.clock() + 60
                             Watcher.recordAction("HOP", "Stay: server (" .. currentPlayerCount .. " plrs) already lowest")
                             notify("Server Hop", "Current server (" .. currentPlayerCount .. " plrs) is already lowest", 3, "shield")
                             return
@@ -2674,8 +2687,8 @@ function TrainService.triggerServerHop(reason, opts)
                     targetPlaying = best.playing,
                     currentPlaying = currentPlayerCount,
                 })
-                activeHopCandidates = selectedList
-                activeHopIndex = 1
+                tsState.activeHopCandidates = selectedList
+                tsState.activeHopIndex = 1
                 ensureHopInitFailedListener()
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
@@ -2705,7 +2718,7 @@ function TrainService.triggerServerHop(reason, opts)
                 return
             end
 
-            hopScanCooldownUntil = os.clock() + 60
+            tsState.hopScanCooldownUntil = os.clock() + 60
             Watcher.recordAction("HOP", "Stay: no valid servers from API")
         end)
         isHopping = false
@@ -2807,11 +2820,11 @@ local function checkProximityThreat()
                         proxLoopCount = 0
                     end
                     proxLoopCount = proxLoopCount + 1
-                    proxLastThreatPlr = plr
+                    tsState.proxLastThreatPlr = plr
                     State.recordProxDodge()
                     local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
                     local sinceJoin = now - (tonumber(State.startedAt) or now)
-                    local sinceHop = (lastHopAt > 0) and (now - lastHopAt) or sinceJoin
+                    local sinceHop = (tsState.lastHopAt > 0) and (now - tsState.lastHopAt) or sinceJoin
                     local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
                     if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
                         local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
@@ -2862,8 +2875,8 @@ function TrainService.stepBootAndNotices()
     local restartGui = pg:FindFirstChild("RestartNoticeGui")
     if restartGui and restartGui:IsA("ScreenGui") and restartGui.Enabled and Config.get("surv_auto_dismiss_restart") == true then
         local now = os.clock()
-        if (now - lastRestartClaimAt) >= 2.0 then
-            lastRestartClaimAt = now
+        if (now - tsState.lastRestartClaimAt) >= 2.0 then
+            tsState.lastRestartClaimAt = now
             local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
             local function clickRestartBtn(btn)
                 if not btn or not btn:IsA("GuiButton") then
@@ -2947,8 +2960,8 @@ function TrainService.stepBootAndNotices()
             end)
         end
         local now = os.clock()
-        if (now - lastIntroSkipAt) >= 2.0 then
-            lastIntroSkipAt = now
+        if (now - tsState.lastIntroSkipAt) >= 2.0 then
+            tsState.lastIntroSkipAt = now
             State.fireRemote({ "Respawn" })
             State.setDoing("Skipping IntroGui (Respawning)...", "Boot")
             Watcher.recordAction("BOOT", "Auto-skipped IntroGui & fired Respawn")
@@ -3177,9 +3190,9 @@ local function stepHumanInputPing()
         return
     end
     local now = os.clock()
-    if now >= nextInputPingAt and (now - lastInputPingAt) >= 6.0 then
+    if now >= tsState.nextInputPingAt and (now - lastInputPingAt) >= 6.0 then
         lastInputPingAt = now
-        nextInputPingAt = now + math.random(14, 32) + math.random() * 0.9
+        tsState.nextInputPingAt = now + math.random(14, 32) + math.random() * 0.9
         State.fireRemote({ "InputPing" })
     end
 end
@@ -3224,8 +3237,8 @@ local function checkAdminGuard()
         local isStaff, reason = isStaffCached(plr)
         if isStaff then
             local uid = plr.UserId
-            if not adminAlertedUserIds[uid] then
-                adminAlertedUserIds[uid] = true
+            if not tsState.adminAlertedUserIds[uid] then
+                tsState.adminAlertedUserIds[uid] = true
                 Watcher.recordAction("ADMIN", string.format("Detected staff/admin: %s (%s)", plr.Name, tostring(reason or "Staff")))
                 notify("ADMIN GUARD", string.format("Detected %s (%s)", plr.Name, tostring(reason or "Staff")), 6, "shield-alert")
             end
@@ -3248,25 +3261,25 @@ end
 
 local function stepCrowdAutoHop()
     if Config.get("surv_crowd_hop_enabled") ~= true then
-        crowdOverSince = 0
+        tsState.crowdOverSince = 0
         return false
     end
     local count = #Players:GetPlayers()
     local maxPlayersCap = tonumber(Config.get("surv_hop_max_players")) or 10
     if count <= maxPlayersCap then
-        crowdOverSince = 0
+        tsState.crowdOverSince = 0
         return false
     end
     local now = os.clock()
-    if crowdOverSince == 0 then
-        crowdOverSince = now
+    if tsState.crowdOverSince == 0 then
+        tsState.crowdOverSince = now
     end
     if State.paused or State.isDead or (now - lastRespawnAt) < 10 then
         return false
     end
     local graceSec = tonumber(Config.get("surv_crowd_hop_grace")) or 20
-    if (now - crowdOverSince) >= graceSec and now >= hopScanCooldownUntil and (now - lastHopAt) >= 15 then
-        crowdOverSince = 0
+    if (now - tsState.crowdOverSince) >= graceSec and now >= tsState.hopScanCooldownUntil and (now - tsState.lastHopAt) >= 15 then
+        tsState.crowdOverSince = 0
         return TrainService.triggerServerHop("Crowd Auto-Hop (" .. count .. "/" .. maxPlayersCap .. " plrs)", { isCrowdHop = true })
     end
     return false
@@ -3283,8 +3296,8 @@ local function ensureRejoinBlocker()
         end,
         onBlocked = function()
             local now = os.clock()
-            if (now - lastRejoinBlockLogAt) >= 30 then
-                lastRejoinBlockLogAt = now
+            if (now - tsState.lastRejoinBlockLogAt) >= 30 then
+                tsState.lastRejoinBlockLogAt = now
                 Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
             end
         end,
@@ -3316,10 +3329,10 @@ end
 
 local function stepSptsTimerReset()
     local now = os.clock()
-    if (now - lastSptsTimerResetAt) < 60 then
+    if (now - tsState.lastSptsTimerResetAt) < 60 then
         return
     end
-    lastSptsTimerResetAt = now
+    tsState.lastSptsTimerResetAt = now
     task.spawn(function()
         if VirtualInputManager then
             local okVim = pcall(function()
@@ -3371,16 +3384,16 @@ local function checkKillLogThreat()
     )
 
     if action == "Server Hop" then
-        if (now - lastThreatHopAt) >= 15.0 then
-            lastThreatHopAt = now
+        if (now - tsState.lastThreatHopAt) >= 15.0 then
+            tsState.lastThreatHopAt = now
             Watcher.recordAction("THREAT", "KillLog threat hop: " .. detail)
             notify("Threat Alert", "Server hopping (" .. detail .. ")", 4)
             TrainService.triggerServerHop("KillLog Threat")
             return true
         end
     elseif action == "Evade" then
-        if not State.isEvading and (now - lastThreatEvadeAt) >= 12.0 then
-            lastThreatEvadeAt = now
+        if not State.isEvading and (now - tsState.lastThreatEvadeAt) >= 12.0 then
+            tsState.lastThreatEvadeAt = now
             evadeState.reason = "KillLogThreat"
             evadeState.killLogUntil = now + 12.0
             State.isEvading = true
@@ -3395,8 +3408,8 @@ local function checkKillLogThreat()
             return true
         end
     else
-        if (now - lastThreatAlertAt) >= 20.0 then
-            lastThreatAlertAt = now
+        if (now - tsState.lastThreatAlertAt) >= 20.0 then
+            tsState.lastThreatAlertAt = now
             Watcher.recordAction("THREAT", "KillLog threat in server: " .. detail)
             notify("Threat Alert", detail, 4)
         end
@@ -3458,8 +3471,8 @@ function TrainService.stepSurvival()
 
         if Config.get("surv_auto_respawn") == true then
             local now = os.clock()
-            if (now - lastRespawnFireAt) >= 1.5 then
-                lastRespawnFireAt = now
+            if (now - tsState.lastRespawnFireAt) >= 1.5 then
+                tsState.lastRespawnFireAt = now
                 State.fireRemote({ "Respawn" })
                 State.setDoing("Respawning...", "Respawn")
             end
@@ -3473,9 +3486,9 @@ function TrainService.stepSurvival()
         proxDodgeUntil = 0
         proxWaitStartedAt = 0
         proxLoopCount = 0
-        proxLastThreatPlr = nil
+        tsState.proxLastThreatPlr = nil
         appliedWeightIdx = -1
-        lastWeightFireAt = 0
+        tsState.lastWeightFireAt = 0
         appliedChainIdx = -1
         appliedDumbbellIdx = -1
         gearState.lastDumbbellFireAt = 0
@@ -3490,7 +3503,7 @@ function TrainService.stepSurvival()
         lastInvisAt = 0
         lastInvisRefreshAt = 0
         lastAuraCheckAt = 0
-        cachedAuraVisible = false
+        tsState.cachedAuraVisible = false
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             if not currentDeathTrainActive and select(1, KillLogService.hasNearbyThreatPlayer(State.lastFarmAnchor.cframe.Position, 160)) then
@@ -3517,7 +3530,7 @@ function TrainService.stepSurvival()
             lastInvisAt = 0
             lastInvisRefreshAt = 0
             lastAuraCheckAt = 0
-            cachedAuraVisible = false
+            tsState.cachedAuraVisible = false
         end
     end
 
@@ -3555,24 +3568,24 @@ function TrainService.stepSurvival()
         end
         local allowFriendsHold = Config.get(isFarmHold and "surv_prox_farm_allow_friends" or "surv_prox_train_allow_friends") == true
         local allowSquadHold = Config.get(isFarmHold and "surv_prox_farm_allow_squad" or "surv_prox_train_allow_squad") == true
-        if proxLastThreatPlr
-            and proxLastThreatPlr.Parent == Players
-            and not (allowFriendsHold and State.isFriendCached(proxLastThreatPlr, false))
-            and not (allowSquadHold and KillLogService.isAllySquadMember(proxLastThreatPlr))
+        if tsState.proxLastThreatPlr
+            and tsState.proxLastThreatPlr.Parent == Players
+            and not (allowFriendsHold and State.isFriendCached(tsState.proxLastThreatPlr, false))
+            and not (allowSquadHold and KillLogService.isAllySquadMember(tsState.proxLastThreatPlr))
             and State.lastFarmAnchor
             and State.lastFarmAnchor.cframe
         then
-            local tChar = proxLastThreatPlr.Character
+            local tChar = tsState.proxLastThreatPlr.Character
             local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
             local proxRadius = tonumber(Config.get(isFarmHold and "surv_prox_farm_radius" or "surv_prox_train_radius")) or (isFarmHold and 120 or 80)
             if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
                 local waitedSec = nowProx - (proxWaitStartedAt > 0 and proxWaitStartedAt or nowProx)
                 local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
                 local sinceJoin = nowProx - (tonumber(State.startedAt) or nowProx)
-                local sinceHop = (lastHopAt > 0) and (nowProx - lastHopAt) or sinceJoin
+                local sinceHop = (tsState.lastHopAt > 0) and (nowProx - tsState.lastHopAt) or sinceJoin
                 local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
                 if (waitedSec >= 12.0 or proxLoopCount >= 3) and (not inHopGrace) then
-                    local camperName = proxLastThreatPlr.Name
+                    local camperName = tsState.proxLastThreatPlr.Name
                     proxLoopCount = 0
                     proxDodgeUntil = 0
                     proxWaitStartedAt = 0
@@ -3587,13 +3600,13 @@ function TrainService.stepSurvival()
                     proxWaitStartedAt = nowProx
                 end
                 proxDodgeUntil = nowProx + 2.5
-                State.setDoing(string.format("Proximity Dodge Wait (%s, %ds)", proxLastThreatPlr.Name, math.floor(waitedSec)), "Evade")
+                State.setDoing(string.format("Proximity Dodge Wait (%s, %ds)", tsState.proxLastThreatPlr.Name, math.floor(waitedSec)), "Evade")
                 return true
             end
         end
         proxDodgeUntil = 0
         proxWaitStartedAt = 0
-        proxLastThreatPlr = nil
+        tsState.proxLastThreatPlr = nil
     end
 
     if State.isEvading and evadeState.reason == "KillLogThreat" then
@@ -3730,9 +3743,9 @@ function TrainService.stepSurvival()
         local nowAura = os.clock()
         if (nowAura - lastAuraCheckAt) >= 2.0 then
             lastAuraCheckAt = nowAura
-            cachedAuraVisible = isAuraCurrentlyVisible()
+            tsState.cachedAuraVisible = isAuraCurrentlyVisible()
         end
-        if cachedAuraVisible then
+        if tsState.cachedAuraVisible then
             auraHiddenSince = 0
             if skills.AuraToggle and nowAura >= auraBackoffUntil and (nowAura - lastAuraAt) >= AURA_COOLDOWN then
                 lastAuraAt = nowAura
@@ -3867,7 +3880,7 @@ function TrainService.stepConcurrentMsJf()
 end
 
 function TrainService.cleanupIfIdle()
-    if btFlyManaged then
+    if tsState.btFlyManaged then
         exitRealFly()
     end
     State.isBtDamaging = false
@@ -3930,35 +3943,35 @@ function TrainService.step()
 end
 
 function TrainService.destroy()
-    if warnConn then
+    if tsState.warnConn then
         pcall(function()
-            warnConn:Disconnect()
+            tsState.warnConn:Disconnect()
         end)
-        warnConn = nil
+        tsState.warnConn = nil
     end
-    if hopInitFailedConn then
+    if tsState.hopInitFailedConn then
         pcall(function()
-            hopInitFailedConn:Disconnect()
+            tsState.hopInitFailedConn:Disconnect()
         end)
-        hopInitFailedConn = nil
+        tsState.hopInitFailedConn = nil
     end
-    activeHopCandidates = nil
-    activeHopIndex = 0
-    crowdOverSince = 0
+    tsState.activeHopCandidates = nil
+    tsState.activeHopIndex = 0
+    tsState.crowdOverSince = 0
     isHopping = false
     hopShieldUntil = 0
-    lastWeightFireAt = 0
+    tsState.lastWeightFireAt = 0
     lastConcurrentMsJfAt = 0
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil
     lastAuraCheckAt = 0
-    cachedAuraVisible = false
+    tsState.cachedAuraVisible = false
     notifier = nil
     toggleSyncFn = nil
     farmZoneSidestepHandler = nil
     zonePushState.provider = nil
     zonePushState.activeInfo = nil
-    if btFlyManaged then exitRealFly() end
+    if tsState.btFlyManaged then exitRealFly() end
     State.isBtDamaging = false
     currentDeathTrainActive = false
     resetBtRetreatState()
@@ -3975,14 +3988,14 @@ function TrainService.destroy()
     proxWaitStartedAt = 0
     proxLoopCount = 0
     proxLoopWindowStart = 0
-    proxLastThreatPlr = nil
+    tsState.proxLastThreatPlr = nil
     staffCache = {}
     staffPending = {}
-    adminAlertedUserIds = {}
-    nextInputPingAt = 0
+    tsState.adminAlertedUserIds = {}
+    tsState.nextInputPingAt = 0
     lastInputPingAt = 0
-    lastFlyAttemptAt = 0
-    lastFlyExitAt = 0
+    tsState.lastFlyAttemptAt = 0
+    tsState.lastFlyExitAt = 0
     lastInvisRefreshAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = { lastFireAt = 0, attempts = {} }

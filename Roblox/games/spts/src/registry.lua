@@ -1848,8 +1848,11 @@ function Registry.getLiveEventsSnapshot()
             end
             if released then
                 local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
-                local done = qEntry.Done == true
-                local started = (tonumber(qEntry.No) or 0) > 0
+                local no = tonumber(qEntry.No) or 0
+                local started = (no == 1)
+                local readyToClaim = (no == 1 and qEntry.Done == true)
+                local claimed = (no >= 2)
+                local done = claimed
                 local goals = {}
                 local minPct = 100
                 local rawMinPct = 100
@@ -1937,11 +1940,14 @@ function Registry.getLiveEventsSnapshot()
                 table.insert(quests, {
                     id = tostring(qId),
                     name = tostring(qMeta.Name or qId),
+                    no = no,
                     done = done,
+                    claimed = claimed,
+                    readyToClaim = readyToClaim,
                     started = started,
-                    allMet = allMet,
-                    readinessPct = math.floor(minPct * 100) / 100,
-                    statReadinessPct = math.floor(rawMinPct * 100) / 100,
+                    allMet = allMet or readyToClaim,
+                    readinessPct = (readyToClaim or claimed) and 100 or (math.floor(minPct * 100) / 100),
+                    statReadinessPct = (readyToClaim or claimed) and 100 or (math.floor(rawMinPct * 100) / 100),
                     goals = goals,
                     reward = qMeta.Reward,
                 })

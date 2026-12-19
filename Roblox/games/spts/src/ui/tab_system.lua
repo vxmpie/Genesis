@@ -13,9 +13,41 @@ local RepService = require("services/rep_service")
 local TrainService = require("services/train_service")
 local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
+local okBi, BuildInfo = pcall(require, "build_info")
 
 -- --- Module ---
 local TabSystem = {}
+
+local function getBuildVersion()
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.0"
+end
+
+function TabSystem.formatHealthRichText()
+    local h = Watcher.getRateHealth() or {}
+    local dk = type(h.dualKills) == "table" and h.dualKills or {}
+    local errTotal, errBuckets = Watcher.getRuntimeErrorTotal()
+    local perfStats = PerfService.getStats() or {}
+    local status = tostring(h.status or "OK")
+    local col = (status == "STALLED") and "#F87171" or ((status == "DEGRADED") and "#F5B82E" or "#34D399")
+    return string.format(
+        '<font color="%s"><b>Watchdog: %s</b></font> | %s %.1f%% (%ds)\nKills: %s/s of %s/s peak (%.1f%%, %ds)\nReason: %s\nDrop %d%% / Min %ds | Runtime Errors: %d (%d buckets) | VFX Nuked: %d',
+        col,
+        Theme.escapeRichText(status),
+        Theme.escapeRichText(tostring(h.stat or "-")),
+        tonumber(h.ratioPct) or 0,
+        tonumber(h.stalledSec) or 0,
+        State.formatNumber(tonumber(dk.currentRatePerSec) or 0),
+        State.formatNumber(tonumber(dk.peakRatePerSec) or 0),
+        tonumber(dk.ratioPct) or 0,
+        tonumber(dk.stalledSec) or 0,
+        Theme.escapeRichText(tostring(h.reason or "Healthy")),
+        tonumber(Config.get("wh_stall_drop_pct")) or 60,
+        tonumber(Config.get("wh_stall_min_sec")) or 300,
+        tonumber(errTotal) or 0,
+        tonumber(errBuckets) or 0,
+        tonumber(perfStats.nukedCount) or 0
+    )
+end
 
 -- --- Formatters ---
 function TabSystem.formatSystemRichText()
@@ -44,8 +76,13 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Suppress Workspace DropVFX clones and hide real XP frames", function(val)
         PerfService.applyHideDropVfx(val)
     end)
-    Theme.addToggle(perfBox, "perf_silence_game_popups", "Silence Game Popups (Server)", "Opt-in toggle to silence server-side damage/XP popups and rank FX", function(val)
-        TrainService.applySilencePopupSettings(val)
+    Theme.addToggle(perfBox, "perf_silence_game_popups", "Silence Game Popups (Server)", "Opt-in toggle to silence server-side damage/XP popups and rank FX (never auto-applied by AFK presets)", function(val)
+        local okSil, sent = pcall(TrainService.applySilencePopupSettings, val)
+        if okSil and (tonumber(sent) or (sent == true and 1) or 0) > 0 then
+            hub:notify("Popups", val and "Server popups silenced" or "Server popups restored", 2, "check")
+        elseif not okSil then
+            hub:notify("Popups", "Failed to apply popup settings", 3, "alert-triangle")
+        end
     end)
     Theme.addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
@@ -73,8 +110,8 @@ local function buildPerfAfkBox(ctx, tab)
         Text = "AFK Settings",
         Tooltip = "Apply optimal SPTS server-side AFK and FX settings",
         Func = function()
-            local sent = TrainService.applyOptimalGameSettings()
-            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, "check")
+            local sent = tonumber(TrainService.applyOptimalGameSettings()) or 0
+            hub:notify("AFK Settings", string.format("Applied %d server AFK settings", sent), 3, sent > 0 and "check" or "alert-triangle")
         end,
     })
 end
@@ -87,6 +124,12 @@ local function buildDiagnosticsSubTab(ctx, box)
     }))
 
     Theme.addToggle(box, "wh_auto_recover", "Self-Healing Stall Watchdog", "Auto Soft-Heal on 5m stall, then escalate to Low-Pop Server Hop if still stalled 3m later")
+    Theme.addSlider(box, "wh_stall_drop_pct", "Stall Drop Threshold", 10, 95, 0, "%", nil, "Rate ratio vs 10m peak below which the watchdog starts counting a stall")
+    Theme.addSlider(box, "wh_stall_min_sec", "Stall Min Duration", 60, 1200, 0, "s", nil, "Seconds of sustained drop before Soft-Heal triggers")
+    ctx.sysHealthLabel = Theme.enableRichText(box:AddLabel({
+        Text = TabSystem.formatHealthRichText(),
+        DoesWrap = true,
+    }))
 
     hub:addPairedButtons(box, {
         Text = "Self-Test",
@@ -132,7 +175,7 @@ local function buildDiagnosticsSubTab(ctx, box)
             local s = State.getAllStats()
             local c = Registry.getDiscoveredCounts()
             local summary = string.format(
-                "SPTS v6.4.5 | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
+                "SPTS " .. getBuildVersion() .. " | Rank=%s | TP=%s | Tokens=%s | Shards=%s | MQ=#%d | FS(%d) BT(%d) PP(%d) Mobs(%d) W(%d) DB(%d) CH(%d) Packs(%d) Shop(%d)",
                 tostring(s.Rank), State.formatNumber(s.TP), State.formatNumber(s.Tokens), State.formatNumber(s.Shards),
                 tonumber(s.MainQuestNo) or 0, c.fsAreas, c.btAreas, c.ppAreas, c.monsterZones, c.legWeights, c.dumbbells, c.chains, c.packs, c.shopItems
             )
@@ -178,6 +221,12 @@ function TabSystem.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(TabSystem.formatSystemRichText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("dashSystem", ctx.dashSystemLabel, txt)
+            end
+        end
+        if ctx.sysHealthLabel and Theme.isLabelVisible(ctx.sysHealthLabel) then
+            local okH, txtH = pcall(TabSystem.formatHealthRichText)
+            if okH and type(txtH) == "string" then
+                ctx.setLabelIfChanged("sysHealth", ctx.sysHealthLabel, txtH)
             end
         end
     end

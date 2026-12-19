@@ -13,6 +13,8 @@ local LIBRARY_URL = OBSIDIAN_BASE .. "Library.lua"
 local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
+local LOADER_CDN_URL = "https://cdn.jsdelivr.net/gh/vxmpie/Genesis@main/Roblox/loader.lua"
+local LOADER_CACHE_PATH = "GenesisHub/cache/loader.lua"
 local LOGO_DIR = "GenesisHub/assets"
 local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
 local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
@@ -324,9 +326,16 @@ local function writeAutoStartMode(mode)
                 return
             end
             _G.GenesisTeleportQueued = true
-            local code = '_G.GenesisFromTeleport=true;loadstring(game:HttpGet("'
-                .. LOADER_URL
-                .. '?t="..tostring(os.time())))()'
+            local code = table.concat({
+                "_G.GenesisFromTeleport=true;",
+                "local src;",
+                "local ok,res=pcall(game.HttpGet,game,'" .. LOADER_URL .. "?t='..tostring(os.time()));",
+                "if ok and type(res)=='string' and #res>200 then src=res else ",
+                "local ok2,res2=pcall(game.HttpGet,game,'" .. LOADER_CDN_URL .. "?t='..tostring(os.time()));",
+                "if ok2 and type(res2)=='string' and #res2>200 then src=res2 elseif type(isfile)=='function' and type(readfile)=='function' and isfile('" .. LOADER_CACHE_PATH .. "') then ",
+                "local ok3,res3=pcall(readfile,'" .. LOADER_CACHE_PATH .. "');if ok3 and type(res3)=='string' and #res3>200 then src=res3 end end end;",
+                "if src then local fn=loadstring(src);if fn then pcall(fn) end end",
+            })
             qot(code)
         end)
     end
@@ -692,6 +701,10 @@ local function applyComboWickStyling(Library, Window, floatingToggle)
     applyGenesisChrome(Library, Library and Library._genesisTitle, floatingToggle)
 end
 
+local function escapeLuaPattern(str)
+    return (string.gsub(str, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+end
+
 local function maskPlayerStrings(str)
     if type(str) ~= "string" then
         return str
@@ -702,10 +715,14 @@ local function maskPlayerStrings(str)
     end
     local out = str
     if lp.Name and #lp.Name > 0 then
-        out = string.gsub(out, lp.Name, "Player")
+        out = string.gsub(out, escapeLuaPattern(lp.Name), function()
+            return "Player"
+        end)
     end
     if lp.DisplayName and #lp.DisplayName > 0 and lp.DisplayName ~= lp.Name then
-        out = string.gsub(out, lp.DisplayName, "Player")
+        out = string.gsub(out, escapeLuaPattern(lp.DisplayName), function()
+            return "Player"
+        end)
     end
     return out
 end
@@ -888,6 +905,7 @@ local function rejoinServer()
     if not lp then
         return
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     pcall(function()
         if #Players:GetPlayers() <= 1 then
             lp:Kick("\nRejoining server...")
@@ -926,6 +944,7 @@ local function hopServer(notifyFn)
 
         if #candidates > 0 then
             local pick = candidates[math.random(1, #candidates)]
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, pick, lp)
             end)
@@ -936,6 +955,7 @@ local function hopServer(notifyFn)
     if notifyFn then
         notifyFn("GENESIS", "No open server found, attempting standard teleport", 3)
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     pcall(function()
         TeleportService:Teleport(game.PlaceId, lp)
     end)
@@ -972,6 +992,7 @@ local function hopLowPlayerServer(notifyFn)
             if notifyFn then
                 notifyFn("GENESIS", string.format("Hopping to low-pop server (%d players)...", bestCount), 3)
             end
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, bestId, lp)
             end)
@@ -982,6 +1003,7 @@ local function hopLowPlayerServer(notifyFn)
     if notifyFn then
         notifyFn("GENESIS", "No low-player server found, attempting standard teleport", 3)
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     pcall(function()
         TeleportService:Teleport(game.PlaceId, lp)
     end)
@@ -2551,7 +2573,9 @@ local function buildAfkOverlay(hub, opts)
     pauseStroke.Parent = pauseBtn
 
     local conns = {}
-    local ctrl = {}
+    local ctrl = {
+        screenGui = gui,
+    }
     function ctrl:setVisible(vis)
         elevateIdentity()
         pcall(function()
@@ -2874,7 +2898,9 @@ local function buildCommandPalette(hub, opts)
         end
     end))
 
-    local ctrl = {}
+    local ctrl = {
+        screenGui = gui,
+    }
     function ctrl:setCommands(list)
         registered = {}
         if type(list) == "table" then
@@ -3293,9 +3319,6 @@ local function showWindowConfirmDialog(window, id, title, description, onConfirm
         return true
     end
     closeActiveConfirmModal()
-    if type(onConfirm) == "function" then
-        onConfirm()
-    end
     return false
 end
 
@@ -4257,6 +4280,7 @@ function UIHub.create(opts)
     end
 
     function hub:destroy()
+        pcall(closeActiveConfirmModal)
         if self._activeSplash and type(self._activeSplash.finish) == "function" then
             pcall(function()
                 self._activeSplash:finish()

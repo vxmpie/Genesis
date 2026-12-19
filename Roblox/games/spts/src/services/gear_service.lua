@@ -26,6 +26,31 @@ local lastEquippedPresence = nil
 local needShardNpcProximity = false
 local isAutoRolling = false
 local isRollInFlight = false
+local requestedFullInvBoot = false
+local invHandlerConn = nil
+local lastRngResultSeq = 0
+local lastInvDeltaSeq = 0
+
+local function ensureInvRemoteHook()
+    if invHandlerConn and invHandlerConn.Connected then
+        return
+    end
+    local rem = ReplicatedStorage:FindFirstChild("RemoteEvent")
+    if not rem or not rem:IsA("RemoteEvent") then
+        return
+    end
+    invHandlerConn = rem.OnClientEvent:Connect(function(...)
+        local ev = select(1, ...)
+        if ev == "RNG_Result_Handler" then
+            lastRngResultSeq = lastRngResultSeq + 1
+        elseif ev == "Inv_Handler" then
+            local action = select(2, ...)
+            if action == "ItemAdded" or action == "ItemUpdated" then
+                lastInvDeltaSeq = lastInvDeltaSeq + 1
+            end
+        end
+    end)
+end
 
 local FULL_STAT_NAMES = {
     FS = "FistStrength",
@@ -134,7 +159,7 @@ local function hideClaimPopupIfEnabled()
             frame.Visible = false
         end)
     end
-    if (os.clock() - lastHiddenRollAt) <= 3.5 then
+    if (os.clock() - lastHiddenRollAt) <= 5.5 then
         local craftFrame = sg:FindFirstChild("CraftFrame")
         if craftFrame and craftFrame:IsA("GuiObject") and craftFrame.Visible then
             pcall(function()
@@ -385,6 +410,10 @@ function GearService.saveSkinPreset()
             end
         end
     end
+    if next(preset) == nil then
+        Watcher.recordAction("SKIN", "Skin preset empty; kept existing saved preset")
+        return 0
+    end
     Config.set("gear_skin_preset", preset)
     Config.save()
     local count = 0
@@ -432,6 +461,7 @@ function GearService.rollPack(packId, count, opts)
     if isRollInFlight then
         return false
     end
+    ensureInvRemoteHook()
     isRollInFlight = true
     local okRoll, rollRes = pcall(function()
         local idNum = tonumber(packId) or 1
@@ -451,6 +481,12 @@ function GearService.rollPack(packId, count, opts)
         local beforeShards = State.getStat("Shards")
         local packPrice = getPackPrice(idNum)
         local totalCost = packPrice * mult
+        if packPrice <= 0 or beforeShards < totalCost then
+            return false
+        end
+        local beforeInvCount = countInventoryItems()
+        local beforeRngSeq = lastRngResultSeq
+        local beforeInvSeq = lastInvDeltaSeq
         local npcPos = findShardCollectorPosition()
         local hrp = State.getHRP()
         local distToNpc = (npcPos and hrp) and (hrp.Position - npcPos).Magnitude or 0
@@ -467,20 +503,29 @@ function GearService.rollPack(packId, count, opts)
             or State.uiDodgeHopRequested == true
         )
 
+        local function hasRollConfirmed(curShards)
+            return (curShards < beforeShards)
+                or (countInventoryItems() > beforeInvCount)
+                or (lastRngResultSeq > beforeRngSeq)
+                or (lastInvDeltaSeq > beforeInvSeq)
+        end
+
         local function fireNearNpc()
-            if not npcPos or not hrp then
+            local liveHrp = State.getHRP()
+            if not npcPos or not liveHrp then
                 return State.getStat("Shards")
             end
             State.isRollingPack = true
             local after = State.getStat("Shards")
             local ok, err = pcall(function()
-                local prevCf = hrp.CFrame
+                local prevCf = liveHrp.CFrame
+                local prevAirborne = (prevCf.Position.Y >= 40)
                 Movement.tpTo(CFrame.new(npcPos + Vector3.new(0, 3, 4)), { skyPlatform = false })
                 task.wait(0.2)
                 State.fireRemote({ "Craft_Request", payload })
                 task.wait(0.45)
                 after = State.getStat("Shards")
-                Movement.tpTo(prevCf, { skyPlatform = true })
+                Movement.tpTo(prevCf, { skyPlatform = prevAirborne })
             end)
             State.isRollingPack = false
             if not ok then
@@ -490,11 +535,16 @@ function GearService.rollPack(packId, count, opts)
         end
 
         local afterShards = beforeShards
+        local confirmed = false
         if allowProximity and needShardNpcProximity and npcPos and distToNpc > 20 then
             if deferNpcTp then
                 return false
             end
             afterShards = fireNearNpc()
+            confirmed = hasRollConfirmed(afterShards)
+            if not confirmed then
+                needShardNpcProximity = false
+            end
         else
             local ok = State.fireRemote({ "Craft_Request", payload })
             if not ok then
@@ -502,9 +552,11 @@ function GearService.rollPack(packId, count, opts)
             end
             task.wait(0.55)
             afterShards = State.getStat("Shards")
-            if allowProximity and (not deferNpcTp) and afterShards >= beforeShards and beforeShards >= totalCost and npcPos and distToNpc > 20 then
+            confirmed = hasRollConfirmed(afterShards)
+            if allowProximity and (not deferNpcTp) and (not confirmed) and beforeShards >= totalCost and npcPos and distToNpc > 20 then
                 afterShards = fireNearNpc()
-                if afterShards < beforeShards then
+                confirmed = hasRollConfirmed(afterShards)
+                if confirmed then
                     needShardNpcProximity = true
                 end
             end
@@ -514,16 +566,21 @@ function GearService.rollPack(packId, count, opts)
         lastHiddenRollAt = os.clock()
         task.delay(0.25, hideClaimPopupIfEnabled)
         task.delay(1.75, hideClaimPopupIfEnabled)
+        task.delay(4.00, hideClaimPopupIfEnabled)
 
         local delta = beforeShards - afterShards
-        if delta > 0 then
+        if confirmed then
             rollBackoffUntil = 0
-            Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
+            if delta > 0 then
+                Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (-%s Shards)", idNum, mult, State.formatNumber(delta)))
+            else
+                Watcher.recordAction("PACK", string.format("Rolled Pack #%d x%d (item/RNG confirmed)", idNum, mult))
+            end
             return true
         end
 
         rollBackoffUntil = os.clock() + 6.0
-        Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (Shards unchanged)", idNum, mult))
+        Watcher.recordAction("PACK", string.format("Roll Pack #%d x%d rejected (no shard/item delta)", idNum, mult))
         return false
     end)
     isRollInFlight = false
@@ -569,12 +626,14 @@ local function getEquippedFunctionalAura(data, cfgItems)
     return nil
 end
 
-local function findBestPresenceAuraForStat(statCode, items, cfgItems)
+local function findBestPresenceAuraForStat(statCode, items, cfgItems, dualStatCode)
     local fullStatName = FULL_STAT_NAMES[tostring(statCode or "")]
+    local dualFullName = dualStatCode and FULL_STAT_NAMES[tostring(dualStatCode)] or nil
     if not fullStatName or type(items) ~= "table" or type(cfgItems) ~= "table" then
         return nil, -1, ""
     end
     local bestUid = nil
+    local bestScore = -1
     local bestPrimary = -1
     local bestTotal = -1
     local bestName = ""
@@ -586,10 +645,15 @@ local function findBestPresenceAuraForStat(statCode, items, cfgItems)
             if type(meta) == "table" and meta.Type == "Aura" then
                 local st = type(meta.Stat) == "table" and meta.Stat or {}
                 local primaryBonus = tonumber(st[fullStatName]) or tonumber(st[statCode]) or 0
+                local dualBonus = (dualFullName and dualFullName ~= fullStatName)
+                    and (tonumber(st[dualFullName]) or tonumber(st[dualStatCode]) or 0)
+                    or 0
+                local score = primaryBonus + (dualBonus * 0.45)
                 local totalBonus = (tonumber(st.FistStrength) or 0)
                     + (tonumber(st.BodyToughness) or 0)
                     + (tonumber(st.PsychicPower) or 0)
-                if primaryBonus > bestPrimary or (primaryBonus == bestPrimary and totalBonus > bestTotal) then
+                if score > bestScore or (score == bestScore and primaryBonus > bestPrimary) or (score == bestScore and primaryBonus == bestPrimary and totalBonus > bestTotal) then
+                    bestScore = score
                     bestPrimary = primaryBonus
                     bestTotal = totalBonus
                     bestUid = itemId
@@ -605,6 +669,9 @@ local function equipBestPresenceForStat(statCode)
     if not FULL_STAT_NAMES[tostring(statCode or "")] then
         return nil
     end
+    if State.getStat("PP") < 1e9 then
+        return false
+    end
     local data = State.getClientData()
     local itemCfg = Registry.getItemConfig()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
@@ -613,7 +680,7 @@ local function equipBestPresenceForStat(statCode)
         return nil
     end
 
-    local bestUid, bestPrimary, bestName = findBestPresenceAuraForStat(statCode, items, cfgItems)
+    local bestUid, bestPrimary, bestName = findBestPresenceAuraForStat(statCode, items, cfgItems, State.activeTrainDualStat)
 
     if not bestUid or bestPrimary <= 0 then
         return true
@@ -645,7 +712,8 @@ function GearService.getActivePresenceInfo()
     local items = type(data) == "table" and type(data.Items) == "table" and data.Items or nil
     local cfgItems = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
     local activeStat = State.activeTrainStat or Config.get("tr_stat") or "FS"
-    local bestUid, bestPrimary = findBestPresenceAuraForStat(activeStat, items, cfgItems)
+    local bestUid, bestPrimary = findBestPresenceAuraForStat(activeStat, items, cfgItems, State.activeTrainDualStat)
+    local canWearAura = (State.getStat("PP") >= 1e9)
 
     local equippedAura = getEquippedFunctionalAura(data, cfgItems)
     local charAccAura = nil
@@ -688,7 +756,9 @@ function GearService.getActivePresenceInfo()
         primaryBonus = tonumber(lastEquippedPresence.primaryBonus) or 0
     end
     local verified = false
-    if bestPrimary <= 0 then
+    if not canWearAura then
+        verified = false
+    elseif bestPrimary <= 0 then
         verified = (equippedAura ~= nil)
     elseif equippedAura ~= nil then
         if bestUid ~= nil then
@@ -707,17 +777,60 @@ function GearService.getActivePresenceInfo()
 end
 
 -- --- Auto Step ---
+local function computePackMissProb(packId, ownedGroups)
+    local packItems = Registry.getPackItems(packId)
+    if type(packItems) ~= "table" or #packItems == 0 then
+        return 0.50
+    end
+    local missWeight = 0
+    local totalWeight = 0
+    local missingCount = 0
+    for _, entry in ipairs(packItems) do
+        local w = tonumber(entry.weight or entry.chance or entry.Chance or entry.Rate or entry.rate) or 0
+        if w <= 0 then
+            w = 1
+        end
+        totalWeight = totalWeight + w
+        if not (ownedGroups[entry.groupKey] or ownedGroups[entry.key]) then
+            missWeight = missWeight + w
+            missingCount = missingCount + 1
+        end
+    end
+    if missingCount == 0 then
+        return 0
+    end
+    if totalWeight > 0 then
+        return math.clamp(missWeight / totalWeight, 0, 1)
+    end
+    return math.clamp(missingCount / #packItems, 0, 1)
+end
+
 function GearService.stepAuto()
     local now = os.clock()
+    ensureInvRemoteHook()
     hideClaimPopupIfEnabled()
 
+    if not requestedFullInvBoot and State.isSaveLoaded() then
+        local mirrored = State.getMirroredSkins()
+        if type(mirrored) ~= "table" or next(mirrored) == nil then
+            requestedFullInvBoot = true
+            State.fireRemote({ "InvRequest", "Full" })
+        else
+            requestedFullInvBoot = true
+        end
+    end
+
     local curInvCount = countInventoryItems()
+    local shouldAdvanceInvCount = (lastInvCount < 0) or (curInvCount <= lastInvCount) or (Config.get("gear_auto_best") ~= true)
     if lastInvCount >= 0 and curInvCount > lastInvCount then
         if Config.get("gear_auto_best") == true and (now - lastEquipBestAt) >= 3.0 then
             GearService.equipBestNow()
+            shouldAdvanceInvCount = true
         end
     end
-    lastInvCount = curInvCount
+    if shouldAdvanceInvCount then
+        lastInvCount = curInvCount
+    end
 
     if Config.get("gear_auto_best_on_stat_switch") == true and State.activeTrainStat ~= nil and (not State.isDead) and (not State.isEvading) then
         if State.activeTrainStat ~= lastSeenTrainStat then
@@ -815,11 +928,26 @@ function GearService.stepAuto()
         local shards = State.getStat("Shards")
         local packPrice = getPackPrice(packId)
         if wantSmartCollection then
+            local data = State.getClientData()
+            local itemCfg = Registry.getItemConfig()
+            local cfgItems = type(itemCfg) == "table" and itemCfg.Items or {}
+            local ownedGroups = buildOwnedItemGroups(data, cfgItems)
+            local pMiss = computePackMissProb(packId, ownedGroups)
+            local preferredMult = (pMiss >= 0.40) and 1 or ((pMiss >= 0.15) and 3 or 9)
+            local capMult = math.min(preferredMult, rollCount)
             local chosenCount = 0
             for _, mult in ipairs({ 9, 3, 1 }) do
-                if mult <= rollCount and packPrice > 0 and (shards - reserve) >= (packPrice * mult) then
+                if mult <= capMult and packPrice > 0 and (shards - reserve) >= (packPrice * mult) then
                     chosenCount = mult
                     break
+                end
+            end
+            if chosenCount <= 0 then
+                for _, mult in ipairs({ 9, 3, 1 }) do
+                    if mult <= rollCount and packPrice > 0 and (shards - reserve) >= (packPrice * mult) then
+                        chosenCount = mult
+                        break
+                    end
                 end
             end
             if chosenCount <= 0 then
@@ -839,7 +967,14 @@ function GearService.stepAuto()
 end
 
 function GearService.destroy()
+    if invHandlerConn then
+        pcall(function()
+            invHandlerConn:Disconnect()
+        end)
+        invHandlerConn = nil
+    end
     needShardNpcProximity = false
+    requestedFullInvBoot = false
     isAutoRolling = false
     isRollInFlight = false
     rollBackoffUntil = 0

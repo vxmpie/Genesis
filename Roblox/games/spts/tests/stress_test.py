@@ -83,14 +83,50 @@ def strip_luau_comments_and_strings(src: str) -> str:
 
 def analyze_luau_function_locals(path: Path) -> list[tuple[str, int]]:
     cleaned = strip_luau_comments_and_strings(path.read_text(encoding="utf-8"))
-    tokens = re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b|[()=,:;.]", cleaned)
+    tokens = re.findall(r"\.\.|==|~=|<=|>=|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b|[()\{\}\[\]=,:;.\+\-\*/\^%<>#]", cleaned)
     results: list[tuple[str, int]] = []
     func_stack: list[dict] = [{"name": "<chunk>", "locals": 0, "depth": 0}]
+    expr_prev_tokens = {
+        "=", "(", "{", "[", ",", "return", "and", "or", "not",
+        "+", "-", "*", "/", "^", "%", "..", "==", "~=", "<", "<=", ">", ">=", "#",
+    }
+    stmt_end_tokens = {"=", ";", "local", "function", "if", "for", "while", "return", "end", "do"}
+
+    def is_inline_if_expr(idx: int) -> bool:
+        prev_tok = tokens[idx - 1] if idx > 0 else ""
+        if prev_tok not in expr_prev_tokens:
+            return False
+        paren_depth = 0
+        seen_then = False
+        scan = idx + 1
+        while scan < len(tokens) and scan < idx + 64:
+            t = tokens[scan]
+            if t in ("(", "{", "["):
+                paren_depth += 1
+            elif t in (")", "}", "]"):
+                if paren_depth == 0:
+                    return seen_then
+                paren_depth -= 1
+            elif paren_depth == 0:
+                if t == "then":
+                    seen_then = True
+                elif t == "else" and seen_then:
+                    return True
+                elif t == "end":
+                    return False
+                elif t in ("local", "return", "function") and seen_then:
+                    return False
+            scan += 1
+        return False
 
     i = 0
     n = len(tokens)
     while i < n:
         tok = tokens[i]
+        prev = tokens[i - 1] if i > 0 else ""
+        if prev in (".", ":"):
+            i += 1
+            continue
         if tok == "local":
             if i + 1 < n and tokens[i + 1] == "function":
                 func_stack[-1]["locals"] += 1
@@ -100,7 +136,7 @@ def analyze_luau_function_locals(path: Path) -> list[tuple[str, int]]:
                 continue
             count = 1
             j = i + 1
-            while j < n and tokens[j] not in ("=", "\n", "local", "function", "if", "for", "while", "return", "end", "do"):
+            while j < n and tokens[j] not in stmt_end_tokens:
                 if tokens[j] == ",":
                     count += 1
                 elif tokens[j] in ("(", ";"):
@@ -121,17 +157,27 @@ def analyze_luau_function_locals(path: Path) -> list[tuple[str, int]]:
             func_stack.append({"name": fname, "locals": 0, "depth": 1})
             i += 1
             continue
-        if tok in ("if", "for", "while"):
+        if tok == "if":
+            if not is_inline_if_expr(i):
+                func_stack[-1]["depth"] += 1
+            i += 1
+            continue
+        if tok in ("for", "while"):
             func_stack[-1]["depth"] += 1
             if tok == "for":
                 func_stack[-1]["locals"] += 2
             i += 1
             continue
         if tok == "do":
-            if i == 0 or tokens[i - 1] not in ("then", "do"):
-                prev_window = tokens[max(0, i - 10) : i]
-                if "for" not in prev_window and "while" not in prev_window:
-                    func_stack[-1]["depth"] += 1
+            prev_window = []
+            k = i - 1
+            while k >= 0 and len(prev_window) < 16:
+                if tokens[k] in (";", "end"):
+                    break
+                prev_window.append(tokens[k])
+                k -= 1
+            if "for" not in prev_window and "while" not in prev_window:
+                func_stack[-1]["depth"] += 1
             i += 1
             continue
         if tok == "end":
@@ -309,9 +355,10 @@ def test_spts_contracts() -> None:
         and "MultipleRoll = mult," not in gear_src,
     )
     check(
-        "Contract: Collection Wing ItemGroup claiming without skipping NotCollectable tiers",
-        "isWingGroup or meta.NotCollectable ~= true" in quest_src
-        and '"Claim_Collection_Reward", groupKey, tostring(itemKey)' in quest_src,
+        "Contract: Collection Wing/Aura/Armor ItemGroup claiming with 2-arg base / 3-arg tier variant",
+        'meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor"' in quest_src
+        and '"Claim_Collection_Reward", groupKey, tostring(itemKey)' in quest_src
+        and '"Claim_Collection_Reward", groupKey })' in quest_src,
     )
     check(
         "Contract: Hunt Index requires numeric qty > 0 & numeric setId",
@@ -2267,7 +2314,8 @@ def test_spts_v5_4_contracts() -> None:
         and "underlyingStat" in find_target_block
         and 'Config.get("tr_fallback_stat") or "PP"' in find_target_block
         and 'concurrentMsJfBlocked = (underlyingStat == "PP")' in find_target_block
-        and "not (concurrentMsJfBlocked and isDailyOrWeekly)" in find_target_block,
+        and "local isExemptBucket = (bucket == \"Daily\" or bucket == \"Weekly\" or bucket == \"Main\")" in find_target_block
+        and "not (concurrentMsJfBlocked and isExemptBucket)" in find_target_block,
     )
     best_preset_block = cmd_ui_src.split("best_afk_farm = {", 1)[1].split("},", 1)[0]
     check(
@@ -2690,10 +2738,11 @@ def test_v5_6_3_presence_and_roi_stat_guard_contracts() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
 
-    presence_info_block = gear_src.split("function GearService.getActivePresenceInfo()", 1)[1].split("function GearService.syncPresenceForStat(", 1)[0]
+    presence_info_block = gear_src.split("function GearService.getActivePresenceInfo()", 1)[1].split("-- --- Auto Step ---", 1)[0]
     check(
-        "v5.6.3 GearService: getActivePresenceInfo uses getEquippedFunctionalAura & ignores mirrored.Aura",
+        "v5.6.3 GearService: getActivePresenceInfo uses getEquippedFunctionalAura & dual-stat aware scoring",
         "getEquippedFunctionalAura(data, cfgItems)" in presence_info_block
+        and "State.activeTrainDualStat" in presence_info_block
         and "mirrored.Aura" not in presence_info_block
         and "getMirroredSkins" not in presence_info_block,
     )
@@ -2851,13 +2900,13 @@ def test_v5_7_2_periodic_pacing_and_presence_guard_contracts() -> None:
     claim_block = quest_src.split("local function claimPeriodic(", 1)[1].split("\nend\n", 1)[0]
     quest_destroy_block = quest_src.split("function QuestService.destroy()", 1)[1].split("\nend", 1)[0]
     check(
-        "v5.7.2 QuestService claimPeriodic Pacing: single isClaimingPeriodic guard + async task.spawn + 0.45s task.wait",
-        "local isClaimingPeriodic = false" in quest_src
-        and "isClaimingPeriodic" in claim_block
+        "v5.7.2 QuestService claimPeriodic Pacing: per-bucket isClaimingPeriodic guard + async task.spawn + 0.45s task.wait",
+        "local isClaimingPeriodic = {}" in quest_src
+        and "isClaimingPeriodic[dataKey]" in claim_block
         and "task.spawn(" in claim_block
         and "task.wait(0.45)" in claim_block
         and "pcall(" in claim_block
-        and "isClaimingPeriodic = false" in quest_destroy_block,
+        and "isClaimingPeriodic = {}" in quest_destroy_block,
     )
 
     presence_block = gear_src.split("local function equipBestPresenceForStat(", 1)[1].split("\nend\n", 1)[0]
@@ -2894,8 +2943,8 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
 
     claim_block = quest_src.split("local function claimPeriodic(", 1)[1].split("\nend\n", 1)[0]
     check(
-        "v5.8 QuestService claimPeriodic: single isClaimingPeriodic lock & State.running loop guard",
-        "local isClaimingPeriodic = false" in quest_src
+        "v5.8 QuestService claimPeriodic: per-bucket isClaimingPeriodic lock & State.running loop guard",
+        "local isClaimingPeriodic = {}" in quest_src
         and "claimingPeriodic" not in quest_src
         and "if not State.running then" in claim_block,
     )
@@ -3242,7 +3291,7 @@ def test_v5_9_3_special_quest_auto_accept_contracts() -> None:
         and 'Config.get("event_auto_accept_enabled") == true' in step_auto_src
         and "not isSurvivalBusy()" in step_auto_src
         and "not State.isQuestTalking" in step_auto_src
-        and "q.started == true and q.done ~= true and q.allMet == true" in claim_src
+        and "q.claimed ~= true and q.done ~= true and (q.readyToClaim == true or (q.started == true and q.allMet == true))" in claim_src
         and '"[Not Accepted]"' in quest_src
         and "QuestService.getSpecialQuestStatus(q)" in text_src
         and "isAcceptingSpecial = false" in destroy_src
@@ -3470,7 +3519,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         'Theme.addToggle(cfgBox, "perf_auto_save"' in ui_src
         and "Config.getAll()" in ui_src
         and "dash_tr_enabled" in ui_src
-        and "State.setPaused(false)" in ui_src
+        and "State.setPaused(State.updateGuardPaused == true)" in ui_src
         and "Attaching Settings & SPTS Config..." in ui_src
         and '"perf_auto_save"' not in sys_ui_src
         and '"Wake 3D"' not in sys_ui_src
@@ -3478,7 +3527,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Purge RAM"' in sys_ui_src
-        and '"SPTS v6.4.5' in sys_ui_src,
+        and '"SPTS " .. getBuildVersion()' in sys_ui_src,
     )
 
     check(
@@ -3498,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.4.5"' in build_src
-        and "Genesis Hub SPTS v6.4.5 initialized" in init_src
-        and 'or "v6.4.5"' in watcher_src,
+        and '"version": "v7.0.0"' in build_src
+        and "Genesis Hub SPTS v7.0.0 initialized" in init_src
+        and 'or "v7.0.0"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3855,7 +3904,7 @@ def test_v6_4_apex_edition() -> None:
         "v6.4 Smart ROI (Min ETA) & Ping-Weighted Low-Pop Server Scorer",
         '"Smart ROI (Min ETA)"' in prog_ui_src
         and 'buyMode == "Smart ROI (Min ETA)"' in up_src
-        and "local roiScore = ((factor - 1) * activeBoost) / math.max(price, 1)" in up_src
+        and "local roiScore = (etaSavedSec * activeBoost) / math.max(price, 1)" in up_src
         and '"ZonePush->" .. primary' in up_src
         and "local function serverScore(s)" in hop_block
         and "(s.playing * 100) + (p * 0.5) + pen" in hop_block
@@ -3995,7 +4044,7 @@ def test_v6_4_3_root_clean() -> None:
         and "zoneVisitState.zoneId ~= zoneId" in empty_block
         and "zoneVisitState.startKills" in empty_block
         and "local function pickKiClusterPos(mobs, radius)" in combat_src
-        and "pickKiClusterPos(liveMobs, 26)" in step_block
+        and "pickKiClusterPos(getActiveZoneLiveMonsters(primaryZone), 26)" in step_block
         and 'State.getStat("BT") <= zoneFs * 10' in ki_snap_block
         and 'Config.get("cb_zone_mode") == "Auto Best Safe" and Config.get("cb_multi_zone_sweep") == true' in strat_block
         and "minZone > 1 and targetZone and minZone >= targetZone.id" in strat_block,
@@ -4141,10 +4190,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v6.4.5"' in build_src
-        and "v6.4.5" in init_src
-        and '"v6.4.5"' in watcher_src
-        and "v6.4.5" in tab_sys_src,
+        and '"v7.0.0"' in build_src
+        and "v7.0.0" in init_src
+        and '"v7.0.0"' in watcher_src
+        and "v7.0.0" in tab_sys_src,
     )
 
 
@@ -4454,8 +4503,114 @@ def test_v7_0_wave3_combat_v4_and_blitz() -> None:
     )
 
 
+def test_v7_0_wave4_protocols_economy_and_ui() -> None:
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    theme_src = (SPTS_SRC / "ui" / "theme.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    tr_ui_src = (SPTS_SRC / "ui" / "tab_training.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    sv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    pg_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    utab_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+
+    check(
+        "v7.0 Wave 4 W3-Fixes: readPartVelocity boolean guard, v1573 Skill LVL caps, BulletPunch >= 6, Anchor-on-Primary Dual Perch, CPU cut, & Watchdog Kills log",
+        "elseif bv == nil and obj then" in dodge_src
+        and "elseif lv == nil and obj then" in dodge_src
+        and "BulletPunch = 6" in train_src
+        and "data.Inventory.Skill_LVL_Selector_Pass == true" in train_src
+        and 'getSkillLevel("BulletPunch") >= 6' in combat_src
+        and "useMidpointPerch" in combat_src
+        and "snap.players" in combat_src
+        and "snap.witnessCache" in combat_src
+        and "Monitoring Kills drop" in watcher_src
+        and "logCur = dk.currentRatePerSec" in watcher_src,
+    )
+
+    check(
+        "v7.0 Wave 4 Protocols: Special Quest No==1/Done/No>=2, QuestTalkBtn, Tutorial_Config, Main MS/JF exempt, per-bucket periodic locks, Collection filter & cap=8",
+        "local readyToClaim = (no == 1 and qEntry.Done == true)" in reg_src
+        and "local claimed = (no >= 2)" in reg_src
+        and "local function getSpecialNpcTalkButton(" in quest_src
+        and "isSpecialQuestStateSatisfied(readyQuestId, true)" in quest_src
+        and "specialClaimBackoffUntil" in quest_src
+        and "Tutorial_Config" in quest_src
+        and "local isExemptBucket = (bucket == \"Daily\" or bucket == \"Weekly\" or bucket == \"Main\")" in quest_src
+        and "isClaimingPeriodic[dataKey]" in quest_src
+        and 'meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor"' in quest_src
+        and "if claimed >= 8 then" in quest_src
+        and "if isClaimingIndex then" in quest_src
+        and 'local isPvpKills = (g.kind == "Kills")' in quest_src
+        and "etaSec" in quest_src,
+    )
+
+    check(
+        "v7.0 Wave 4 Economy: Gear delta confirm & PP>=1e9 Aura & smart roll sizing; Async Upgrade mutex, ROI, MAX fallthrough, & reserve-aware Token ROI",
+        "beforeShards < totalCost" in gear_src
+        and "RNG_Result_Handler" in gear_src
+        and "lastHiddenRollAt) <= 5.5" in gear_src
+        and "State.getStat(\"PP\") < 1e9" in gear_src
+        and "State.activeTrainDualStat" in gear_src
+        and "computePackMissProb" in gear_src
+        and "shouldAdvanceInvCount" in gear_src
+        and "requestedFullInvBoot" in gear_src
+        and "isUpgrading" in up_src
+        and "upgradeBackoffUntil" in up_src
+        and "(afterPrice ~= price) or (afterMulti ~= beforeMulti)" in up_src
+        and "neededTokens = nextPrice + reserve" in up_src
+        and "if factor > 1 and tokensEtaSec ~= nil then" in up_src,
+    )
+
+    check(
+        "v7.0 Wave 4 UI Shell & Controls: shared snapshot, presets, TimeCoins x2SkillSpeed read-only, escapeLuaPattern, fail-closed modal, Wave 1-3 toggles, & v7.0.0 bump",
+        "State.remoteCount = 0" in cmd_src
+        and "x2SkillSpeed" in cmd_src
+        and "cb_blitz_adaptive_yield = true" in cmd_src
+        and "cb_stealth_mode = true" in cmd_src
+        and "os.date(\"%H:%M:%S\", numTs)" in theme_src
+        and "targetPlaying" in theme_src
+        and "data.EquippedItems" in theme_src
+        and "checkAndGuardUpdate" in ui_src
+        and "suppressDynamicCallback" in ui_src
+        and "escapeLuaPattern" in hub_src
+        and "screenGui = gui" in hub_src
+        and "LOADER_CDN_URL" in hub_src
+        and "pcall(closeActiveConfirmModal)" in hub_src
+        and "hostGetFps" in utab_src
+        and "isUniversalActive" in utab_src
+        and "tr_weekend_x2_pivot" in tr_ui_src
+        and "cb_blitz_dual_perch" in cb_ui_src
+        and "cb_auto_max_skill_lvl" in cb_ui_src
+        and "surv_native_skill_tp" in sv_ui_src
+        and "surv_private_auto_rejoin" in sv_ui_src
+        and "surv_private_suppress_hops" in sv_ui_src
+        and "Activate Private Fortress" in sv_ui_src
+        and "math.max(0, tonumber(val) or 0)" in pg_ui_src
+        and "perf_silence_game_popups" in sy_ui_src
+        and "Watcher.getRateHealth()" in sy_ui_src
+        and "wh_stall_drop_pct" in sy_ui_src
+        and "wh_stall_min_sec" in sy_ui_src
+        and '"version": "v7.0.0"' in build_src
+        and "Genesis Hub SPTS v7.0.0 initialized" in init_src
+        and 'or "v7.0.0"' in watcher_src
+        and 'or "v7.0.0"' in sy_ui_src,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.4.5 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.0.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4513,6 +4668,7 @@ def main() -> int:
     test_v7_0_wave1_safety_and_stealth()
     test_v7_0_wave2_ram_fps_and_w1_fixes()
     test_v7_0_wave3_combat_v4_and_blitz()
+    test_v7_0_wave4_protocols_economy_and_ui()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

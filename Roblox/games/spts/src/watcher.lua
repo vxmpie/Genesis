@@ -234,6 +234,16 @@ function Watcher.getRateHealth()
     }
 end
 
+function Watcher.getRuntimeErrorTotal()
+    local total = 0
+    local buckets = 0
+    for _, entry in pairs(runtimeErrors) do
+        buckets = buckets + 1
+        total = total + (tonumber(type(entry) == "table" and entry.count) or 0)
+    end
+    return total, buckets
+end
+
 local milestoneState = {
     initialized = false,
     lastActiveMode = nil,
@@ -442,7 +452,7 @@ function Watcher.stepRateWatchdog()
         dk.stalledSec = 0
     end
 
-    if zeroAfterWarmup or rateDropped or dualStalled or dualDegraded then
+    if zeroAfterWarmup or rateDropped or dualStalled or dualDegraded or dk.degradedSinceAt > 0 then
         if zeroAfterWarmup or rateDropped then
             if rateWatchdog.degradedSinceAt == 0 then
                 rateWatchdog.degradedSinceAt = now
@@ -476,9 +486,15 @@ function Watcher.stepRateWatchdog()
             end
             if (now - rateWatchdog.lastAlertAt) >= 900 then
                 rateWatchdog.lastAlertAt = now
+                local logCur = curRate
+                local logPeak = peakRate
+                if (dualStalled or dualDegraded) and not primaryStallReady then
+                    logCur = dk.currentRatePerSec
+                    logPeak = dk.peakRatePerSec
+                end
                 Watcher.recordAction(
                     "WATCHDOG",
-                    string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
+                    string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(logCur), State.formatNumber(logPeak))
                 )
             end
             local severeDegraded = (rateWatchdog.status == "DEGRADED" and effectiveRatioPct < 15)
@@ -507,7 +523,11 @@ function Watcher.stepRateWatchdog()
             end
         else
             rateWatchdog.status = "OK"
-            rateWatchdog.reason = string.format("Monitoring drop (%.1f%% for %ds/%ds)", rateWatchdog.ratioPct, rateWatchdog.stalledSec, minStallSec)
+            if (not (zeroAfterWarmup or rateDropped)) and dk.degradedSinceAt > 0 then
+                rateWatchdog.reason = string.format("Monitoring Kills drop (%.1f%% for %ds/%ds)", dk.ratioPct, dk.stalledSec, minStallSec)
+            else
+                rateWatchdog.reason = string.format("Monitoring drop (%.1f%% for %ds/%ds)", rateWatchdog.ratioPct, rateWatchdog.stalledSec, minStallSec)
+            end
         end
     else
         rateWatchdog.degradedSinceAt = 0
@@ -620,7 +640,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -993,7 +1013,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

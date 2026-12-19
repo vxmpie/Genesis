@@ -479,6 +479,8 @@ local function beginTickSnapshot()
         dmgMult = State.getDamageMultiplier(),
         myMaxHp = State.getEffectiveMaxHp(),
         unlocked = Registry.getUnlockedSkills() or {},
+        players = Players:GetPlayers(),
+        witnessCache = {},
         safeCache = {},
         hazardCache = {},
         monstersByZone = {},
@@ -490,11 +492,14 @@ local function beginTickSnapshot()
             if not (tracker.blacklistUntil[mob] and now < tracker.blacklistUntil[mob]) then
                 local hum = mob:FindFirstChildOfClass("Humanoid")
                 local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
-                local okState, humState = false, nil
-                if hum then
-                    okState, humState = pcall(hum.GetState, hum)
+                local isAlive = hum and hrp and hum.Health > 0
+                if isAlive and (tracker.stallModel == mob or tracker.blacklistUntil[mob] ~= nil) then
+                    local okState, humState = pcall(hum.GetState, hum)
+                    if okState and humState == Enum.HumanoidStateType.Dead then
+                        isAlive = false
+                    end
                 end
-                if hum and hrp and hum.Health > 0 and (not okState or humState ~= Enum.HumanoidStateType.Dead) then
+                if isAlive then
                     local matchedZone = nil
                     local bestDist = math.huge
                     local mPos = hrp.Position
@@ -1370,11 +1375,21 @@ local function hasVisualWitness(originPos, radius)
     if r <= 0 then
         return false, nil
     end
+    local snap = v3State.tickSnapshot
+    local cacheKey = nil
+    if snap and snap.witnessCache then
+        cacheKey = string.format("%.0f_%.0f_%.0f_%.0f", originPos.X, originPos.Y, originPos.Z, r)
+        local cached = snap.witnessCache[cacheKey]
+        if cached ~= nil then
+            return cached.found, cached.plr
+        end
+    end
     local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
     local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
     local nearestPlr = nil
     local nearestDist = r
-    for _, plr in ipairs(Players:GetPlayers()) do
+    local playerList = (snap and snap.players) or Players:GetPlayers()
+    for _, plr in ipairs(playerList) do
         if plr ~= LocalPlayer
             and not (allowFriends and State.isFriendCached(plr, false))
             and not (allowSquad and KillLogService.isAllySquadMember(plr))
@@ -1390,10 +1405,11 @@ local function hasVisualWitness(originPos, radius)
             end
         end
     end
-    if nearestPlr ~= nil then
-        return true, nearestPlr
+    local found = (nearestPlr ~= nil)
+    if snap and snap.witnessCache and cacheKey then
+        snap.witnessCache[cacheKey] = { found = found, plr = nearestPlr }
     end
-    return false, nil
+    return found, nearestPlr
 end
 
 local function pruneBlitzSafeZones(safeZones)
@@ -1470,7 +1486,8 @@ local function pruneBlitzSafeZones(safeZones)
 end
 
 function CombatService.selectTargetZone(readOnly)
-    local zones = Registry.getMonsterZones()
+    local snap = v3State.tickSnapshot
+    local zones = (snap and snap.zones) or Registry.getMonsterZones()
     if #zones == 0 then
         return nil, "no_zones"
     end
@@ -1923,7 +1940,7 @@ local function getPiercingBulletAimPos(myPos, primaryMob, liveMobs)
     if not myPos or type(liveMobs) ~= "table" or #liveMobs < 2 then
         return fallbackPos
     end
-    local cylRadius = (getSkillLevel("BulletPunch") >= 10) and 6.5 or 4.5
+    local cylRadius = (getSkillLevel("BulletPunch") >= 6) and 6.5 or 4.5
     local maxDist = 5000
     local now = os.clock()
     local living = {}
@@ -3190,7 +3207,7 @@ function CombatService.step()
         resetBlitzYieldSnapshot()
         resetZoneVisitState()
         maintainCombatDumbbell()
-        local waitStance = resolveEffectiveStance(zone, Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", State.getStat("FS"), State.getStat("PP"))
+        local waitStance = resolveEffectiveStance(zone, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", (snap and snap.fs) or State.getStat("FS"), (snap and snap.pp) or State.getStat("PP"))
         positionNearTarget(zone.position, nil, waitStance)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Blitz Wait (Dumbbell FS)")
@@ -3207,7 +3224,7 @@ function CombatService.step()
             if canSwitchZone() then
                 markZoneSwitched(zone.id)
             else
-                local zones = Registry.getMonsterZones()
+                local zones = (snap and snap.zones) or Registry.getMonsterZones()
                 local heldZone = findZoneById(zones, currentZoneId)
                 if heldZone then
                     zone = heldZone
@@ -3215,7 +3232,7 @@ function CombatService.step()
             end
         end
     elseif Config.get("cb_multi_zone_sweep") == true and reason ~= "quest" and reason ~= "index_farm" then
-        local zones = Registry.getMonsterZones()
+        local zones = (snap and snap.zones) or Registry.getMonsterZones()
         primaryMobs = getFilteredLiveMonsters(zone.id)
         if #primaryMobs > 0 then
             if sweepZoneId ~= nil then
@@ -3496,11 +3513,11 @@ function CombatService.step()
     if #liveMobs > (tracker.zoneWaveSize[zone.id] or 0) then
         tracker.zoneWaveSize[zone.id] = #liveMobs
     end
-    local clusterPos = pickBestClusterPos(liveMobs, 30)
-    local kiClusterPos = pickKiClusterPos(liveMobs, 26)
+    local primaryZone = zone
     local activeDualPair = isBlitzMode and reason == "shard_blitz"
-        and resolveDualPerchCandidate(v3State.lastBlitzSafeZones, zone, unlocked, isManual, fs, pp)
+        and resolveDualPerchCandidate(v3State.lastBlitzSafeZones, primaryZone, unlocked, isManual, fs, pp)
         or nil
+    local useMidpointPerch = false
     if activeDualPair then
         local dp = v3State.dualPerch
         local nowDp = os.clock()
@@ -3524,6 +3541,8 @@ function CombatService.step()
             elseif (nowDp - dp.emptySinceA) > (cdA + 1.2) then
                 dp.unsupported[activeDualPair.pairKey] = true
                 dp.pairKey = nil
+                dp.emptySinceA = 0
+                dp.emptySinceB = 0
                 Watcher.recordAction("BLITZ", "Dual-perch fallback: " .. activeDualPair.pairKey .. " (no spawn at midpoint)")
                 activeDualPair = nil
             end
@@ -3537,6 +3556,8 @@ function CombatService.step()
                 elseif (nowDp - dp.emptySinceB) > (cdB + 1.2) then
                     dp.unsupported[activeDualPair.pairKey] = true
                     dp.pairKey = nil
+                    dp.emptySinceA = 0
+                    dp.emptySinceB = 0
                     Watcher.recordAction("BLITZ", "Dual-perch fallback: " .. activeDualPair.pairKey .. " (no spawn at midpoint)")
                     activeDualPair = nil
                 end
@@ -3544,31 +3565,62 @@ function CombatService.step()
                 dp.emptySinceB = 0
             end
         end
-        if activeDualPair and #mobsA > 0 and #mobsB > 0 and activeMob and activeMob.zoneId ~= zone.id then
-            zone = (activeMob.zoneId == activeDualPair.zoneA.id) and activeDualPair.zoneA or activeDualPair.zoneB
-        elseif activeDualPair and #mobsA > 0 and #mobsB == 0 then
-            zone = activeDualPair.zoneA
-            mobs = mobsA
-        elseif activeDualPair and #mobsB > 0 and #mobsA == 0 then
-            zone = activeDualPair.zoneB
-            mobs = mobsB
+        if activeDualPair then
+            local neighborZone = (primaryZone.id == activeDualPair.zoneA.id) and activeDualPair.zoneB or activeDualPair.zoneA
+            local neighborMobs = (primaryZone.id == activeDualPair.zoneA.id) and mobsB or mobsA
+            local merged = {}
+            local seen = {}
+            for _, m in ipairs(liveMobs) do
+                if m and m.model and not seen[m.model] then
+                    seen[m.model] = true
+                    table.insert(merged, m)
+                end
+            end
+            for _, m in ipairs(neighborMobs) do
+                if m and m.model and not seen[m.model] then
+                    seen[m.model] = true
+                    table.insert(merged, m)
+                end
+            end
+            liveMobs = merged
+            local pickedMerged = pickBestSafeMob(liveMobs, State.getHRP(), os.clock(), hazards, hasUnsafeNeighbor)
+            if pickedMerged then
+                activeMob = pickedMerged
+            end
+            if activeMob and activeMob.zoneId == neighborZone.id then
+                zone = neighborZone
+            end
+            local kiA = shouldSnapKiCluster(pickKiClusterPos(mobsA, 26), resolveEffectiveStance(activeDualPair.zoneA, unlocked, isManual, fs, pp), activeDualPair.zoneA, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneA))
+            local kiB = shouldSnapKiCluster(pickKiClusterPos(mobsB, 26), resolveEffectiveStance(activeDualPair.zoneB, unlocked, isManual, fs, pp), activeDualPair.zoneB, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneB))
+            local slamA = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneA.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneA.fs) or 0)
+            local slamB = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneB.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneB.fs) or 0)
+            useMidpointPerch = (not kiA) and (not kiB) and (not slamA) and (not slamB)
         end
     else
         v3State.dualPerch.pairKey = nil
+        v3State.dualPerch.emptySinceA = 0
+        v3State.dualPerch.emptySinceB = 0
     end
+    local clusterPos = pickBestClusterPos(liveMobs, 30)
+    local kiClusterPos = pickKiClusterPos(getActiveZoneLiveMonsters(primaryZone), 26)
+    local primaryStance = resolveEffectiveStance(primaryZone, unlocked, isManual, fs, pp)
 
     local aimPos = activeMob.hrp.Position
     local anchorCf = nil
-    if activeDualPair and activeDualPair.midpoint and not DodgeService.isMobBlinking() then
+    if activeDualPair and useMidpointPerch and activeDualPair.midpoint and not DodgeService.isMobBlinking() then
         Movement.setNoclip(false)
         anchorCf = CFrame.new(activeDualPair.midpoint)
         Movement.tpTo(anchorCf, { skyPlatform = true })
-    elseif shouldSnapKiCluster(kiClusterPos, stance, zone, unlocked, pp, hazards) then
+    elseif shouldSnapKiCluster(kiClusterPos, primaryStance, primaryZone, unlocked, pp, getUnsafeNeighborHazards(primaryZone)) then
         if not DodgeService.isMobBlinking() then
             Movement.setNoclip(false)
             anchorCf = CFrame.new(kiClusterPos + Vector3.new(0, 1.5, 0))
             Movement.tpTo(anchorCf, { skyPlatform = true })
         end
+    elseif activeDualPair and not useMidpointPerch and primaryZone and primaryZone.position then
+        local primaryMob = pickBestSafeMob(getActiveZoneLiveMonsters(primaryZone), State.getHRP(), os.clock(), hazards, hasUnsafeNeighbor)
+        local anchorTargetPos = (primaryMob and primaryMob.hrp and primaryMob.hrp.Position) or primaryZone.position
+        _, anchorCf = positionNearTarget(anchorTargetPos, primaryMob or activeMob, primaryStance, getUnsafeNeighborHazards(primaryZone))
     else
         _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
     end

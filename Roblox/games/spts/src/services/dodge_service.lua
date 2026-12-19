@@ -223,22 +223,22 @@ local function readPartVelocity(obj, part, prevPos, dt, cachedBv, cachedLv)
         return vel
     end
     local bv = cachedBv
-    if bv ~= nil then
+    if bv then
         if bv.Parent then
             return bv.Velocity
         end
-    elseif obj then
+    elseif bv == nil and obj then
         local foundBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity")
         if foundBv then
             return foundBv.Velocity
         end
     end
     local lv = cachedLv
-    if lv ~= nil then
+    if lv then
         if lv.Parent then
             return lv.VectorVelocity
         end
-    elseif obj then
+    elseif lv == nil and obj then
         local foundLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity")
         if foundLv then
             return foundLv.VectorVelocity

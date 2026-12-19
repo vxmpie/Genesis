@@ -54,10 +54,16 @@ local function maskLocalName(str)
     end
     local out = str
     if LocalPlayer.Name and #LocalPlayer.Name > 0 then
-        out = string.gsub(out, LocalPlayer.Name, "Player")
+        local pat = (string.gsub(LocalPlayer.Name, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+        out = string.gsub(out, pat, function()
+            return "Player"
+        end)
     end
     if LocalPlayer.DisplayName and #LocalPlayer.DisplayName > 0 and LocalPlayer.DisplayName ~= LocalPlayer.Name then
-        out = string.gsub(out, LocalPlayer.DisplayName, "Player")
+        local pat = (string.gsub(LocalPlayer.DisplayName, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+        out = string.gsub(out, pat, function()
+            return "Player"
+        end)
     end
     return out
 end
@@ -1302,6 +1308,87 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
     end
 end
 
+local function ensureWeakTable(tbl)
+    if type(tbl) ~= "table" then
+        return newWeakKeyTable()
+    end
+    pcall(setmetatable, tbl, { __mode = "k" })
+    for inst in pairs(tbl) do
+        if not inst or not inst.Parent then
+            tbl[inst] = nil
+        end
+    end
+    return tbl
+end
+
+local function getHttpRequestFn()
+    if type(request) == "function" then
+        return request
+    end
+    if type(http_request) == "function" then
+        return http_request
+    end
+    if type(syn) == "table" and type(syn.request) == "function" then
+        return syn.request
+    end
+    if type(http) == "table" and type(http.request) == "function" then
+        return http.request
+    end
+    return nil
+end
+
+local function fetchUrlText(url, headers)
+    local reqFn = getHttpRequestFn()
+    if reqFn then
+        local ok, res = pcall(reqFn, {
+            Url = url,
+            Method = "GET",
+            Headers = headers or {},
+        })
+        if ok and type(res) == "table" then
+            local status = tonumber(res.StatusCode or res.Status) or 0
+            local body = res.Body or res.body
+            if type(body) == "string" and #body > 0 and (status == 0 or (status >= 200 and status < 300)) then
+                return true, body
+            end
+            return false, "HTTP " .. tostring(status)
+        end
+    end
+    local okGet, bodyGet = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if okGet and type(bodyGet) == "string" and #bodyGet > 0 then
+        return true, bodyGet
+    end
+    return false, "HTTP request failed"
+end
+
+local function escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
+local function isStaffPlayer(plr)
+    if not plr or plr == LocalPlayer then
+        return false, nil
+    end
+    if plr.UserId == game.CreatorId then
+        return true, "Creator"
+    end
+    if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+        local ok, rank = pcall(function()
+            return plr:GetRankInGroup(game.CreatorId)
+        end)
+        if ok and type(rank) == "number" and rank >= 100 then
+            return true, "Rank " .. tostring(rank)
+        end
+    end
+    return false, nil
+end
+
 function UniversalTab.attach(hub, opts)
     opts = opts or {}
     if not hub or hub.isFallback then
@@ -1541,24 +1628,6 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
-    local function isStaffPlayer(plr)
-        if not plr or plr == LocalPlayer then
-            return false, nil
-        end
-        if plr.UserId == game.CreatorId then
-            return true, "Creator"
-        end
-        if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
-            local ok, rank = pcall(function()
-                return plr:GetRankInGroup(game.CreatorId)
-            end)
-            if ok and type(rank) == "number" and rank >= 100 then
-                return true, "Rank " .. tostring(rank)
-            end
-        end
-        return false, nil
-    end
-
     local function formatStaffStatusText()
         local names = {}
         for name, role in pairs(detectedStaff) do
@@ -1612,19 +1681,6 @@ function UniversalTab.attach(hub, opts)
             end
         end
         updateStaffLabel()
-    end
-
-    local function ensureWeakTable(tbl)
-        if type(tbl) ~= "table" then
-            return newWeakKeyTable()
-        end
-        pcall(setmetatable, tbl, { __mode = "k" })
-        for inst in pairs(tbl) do
-            if not inst or not inst.Parent then
-                tbl[inst] = nil
-            end
-        end
-        return tbl
     end
 
     local lowGfxApplied = false
@@ -2215,56 +2271,6 @@ function UniversalTab.attach(hub, opts)
             end
         end
         savedPromptHold = newWeakKeyTable()
-    end
-
-    local function getHttpRequestFn()
-        if type(request) == "function" then
-            return request
-        end
-        if type(http_request) == "function" then
-            return http_request
-        end
-        if type(syn) == "table" and type(syn.request) == "function" then
-            return syn.request
-        end
-        if type(http) == "table" and type(http.request) == "function" then
-            return http.request
-        end
-        return nil
-    end
-
-    local function fetchUrlText(url, headers)
-        local reqFn = getHttpRequestFn()
-        if reqFn then
-            local ok, res = pcall(reqFn, {
-                Url = url,
-                Method = "GET",
-                Headers = headers or {},
-            })
-            if ok and type(res) == "table" then
-                local status = tonumber(res.StatusCode or res.Status) or 0
-                local body = res.Body or res.body
-                if type(body) == "string" and #body > 0 and (status == 0 or (status >= 200 and status < 300)) then
-                    return true, body
-                end
-                return false, "HTTP " .. tostring(status)
-            end
-        end
-        local okGet, bodyGet = pcall(function()
-            return game:HttpGet(url)
-        end)
-        if okGet and type(bodyGet) == "string" and #bodyGet > 0 then
-            return true, bodyGet
-        end
-        return false, "HTTP request failed"
-    end
-
-    local function escapeRichText(str)
-        local s = tostring(str or "")
-        s = string.gsub(s, "&", "&amp;")
-        s = string.gsub(s, "<", "&lt;")
-        s = string.gsub(s, ">", "&gt;")
-        return s
     end
 
     local function formatUpdatesRichText()
@@ -3661,35 +3667,41 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    table.insert(connections, RunService.RenderStepped:Connect(function(dt)
-        if type(dt) == "number" and dt > 0.0001 then
-            pro.fpsSample = (pro.fpsSample * 0.9) + ((1 / dt) * 0.1)
-        end
-    end))
+    local hostGetFps = type(opts.getFps) == "function" and opts.getFps or nil
+    if not hostGetFps then
+        table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+            if type(dt) == "number" and dt > 0.0001 then
+                pro.fpsSample = (pro.fpsSample * 0.9) + ((1 / dt) * 0.1)
+            end
+        end))
+    end
 
     task.spawn(function()
         local lastFullbrightAt = 0
         local lastAntiFlingScanAt = 0
         while state.running do
+            pcall(function()
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
-            if visible and infoLabel and type(infoLabel.SetText) == "function" then
+            local isUniversalActive = (type(hub.getActiveTabName) ~= "function") or (hub:getActiveTabName() == "Universal")
+            if visible and isUniversalActive and infoLabel and type(infoLabel.SetText) == "function" then
                 local nextInfo = formatGameInfoText()
                 if nextInfo ~= lastInfoText then
                     lastInfoText = nextInfo
                     pcall(infoLabel.SetText, infoLabel, nextInfo)
                 end
             end
-            if visible and pro.telemetryLabel and type(pro.telemetryLabel.SetText) == "function" then
+            if visible and isUniversalActive and pro.telemetryLabel and type(pro.telemetryLabel.SetText) == "function" then
                 local nowTel = os.clock()
                 if (nowTel - pro.lastTelemetryAt) >= 2.0 then
                     pro.lastTelemetryAt = nowTel
                     local shortJob = state.streamerMode
                         and "HIDDEN"
                         or (#tostring(game.JobId) > 12 and (string.sub(tostring(game.JobId), 1, 12) .. "...") or tostring(game.JobId))
+                    local liveFps = hostGetFps and (tonumber(hostGetFps()) or 0) or (pro.fpsSample or 0)
                     local telText = string.format(
                         "Ping: %dms | FPS: %d | RAM: %.0fMB\nPlayers: %d/%d | JobId: %s",
                         getServerPingMs(),
-                        math.floor((pro.fpsSample or 0) + 0.5),
+                        math.floor(liveFps + 0.5),
                         getMemoryUsageMb(),
                         #Players:GetPlayers(),
                         Players.MaxPlayers or 0,
@@ -3746,6 +3758,7 @@ function UniversalTab.attach(hub, opts)
                     applyNoWeather(true)
                 end
             end
+            end)
             task.wait(1)
         end
     end)

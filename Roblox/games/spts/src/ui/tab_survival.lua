@@ -43,6 +43,7 @@ local function buildStealthBootSubTab(ctx, box)
     hub:addSectionHeader(box, "ANTI-AFK & WORLD")
     Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
+    Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 end
 
@@ -152,6 +153,23 @@ local function buildServerHopBox(ctx, box)
     Theme.addSlider(griefDep, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
     Theme.addSlider(griefDep, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
     Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true } })
+
+    hub:addSectionHeader(box, "PRIVATE SERVER FORTRESS")
+    Theme.addToggle(box, "surv_private_auto_rejoin", "Auto-Rejoin Private Code", "Rejoin saved 6-digit Reserved Private Server JoinCode after unexpected disconnect")
+    Theme.addToggle(box, "surv_private_suppress_hops", "Suppress Public Hops in Private", "Keep Crowd/Low-Pop/Witness hops paused while inside a Reserved Private Server")
+    box:AddButton({
+        Text = "Activate Private Fortress",
+        Tooltip = "Lock Reserved Private Server and disable PvP (owner only)",
+        Func = function()
+            local ok, res = TrainService.activatePrivateFortress()
+            if ok then
+                local code = (type(res) == "table" and tostring(res.joinCode or "")) or ""
+                hub:notify("Private Fortress", "Locked & PvP OFF" .. (#code > 0 and (" (Code " .. code .. ")") or ""), 3, "shield")
+            else
+                hub:notify("Private Fortress", "Unavailable: " .. tostring(res or "not owner"), 3, "alert-triangle")
+            end
+        end,
+    })
 
     ctx.lastHopLabel = box:AddLabel({
         Text = Theme.getLastHopSummary(),
@@ -264,7 +282,17 @@ local function buildPlayerRadarSubTab(ctx, box)
         Text = "Select Player",
         Tooltip = RadarService.INSPECT_TOOLTIP,
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             ctx.selectedRadarPlayer = RadarService.findPlayerByName(tostring(val))
+            if hub.Toggles and hub.Toggles.radar_spectate and hub.Toggles.radar_spectate.Value == true then
+                if ctx.selectedRadarPlayer then
+                    RadarService.setSpectate(ctx.selectedRadarPlayer)
+                else
+                    RadarService.stopSpectate()
+                end
+            end
             updateRadarCard(ctx)
         end,
     })
@@ -519,30 +547,31 @@ local function buildQuickTravelSubTab(ctx, box)
     box:AddButton({
         Text = "Teleport Now",
         Func = function()
+            local okTp = false
             if selectedTp == "SafeZone" then
-                Movement.tpToSafeZone()
+                okTp = Movement.tpToSafeZone() ~= false
             elseif selectedTp == "Sky Perch (In-Bounds)" then
-                Movement.tpToSkyPerch()
+                okTp = Movement.tpToSkyPerch() ~= false
             elseif selectedTp == "Outside SafeZone" then
-                Movement.tpToOutsideSafeZone()
+                okTp = Movement.tpToOutsideSafeZone() ~= false
             else
                 local entry = tpLookup[selectedTp]
                 if entry and entry.kind == "train" then
                     local cf, useSky = Registry.computeSafeStandCFrame(entry.area.part, entry.stat)
                     if cf then
-                        Movement.tpTo(cf, { skyPlatform = useSky })
+                        okTp = Movement.tpTo(cf, { skyPlatform = useSky }) ~= false
                     end
                 elseif entry and entry.kind == "mob" then
-                    Movement.hoverAbove(entry.zone.position, tonumber(Config.get("cb_hover_height")) or 26)
+                    okTp = Movement.hoverAbove(entry.zone.position, tonumber(Config.get("cb_hover_height")) or 26) ~= false
                 elseif entry and entry.kind == "pad" then
-                    Movement.tpTo(CFrame.new(entry.part.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
+                    okTp = Movement.tpTo(CFrame.new(entry.part.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false }) ~= false
                 elseif entry and entry.kind == "npc" then
-                    Movement.tpTo(CFrame.new(entry.npc.position + Vector3.new(0, 3, 4)), { skyPlatform = false })
+                    okTp = Movement.tpTo(CFrame.new(entry.npc.position + Vector3.new(0, 3, 4)), { skyPlatform = false }) ~= false
                 elseif entry and entry.kind == "event_npc" then
-                    QuestService.tpToSpecialNpc(entry.npcKey)
+                    okTp = QuestService.tpToSpecialNpc(entry.npcKey) == true
                 end
             end
-            hub:notify("Travel", "Teleported to " .. selectedTp, 2, "compass")
+            hub:notify("Travel", okTp and ("Teleported to " .. selectedTp) or ("Failed to teleport to " .. selectedTp), 2, okTp and "compass" or "alert-triangle")
         end,
     })
 end
@@ -594,7 +623,10 @@ function TabSurvival.refresh(ctx, now, lastRefreshAt)
         lastRefreshAt["survTier2"] = now
         if ctx.selectedRadarPlayer and not ctx.selectedRadarPlayer.Parent and type(ctx.refreshRadarPlayers) == "function" then
             pcall(ctx.refreshRadarPlayers, false, false)
-        elseif ctx.radarHeroCard then
+        elseif ctx.radarHeroCard
+            and (not ctx.hub or type(ctx.hub.getActiveTabName) ~= "function" or ctx.hub:getActiveTabName() == "Survival")
+            and (not ctx.radarHeroCard.card or ctx.radarHeroCard.card.Visible ~= false)
+        then
             updateRadarCard(ctx)
         end
         if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then

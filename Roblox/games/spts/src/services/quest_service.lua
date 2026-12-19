@@ -37,11 +37,13 @@ local lastTutorialAttemptAt = 0
 local tutorialAllDone = false
 local tutorialInFlight = false
 local periodicClaimAttemptAt = {}
-local isClaimingPeriodic = false
+local isClaimingPeriodic = {}
+local collectionClaimBackoffUntil = {}
 local lastSpecialNpcTalkAt = 0
 local lastSpecialClaimAt = 0
 local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
+local specialClaimBackoffUntil = {}
 
 local function isSurvivalBusy()
     return State.isDead == true
@@ -161,8 +163,11 @@ function QuestService.getSpecialQuestStatus(q)
     if type(q) ~= "table" then
         return "[Locked]", "Unavailable"
     end
-    if q.done == true then
+    if q.claimed == true or q.done == true then
         return "[DONE]", "Completed"
+    end
+    if q.readyToClaim == true then
+        return "[READY]", "Ready to Claim"
     end
     if q.started ~= true then
         return "[Not Accepted]", "Not Accepted"
@@ -747,7 +752,7 @@ local function findPeriodicReq(info, dataKey, qKey)
 end
 
 local function claimPeriodic(remoteTag, dataKey)
-    if isClaimingPeriodic then
+    if isClaimingPeriodic[dataKey] == true then
         return 0
     end
     local data = State.getClientData()
@@ -775,7 +780,7 @@ local function claimPeriodic(remoteTag, dataKey)
     if #readyKeys == 0 then
         return 0
     end
-    isClaimingPeriodic = true
+    isClaimingPeriodic[dataKey] = true
     task.spawn(function()
         local claimed = 0
         local ok, err = pcall(function()
@@ -796,7 +801,7 @@ local function claimPeriodic(remoteTag, dataKey)
                 Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
             end
         end)
-        isClaimingPeriodic = false
+        isClaimingPeriodic[dataKey] = false
         if not ok then
             Watcher.recordAction("QUEST", "claimPeriodic err: " .. tostring(err))
         end
@@ -832,6 +837,9 @@ local function collectPeriodicTargets(questType, dataKey)
                 end
                 if req > 0 then
                     local met = prog >= req
+                    local remaining = math.max(0, req - prog)
+                    local rate = tonumber(State.getRollingRatePerSec(statCode, true)) or 0
+                    local etaSec = (remaining <= 0) and 0 or ((rate > 0) and (remaining / rate) or math.huge)
                     local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
                     table.insert(out, {
                         questType = questType,
@@ -840,7 +848,8 @@ local function collectPeriodicTargets(questType, dataKey)
                         statCode = statCode,
                         current = prog,
                         req = req,
-                        remaining = math.max(0, req - prog),
+                        remaining = remaining,
+                        etaSec = etaSec,
                         met = met,
                         eligible = not met,
                         readinessPct = pct,
@@ -850,6 +859,11 @@ local function collectPeriodicTargets(questType, dataKey)
         end
     end
     table.sort(out, function(a, b)
+        local ea = tonumber(a.etaSec) or math.huge
+        local eb = tonumber(b.etaSec) or math.huge
+        if ea ~= eb then
+            return ea < eb
+        end
         if a.remaining ~= b.remaining then
             return a.remaining < b.remaining
         end
@@ -920,19 +934,23 @@ function QuestService.getSpecialQuestTargets()
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
     for _, q in ipairs(snap.quests or {}) do
         local readyPct = (q.started == true) and (q.readinessPct or 0) or (q.statReadinessPct or q.readinessPct or 0)
-        if q.done ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
+        if q.claimed ~= true and q.done ~= true and q.readyToClaim ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
             for _, g in ipairs(q.goals or {}) do
                 if g.met ~= true then
+                    local isUnacceptedFromStart = (g.fromStart == true and q.started ~= true)
+                    local isPvpKills = (g.kind == "Kills")
+                    local hasStat = (type(g.statCode) == "string" and #g.statCode > 0)
+                    local kind = isPvpKills and "pvp_kills" or (hasStat and "stat" or "extra")
                     table.insert(out, {
                         questType = "Special",
-                        kind = (type(g.statCode) == "string" and #g.statCode > 0) and "stat" or "extra",
+                        kind = kind,
                         name = tostring(q.name or q.id),
-                        statCode = g.statCode,
+                        statCode = hasStat and g.statCode or nil,
                         current = g.current,
                         req = g.req,
                         remaining = math.max(0, (g.req or 0) - (g.current or 0)),
                         met = false,
-                        eligible = true,
+                        eligible = (not isUnacceptedFromStart) and (not isPvpKills),
                         readinessPct = q.readinessPct or 0,
                     })
                 end
@@ -987,11 +1005,11 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
         local targets = bucketTargets[bucket]
         if targets then
             for _, t in ipairs(targets) do
-                local isDailyOrWeekly = (bucket == "Daily" or bucket == "Weekly")
+                local isExemptBucket = (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
                 local isSkippedMsJf = skipMsJf
-                    and (bucket == "Daily" or bucket == "Weekly" or bucket == "Main")
+                    and isExemptBucket
                     and (t.statCode == "MS" or t.statCode == "JF")
-                    and not (concurrentMsJfBlocked and isDailyOrWeekly)
+                    and not (concurrentMsJfBlocked and isExemptBucket)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
                     return t
                 end
@@ -1087,10 +1105,33 @@ local function isSpecialQuestStateSatisfied(questId, expectClaim)
     if not qEntry then
         return false
     end
+    local no = tonumber(qEntry.No) or 0
     if expectClaim == true then
-        return qEntry.Done == true
+        return no >= 2
     end
-    return (tonumber(qEntry.No) or 0) > 0
+    return no >= 1
+end
+
+local function getSpecialNpcTalkButton(npcModel)
+    if npcModel then
+        local qBtn = npcModel:FindFirstChild("QuestTalkBtn", true)
+        if qBtn and qBtn:IsA("GuiButton") then
+            return qBtn
+        end
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if pg then
+        for _, guiName in ipairs({ "SpecialNpcGui", "SpecialNpcUI", "ScreenGui" }) do
+            local gui = pg:FindFirstChild(guiName)
+            if gui then
+                local btn = gui:FindFirstChild("QuestTalkBtn", true)
+                if btn and btn:IsA("GuiButton") and btn.Visible then
+                    return btn
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function advanceSpecialNpcDialogPage(frame, btn)
@@ -1154,40 +1195,80 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
     if not rem then
         return false, "SpecialNpcRemote not found"
     end
-    local _, part = Registry.findSpecialNpcModel(npcKey)
+    local npcModel, part = Registry.findSpecialNpcModel(npcKey)
     if not part then
         return false, "NPC model not found in Workspace"
     end
     local hrp = State.getHRP()
     local prevCf = hrp and hrp.CFrame or nil
+    local prevAirborne = (prevCf ~= nil and prevCf.Position.Y >= 40)
     local talkDist = tonumber(talkDistance) or 7.5
     local safeDist = math.max(3, math.min(talkDist - 1.5, 8))
     State.isQuestTalking = true
     State.questTalkTarget = tostring(npcKey)
     local okSeq, seqErr = pcall(function()
+        local char = State.getCharacter()
+        if char and (char:FindFirstChild("Meditate") or char:FindFirstChild("Meditating")) then
+            State.fireRemote({ "Meditation_Request", false })
+            task.wait(0.08)
+        end
+        local hum = State.getHumanoid()
+        if hum then
+            pcall(function()
+                hum:UnequipTools()
+            end)
+        end
+        local liveWeight = State.getServerMovementStats()
+        if (tonumber(liveWeight) or 0) > 0 then
+            State.fireRemote({ "EquipWeight_Request", 0 })
+            task.wait(0.12)
+        end
+
         local curHrp = State.getHRP()
         if not curHrp or (curHrp.Position - part.Position).Magnitude > safeDist then
             Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, math.min(4, safeDist))), { skyPlatform = false })
             task.wait(0.20)
         end
         lastSpecialNpcTalkAt = os.clock()
-        rem:FireServer({ "Talk", tostring(npcKey) })
-        State.remoteCount = State.remoteCount + 1
+
+        local talkBtn = getSpecialNpcTalkButton(npcModel)
+        local triggeredBtn = false
+        if talkBtn then
+            if talkBtn.Visible then
+                triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
+                if not triggeredBtn then
+                    clickGuiButton(talkBtn)
+                    triggeredBtn = true
+                end
+            else
+                triggeredBtn = fireSignalConnections(talkBtn.Activated)
+            end
+        end
+        if not triggeredBtn then
+            rem:FireServer({ "Talk", tostring(npcKey) })
+            State.remoteCount = State.remoteCount + 1
+        end
 
         local talkDeadline = os.clock() + 20.0
         local frame = nil
         local waitDeadline = os.clock() + 3.5
         while os.clock() < waitDeadline and os.clock() < talkDeadline do
+            if isSurvivalBusy() then
+                break
+            end
             frame = getSpecialNpcMsgFrame()
             if frame or isSpecialQuestStateSatisfied(questId, expectClaim) then
                 break
             end
             task.wait(0.10)
         end
-        if frame then
+        if frame and not isSurvivalBusy() then
             task.wait(0.15)
             local pageCount = 0
             while os.clock() < talkDeadline and pageCount < 24 do
+                if isSurvivalBusy() then
+                    break
+                end
                 frame = getSpecialNpcMsgFrame()
                 if (not frame) or isSpecialQuestStateSatisfied(questId, expectClaim) then
                     break
@@ -1205,7 +1286,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         if questId then
             local repDeadline = os.clock() + 1.5
             while os.clock() < repDeadline do
-                if isSpecialQuestStateSatisfied(questId, expectClaim) then
+                if isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
                     break
                 end
                 task.wait(0.10)
@@ -1214,7 +1295,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             task.wait(0.35)
         end
         if prevCf and (not isSurvivalBusy()) then
-            Movement.tpTo(prevCf, { skyPlatform = false })
+            Movement.tpTo(prevCf, { skyPlatform = prevAirborne })
         end
     end)
     State.isQuestTalking = false
@@ -1238,7 +1319,7 @@ function QuestService.acceptSpecialQuestNow()
     local targetQuest = nil
     local targetNpc = nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.done ~= true and q.started ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
+        if q.claimed ~= true and q.done ~= true and q.started ~= true and q.readyToClaim ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id and (specialAcceptBackoffUntil[npc.key] or 0) <= now then
                     targetQuest = q
@@ -1300,9 +1381,9 @@ function QuestService.claimSpecialQuestNow()
     local readyNpc = nil
     local readyQuestId = nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.started == true and q.done ~= true and q.allMet == true then
+        if q.claimed ~= true and q.done ~= true and (q.readyToClaim == true or (q.started == true and q.allMet == true)) and (specialClaimBackoffUntil[q.id] or 0) <= now then
             for _, npc in ipairs(snap.npcs or {}) do
-                if npc.questId == q.id then
+                if npc.questId == q.id and (specialClaimBackoffUntil[npc.key] or 0) <= now then
                     readyNpc = npc
                     readyQuestId = q.id
                     break
@@ -1317,10 +1398,14 @@ function QuestService.claimSpecialQuestNow()
         return false
     end
     local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance, readyQuestId, true)
-    if okTalk then
+    if okTalk and isSpecialQuestStateSatisfied(readyQuestId, true) then
         Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
         return true
     end
+    local untilAt = os.clock() + 30.0
+    specialClaimBackoffUntil[readyQuestId] = untilAt
+    specialClaimBackoffUntil[readyNpc.key] = untilAt
+    Watcher.recordAction("EVENT_QUEST", "Special Quest claim pending (No<2), backing off 30s")
     return false
 end
 
@@ -1343,30 +1428,31 @@ function QuestService.claimCollectionsNow()
     local unlocks = type(data.UnlocksLog) == "table" and data.UnlocksLog.ItemIndex or {}
     local claimed = 0
     local sentGroup = {}
+    local now = os.clock()
 
     if type(cfgItems) == "table" then
         for itemKey, qty in pairs(owned) do
             if (tonumber(qty) or 0) > 0 then
                 local meta = cfgItems[itemKey]
-                if type(meta) == "table" then
-                    local isWingGroup = (meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
-                    if isWingGroup or meta.NotCollectable ~= true then
-                        local groupKey = isWingGroup and tostring(meta.ItemGroup) or tostring(itemKey)
-                        local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
-                        if not alreadyUnlocked and not sentGroup[groupKey] then
-                            if claimed > 0 then
-                                task.wait(0.15)
-                            end
-                            sentGroup[groupKey] = true
-                            if isWingGroup then
-                                State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
-                            else
-                                State.fireRemote({ "Claim_Collection_Reward", tostring(itemKey) })
-                            end
-                            claimed = claimed + 1
-                            if claimed >= 3 then
-                                break
-                            end
+                if type(meta) == "table" and (meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor") and meta.NotCollectable ~= true then
+                    local hasGroup = (meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
+                    local groupKey = hasGroup and tostring(meta.ItemGroup) or tostring(itemKey)
+                    local isTierVariant = hasGroup and (tostring(meta.ItemGroup) ~= tostring(itemKey))
+                    local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
+                    if not alreadyUnlocked and not sentGroup[groupKey] and (collectionClaimBackoffUntil[groupKey] or 0) <= now then
+                        if claimed > 0 then
+                            task.wait(0.15)
+                        end
+                        sentGroup[groupKey] = true
+                        collectionClaimBackoffUntil[groupKey] = os.clock() + 30.0
+                        if isTierVariant then
+                            State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
+                        else
+                            State.fireRemote({ "Claim_Collection_Reward", groupKey })
+                        end
+                        claimed = claimed + 1
+                        if claimed >= 8 then
+                            break
                         end
                     end
                 end
@@ -1380,42 +1466,52 @@ function QuestService.claimCollectionsNow()
 end
 
 function QuestService.claimIndexSetsNow()
+    if isClaimingIndex then
+        return 0
+    end
     local data = State.getClientData()
     local setInfo = Registry.getSetInfo()
     if type(data) ~= "table" or type(setInfo) ~= "table" then
         return 0
     end
-    local claimedSets = type(data.UnlocksLog) == "table" and data.UnlocksLog.SetItemLog or {}
-    local ownedItems = type(data.Items) == "table" and data.Items or {}
+    isClaimingIndex = true
     local claimed = 0
+    local okRun, errRun = pcall(function()
+        local claimedSets = type(data.UnlocksLog) == "table" and data.UnlocksLog.SetItemLog or {}
+        local ownedItems = type(data.Items) == "table" and data.Items or {}
 
-    for setId, meta in pairs(setInfo) do
-        local already = type(claimedSets) == "table" and (claimedSets[setId] == true or claimedSets[tostring(setId)] == true)
-        if not already and type(meta) == "table" then
-            local reqItems = meta.Items or meta.SetItems or meta.Req
-            if type(reqItems) == "table" then
-                local allOwned = true
-                local count = 0
-                for _, reqKey in pairs(reqItems) do
-                    count = count + 1
-                    if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
-                        allOwned = false
-                        break
+        for setId, meta in pairs(setInfo) do
+            local already = type(claimedSets) == "table" and (claimedSets[setId] == true or claimedSets[tostring(setId)] == true)
+            if not already and type(meta) == "table" then
+                local reqItems = meta.Items or meta.SetItems or meta.Req
+                if type(reqItems) == "table" then
+                    local allOwned = true
+                    local count = 0
+                    for _, reqKey in pairs(reqItems) do
+                        count = count + 1
+                        if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
+                            allOwned = false
+                            break
+                        end
                     end
-                end
-                if count > 0 and allOwned then
-                    if claimed > 0 then
-                        task.wait(0.15)
-                    end
-                    local payloadSetId = tonumber(setId) or setId
-                    State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
-                    claimed = claimed + 1
-                    if claimed >= 3 then
-                        break
+                    if count > 0 and allOwned then
+                        if claimed > 0 then
+                            task.wait(0.15)
+                        end
+                        local payloadSetId = tonumber(setId) or setId
+                        State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
+                        claimed = claimed + 1
+                        if claimed >= 3 then
+                            break
+                        end
                     end
                 end
             end
         end
+    end)
+    isClaimingIndex = false
+    if not okRun then
+        Watcher.recordAction("INDEX", "claimIndexSetsNow err: " .. tostring(errRun))
     end
     if claimed > 0 then
         Watcher.recordAction("INDEX", string.format("Claimed %d Hunt Index set(s)", claimed))
@@ -1448,30 +1544,62 @@ function QuestService.stepTutorial()
                 return
             end
 
-            local stepsTbl = type(tutData.Steps) == "table" and tutData.Steps or tutData
-            local foundPending = false
-            for k, v in pairs(stepsTbl) do
-                local stepId = nil
-                local isDone = true
-                if type(v) == "boolean" then
-                    isDone = v
-                    stepId = k
-                elseif type(v) == "table" then
-                    isDone = (v.Done == true or v.Completed == true or v.done == true or v.completed == true)
-                    stepId = v.Id or v.id or v.StepId or v.stepId or v.Name or k
+            local completedMap = type(tutData.Completed) == "table" and tutData.Completed
+                or (type(tutData.Steps) == "table" and tutData.Steps or tutData)
+            local cfgSteps = nil
+            pcall(function()
+                local mods = ReplicatedStorage:FindFirstChild("Modules")
+                local tutCfgMod = mods and mods:FindFirstChild("Tutorial_Config")
+                if tutCfgMod and tutCfgMod:IsA("ModuleScript") then
+                    local tutCfg = require(tutCfgMod)
+                    if type(tutCfg) == "table" and type(tutCfg.Steps) == "table" then
+                        cfgSteps = tutCfg.Steps
+                    end
                 end
-                if not isDone and stepId ~= nil then
-                    local lowId = string.lower(tostring(stepId))
-                    if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
-                        foundPending = true
-                        local okDone = pcall(function()
-                            return tutRemote:InvokeServer("done", stepId)
-                        end)
-                        if okDone then
-                            State.remoteCount = State.remoteCount + 1
-                            Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
+            end)
+            local foundPending = false
+            if type(cfgSteps) == "table" then
+                for k, v in pairs(cfgSteps) do
+                    local stepId = (type(v) == "table" and (v.Id or v.id or v.StepId or v.stepId or v.Name)) or (type(v) == "string" and v) or k
+                    if stepId ~= nil and completedMap[stepId] ~= true then
+                        local lowId = string.lower(tostring(stepId))
+                        if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
+                            foundPending = true
+                            local okDone, resDone = pcall(function()
+                                return tutRemote:InvokeServer("done", stepId)
+                            end)
+                            if okDone and resDone == true then
+                                State.remoteCount = State.remoteCount + 1
+                                Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
+                            end
+                            return
                         end
-                        return
+                    end
+                end
+            else
+                for k, v in pairs(completedMap) do
+                    local stepId = nil
+                    local isDone = true
+                    if type(v) == "boolean" then
+                        isDone = v
+                        stepId = k
+                    elseif type(v) == "table" then
+                        isDone = (v.Done == true or v.Completed == true or v.done == true or v.completed == true)
+                        stepId = v.Id or v.id or v.StepId or v.stepId or v.Name or k
+                    end
+                    if not isDone and stepId ~= nil then
+                        local lowId = string.lower(tostring(stepId))
+                        if not string.find(lowId, "buy", 1, true) and not string.find(lowId, "robux", 1, true) then
+                            foundPending = true
+                            local okDone, resDone = pcall(function()
+                                return tutRemote:InvokeServer("done", stepId)
+                            end)
+                            if okDone and resDone == true then
+                                State.remoteCount = State.remoteCount + 1
+                                Watcher.recordAction("TUTORIAL", "Completed tutorial step: " .. tostring(stepId))
+                            end
+                            return
+                        end
                     end
                 end
             end
@@ -1522,10 +1650,8 @@ function QuestService.stepAuto()
     end
     if Config.get("q_auto_index") == true and (not isClaimingIndex) and (now - lastIndexAttemptAt) >= 15.0 then
         lastIndexAttemptAt = now
-        isClaimingIndex = true
         task.spawn(function()
             pcall(QuestService.claimIndexSetsNow)
-            isClaimingIndex = false
         end)
     end
     if Config.get("event_auto_accept_enabled") == true and (not isAcceptingSpecial) and (not State.isQuestTalking) and (not isSurvivalBusy()) and (now - lastSpecialAcceptAt) >= 15.0 then
@@ -1553,11 +1679,13 @@ function QuestService.destroy()
     tutorialAllDone = false
     tutorialInFlight = false
     periodicClaimAttemptAt = {}
-    isClaimingPeriodic = false
+    isClaimingPeriodic = {}
+    collectionClaimBackoffUntil = {}
     lastSpecialNpcTalkAt = 0
     lastSpecialClaimAt = 0
     lastSpecialAcceptAt = 0
     specialAcceptBackoffUntil = {}
+    specialClaimBackoffUntil = {}
 end
 
 return QuestService

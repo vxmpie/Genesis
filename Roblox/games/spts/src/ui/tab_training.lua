@@ -64,6 +64,7 @@ local function buildPilotSubTab(ctx, box)
     local zpDep = hub:addDependencyBox(box)
     Theme.addSlider(zpDep, "tr_zone_push_min_pct", "Zone-Push Min Readiness", 50, 99, 0, "%")
     Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true } })
+    Theme.addToggle(box, "tr_weekend_x2_pivot", "Weekend x2 Auto-Pivot", "Pause Shard Blitz/Dumbbell-Mob-Sync during Weekend x2 to maximize 2x stat gains, then resume on weekdays")
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
         Values = { "PP", "BT", "FS", "MS", "JF" },
@@ -200,6 +201,9 @@ local function buildZoneControlSubTab(ctx, box)
             Default = (#saved > 0) and saved or "(Auto)",
             Text = spec.label,
             Callback = function(val)
+                if ctx.suppressDynamicCallback then
+                    return
+                end
                 Config.set(spec.key, val == "(Auto)" and "" or tostring(val))
             end,
         })
@@ -244,6 +248,9 @@ local function buildWeightsChainsSubTab(ctx, box)
         Default = Theme.findOptionByPattern(legOpts, Config.get("tr_manual_weight"), "^(%d+)"),
         Text = "Manual Leg Weight",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
             Config.set("tr_manual_weight", id)
             if Config.get("tr_auto_weight") ~= true then
@@ -285,6 +292,9 @@ local function buildWeightsChainsSubTab(ctx, box)
         Default = Theme.findOptionByPattern(dbOpts, Config.get("tr_manual_dumbbell"), "^(%d+)"),
         Text = "Manual Dumbbell",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
             Config.set("tr_manual_dumbbell", id)
             if Config.get("tr_auto_dumbbell") ~= true then
@@ -314,6 +324,9 @@ local function buildWeightsChainsSubTab(ctx, box)
         Default = Theme.findOptionByPattern(chOpts, Config.get("tr_manual_chain"), "^(%d+)"),
         Text = "Manual Body Chain",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             local id = tonumber(string.match(tostring(val), "^(%d+)")) or 0
             Config.set("tr_manual_chain", id)
             if Config.get("tr_auto_chain") ~= true then

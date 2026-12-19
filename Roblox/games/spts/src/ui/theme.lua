@@ -323,7 +323,9 @@ function Theme.getEquippedLoadoutText()
         if type(data) ~= "table" then
             return "Loadout: Syncing..."
         end
-        local eq = type(data.Equipment) == "table" and data.Equipment or {}
+        local eq = type(data.Equipment) == "table" and data.Equipment
+            or (type(data.Equipped) == "table" and data.Equipped
+            or (type(data.EquippedItems) == "table" and data.EquippedItems or {}))
         local slots = { "Helmet", "Body", "Shoulder", "Hand", "Leg", "Wing", "Aura" }
         local eqParts = {}
         for _, slot in ipairs(slots) do
@@ -374,8 +376,10 @@ function Theme.getLastHopSummary()
             return "Last Hop: None recorded"
         end
         local reason = tostring(last.reason or last.tag or "Hop")
-        local ts = tostring(last.t or last.timestamp or "?")
-        local plrs = tonumber(last.players)
+        local rawTs = last.t or last.timestamp
+        local numTs = tonumber(rawTs)
+        local ts = numTs and os.date("%H:%M:%S", numTs) or tostring(rawTs or "?")
+        local plrs = tonumber(last.targetPlaying or last.players)
         if plrs then
             return string.format("Last Hop: %s (%d plrs) @ %s", reason, plrs, ts)
         end

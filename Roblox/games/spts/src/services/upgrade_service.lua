@@ -12,6 +12,8 @@ local PRIORITY_KEYS = { "up_priority_1", "up_priority_2", "up_priority_3", "up_p
 local UpgradeService = {}
 
 local lastUpgradeAt = 0
+local isUpgrading = false
+local upgradeBackoffUntil = {}
 
 -- --- Helpers ---
 local function parseNumeric(val)
@@ -94,24 +96,36 @@ function UpgradeService.getAllowedStats()
         local syncLabel = "Idle->Priority"
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
-            seen[longTerm] = true
-            table.insert(allowed, longTerm)
-            syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
-            if Config.get("up_strict_priority") ~= true then
+            local ltPrice = UpgradeService.getUpgradeInfo(longTerm)
+            if ltPrice > 0 then
+                seen[longTerm] = true
+                table.insert(allowed, longTerm)
+                syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+                if Config.get("up_strict_priority") ~= true then
+                    appendPriorityStats(allowed, seen)
+                end
+            else
+                syncLabel = string.format("%s(ShortQ)->%s(MAX)->Priority", tostring(primary or "?"), longTerm)
                 appendPriorityStats(allowed, seen)
             end
         elseif VALID_STAT_SET[primary] then
             if whitelist[primary] then
-                seen[primary] = true
-                table.insert(allowed, primary)
-                if VALID_STAT_SET[dual] and whitelist[dual] and not seen[dual] then
+                local primaryPrice = UpgradeService.getUpgradeInfo(primary)
+                local dualPrice = (VALID_STAT_SET[dual] and whitelist[dual]) and UpgradeService.getUpgradeInfo(dual) or 0
+                if primaryPrice > 0 then
+                    seen[primary] = true
+                    table.insert(allowed, primary)
+                end
+                if VALID_STAT_SET[dual] and whitelist[dual] and not seen[dual] and dualPrice > 0 then
                     seen[dual] = true
                     table.insert(allowed, dual)
-                    syncLabel = primary .. "+" .. dual
-                else
+                    syncLabel = (primaryPrice > 0) and (primary .. "+" .. dual) or dual
+                elseif primaryPrice > 0 then
                     syncLabel = primary
+                else
+                    syncLabel = primary .. "(MAX)->Priority"
                 end
-                if Config.get("up_strict_priority") ~= true then
+                if Config.get("up_strict_priority") ~= true or #allowed == 0 then
                     appendPriorityStats(allowed, seen)
                 end
             else
@@ -125,12 +139,15 @@ function UpgradeService.getAllowedStats()
     end
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
-        local primary, _, trainReason, longTerm = State.getRecentTrainStats(20)
+        local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
         local syncLabel = "ROI"
         if trainReason == "zone_push" and VALID_STAT_SET[primary] then
-            seen[primary] = true
-            table.insert(allowed, primary)
-            syncLabel = "ZonePush->" .. primary
+            local pushPrice = UpgradeService.getUpgradeInfo(primary)
+            if pushPrice > 0 then
+                seen[primary] = true
+                table.insert(allowed, primary)
+                syncLabel = "ZonePush->" .. primary
+            end
         end
         local scored = {}
         for idx, pKey in ipairs(PRIORITY_KEYS) do
@@ -141,8 +158,17 @@ function UpgradeService.getAllowedStats()
                 if price > 0 then
                     local curMulti = tonumber(State.getMultiplier(code)) or 0
                     local factor = (curMulti > 0 and nextMulti > curMulti) and (nextMulti / curMulti) or 2
-                    local activeBoost = (code == primary or code == longTerm) and 2.0 or 1.0
-                    local roiScore = ((factor - 1) * activeBoost) / math.max(price, 1)
+                    local activeBoost = 1.0
+                    if code == primary then
+                        activeBoost = 4.0
+                    elseif code == dual then
+                        activeBoost = 3.0
+                    elseif code == longTerm then
+                        activeBoost = 2.5
+                    end
+                    local baseEtaSec = 3600
+                    local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
+                    local roiScore = (etaSavedSec * activeBoost) / math.max(price, 1)
                     table.insert(scored, { code = code, score = roiScore, order = idx })
                 end
             end
@@ -274,14 +300,17 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
     end
     local nextPrice, nextMulti = UpgradeService.getUpgradeInfo(stat)
     local currentTokens = tonumber(State.getStat("Tokens")) or 0
-    local canAfford = (nextPrice > 0) and (currentTokens >= nextPrice)
+    local reserve = math.max(0, tonumber(Config.get("up_token_reserve")) or 0)
+    local neededTokens = nextPrice + reserve
+    local canAfford = (nextPrice > 0) and ((currentTokens - nextPrice) >= reserve)
     local steadyRate = (type(State.getSteadyTokenRatePerSec) == "function")
         and (tonumber(State.getSteadyTokenRatePerSec()) or 0)
         or 0
     local tokensRatePerSec = steadyRate
     if tokensRatePerSec <= 0 then
         local rates = State.getSessionRates()
-        tokensRatePerSec = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+        local sessRate = (type(rates) == "table" and tonumber(rates.Tokens) or 0) / 3600
+        tokensRatePerSec = (sessRate > 0) and sessRate or 0
     end
     if tokensRatePerSec ~= tokensRatePerSec or tokensRatePerSec == math.huge or tokensRatePerSec < 0 then
         tokensRatePerSec = 0
@@ -291,7 +320,7 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         if canAfford then
             tokensEtaSec = 0
         elseif tokensRatePerSec > 0 then
-            tokensEtaSec = math.max(0, (nextPrice - currentTokens) / tokensRatePerSec)
+            tokensEtaSec = math.max(0, (neededTokens - currentTokens) / tokensRatePerSec)
         end
     end
 
@@ -307,19 +336,15 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         elseif nextMulti > 1 and nextMulti <= 4 then
             factor = nextMulti
         end
-        if factor > 1 then
-            if tokensEtaSec ~= nil then
-                if tokensEtaSec <= 0 then
-                    effectiveEtaSec = etaSec / factor
-                elseif tokensEtaSec < etaSec then
-                    effectiveEtaSec = tokensEtaSec + ((etaSec - tokensEtaSec) / factor)
-                else
-                    effectiveEtaSec = etaSec
-                end
-                etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
+        if factor > 1 and tokensEtaSec ~= nil then
+            if tokensEtaSec <= 0 then
+                effectiveEtaSec = etaSec / factor
+            elseif tokensEtaSec < etaSec then
+                effectiveEtaSec = tokensEtaSec + ((etaSec - tokensEtaSec) / factor)
             else
-                etaSavedSec = math.max(0, etaSec * (1 - (1 / factor)))
+                effectiveEtaSec = etaSec
             end
+            etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
         end
     end
 
@@ -364,29 +389,40 @@ end
 
 -- --- Manual & Auto Execution ---
 function UpgradeService.upgradeStat(statCode)
+    if isUpgrading then
+        return false, "Upgrade in flight"
+    end
     local price, beforeMulti = UpgradeService.getUpgradeInfo(statCode)
     local tokens = State.getStat("Tokens")
     if price <= 0 or tokens < price then
         return false, "Insufficient tokens"
     end
-    local ok = State.fireRemote({ "StatMultiplier", statCode })
-    if not ok then
-        return false, "Remote failed"
-    end
-    local verified = false
-    for _ = 1, 4 do
-        task.wait(0.15)
-        local afterTokens = State.getStat("Tokens")
-        local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
-        if (afterTokens < tokens) or (afterPrice ~= price) or (afterMulti ~= beforeMulti) then
-            verified = true
-            break
+    isUpgrading = true
+    local okRun, verified = pcall(function()
+        local ok = State.fireRemote({ "StatMultiplier", statCode })
+        if not ok then
+            return false
         end
+        for _ = 1, 4 do
+            task.wait(0.15)
+            local afterPrice, afterMulti = UpgradeService.getUpgradeInfo(statCode)
+            if (afterPrice ~= price) or (afterMulti ~= beforeMulti) then
+                return true
+            end
+        end
+        return false
+    end)
+    isUpgrading = false
+    if not okRun then
+        upgradeBackoffUntil[statCode] = os.clock() + 10.0
+        return false, tostring(verified)
     end
     if verified then
+        upgradeBackoffUntil[statCode] = nil
         Watcher.recordAction("UPGRADE", string.format("Upgraded %s multiplier (%s Tokens)", statCode, State.formatNumber(price)))
     else
-        Watcher.recordAction("UPGRADE", string.format("Upgrade %s unconfirmed (Tokens/Multi unchanged)", statCode))
+        upgradeBackoffUntil[statCode] = os.clock() + 8.0
+        Watcher.recordAction("UPGRADE", string.format("Upgrade %s unconfirmed (price/multi unchanged)", statCode))
     end
     return verified
 end
@@ -438,7 +474,7 @@ function UpgradeService.upgradeAllAffordable()
 end
 
 function UpgradeService.stepAuto()
-    if Config.get("up_auto_multi") ~= true then
+    if Config.get("up_auto_multi") ~= true or isUpgrading then
         return
     end
     local now = os.clock()
@@ -450,41 +486,43 @@ function UpgradeService.stepAuto()
         return
     end
     local tokens = State.getStat("Tokens")
-    local reserve = tonumber(Config.get("up_token_reserve")) or 0
+    local reserve = math.max(0, tonumber(Config.get("up_token_reserve")) or 0)
 
+    local chosenStat = nil
     if isOrderedBuyMode(buyMode) then
         local strictPriority = Config.get("up_strict_priority") == true
         for _, code in ipairs(allowed) do
             local price = UpgradeService.getUpgradeInfo(code)
-            if price > 0 then
+            if price > 0 and (upgradeBackoffUntil[code] or 0) <= now then
                 if (tokens - price) >= reserve then
-                    lastUpgradeAt = now
-                    UpgradeService.upgradeStat(code)
-                    return
+                    chosenStat = code
+                    break
                 elseif strictPriority then
                     return
                 end
             end
         end
-        return
-    end
-
-    local bestStat = nil
-    local bestPrice = math.huge
-    for _, code in ipairs(allowed) do
-        local price = UpgradeService.getUpgradeInfo(code)
-        if price > 0 and (tokens - price) >= reserve and price < bestPrice then
-            bestPrice = price
-            bestStat = code
+    else
+        local bestPrice = math.huge
+        for _, code in ipairs(allowed) do
+            local price = UpgradeService.getUpgradeInfo(code)
+            if price > 0 and (upgradeBackoffUntil[code] or 0) <= now and (tokens - price) >= reserve and price < bestPrice then
+                bestPrice = price
+                chosenStat = code
+            end
         end
     end
-    if bestStat then
+    if chosenStat then
         lastUpgradeAt = now
-        UpgradeService.upgradeStat(bestStat)
+        task.spawn(function()
+            pcall(UpgradeService.upgradeStat, chosenStat)
+        end)
     end
 end
 
 function UpgradeService.destroy()
+    isUpgrading = false
+    upgradeBackoffUntil = {}
 end
 
 return UpgradeService
