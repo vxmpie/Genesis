@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src,
+        and '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4191,10 +4191,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.0.5"' in build_src
-        and "v7.0.5" in init_src
-        and '"v7.0.5"' in watcher_src
-        and "v7.0.5" in tab_sys_src,
+        and '"v7.1.0"' in build_src
+        and "v7.1.0" in init_src
+        and '"v7.1.0"' in watcher_src
+        and "v7.1.0" in tab_sys_src,
     )
 
 
@@ -4603,10 +4603,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src
-        and 'or "v7.0.5"' in sy_ui_src,
+        and '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
     )
 
 
@@ -4671,15 +4671,15 @@ def test_v7_0_1_audit_hotfixes() -> None:
         and "sumClearSec = sumClearSec + clearSec + 0.60" in prune_block
         and "trialRate > selectedRate * 1.02" in prune_block
         and "under 25%" not in cb_ui_src
-        and "Marginal-Yield Cycle Optimizer" in cb_ui_src,
+        and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src,
     )
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src
-        and 'or "v7.0.5"' in sy_ui_src,
+        '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
     )
 
 
@@ -4758,10 +4758,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src
-        and 'or "v7.0.5"' in sy_ui_src,
+        '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
     )
 
 
@@ -4832,10 +4832,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src
-        and 'or "v7.0.5"' in sy_ui_src,
+        '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
     )
 
 
@@ -4946,10 +4946,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src
-        and 'or "v7.0.5"' in sy_ui_src,
+        '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
     )
 
 
@@ -5037,10 +5037,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.5"' in build_src
-        and "Genesis Hub SPTS v7.0.5 initialized" in init_src
-        and 'or "v7.0.5"' in watcher_src
-        and 'or "v7.0.5"' in sy_ui_src,
+        '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
     )
 
 
@@ -5304,8 +5304,85 @@ def test_phase4_v1_35_power_f2p_timecoin() -> None:
     )
 
 
+def test_phase5_v1_35_predictive_and_sniper() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_SRC.parent / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 5 Config: cb_predictive_combat (true) and cb_glass_cannon_sniper (false) defined",
+        "cb_predictive_combat = true," in cfg_src
+        and "cb_glass_cannon_sniper = false," in cfg_src,
+    )
+
+    is_safe_block = combat_src.split("function CombatService.isZoneSafe(zone)", 1)[1].split(
+        "local function isLocalInvisible()", 1
+    )[0]
+    attack_block = combat_src.split("local function attackMob(", 1)[1].split(
+        "function CombatService.getHuntIndexTelemetryText()", 1
+    )[0]
+    sniper_block = combat_src.split("local function stepGlassCannonSniper(", 1)[1].split(
+        "function CombatService.getSniperStats()", 1
+    )[0]
+    destroy_block = combat_src.split("function CombatService.destroy()", 1)[1]
+
+    check(
+        "Phase 5 Predictive Combat: 0.65s softDeadUntil lock & non-soft-dead routing without weakening isZoneSafe",
+        "softDeadLockSec = 0.65" in combat_src
+        and "softDeadUntil = {}" in combat_src
+        and "local function pruneSoftDead(now)" in combat_src
+        and "local function isMobSoftDead(mobModel, now)" in combat_src
+        and "local function markSoftDead(mobModel, now)" in combat_src
+        and "local function markAoeSoftDead(" in combat_src
+        and "filterPreferNonSoftDead(" in combat_src
+        and "isMobSoftDead(" in attack_block
+        and "markSoftDead(" in attack_block
+        and "markAoeSoftDead(" in attack_block
+        and "v3State.softDeadUntil[mob] = nil" in combat_src
+        and "v3State.softDeadUntil = {}" in destroy_block
+        and "cb_glass_cannon_sniper" not in is_safe_block
+        and "isZoneSniperEligible" not in is_safe_block,
+    )
+
+    check(
+        "Phase 5 Glass-Cannon Sniper: eligibility, Invis/HP>=85% guards, same-frame Sky Perch retreat, & stats",
+        "function CombatService.isZoneSniperEligible(zone, readOnly)" in combat_src
+        and "local function findBestSniperSkill(zone, unlocked, pp)" in combat_src
+        and "local function stepGlassCannonSniper(" in combat_src
+        and "function CombatService.getSniperStats()" in combat_src
+        and "isLocalInvisible()" in sniper_block
+        and '{ "Skill_Invisible" }' in sniper_block
+        and "hpPct < 85" in sniper_block
+        and '"Skill_Special", sniperSkillId, aimArg' in sniper_block
+        and "Movement.tpToSkyPerch()" in sniper_block
+        and "sniper.retreats = (sniper.retreats or 0) + 1" in sniper_block
+        and "Skill_KillingIntent_Start" not in sniper_block
+        and "Skill_Punch" not in sniper_block
+        and "Skill_SlamHammer" not in sniper_block
+        and sniper_block.index('fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })')
+        < sniper_block.index("sniper.retreats = (sniper.retreats or 0) + 1"),
+    )
+
+    check(
+        "Phase 5 UI & Telemetry: toggles, updated prune tooltip, watcher exports & v7.1.0 bump",
+        'Theme.addToggle(box, "cb_predictive_combat"' in cb_ui_src
+        and 'Theme.addToggle(box, "cb_glass_cannon_sniper"' in cb_ui_src
+        and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
+        and "combatPhase5 = combatPhase5" in watcher_src
+        and "perfStats = perfStats" in watcher_src
+        and '"version": "v7.1.0"' in build_src
+        and "Genesis Hub SPTS v7.1.0 initialized" in init_src
+        and 'or "v7.1.0"' in watcher_src
+        and 'or "v7.1.0"' in sy_ui_src,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.0.5 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.1.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -5373,6 +5450,7 @@ def main() -> int:
     test_phase2_v1_35_runtime_hygiene()
     test_phase3_v1_35_smart_farming_engine()
     test_phase4_v1_35_power_f2p_timecoin()
+    test_phase5_v1_35_predictive_and_sniper()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

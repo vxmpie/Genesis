@@ -146,6 +146,8 @@ local DEFAULTS = {
     cb_protect_alive_time = true,
     cb_avoid_unsafe_neighbor = true,
     cb_hold_dumbbell = false,
+    cb_predictive_combat = true,
+    cb_glass_cannon_sniper = false,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,

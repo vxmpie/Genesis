@@ -743,6 +743,8 @@ function Watcher.dumpNow()
     end
     local blitzYield = nil
     local nextZoneReadiness = nil
+    local combatPhase5 = nil
+    local perfStats = nil
     local okCs, cs = pcall(require, "services/combat_service")
     if okCs and type(cs) == "table" then
         if type(cs.getBlitzYieldSummary) == "function" then
@@ -757,6 +759,19 @@ function Watcher.dumpNow()
                 nextZoneReadiness = nzRes
             end
         end
+        if type(cs.getSniperStats) == "function" then
+            local okP5, p5Res = pcall(cs.getSniperStats)
+            if okP5 then
+                combatPhase5 = p5Res
+            end
+        end
+    end
+    local okPs, ps = pcall(require, "services/perf_service")
+    if okPs and type(ps) == "table" and type(ps.getStats) == "function" then
+        local okPerf, perfRes = pcall(ps.getStats)
+        if okPerf then
+            perfStats = perfRes
+        end
     end
 
     local klSummary = KillLogService.getThreatSummary()
@@ -764,7 +779,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -813,6 +828,8 @@ function Watcher.dumpNow()
         tokenRoi = tokenRoi,
         blitzYield = blitzYield,
         nextZoneReadiness = nextZoneReadiness,
+        combatPhase5 = combatPhase5,
+        perfStats = perfStats,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
@@ -1163,7 +1180,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
