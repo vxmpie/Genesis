@@ -1124,7 +1124,30 @@ def _build_device_game_fields(device_idx: int, saved_username: str) -> dict:
     target_place_id = get_instance_place_id(device_idx)
     target_game_name = get_game_name_for_place_id(target_place_id)
     live_pres = _instance_live_presence.get(str(device_idx)) or {}
-    presence_status = live_pres.get("presence_status", "Offline" if saved_username else "Manual")
+    presence_status = live_pres.get("presence_status")
+    if not presence_status:
+        now = time.time()
+        serial = f"127.0.0.1:{get_adb_port_for_instance(device_idx)}"
+        hb = _bot_heartbeats.get(serial)
+        hb_fresh = bool(hb) and (now - float(hb.get("last_seen", 0) or 0) <= 45)
+        wd_state = get_watchdog_state(serial)
+        if hb_fresh:
+            presence_status = "InGame"
+        elif wd_state.last_checked > 0 and wd_state.state in (
+            "healthy",
+            "grace_period",
+            "recovering",
+            "suspect",
+        ):
+            presence_status = "Running"
+        elif wd_state.last_checked > 0 and wd_state.state == "unfocused":
+            presence_status = "Background"
+        elif wd_state.last_checked > 0 and wd_state.state == "process_dead":
+            presence_status = "Stopped"
+        elif not saved_username:
+            presence_status = "Manual"
+        else:
+            presence_status = "Unknown"
     live_is_in_game = presence_status == "InGame"
     raw_live_place = live_pres.get("place_id")
     try:

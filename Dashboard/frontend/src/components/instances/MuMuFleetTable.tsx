@@ -37,9 +37,12 @@ interface MuMuFleetTableProps {
 function getPresenceTone(status: string): SemanticTone {
   switch (status) {
     case 'InGame':
+    case 'Running':
       return 'ok';
     case 'Online':
       return 'info';
+    case 'Background':
+      return 'warn';
     case 'InStudio':
       return 'accent';
     default:

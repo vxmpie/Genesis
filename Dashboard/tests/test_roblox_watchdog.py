@@ -762,6 +762,26 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 mm.set_instance_server_mode(1, "invalid_mode")
 
+    def test_build_device_game_fields_does_not_falsely_report_offline_on_missing_presence(self) -> None:
+        serial = f"127.0.0.1:{mm.get_adb_port_for_instance(2)}"
+        mm._instance_live_presence.clear()
+        rw.clear_watchdog_state(serial)
+
+        fields_unknown = mm._build_device_game_fields(2, "1_Marple")
+        self.assertEqual(fields_unknown["presence_status"], "Unknown")
+
+        rw.update_watchdog_state(serial, state="healthy", last_checked=1000.0)
+        fields_running = mm._build_device_game_fields(2, "1_Marple")
+        self.assertEqual(fields_running["presence_status"], "Running")
+
+        rw.update_watchdog_state(serial, state="unfocused", last_checked=1020.0)
+        fields_bg = mm._build_device_game_fields(2, "1_Marple")
+        self.assertEqual(fields_bg["presence_status"], "Background")
+
+        rw.update_watchdog_state(serial, state="process_dead", last_checked=1040.0)
+        fields_stopped = mm._build_device_game_fields(2, "1_Marple")
+        self.assertEqual(fields_stopped["presence_status"], "Stopped")
+
 
 if __name__ == "__main__":
     unittest.main()
