@@ -1156,38 +1156,41 @@ function Watcher.runSelfTest(services)
         record("DodgeService.Status", true, dodgeSvc.getStats())
     end
 
-    if type(svc.getChromeDiagnostics) == "function" then
-        local okChrome, chrome = pcall(svc.getChromeDiagnostics)
-        if okChrome and type(chrome) == "table" then
-            if chrome.isFallback == true then
-                record("UI.ChromeSanity", true, { skipped = "fallback_hub" })
-            else
-                local chromeOk = (chrome.mainFrameFound == true)
-                    and (chrome.goldRimVisible == true)
-                    and (chrome.titleFound == true)
-                    and (chrome.titleTextFits == true)
-                record("UI.ChromeSanity", chromeOk, chrome)
-            end
-        else
-            record("UI.ChromeSanity", false, { error = tostring(chrome) })
-        end
-    end
-
-    local uiVisible = false
+    local uiVisible = true
     local uiRefresh = nil
-    if type(svc.getUiRefreshHealth) == "function" then
-        local okRh, rh = pcall(svc.getUiRefreshHealth)
-        if okRh and type(rh) == "table" then
-            uiRefresh = rh
-        end
-    end
     if type(perfMetaProvider) == "function" then
         local okMeta, meta = pcall(perfMetaProvider)
         if okMeta and type(meta) == "table" then
             uiVisible = meta.uiVisible == true
-            if uiRefresh == nil and type(meta.uiRefresh) == "table" then
+            if type(meta.uiRefresh) == "table" then
                 uiRefresh = meta.uiRefresh
             end
+        end
+    end
+
+    if type(svc.getChromeDiagnostics) == "function" then
+        local okChrome, chrome = pcall(svc.getChromeDiagnostics)
+        if okChrome and type(chrome) == "table" then
+            if chrome.isFallback == true then
+                record("UI.ChromeSanity", true, { skipped = "fallback_hub", uiVisible = uiVisible })
+            else
+                local rimOk = (not uiVisible) or (chrome.goldRimVisible == true)
+                local chromeOk = (chrome.mainFrameFound == true)
+                    and rimOk
+                    and (chrome.titleFound == true)
+                    and (chrome.titleTextFits == true)
+                chrome.uiVisible = uiVisible
+                record("UI.ChromeSanity", chromeOk, chrome)
+            end
+        else
+            record("UI.ChromeSanity", false, { error = tostring(chrome), uiVisible = uiVisible })
+        end
+    end
+
+    if type(svc.getUiRefreshHealth) == "function" then
+        local okRh, rh = pcall(svc.getUiRefreshHealth)
+        if okRh and type(rh) == "table" then
+            uiRefresh = rh
         end
     end
     if type(uiRefresh) == "table" then

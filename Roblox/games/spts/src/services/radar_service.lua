@@ -12,7 +12,10 @@ local Watcher = require("watcher")
 -- --- Module ---
 local RadarService = {}
 
-RadarService.INSPECT_TOOLTIP = "Uses real replicated MaxHP and decoded SPTS_CP / SPTS_MK Total Power (no spoofable Rank Badge)."
+RadarService.INSPECT_TOOLTIP = "Uses real replicated MaxHP, multi-signal Power Intel (SPTS_CP/MK, SPTS_Invisible PP, Leaderboard TP), and raw PP Soul thresholds (no spoofable Rank Badge)."
+
+local PVP_SOUL_DRAIN_RATIO = 10
+local PVP_SOUL_MELT_RATIO = 111
 
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
@@ -126,13 +129,13 @@ function RadarService.inspectPlayer(plr)
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
-    local estTotalPower, rawLog = State.getPlayerDecodedPower(plr)
+    local estTotalPower, rawLog, powerSource = State.getPlayerDecodedPower(plr)
     local powerRatio = State.getPlayerPowerRatio(plr)
     local isGlassCannon = (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
-    local isInvisible = type(invisAttr) == "number" and invisAttr > 0
+    local isInvisible = State.isPlayerInvisible(plr)
 
     local equipped = {}
     if char then
@@ -152,10 +155,13 @@ function RadarService.inspectPlayer(plr)
 
     local dmgMult = State.getDamageMultiplier()
     local localFS = State.getStat("FS") * dmgMult
-    local localPP = State.getStat("PP") * dmgMult
+    local rawLocalPP = State.getStat("PP")
+    local localPP = rawLocalPP * dmgMult
     local unlocked = Registry.getUnlockedSkills()
     local hasSoul = unlocked and unlocked.SoulAttack == true
-    local effectiveOffense = hasSoul and math.max(localFS, localPP * 0.5) or localFS
+    local effectiveOffense = hasSoul and math.max(localFS, rawLocalPP * 0.5) or localFS
+    local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
+    local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
@@ -164,10 +170,12 @@ function RadarService.inspectPlayer(plr)
         verdictColor = "#60A5FA"
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * 2
-        local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
-        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP >= enemyInvisPP * 10
-        if fsOneShot or ppMelt then
-            if ppMelt and ((not fsOneShot) or localPP > localFS) then
+        local ppMelt = hasSoul and enemyInvisPP ~= nil and rawLocalPP >= (enemyInvisPP * PVP_SOUL_MELT_RATIO)
+        if enemyCanMeltUs then
+            verdict = "HIGH REFLECT / DANGER"
+            verdictColor = "#F87171"
+        elseif fsOneShot or ppMelt then
+            if ppMelt and ((not fsOneShot) or rawLocalPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
             else
                 verdict = "YOU CAN 1-SHOT (FS)"
@@ -180,7 +188,7 @@ function RadarService.inspectPlayer(plr)
             verdict = "HIGH REFLECT / DANGER"
             verdictColor = "#F87171"
         end
-        if powerRatio ~= nil then
+        if powerRatio ~= nil and (not enemyCanMeltUs) then
             if powerRatio >= 1.5 and (not fsOneShot) and (not ppMelt) then
                 verdict = "HIGH REFLECT / DANGER"
                 verdictColor = "#F87171"
@@ -206,8 +214,10 @@ function RadarService.inspectPlayer(plr)
         maxHp = maxHp,
         estTotalPower = estTotalPower,
         rawLog = rawLog,
+        powerSource = powerSource,
         powerRatio = powerRatio,
         isGlassCannon = isGlassCannon,
+        enemyCanMeltUs = enemyCanMeltUs,
         effectiveOffense = effectiveOffense,
         dist = dist,
         inSafeZone = inSafeZone,

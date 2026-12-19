@@ -106,6 +106,12 @@ local timeCoinState = {
     loaded = false,
     passes = {},
 }
+local powerIntelCache = {
+    lbMap = {},
+    lbRefreshedAt = 0,
+    lbCount = 0,
+    lbIntervalSec = 45,
+}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -325,6 +331,38 @@ local function extractTrailingNumberToken(text)
 end
 
 -- --- Player & Character Helpers ---
+function State.isPlayerInvisible(plr)
+    if typeof(plr) ~= "Instance" or not plr:IsA("Player") then
+        return false
+    end
+    local okAttr, attr = pcall(function()
+        return plr:GetAttribute("SPTS_Invisible")
+    end)
+    if okAttr then
+        if (type(attr) == "number" and attr > 0) or attr == true then
+            return true
+        end
+        if attr == 0 or attr == false then
+            return false
+        end
+    end
+    local char = plr.Character
+    if not char then
+        return false
+    end
+    for _, partName in ipairs({ "UpperTorso", "Torso", "LowerTorso", "LeftUpperArm", "Left Arm" }) do
+        local part = char:FindFirstChild(partName)
+        if part and part:IsA("BasePart") and part.Transparency >= 0.5 then
+            return true
+        end
+    end
+    return false
+end
+
+function State.isLocalInvisible()
+    return State.isPlayerInvisible(LocalPlayer)
+end
+
 function State.getCharacter()
     return LocalPlayer and LocalPlayer.Character or nil
 end
@@ -465,21 +503,128 @@ function State.getPlayerRawPowerValues(plrOrChar)
     return nil, nil, nil
 end
 
+local function refreshTotalPowerLeaderboard(now)
+    local curNow = tonumber(now) or os.clock()
+    if powerIntelCache.lbRefreshedAt > 0 and (curNow - powerIntelCache.lbRefreshedAt) < powerIntelCache.lbIntervalSec then
+        return
+    end
+    powerIntelCache.lbRefreshedAt = curNow
+    local newMap = {}
+    local count = 0
+    pcall(function()
+        local ws = game:GetService("Workspace")
+        local lbFolder = ws and ws:FindFirstChild("Leaderboards")
+        if not lbFolder then
+            return
+        end
+        local tpPart = lbFolder:FindFirstChild("TotalPowerLeaderBoardPart")
+            or lbFolder:FindFirstChild("TotalPowerLeaderboardPart")
+            or lbFolder:FindFirstChild("TotalPower")
+        if not tpPart then
+            for _, child in ipairs(lbFolder:GetChildren()) do
+                local n = string.lower(tostring(child.Name or ""))
+                if string.find(n, "totalpower", 1, true) or string.find(n, "total_power", 1, true) then
+                    tpPart = child
+                    break
+                end
+            end
+        end
+        if not tpPart then
+            return
+        end
+        local rowNames = {}
+        local rowPowers = {}
+        for _, desc in ipairs(tpPart:GetDescendants()) do
+            if desc:IsA("TextLabel") then
+                local txt = tostring(desc.Text or "")
+                if #txt > 0 then
+                    local parentKey = desc.Parent
+                    local nm = string.lower(tostring(desc.Name or ""))
+                    if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
+                        rowNames[parentKey] = txt
+                    elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                        local parsed = State.parseShorthand(txt)
+                        if parsed and parsed > 0 and parsed == parsed and parsed ~= math.huge then
+                            rowPowers[parentKey] = parsed
+                        end
+                    end
+                end
+            end
+        end
+        for parentKey, rawName in pairs(rowNames) do
+            local pVal = rowPowers[parentKey]
+            if pVal and pVal > 0 then
+                local cleanName = string.lower(string.match(rawName, "^%s*(.-)%s*$") or rawName)
+                cleanName = string.gsub(cleanName, "^@", "")
+                if #cleanName > 0 and newMap[cleanName] == nil then
+                    newMap[cleanName] = pVal
+                    count = count + 1
+                end
+            end
+        end
+    end)
+    if count > 0 or powerIntelCache.lbCount == 0 then
+        powerIntelCache.lbMap = newMap
+        powerIntelCache.lbCount = count
+    end
+end
+
+function State.getLeaderboardPowerCount()
+    return powerIntelCache.lbCount or 0
+end
+
 function State.getPlayerDecodedPower(plrOrChar)
     local cp, mk = State.getPlayerRawPowerValues(plrOrChar)
-    if not cp or not mk or cp ~= cp or mk ~= mk or cp == math.huge or cp == -math.huge or mk == math.huge or mk == -math.huge then
-        return nil, nil
+    if cp and mk and cp == cp and mk == mk and cp ~= math.huge and cp ~= -math.huge and mk ~= math.huge and mk ~= -math.huge then
+        local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
+        if rawLog == rawLog and rawLog ~= math.huge and rawLog ~= -math.huge then
+            local clampedLog = math.clamp(rawLog, -308, 308)
+            local estTotalPower = 10 ^ clampedLog
+            if estTotalPower == estTotalPower and estTotalPower ~= math.huge and estTotalPower ~= -math.huge then
+                return estTotalPower, rawLog, "SPTS_CP/MK"
+            end
+            return nil, rawLog, "SPTS_CP/MK"
+        end
     end
-    local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
-    if rawLog ~= rawLog or rawLog == math.huge or rawLog == -math.huge then
-        return nil, nil
+    local plr = nil
+    local char = nil
+    if typeof(plrOrChar) == "Instance" then
+        if plrOrChar:IsA("Player") then
+            plr = plrOrChar
+            char = plrOrChar.Character
+        elseif plrOrChar:IsA("Model") then
+            char = plrOrChar
+            pcall(function()
+                plr = Players:GetPlayerFromCharacter(char)
+            end)
+        end
     end
-    local clampedLog = math.clamp(rawLog, -308, 308)
-    local estTotalPower = 10 ^ clampedLog
-    if estTotalPower ~= estTotalPower or estTotalPower == math.huge or estTotalPower == -math.huge then
-        return nil, rawLog
+    if plr then
+        local okInv, invisAttr = pcall(function()
+            return plr:GetAttribute("SPTS_Invisible")
+        end)
+        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
+            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
+            local estTP = math.max(invisAttr, realMaxHp > 0 and (realMaxHp / 10) or 0)
+            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
+                return estTP, math.log10(math.max(estTP, 1)), "SPTS_Invisible"
+            end
+        end
+        refreshTotalPowerLeaderboard(os.clock())
+        local lbTp = nil
+        local lowerName = string.lower(tostring(plr.Name or ""))
+        local lowerDisplay = string.lower(tostring(plr.DisplayName or ""))
+        if #lowerName > 0 then
+            lbTp = powerIntelCache.lbMap[lowerName]
+        end
+        if lbTp == nil and #lowerDisplay > 0 then
+            lbTp = powerIntelCache.lbMap[lowerDisplay]
+        end
+        if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
+            return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
+        end
     end
-    return estTotalPower, rawLog
+    return nil, nil, nil
 end
 
 function State.getPlayerPowerRatio(plr)
@@ -1918,6 +2063,9 @@ function State.destroy()
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}
+    powerIntelCache.lbMap = {}
+    powerIntelCache.lbRefreshedAt = 0
+    powerIntelCache.lbCount = 0
     State.resetRollingSamples()
 end
 

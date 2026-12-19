@@ -4296,7 +4296,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
     check(
         "v7.0 Wave 1: RadarService PP melt, SPTS_Invisible, [MOD], RichText escape, spectate cleanup, airborne skyPlatform",
         "local enemyInvisPP = type(invisAttr) == \"number\" and invisAttr > 0 and invisAttr or nil" in radar_src
-        and "local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP >= enemyInvisPP * 10" in radar_src
+        and "local ppMelt = hasSoul and enemyInvisPP ~= nil and rawLocalPP >= (enemyInvisPP * PVP_SOUL_MELT_RATIO)" in radar_src
         and '"[MOD]"' in radar_src
         and "State.escapeRichText(info.name)" in radar_src
         and "Players.PlayerRemoving:Connect(" in radar_src
@@ -4361,7 +4361,7 @@ def test_v7_0_wave2_ram_fps_and_w1_fixes() -> None:
         and "info.hasData == true or game.PrivateServerId == \"\"" in train_src
         and "local curMs = State.getStat(\"MS\")" in train_src
         and "if doMs then\n        if concurrentMsJfState.lastMs ~= nil" in train_src
-        and "localPP >= enemyInvisPP * 10" in radar_src
+        and "rawLocalPP >= (enemyInvisPP * PVP_SOUL_MELT_RATIO)" in radar_src
         and "State.counterKills" in killlog_src
         and "State.kills" not in killlog_src
         and "cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true" in dumper_src
@@ -5492,6 +5492,66 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
 
 
+def test_v7_2_0_phase1_safety_stealth_power_intel() -> None:
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+
+    invis_block = state_src.split("function State.isPlayerInvisible(plr)", 1)[1].split("function State.getCharacter()", 1)[0]
+    decode_block = state_src.split("function State.getPlayerDecodedPower(plrOrChar)", 1)[1].split("function State.getPlayerPowerRatio(plr)", 1)[0]
+    state_destroy_block = state_src.split("function State.destroy()", 1)[1]
+    check(
+        "v7.2.0 Phase 1: state.lua authoritative Head-proof invisibility & multi-signal power intel",
+        "function State.isPlayerInvisible(plr)" in state_src
+        and "function State.isLocalInvisible()" in state_src
+        and "function State.getLeaderboardPowerCount()" in state_src
+        and 'GetAttribute("SPTS_Invisible")' in invis_block
+        and "Head" not in invis_block
+        and '"UpperTorso"' in invis_block
+        and '"SPTS_CP/MK"' in decode_block
+        and '"SPTS_Invisible"' in decode_block
+        and '"Leaderboard"' in decode_block
+        and "powerIntelCache.lbMap = {}" in state_destroy_block,
+    )
+
+    check(
+        "v7.2.0 Phase 1: radar_service.lua raw PP Soul thresholds & enemyCanMeltUs danger escalation",
+        "local PVP_SOUL_DRAIN_RATIO = 10" in radar_src
+        and "local PVP_SOUL_MELT_RATIO = 111" in radar_src
+        and "local rawLocalPP = State.getStat(\"PP\")" in radar_src
+        and "rawLocalPP >= (enemyInvisPP * PVP_SOUL_MELT_RATIO)" in radar_src
+        and "enemyCanMeltUs" in radar_src
+        and "State.isPlayerInvisible(plr)" in radar_src
+        and "powerSource = powerSource" in radar_src,
+    )
+
+    combat_invis_block = combat_src.split("local function isLocalInvisible()", 1)[1].split("local function findBestSniperSkill(", 1)[0]
+    check(
+        "v7.2.0 Phase 1: train_service, combat_service, & dodge_service Head-proof invis & Soul backlash guards",
+        "State.isLocalInvisible()" in train_src
+        and "head.Transparency < 0.5" not in train_src
+        and "enemyInvisPP >= (myRawPP * 10)" in train_src
+        and "return State.isLocalInvisible()" in combat_invis_block
+        and "Head" not in combat_invis_block
+        and "invisAttr >= (myRawPP * 10)" in dodge_src,
+    )
+
+    chrome_block = watcher_src.split('if type(svc.getChromeDiagnostics) == "function" then', 1)[1].split('if type(svc.getUiRefreshHealth) == "function" then', 1)[0]
+    check(
+        "v7.2.0 Phase 1: watcher.lua UI.ChromeSanity gates goldRimVisible on uiVisible & verify_v135.lua Phase 1/4 telemetry",
+        "local rimOk = (not uiVisible) or (chrome.goldRimVisible == true)" in chrome_block
+        and "chrome.uiVisible = uiVisible" in chrome_block
+        and "isLocalInvisible = safeCall(State.isLocalInvisible) == true" in verify_src
+        and "leaderboardCacheCount" in verify_src
+        and "powerIntelSource" in verify_src
+        and "enemyCanMeltUs" in verify_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.1.1 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5565,6 +5625,7 @@ def main() -> int:
     test_bundle_builds()
     test_verify_v135_harness()
     test_v7_1_1_hotfix_regressions()
+    test_v7_2_0_phase1_safety_stealth_power_intel()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

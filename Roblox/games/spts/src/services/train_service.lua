@@ -3012,7 +3012,12 @@ local function checkProximityThreat()
                     if prof.smartOnly or (stealthActive and not isVillain and not hasSafeShield and distExact > prof.radius) then
                         theirMaxHp = State.getPlayerRealMaxHp(char)
                     end
-                    if distExact > prof.radius and (not isVillain) then
+                    local enemyInvisPP = plr:GetAttribute("SPTS_Invisible")
+                    local myRawPP = tonumber(State.getStat("PP")) or 0
+                    local soulThreat = type(enemyInvisPP) == "number" and myRawPP > 0 and enemyInvisPP >= (myRawPP * 10)
+                    if soulThreat then
+                        isThreat = true
+                    elseif distExact > prof.radius and (not isVillain) then
                         isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                     elseif prof.smartOnly then
                         if not isHostile then
@@ -4011,9 +4016,8 @@ function TrainService.stepSurvival()
         local nowInvis = os.clock()
         if skills.Invisible and (nowInvis - lastInvisAt) >= INVIS_COOLDOWN then
             local char = State.getCharacter()
-            local head = char and char:FindFirstChild("Head")
-            if head and head:IsA("BasePart") then
-                if head.Transparency < 0.5 then
+            if char then
+                if not State.isLocalInvisible() then
                     lastInvisAt = nowInvis
                     State.fireRemote({ "Skill_Invisible" })
                 elseif (nowInvis - lastInvisRefreshAt) >= INVIS_REFRESH_COOLDOWN

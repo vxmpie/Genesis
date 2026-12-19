@@ -141,10 +141,25 @@ local function collectPhase1(trainSvc, dodgeSvc)
         end
     end)
 
+    local lp = Players.LocalPlayer
+    local headTransparency = nil
+    pcall(function()
+        local char = lp and lp.Character
+        local head = char and char:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            headTransparency = head.Transparency
+        end
+    end)
+
     return {
         saveLoaded = safeCall(State.isSaveLoaded) == true,
         dataDesynced = safeCall(State.isDataDesynced) == true,
         restartGui = restartGui,
+        stealth = {
+            isLocalInvisible = safeCall(State.isLocalInvisible) == true,
+            invisAttr = lp and lp:GetAttribute("SPTS_Invisible") or nil,
+            headTransparency = headTransparency,
+        },
         weights = {
             equippedWeight = data and data.EquippedWeight or nil,
             equippedDumbbell = data and (data.EquippedFSWeight or data.FSWeight) or nil,
@@ -296,7 +311,11 @@ local function collectPhase4(radarSvc, upgradeSvc)
     local playersAudit = {}
     for _, plr in ipairs(Players:GetPlayers()) do
         if plr ~= lp then
-            local estTP, rawLog = safeCall(State.getPlayerDecodedPower, plr)
+            local estTP, rawLog, pwrSrc = nil, nil, nil
+            local okDec, dTp, dLog, dSrc = pcall(State.getPlayerDecodedPower, plr)
+            if okDec then
+                estTP, rawLog, pwrSrc = dTp, dLog, dSrc
+            end
             local ratio = safeCall(State.getPlayerPowerRatio, plr)
             local insp = radarSvc and safeCall(radarSvc.inspectPlayer, plr) or nil
             local rawCP, rawMK, rawSrc = nil, nil, nil
@@ -309,11 +328,13 @@ local function collectPhase4(radarSvc, upgradeSvc)
                 rawCP = rawCP,
                 rawMK = rawMK,
                 rawSource = rawSrc,
+                powerSource = pwrSrc or (insp and insp.powerSource) or "none",
                 maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
                 estTotalPower = estTP,
                 rawLog = rawLog,
                 powerRatio = ratio,
                 isGlassCannon = insp and insp.isGlassCannon == true or false,
+                enemyCanMeltUs = insp and insp.enemyCanMeltUs == true or false,
                 verdict = insp and insp.verdict or "",
                 inSafeZone = insp and insp.inSafeZone == true or false,
             })
@@ -321,16 +342,17 @@ local function collectPhase4(radarSvc, upgradeSvc)
     end
 
     local myRawCP, myRawMK, myRawSrc = nil, nil, nil
-    local myEstTP, myRawLog = nil, nil
+    local myEstTP, myRawLog, myPowerSource = nil, nil, nil
     if lp then
         local okRaw, cVal, mVal, sVal = pcall(State.getPlayerRawPowerValues, lp)
         if okRaw then
             myRawCP, myRawMK, myRawSrc = cVal, mVal, sVal
         end
-        local okMy, tpVal, logVal = pcall(State.getPlayerDecodedPower, lp)
+        local okMy, tpVal, logVal, srcVal = pcall(State.getPlayerDecodedPower, lp)
         if okMy then
             myEstTP = tpVal
             myRawLog = logVal
+            myPowerSource = srcVal
         end
     end
 
@@ -342,12 +364,14 @@ local function collectPhase4(radarSvc, upgradeSvc)
 
     return {
         serverPowerAudit = {
+            leaderboardCacheCount = safeCall(State.getLeaderboardPowerCount) or 0,
             otherPlayers = playersAudit,
             localPlayer = {
                 rawCP = myRawCP,
                 rawMK = myRawMK,
                 rawSource = myRawSrc,
                 rawSourceFound = (myRawCP ~= nil and myRawMK ~= nil),
+                powerSource = myPowerSource or "none",
                 myTP = tonumber(safeCall(State.getStat, "TP")) or 0,
                 myMaxHp = tonumber(safeCall(State.getEffectiveMaxHp)) or 0,
                 myEstTP = myEstTP,
@@ -454,6 +478,14 @@ local function buildSummaryChecks(report)
         decodeFinite = isFiniteNumber(lp.myTP)
     end
     record("localPowerDecodeFinite", decodeFinite, lp)
+
+    local pwrSource = tostring(lp.powerSource or "none")
+    local pwrIntelOk = (pwrSource == "SPTS_CP/MK") or (pwrSource == "SPTS_Invisible") or (pwrSource == "Leaderboard")
+    record("powerIntelSource", pwrIntelOk, {
+        source = pwrSource,
+        rawSourceFound = lp.rawSourceFound == true,
+        leaderboardCacheCount = tonumber(report.phase4.serverPowerAudit.leaderboardCacheCount) or 0,
+    })
 
     local sniperOk = true
     local sniperEnabled = report.phase5.sniper.configEnabled == true

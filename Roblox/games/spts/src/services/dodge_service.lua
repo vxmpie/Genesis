@@ -199,6 +199,11 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if pRatio ~= nil and pRatio >= (effPct / 100) then
         return false
     end
+    local invisAttr = attackerPlr:GetAttribute("SPTS_Invisible")
+    local myRawPP = tonumber(State.getStat("PP")) or 0
+    if type(invisAttr) == "number" and myRawPP > 0 and invisAttr >= (myRawPP * 10) then
+        return false
+    end
     return true
 end
 

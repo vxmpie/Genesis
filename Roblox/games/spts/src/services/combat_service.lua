@@ -1244,15 +1244,7 @@ function CombatService.isZoneSafe(zone)
 end
 
 local function isLocalInvisible()
-    local char = State.getCharacter()
-    if char and char:GetAttribute("SPTS_Invisible") == true then
-        return true
-    end
-    local head = char and char:FindFirstChild("Head")
-    if head and head:IsA("BasePart") and head.Transparency >= 0.5 then
-        return true
-    end
-    return false
+    return State.isLocalInvisible()
 end
 
 local function findBestSniperSkill(zone, unlocked, pp)
