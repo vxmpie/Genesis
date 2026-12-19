@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.0.5",
-    commit = "4f0dc9f",
-    builtAt = "2026-12-20 00:17",
+    commit = "523c3eb",
+    builtAt = "2026-12-20 00:26",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "523c3eb", date = "2026-12-20", message = "fix(spts): phase 2 v1.35 cpu kill-switches, fps cap restore, and dodge-safe gc" },
+        { hash = "8373e3a", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for 4f0dc9f" },
         { hash = "4f0dc9f", date = "2026-12-20", message = "fix(spts): harden v1.35 equip verification, boot guard, and dodge filtering" },
         { hash = "ba7dbf7", date = "2026-12-19", message = "fix(spts): v7.0.5 fix parallel blitz pruning, CreateDamageBbGui false-hop guard, & KillLog defeat sort" },
         { hash = "0321475", date = "2026-12-19", message = "fix(spts): v7.0.4 fix frozen ui_refresh, CreateDamageBbGui/SpecialVFX/SafeZone/reflect deaths, & death forensics" },
         { hash = "53940c0", date = "2026-12-19", message = "fix(watchdog): derive presence fallback from live watchdog state instead of Offline" },
         { hash = "506fe2e", date = "2026-12-19", message = "fix(watchdog): enforce disconnect-only rejoin and add server join modes" },
         { hash = "58941f0", date = "2026-12-19", message = "fix(spts): v7.0.3 0ms SafeZone escape, Hero/Innocent & UseSkill dodge fix, & Shard Blitz minKeep floor" },
-        { hash = "3c5cfa1", date = "2026-12-19", message = "fix(spts): v7.0.2 harden anti-explosion dodge, villain/glass-cannon prox guard, SpecialVFX cast dodge, & blitz wait height" },
-        { hash = "ca2e7f4", date = "2026-12-19", message = "fix(spts): v7.0.1 hotfix table-packed Inv_Handler, Wing collections, Panic Hide float restore, SpecialNpc talk guard, & Blitz prune" },
     },
 }
 end
@@ -20825,6 +20825,22 @@ local SKILL_DEBRIS_NAMES = {
     ShockwaveRing = true,
     LightningPart = true,
     ImpactFlash = true,
+    Afterimage = true,
+    SpecialSkillVFX_Point = true,
+}
+
+local PHASE2_LIMITS = {
+    MAX_EFFECT_QUEUE = 256,
+    MAX_DROP_CONN_QUEUE = 128,
+    EFFECT_QUEUE_TTL_SEC = 3.5,
+    STALE_EFFECT_TTL_SEC = 6.5,
+    DROP_CONN_TTL_SEC = 4.0,
+}
+
+local RANK_OVERHEAD_TAGS = {
+    SPTS_PN_BG = true,
+    SPTS_RK_BG = true,
+    SPTS_LT_BG = true,
 }
 
 -- --- Module ---
@@ -20860,6 +20876,18 @@ local hideDropVfxApplied = false
 local lowHpActive = false
 local lastGcStepAt = 0
 local lastChainPurgeAt = 0
+local cpuKillState = {
+    parkedTextures = {},
+    disabledRankFx = {},
+    disabledGradients = {},
+    playerAddedConn = nil,
+    playerRemovingConn = nil,
+    playerConns = {},
+    charDescConns = {},
+    effectFirstSeenAt = setmetatable({}, { __mode = "k" }),
+    cpuFxSuppressedCount = 0,
+    staleEffectsPurged = 0,
+}
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -20872,42 +20900,51 @@ function PerfService.setNotifier(fn)
     notifier = fn
 end
 
-local function applyFpsCapFor3d(disabled)
-    if disabled and universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
+local function resolveNon15FpsCap()
+    if savedFpsCapBefore3d ~= nil and tostring(savedFpsCapBefore3d) ~= "15" then
+        return tostring(savedFpsCapBefore3d)
+    end
+    if universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
         local okMeta, meta = pcall(universalCtrl.getPerfMeta)
         if okMeta and type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15" then
             savedFpsCapBefore3d = tostring(meta.fpsCap)
+            return tostring(meta.fpsCap)
         end
     end
-    local capStr = disabled and "15" or "60"
-    if (not disabled) and savedFpsCapBefore3d ~= nil and tostring(savedFpsCapBefore3d) ~= "15" then
-        capStr = tostring(savedFpsCapBefore3d)
+    return "60"
+end
+
+local function applyFpsCapFor3d(disabled)
+    if disabled then
+        if universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
+            local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+            if okMeta and type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15" then
+                savedFpsCapBefore3d = tostring(meta.fpsCap)
+            end
+        end
+        if type(setfpscap) == "function" then
+            pcall(setfpscap, 15)
+        end
+        return
     end
-    local capNum = disabled and 15 or (tonumber(capStr) or 60)
+    local capStr = resolveNon15FpsCap()
+    local capNum = (capStr == "Unlimited") and 0 or (tonumber(capStr) or 60)
     if universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, capStr)
-    elseif type(setfpscap) == "function" then
-        pcall(setfpscap, capNum)
+    end
+    if type(setfpscap) == "function" then
+        pcall(setfpscap, capNum <= 0 and 0 or capNum)
     end
 end
 
 function PerfService.setUniversalController(ctrl)
     universalCtrl = ctrl
-    if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
-        pcall(universalCtrl.setFpsCap, "15")
-    elseif renderDisabled == false and Config.get("perf_3d_disabled") ~= true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
-        local targetCap = (savedFpsCapBefore3d and tostring(savedFpsCapBefore3d) ~= "15") and tostring(savedFpsCapBefore3d) or "60"
-        if type(universalCtrl.getPerfMeta) == "function" then
-            local okMeta, meta = pcall(universalCtrl.getPerfMeta)
-            if okMeta and type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15" then
-                targetCap = tostring(meta.fpsCap)
-            end
-        end
-        pcall(universalCtrl.setFpsCap, targetCap)
+    if renderDisabled == true then
         if type(setfpscap) == "function" then
-            local capNum = (targetCap == "Unlimited") and 0 or (tonumber(targetCap) or 60)
-            pcall(setfpscap, capNum <= 0 and 0 or capNum)
+            pcall(setfpscap, 15)
         end
+    elseif renderDisabled == false and Config.get("perf_3d_disabled") ~= true then
+        applyFpsCapFor3d(false)
     end
     if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
         pcall(universalCtrl.setHidePlayers, true)
@@ -21011,6 +21048,16 @@ local function cleanDirectSkillDebris()
     return count
 end
 
+local function pushBoundedQueue(queue, entry, maxLen, onEvict)
+    while #queue >= maxLen do
+        local evicted = table.remove(queue, 1)
+        if evicted and type(onEvict) == "function" then
+            onEvict(evicted)
+        end
+    end
+    table.insert(queue, entry)
+end
+
 local function sweepEffectExpiryQueue(now)
     local effects = Workspace:FindFirstChild("Effects")
     local writeIdx = 1
@@ -21025,7 +21072,10 @@ local function sweepEffectExpiryQueue(now)
                 pcall(function()
                     inst:Destroy()
                 end)
+                nukedCount = nukedCount + 1
+                cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
             end
+            cpuKillState.effectFirstSeenAt[inst] = nil
             count = count + 1
         else
             effectExpiryQueue[writeIdx] = entry
@@ -21034,6 +21084,22 @@ local function sweepEffectExpiryQueue(now)
     end
     for i = writeIdx, #effectExpiryQueue do
         effectExpiryQueue[i] = nil
+    end
+    if effects and isDodgeTrackingActive() then
+        for _, child in ipairs(effects:GetChildren()) do
+            local seenAt = cpuKillState.effectFirstSeenAt[child]
+            if seenAt == nil then
+                cpuKillState.effectFirstSeenAt[child] = now
+            elseif (now - seenAt) >= PHASE2_LIMITS.STALE_EFFECT_TTL_SEC then
+                pcall(function()
+                    child:Destroy()
+                end)
+                cpuKillState.effectFirstSeenAt[child] = nil
+                nukedCount = nukedCount + 1
+                cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                count = count + 1
+            end
+        end
     end
     return count
 end
@@ -21240,15 +21306,16 @@ function PerfService.applyVfxNuke(enabled)
                 return
             end
             if isDodgeTrackingActive() then
+                cpuKillState.effectFirstSeenAt[child] = os.clock()
                 task.defer(function()
                     if child and child.Parent then
                         suppressEffectVisuals(child)
                     end
                 end)
-                table.insert(effectExpiryQueue, {
+                pushBoundedQueue(effectExpiryQueue, {
                     inst = child,
-                    expireAt = os.clock() + 3.5,
-                })
+                    expireAt = os.clock() + PHASE2_LIMITS.EFFECT_QUEUE_TTL_SEC,
+                }, PHASE2_LIMITS.MAX_EFFECT_QUEUE)
             else
                 task.defer(function()
                     pcall(function()
@@ -21308,11 +21375,17 @@ local function suppressDropVfxInstance(inst)
         end)
     end)
     if okConn and conn then
-        table.insert(dropConnQueue, {
+        pushBoundedQueue(dropConnQueue, {
             inst = inst,
             conn = conn,
-            expireAt = os.clock() + 4.0,
-        })
+            expireAt = os.clock() + PHASE2_LIMITS.DROP_CONN_TTL_SEC,
+        }, PHASE2_LIMITS.MAX_DROP_CONN_QUEUE, function(evicted)
+            if evicted.conn then
+                pcall(function()
+                    evicted.conn:Disconnect()
+                end)
+            end
+        end)
     end
 end
 
@@ -21748,8 +21821,286 @@ local function disableFxTree(root)
     end
 end
 
+-- --- SPTS v1.35 AFK CPU Kill-Switches ---
+local function parkTextureChildren(container)
+    if not container then
+        return 0
+    end
+    local count = 0
+    for _, child in ipairs(container:GetChildren()) do
+        if child:IsA("Texture") and cpuKillState.parkedTextures[child] == nil then
+            local origParent = child.Parent
+            local ok = pcall(function()
+                child.Parent = nil
+            end)
+            if ok and origParent then
+                cpuKillState.parkedTextures[child] = origParent
+                cpuKillState.cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount + 1
+                count = count + 1
+            end
+        end
+    end
+    return count
+end
+
+local function applyVolcanoLavaKillSwitch()
+    local map = Workspace:FindFirstChild("Map")
+    local volcano = nil
+    local lavaPart2 = nil
+
+    if map then
+        local td = map:FindFirstChild("Training_Decorations")
+        local bt = td and td:FindFirstChild("BodyToughness")
+        volcano = bt and bt:FindFirstChild("Volcano")
+        if not volcano then
+            volcano = map:FindFirstChild("Volcano", true)
+        end
+        local ta = map:FindFirstChild("TrainingArea")
+        lavaPart2 = ta and ta:FindFirstChild("LavaPart2")
+        if not lavaPart2 then
+            lavaPart2 = map:FindFirstChild("LavaPart2", true)
+        end
+    end
+    if not volcano then
+        volcano = Workspace:FindFirstChild("Volcano", true)
+    end
+    if not lavaPart2 then
+        lavaPart2 = Workspace:FindFirstChild("LavaPart2", true)
+    end
+
+    local lava = volcano and volcano:FindFirstChild("Lava")
+    if lava then
+        for _, child in ipairs(lava:GetChildren()) do
+            if child.Name == "LavaPart" then
+                pcall(parkTextureChildren, child)
+            end
+        end
+    end
+    if lavaPart2 then
+        pcall(parkTextureChildren, lavaPart2)
+    end
+end
+
+local function isRankOrSquadBillboard(bb)
+    if not bb or not bb:IsA("BillboardGui") then
+        return false
+    end
+    if RANK_OVERHEAD_TAGS[bb.Name] then
+        return true
+    end
+    local lowerName = string.lower(bb.Name)
+    return string.find(lowerName, "rank", 1, true) ~= nil
+        or string.find(lowerName, "squad", 1, true) ~= nil
+end
+
+local function suppressOverheadCpuNode(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    if inst.Name == "RankFx_Shine" and inst:IsA("GuiObject") then
+        pcall(function()
+            if cpuKillState.disabledRankFx[inst] == nil then
+                cpuKillState.disabledRankFx[inst] = inst.Visible
+                cpuKillState.cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount + 1
+            end
+            inst.Visible = false
+        end)
+        for _, child in ipairs(inst:GetChildren()) do
+            if child:IsA("UIGradient") then
+                pcall(function()
+                    if cpuKillState.disabledGradients[child] == nil then
+                        cpuKillState.disabledGradients[child] = child.Enabled
+                        cpuKillState.cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount + 1
+                    end
+                    child.Enabled = false
+                end)
+            end
+        end
+    elseif inst:IsA("UIGradient") then
+        local cur = inst.Parent
+        local inOverhead = false
+        while cur and cur ~= Workspace and cur ~= game do
+            if isRankOrSquadBillboard(cur) then
+                inOverhead = true
+                break
+            end
+            cur = cur.Parent
+        end
+        if inOverhead then
+            pcall(function()
+                if cpuKillState.disabledGradients[inst] == nil then
+                    cpuKillState.disabledGradients[inst] = inst.Enabled
+                    cpuKillState.cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount + 1
+                end
+                inst.Enabled = false
+            end)
+        end
+    end
+end
+
+local function sweepCharacterOverheadFx(char)
+    if not char then
+        return
+    end
+    for _, desc in ipairs(char:GetDescendants()) do
+        if desc.Name == "RankFx_Shine" or desc:IsA("UIGradient") then
+            suppressOverheadCpuNode(desc)
+        end
+    end
+end
+
+local function disconnectCpuPlayerConns(plr)
+    local dc = cpuKillState.charDescConns[plr]
+    if dc then
+        pcall(function()
+            dc:Disconnect()
+        end)
+        cpuKillState.charDescConns[plr] = nil
+    end
+    local pc = cpuKillState.playerConns[plr]
+    if pc then
+        pcall(function()
+            pc:Disconnect()
+        end)
+        cpuKillState.playerConns[plr] = nil
+    end
+end
+
+local function bindCpuPlayerChar(plr, char)
+    local prevDc = cpuKillState.charDescConns[plr]
+    if prevDc then
+        pcall(function()
+            prevDc:Disconnect()
+        end)
+        cpuKillState.charDescConns[plr] = nil
+    end
+    if not char or not potatoApplied then
+        return
+    end
+    sweepCharacterOverheadFx(char)
+    local ok, conn = pcall(function()
+        return char.DescendantAdded:Connect(function(desc)
+            if potatoApplied and (desc.Name == "RankFx_Shine" or desc:IsA("UIGradient")) then
+                suppressOverheadCpuNode(desc)
+            end
+        end)
+    end)
+    if ok and conn then
+        cpuKillState.charDescConns[plr] = conn
+    end
+end
+
+local function bindCpuPlayer(plr)
+    if not plr or not potatoApplied then
+        return
+    end
+    disconnectCpuPlayerConns(plr)
+    if plr.Character then
+        bindCpuPlayerChar(plr, plr.Character)
+    end
+    local ok, conn = pcall(function()
+        return plr.CharacterAdded:Connect(function(newChar)
+            if potatoApplied then
+                task.defer(bindCpuPlayerChar, plr, newChar)
+            end
+        end)
+    end)
+    if ok and conn then
+        cpuKillState.playerConns[plr] = conn
+    end
+end
+
+local function sweepAllPlayersOverheadFx()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character then
+            pcall(sweepCharacterOverheadFx, plr.Character)
+        end
+    end
+end
+
+local function disconnectCpuKillListeners()
+    if cpuKillState.playerAddedConn then
+        pcall(function()
+            cpuKillState.playerAddedConn:Disconnect()
+        end)
+        cpuKillState.playerAddedConn = nil
+    end
+    if cpuKillState.playerRemovingConn then
+        pcall(function()
+            cpuKillState.playerRemovingConn:Disconnect()
+        end)
+        cpuKillState.playerRemovingConn = nil
+    end
+    for plr in pairs(cpuKillState.playerConns) do
+        disconnectCpuPlayerConns(plr)
+    end
+    for plr, dc in pairs(cpuKillState.charDescConns) do
+        if dc then
+            pcall(function()
+                dc:Disconnect()
+            end)
+        end
+        cpuKillState.charDescConns[plr] = nil
+    end
+end
+
+local function applyRankAndSquadCpuKillSwitch()
+    disconnectCpuKillListeners()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        bindCpuPlayer(plr)
+    end
+    local okAdd, addConn = pcall(function()
+        return Players.PlayerAdded:Connect(function(plr)
+            if potatoApplied then
+                bindCpuPlayer(plr)
+            end
+        end)
+    end)
+    if okAdd and addConn then
+        cpuKillState.playerAddedConn = addConn
+    end
+    local okRem, remConn = pcall(function()
+        return Players.PlayerRemoving:Connect(function(plr)
+            disconnectCpuPlayerConns(plr)
+        end)
+    end)
+    if okRem and remConn then
+        cpuKillState.playerRemovingConn = remConn
+    end
+end
+
+local function restoreCpuKillSwitches()
+    disconnectCpuKillListeners()
+    for tex, origParent in pairs(cpuKillState.parkedTextures) do
+        if tex and origParent and origParent.Parent then
+            pcall(function()
+                tex.Parent = origParent
+            end)
+        end
+        cpuKillState.parkedTextures[tex] = nil
+    end
+    for fx, wasVisible in pairs(cpuKillState.disabledRankFx) do
+        if fx and fx.Parent then
+            pcall(function()
+                fx.Visible = wasVisible
+            end)
+        end
+        cpuKillState.disabledRankFx[fx] = nil
+    end
+    for grad, wasEnabled in pairs(cpuKillState.disabledGradients) do
+        if grad and grad.Parent then
+            pcall(function()
+                grad.Enabled = wasEnabled
+            end)
+        end
+        cpuKillState.disabledGradients[grad] = nil
+    end
+end
+
 local function applyModernNightAndMapKillSwitch(gen)
     pcall(RunService.UnbindFromRenderStep, RunService, "Modern_NightGrade")
+    pcall(applyVolcanoLavaKillSwitch)
+    pcall(applyRankAndSquadCpuKillSwitch)
     for _, tag in ipairs({ "Modern_StreetLight", "Modern_Lantern" }) do
         pcall(function()
             for _, tagged in ipairs(CollectionService:GetTagged(tag)) do
@@ -21791,6 +22142,7 @@ local function applyModernNightAndMapKillSwitch(gen)
 end
 
 local function restoreMapFx()
+    restoreCpuKillSwitches()
     for inst, wasEnabled in pairs(savedMapFx) do
         if inst and inst.Parent then
             pcall(function()
@@ -21879,11 +22231,17 @@ function PerfService.purgeRuntimeGarbage()
     cleaned = cleaned + cleanDirectSkillDebris()
     cleaned = cleaned + sweepEffectExpiryQueue(now)
     cleaned = cleaned + sweepDropConnQueue(now, false)
+    if potatoApplied then
+        pcall(sweepAllPlayersOverheadFx)
+    end
     local effects = Workspace:FindFirstChild("Effects")
     if effects then
         local dodgeActive = isDodgeTrackingActive()
         for _, child in ipairs(effects:GetChildren()) do
             if dodgeActive then
+                if cpuKillState.effectFirstSeenAt[child] == nil then
+                    cpuKillState.effectFirstSeenAt[child] = now
+                end
                 if not suppressedEffects[child] then
                     suppressEffectVisuals(child)
                 end
@@ -21893,7 +22251,13 @@ function PerfService.purgeRuntimeGarbage()
                     nukedCount = nukedCount + 1
                     cleaned = cleaned + 1
                 end)
+                cpuKillState.effectFirstSeenAt[child] = nil
             end
+        end
+    end
+    for inst in pairs(cpuKillState.effectFirstSeenAt) do
+        if not inst or not inst.Parent then
+            cpuKillState.effectFirstSeenAt[inst] = nil
         end
     end
     for inst in pairs(suppressedEffects) do
@@ -21924,6 +22288,8 @@ function PerfService.init()
     end
     if Config.get("perf_3d_disabled") == true then
         PerfService.set3dRenderDisabled(true)
+    else
+        applyFpsCapFor3d(false)
     end
     if Config.get("perf_streamer_privacy") == true then
         PerfService.applyStreamerPrivacy(true)
@@ -21971,6 +22337,8 @@ function PerfService.getStats()
         potatoApplied = potatoApplied,
         renderDisabled = renderDisabled,
         privacyApplied = privacyApplied,
+        cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount,
+        staleEffectsPurged = cpuKillState.staleEffectsPurged,
     }
 end
 
@@ -21989,6 +22357,7 @@ function PerfService.destroy()
         sgConn = nil
     end
     effectExpiryQueue = {}
+    cpuKillState.effectFirstSeenAt = setmetatable({}, { __mode = "k" })
     sweepDropConnQueue(os.clock(), true)
     lowHpActive = false
     disconnectLowHealthGuards()
@@ -22011,8 +22380,10 @@ function PerfService.destroy()
         pcall(function()
             RunService:Set3dRenderingEnabled(true)
         end)
-        applyFpsCapFor3d(false)
         renderDisabled = false
+        applyFpsCapFor3d(false)
+    elseif Config.get("perf_3d_disabled") ~= true then
+        applyFpsCapFor3d(false)
     end
     universalCtrl = nil
     toggleSyncFn = nil
