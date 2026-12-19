@@ -89,6 +89,7 @@ DEFAULT_CONFIG: dict = {
         "game_presets": [],
         "instance_places": {},
         "instance_usernames": {},
+        "instance_server_modes": {},
         "recovery_grace_seconds": 90,
         "ocr_safety_interval_ticks": 4,
         "max_consecutive_failures": 3,
@@ -272,6 +273,7 @@ def mask_config_for_client(cfg: dict | None = None) -> dict:
         mumu_cfg.setdefault("game_presets", [])
         mumu_cfg.setdefault("instance_places", {})
         mumu_cfg.setdefault("instance_usernames", {})
+        mumu_cfg.setdefault("instance_server_modes", {})
 
         tunnel_cfg = safe_cfg.setdefault("tunnel", {})
         raw_ngrok = str(tunnel_cfg.get("ngrok_authtoken", "") or "").strip()

@@ -27,6 +27,8 @@ import type {
   ProcessTrimResult,
   RamBoostResult,
   RobloxLivePresence,
+  ServerJoinMode,
+  ServerModeUpdateResult,
   SessionSummary,
   ShaderCacheInfo,
   ShadowCleanupResult,
@@ -159,6 +161,7 @@ export type WsServerMessage =
   | { type: 'process_trim_result'; data: ProcessTrimResult }
   | { type: 'process_kill_result'; data: ProcessKillResult }
   | ({ type: 'auto_rejoin_updated' } & AutoRejoinUpdateResult)
+  | ({ type: 'server_mode_updated' } & ServerModeUpdateResult)
   | { type: 'timer_resolution_result'; data: TimerResolutionInfo }
   | { type: 'pcore_affinity_result'; data: CoreAffinityInfo }
   | { type: 'shader_cache_result'; data: ShaderCacheInfo }
@@ -213,6 +216,7 @@ export interface WsCommandMap {
   rejoin_preset: { place_id: number; instance?: number | null };
   set_mumu_username: { instance: number | string; username: string };
   set_auto_rejoin: { instance: number | null; enabled: boolean };
+  set_server_mode: { instance: number; mode: ServerJoinMode };
   defender_status: Record<string, never>;
   quick_scan: Record<string, never>;
   growth_data: Record<string, never>;
@@ -276,6 +280,7 @@ const KNOWN_WS_TYPES: ReadonlySet<string> = new Set([
   'game_presets_updated',
   'mumu_username_set',
   'auto_rejoin_updated',
+  'server_mode_updated',
   'defender_status',
   'quick_scan_result',
   'growth_data',

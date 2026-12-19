@@ -313,6 +313,10 @@ export function App() {
           useDashboardStore.getState().setPendingOp(`rejoin:${instance}`);
           sendCommand('set_auto_rejoin', { instance, enabled: updates.autoRejoin });
         }
+        if (updates.serverMode !== undefined) {
+          useDashboardStore.getState().setPendingOp(`serverMode:${instance}`);
+          sendCommand('set_server_mode', { instance, mode: updates.serverMode });
+        }
       });
     },
     [requireAuthGuard, sendCommand]

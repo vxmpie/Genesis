@@ -22,6 +22,7 @@ import type {
   MuMuHealth,
   NetworkObservatory,
   RobloxLivePresence,
+  ServerModeUpdateResult,
   SessionSummary,
   ShaderCacheInfo,
   ShadowCleanupResult,
@@ -259,6 +260,7 @@ interface DashboardState {
   setLastDeepCleanResult: (res: DeepCleanExecuteResult | null) => void;
   setLastVdiCompactResult: (res: VdiCompactResult | null) => void;
   applyAutoRejoinUpdate: (update: AutoRejoinUpdateResult) => void;
+  applyServerModeUpdate: (update: ServerModeUpdateResult) => void;
   applyGamePresetsUpdate: (presets: GamePreset[], config?: ClientConfig) => void;
   applyInstanceGameUpdate: (
     instance: number | string,
@@ -525,6 +527,35 @@ export const useDashboardStore = create<DashboardState>((set, get) => ({
         : s.mumu;
 
       return { config: nextConfig, mumu: nextMumu };
+    }),
+  applyServerModeUpdate: (update) =>
+    set((s) => {
+      const instKey = String(update.instance);
+      const nextModes = { ...update.instance_server_modes };
+
+      const nextConfig = s.config
+        ? {
+            ...s.config,
+            mumu: {
+              ...s.config.mumu,
+              instance_server_modes: nextModes,
+            },
+          }
+        : s.config;
+
+      const mapDevice = (dev: MuMuDevice): MuMuDevice =>
+        String(dev.index) === instKey ? { ...dev, server_mode: update.mode } : dev;
+
+      const nextMumu = s.mumu
+        ? {
+            ...s.mumu,
+            instance_server_modes: nextModes,
+            devices: s.mumu.devices.map(mapDevice),
+          }
+        : s.mumu;
+
+      const nextEditing = s.editingDevice ? mapDevice(s.editingDevice) : null;
+      return { config: nextConfig, mumu: nextMumu, editingDevice: nextEditing };
     }),
   applyGamePresetsUpdate: (presets, config) =>
     set((s) => {

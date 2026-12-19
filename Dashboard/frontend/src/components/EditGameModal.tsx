@@ -13,16 +13,24 @@ import {
 } from 'lucide-react';
 import { useDashboardStore } from '../store/useDashboard';
 import { parsePositivePlaceId, useRobloxPlaceResolver } from '../hooks/useRobloxPlaceResolver';
-import type { GamePreset, MuMuDevice } from '../types/dashboard';
+import type { GamePreset, MuMuDevice, ServerJoinMode } from '../types/dashboard';
 import { OpsSwitch, StatusBadge, type SemanticTone } from './ui';
 
 export interface GameTargetUpdates {
   placeId?: number;
   username?: string;
   autoRejoin?: boolean;
+  serverMode?: ServerJoinMode;
   saveAsPreset?: boolean;
   presetName?: string;
 }
+
+const SERVER_MODE_OPTIONS: ReadonlyArray<{ value: ServerJoinMode; label: string }> = [
+  { value: 'normal', label: 'Normal' },
+  { value: 'low_pop', label: 'Low Pop' },
+  { value: 'high_pop', label: 'High Pop' },
+  { value: 'low_ping', label: 'Low Ping' },
+];
 
 export interface EditGameModalProps {
   onSave: (instance: number, updates: GameTargetUpdates) => void;
@@ -105,10 +113,16 @@ const EditGameModalInner: React.FC<EditGameModalInnerProps> = ({
   const rowSupported = liveDevice.auto_rejoin !== undefined;
   const globalRejoin = Boolean(mumu?.auto_rejoin_global ?? true);
   const initialAutoRejoin = liveDevice.auto_rejoin ?? true;
+  const initialServerMode: ServerJoinMode =
+    liveDevice.server_mode ??
+    mumu?.instance_server_modes?.[String(liveDevice.index)] ??
+    config?.mumu.instance_server_modes?.[String(liveDevice.index)] ??
+    'normal';
 
   const [placeId, setPlaceId] = useState<string>(initialPlaceId);
   const [username, setUsername] = useState<string>(initialUsername);
   const [autoRejoin, setAutoRejoin] = useState<boolean>(initialAutoRejoin);
+  const [serverMode, setServerMode] = useState<ServerJoinMode>(initialServerMode);
   const [saveAsPreset, setSaveAsPreset] = useState<boolean>(true);
   const [customPresetName, setCustomPresetName] = useState<string>('');
 
@@ -187,6 +201,10 @@ const EditGameModalInner: React.FC<EditGameModalInnerProps> = ({
 
     if (rowSupported && autoRejoin !== initialAutoRejoin) {
       updates.autoRejoin = autoRejoin;
+    }
+
+    if (serverMode !== initialServerMode) {
+      updates.serverMode = serverMode;
     }
 
     if (Object.keys(updates).length > 0) {
@@ -317,6 +335,37 @@ const EditGameModalInner: React.FC<EditGameModalInnerProps> = ({
               tone="ok"
               onChange={setAutoRejoin}
             />
+          </div>
+
+          {/* Server Join Mode */}
+          <div className="p-3 rounded-md bg-ops-inset border border-ops-border space-y-2">
+            <div>
+              <div className="text-xs font-medium text-ops-text">Server Join Mode</div>
+              <div className="text-[11px] text-ops-muted">
+                Applies to Auto-Rejoin, Restart, and Preset Rejoin. Falls back to Normal if Roblox API is unavailable.
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1" role="radiogroup" aria-label="Server Join Mode">
+              {SERVER_MODE_OPTIONS.map((opt) => {
+                const selected = serverMode === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setServerMode(opt.value)}
+                    className={`h-8 rounded-md border text-[11px] font-mono transition-colors ${
+                      selected
+                        ? 'bg-ops-accent/15 border-ops-accent text-ops-text font-semibold'
+                        : 'bg-ops-surface border-ops-border text-ops-secondary hover:border-ops-borderStrong hover:text-ops-text'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           {/* Roblox Username Binding */}

@@ -16,12 +16,16 @@ from backend.core.config import CONFIG, CONFIG_LOCK, save_config
 from backend.core.events import add_event
 from backend.services.discord_notifier import NotificationEvent, notifier
 from backend.services.roblox_watchdog import (
+    VALID_SERVER_MODES,
+    build_roblox_launch_deeplink,
     clear_watchdog_state,
     evaluate_presence_signal,
     get_watchdog_state,
     get_watchdog_status_for_slot,
     mark_recovery_result,
     mark_recovery_started,
+    normalize_server_mode,
+    pick_roblox_server_job_id,
     probe_device_net_bytes,
     probe_roblox_focus_and_display,
     probe_roblox_focused,
@@ -307,6 +311,7 @@ _cached_mumu_health: dict = {
     "game_presets": [],
     "auto_rejoin_global": True,
     "instance_auto_rejoin": {},
+    "instance_server_modes": {},
 }
 
 
@@ -466,6 +471,93 @@ def set_auto_rejoin(instance_idx: int | None, enabled: bool) -> dict:
         "global": global_enabled,
         "instance_auto_rejoin": flags_snap,
     }
+
+
+def get_instance_server_mode(instance_idx: int | str) -> str:
+    with CONFIG_LOCK:
+        raw_modes = CONFIG.get("mumu", {}).get("instance_server_modes", {})
+        if not isinstance(raw_modes, dict):
+            return "normal"
+        return normalize_server_mode(raw_modes.get(str(instance_idx), "normal"))
+
+
+def set_instance_server_mode(instance_idx: int, mode: str) -> dict:
+    if isinstance(instance_idx, bool):
+        raise ValueError("instance must be >= 1")
+    idx = int(instance_idx)
+    if idx < 1:
+        raise ValueError("instance must be >= 1")
+
+    clean_mode = str(mode or "").strip().lower()
+    if clean_mode not in VALID_SERVER_MODES:
+        raise ValueError(f"mode must be one of {', '.join(VALID_SERVER_MODES)}")
+
+    with CONFIG_LOCK:
+        mumu_cfg = CONFIG.setdefault("mumu", {})
+        modes = mumu_cfg.get("instance_server_modes")
+        if not isinstance(modes, dict):
+            modes = {}
+            mumu_cfg["instance_server_modes"] = modes
+        if clean_mode == "normal":
+            modes.pop(str(idx), None)
+        else:
+            modes[str(idx)] = clean_mode
+        save_config(CONFIG)
+        modes_snap = copy.deepcopy(modes)
+
+    with _process_sampler_lock:
+        _cached_mumu_health["instance_server_modes"] = copy.deepcopy(modes_snap)
+        for dev in _cached_mumu_health.get("devices", []):
+            dev_idx = dev.get("index") or dev.get("instance_index")
+            if dev_idx == idx:
+                dev["server_mode"] = clean_mode
+        for inst in _cached_mumu_instances:
+            if inst.get("type") == "Emulator":
+                inst_idx = inst.get("index") or inst.get("instance_index")
+                if inst_idx == idx:
+                    inst["server_mode"] = clean_mode
+
+    add_event("system", f"Instance #{idx} server join mode set to {clean_mode}")
+    return {
+        "instance": idx,
+        "mode": clean_mode,
+        "instance_server_modes": modes_snap,
+    }
+
+
+def _resolve_launch_deeplink_for_instance(
+    instance_idx: int | str,
+    place_id: int,
+) -> tuple[str, str, str]:
+    mode = get_instance_server_mode(instance_idx)
+    if mode == "normal":
+        return (build_roblox_launch_deeplink(place_id), "normal", "normal")
+    job_id, detail = pick_roblox_server_job_id(place_id, mode)
+    deep_link = build_roblox_launch_deeplink(place_id, job_id)
+    return (deep_link, mode, detail)
+
+
+def _build_adb_launch_cmd(adb_path: Path, serial: str, deep_link: str) -> list[str]:
+    if "&" in deep_link:
+        return [
+            str(adb_path),
+            "-s",
+            serial,
+            "shell",
+            f'am start -a android.intent.action.VIEW -d "{deep_link}"',
+        ]
+    return [
+        str(adb_path),
+        "-s",
+        serial,
+        "shell",
+        "am",
+        "start",
+        "-a",
+        "android.intent.action.VIEW",
+        "-d",
+        deep_link,
+    ]
 
 _vm_disk_cache_ref: list = []
 _vm_disk_last_check_ref: str | None = None
@@ -684,6 +776,7 @@ def _sample_all_processes_sync() -> None:
             if is_device:
                 entry["adb_port"] = adb_port
                 entry["auto_rejoin"] = auto_rejoin_val
+                entry["server_mode"] = get_instance_server_mode(device_idx)
                 entry["watchdog_status"] = get_watchdog_status_for_slot(
                     device_idx,
                     f"127.0.0.1:{adb_port}",
@@ -729,6 +822,10 @@ def _sample_all_processes_sync() -> None:
         instance_auto_rejoin_snap = (
             copy.deepcopy(raw_rejoin_flags) if isinstance(raw_rejoin_flags, dict) else {}
         )
+        raw_server_modes = mumu_cfg.get("instance_server_modes", {})
+        instance_server_modes_snap = (
+            copy.deepcopy(raw_server_modes) if isinstance(raw_server_modes, dict) else {}
+        )
 
     with _process_sampler_lock:
         _cached_mumu_instances = mumu_instances
@@ -747,6 +844,7 @@ def _sample_all_processes_sync() -> None:
             "game_presets": game_presets_snap,
             "auto_rejoin_global": auto_rejoin_global,
             "instance_auto_rejoin": instance_auto_rejoin_snap,
+            "instance_server_modes": instance_server_modes_snap,
         }
 
 
@@ -1074,6 +1172,10 @@ def _sync_mumu_cache_from_config() -> None:
         instance_auto_rejoin_snap = (
             copy.deepcopy(raw_rejoin_flags) if isinstance(raw_rejoin_flags, dict) else {}
         )
+        raw_server_modes = mumu_cfg.get("instance_server_modes", {})
+        instance_server_modes_snap = (
+            copy.deepcopy(raw_server_modes) if isinstance(raw_server_modes, dict) else {}
+        )
 
     with _process_sampler_lock:
         indices: set[int] = set()
@@ -1097,6 +1199,7 @@ def _sync_mumu_cache_from_config() -> None:
         _cached_mumu_health["game_presets"] = copy.deepcopy(game_presets_snap)
         _cached_mumu_health["auto_rejoin_global"] = auto_rejoin_global
         _cached_mumu_health["instance_auto_rejoin"] = copy.deepcopy(instance_auto_rejoin_snap)
+        _cached_mumu_health["instance_server_modes"] = copy.deepcopy(instance_server_modes_snap)
 
         for dev in _cached_mumu_health.get("devices", []):
             dev_idx = dev.get("index") or dev.get("instance_index")
@@ -1104,6 +1207,9 @@ def _sync_mumu_cache_from_config() -> None:
                 dev["username"] = str(usernames_snap.get(str(dev_idx), "") or "")
                 dev["auto_rejoin"] = auto_rejoin_global and bool(
                     instance_auto_rejoin_snap.get(str(dev_idx), True)
+                )
+                dev["server_mode"] = normalize_server_mode(
+                    instance_server_modes_snap.get(str(dev_idx), "normal")
                 )
                 dev.update(fields_by_idx[dev_idx])
 
@@ -1114,6 +1220,9 @@ def _sync_mumu_cache_from_config() -> None:
                     inst["username"] = str(usernames_snap.get(str(inst_idx), "") or "")
                     inst["auto_rejoin"] = auto_rejoin_global and bool(
                         instance_auto_rejoin_snap.get(str(inst_idx), True)
+                    )
+                    inst["server_mode"] = normalize_server_mode(
+                        instance_server_modes_snap.get(str(inst_idx), "normal")
                     )
                     inst.update(fields_by_idx[inst_idx])
 
@@ -1470,14 +1579,20 @@ def governor_instance_action(instance_idx: int, action: str) -> dict:
         place_id = get_instance_place_id(instance_idx)
         if place_id <= 0:
             return {"success": False, "error": "No target Place ID configured for this instance"}
-        launch_cmd = f'am start -a android.intent.action.VIEW -d "roblox://placeId={place_id}"'
+        deep_link, server_mode, server_detail = _resolve_launch_deeplink_for_instance(
+            instance_idx, place_id
+        )
         _run_cmd([str(adb_path), "-s", device_id, "shell", "am", "force-stop", "com.roblox.client"])
         time.sleep(0.5)
-        r_launch = _run_cmd([str(adb_path), "-s", device_id, "shell", launch_cmd])
+        r_launch = _run_cmd(_build_adb_launch_cmd(adb_path, device_id, deep_link))
         if r_launch.returncode != 0:
             err = (r_launch.stderr or r_launch.stdout or "").strip() or f"ADB restart failed for {device_id}"
             return {"success": False, "error": err}
-        add_event("system", f"Governor: Restarted Roblox on Instance #{instance_idx} (Place {place_id})")
+        mode_suffix = f" [{server_detail}]" if server_mode != "normal" else ""
+        add_event(
+            "system",
+            f"Governor: Restarted Roblox on Instance #{instance_idx} (Place {place_id}){mode_suffix}",
+        )
         return {"success": True, "instance": instance_idx, "action": "restart_game"}
     if action == "trim_ram":
         r1 = _run_cmd([str(adb_path), "-s", device_id, "shell", "echo", "3", ">", "/proc/sys/vm/drop_caches"])
@@ -1558,8 +1673,8 @@ def rejoin_preset_instances(place_id: object, instance_idx: int | None = None) -
         set_instance_place_id(idx, pid)
         _run_cmd([str(adb_path), "-s", device_id, "shell", "am", "force-stop", "com.roblox.client"])
         time.sleep(0.5)
-        launch_cmd = f'am start -a android.intent.action.VIEW -d "roblox://placeId={pid}"'
-        r_launch = _run_cmd([str(adb_path), "-s", device_id, "shell", launch_cmd])
+        deep_link, _server_mode, _server_detail = _resolve_launch_deeplink_for_instance(idx, pid)
+        r_launch = _run_cmd(_build_adb_launch_cmd(adb_path, device_id, deep_link))
         if r_launch.returncode != 0:
             err = (r_launch.stderr or r_launch.stdout or "").strip() or f"ADB launch failed for {device_id}"
             failed.append({"instance": idx, "error": err})
@@ -1614,8 +1729,12 @@ def recover_roblox_instance(
         backoff_s = float(mumu_cfg.get("repeated_failure_backoff_seconds", 180))
 
     mark_recovery_started(serial, reason=reason, error_code=error_code, now=now)
+    _bot_heartbeats.pop(serial, None)
 
     try:
+        deep_link, server_mode, server_detail = _resolve_launch_deeplink_for_instance(
+            instance_idx, place_id
+        )
         subprocess.run(
             [str(adb), "-s", serial, "shell", "am", "force-stop", "com.roblox.client"],
             capture_output=True,
@@ -1623,20 +1742,8 @@ def recover_roblox_instance(
             creationflags=_CREATE_NO_WINDOW,
         )
         time.sleep(1.0)
-        deep_link = f"roblox://placeId={place_id}"
         r_start = subprocess.run(
-            [
-                str(adb),
-                "-s",
-                serial,
-                "shell",
-                "am",
-                "start",
-                "-a",
-                "android.intent.action.VIEW",
-                "-d",
-                deep_link,
-            ],
+            _build_adb_launch_cmd(adb, serial, deep_link),
             capture_output=True,
             text=True,
             timeout=5,
@@ -1671,12 +1778,22 @@ def recover_roblox_instance(
         )
         _mumu_consecutive_idle[serial] = 0
         reason_text = f"{reason} (Error Code: {error_code})" if error_code else reason
+        mode_suffix = f" [server: {server_detail}]" if server_mode != "normal" else ""
 
         increment_watchdog_recovery()
         add_event(
             "system",
-            f"MuMu Watchdog: Auto-recovered Roblox on Instance {instance_idx} ({serial}) -> {game_name} [{reason_text}]",
+            f"MuMu Watchdog: Auto-recovered Roblox on Instance {instance_idx} ({serial}) -> {game_name} [{reason_text}]{mode_suffix}",
         )
+        notify_fields = [
+            {"name": "Instance", "value": f"Instance {instance_idx} ({serial})", "inline": True},
+            {"name": "Target Game", "value": f"{game_name} ({place_id})", "inline": True},
+            {"name": "Reason", "value": reason_text, "inline": True},
+        ]
+        if server_mode != "normal":
+            notify_fields.append(
+                {"name": "Server Mode", "value": server_detail, "inline": True}
+            )
         notifier.notify_sync(
             NotificationEvent(
                 event_type="watchdog_recovery",
@@ -1684,14 +1801,10 @@ def recover_roblox_instance(
                 title="Roblox Game Auto-Recovered",
                 description=(
                     f"MuMu Autonomous Watchdog detected {reason_text} on Instance {instance_idx} ({serial}).\n"
-                    f"Roblox rejoined into {game_name} ({place_id})."
+                    f"Roblox rejoined into {game_name} ({place_id}){mode_suffix}."
                 ),
                 dedupe_key=f"watchdog_recovery:{instance_idx}",
-                fields=[
-                    {"name": "Instance", "value": f"Instance {instance_idx} ({serial})", "inline": True},
-                    {"name": "Target Game", "value": f"{game_name} ({place_id})", "inline": True},
-                    {"name": "Reason", "value": reason_text, "inline": True},
-                ],
+                fields=notify_fields,
             )
         )
         if escalated:
@@ -1792,20 +1905,27 @@ def evaluate_watchdog_device_sync(
         clear_watchdog_state(serial)
         return "skipped_disabled"
 
-    hb = _bot_heartbeats.get(serial)
-    if hb:
-        last_seen = hb.get("last_seen", 0)
-        if ts - last_seen > 45:
-            place_id = get_instance_place_id(slot_idx, serial)
-            recover_roblox_instance(serial, place_id, slot_idx, reason="stale_heartbeat", now=ts)
-            hb["last_seen"] = ts
-            return "recovered_stale_hb"
-        return "ok"
-
     st = get_watchdog_state(serial)
     if st.grace_until > ts:
         update_watchdog_state(serial, last_checked=ts)
         return "grace_period"
+
+    hb = _bot_heartbeats.get(serial)
+    if hb:
+        last_seen = float(hb.get("last_seen", 0) or 0)
+        if ts - last_seen <= 45:
+            update_watchdog_state(
+                serial,
+                state="healthy",
+                reason="",
+                error_code=None,
+                consecutive_failures=0,
+                consecutive_suspect=0,
+                consecutive_unfocused=0,
+                last_checked=ts,
+            )
+            return "ok"
+        _bot_heartbeats.pop(serial, None)
 
     pid_out = probe_roblox_pid(adb, serial, runner=subprocess.run)
     if not pid_out:
@@ -1829,18 +1949,14 @@ def evaluate_watchdog_device_sync(
     is_focused, active_display_id = probe_roblox_focus_and_display(adb, serial)
     if not is_focused:
         unfocused_count = st.consecutive_unfocused + 1
-        if unfocused_count >= 2:
-            place_id = get_instance_place_id(slot_idx, serial)
-            recover_roblox_instance(serial, place_id, slot_idx, reason="unfocused", now=ts)
-            return "recovered_unfocused"
         update_watchdog_state(
             serial,
             state="unfocused",
-            reason="Roblox not focused",
+            reason="Roblox in background (rejoin paused)",
             consecutive_unfocused=unfocused_count,
             last_checked=ts,
         )
-        return "suspect"
+        return "unfocused"
 
     with CONFIG_LOCK:
         mumu_cfg = CONFIG.get("mumu", {})

@@ -1,10 +1,13 @@
 import copy
+import json
 import os
 import re
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -13,6 +16,9 @@ from typing import Callable
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PRESENCE_STALE_SECONDS = 60.0
 _NET_STALL_DELTA_BYTES = 4096
+
+VALID_SERVER_MODES: tuple[str, ...] = ("normal", "low_pop", "high_pop", "low_ping")
+_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 
 _KNOWN_DISCONNECT_CODES = {
     267,
@@ -629,3 +635,98 @@ def probe_screen_ocr_error(
     if not fallback_png:
         return (False, None, "")
     return parse_ocr_disconnect_text(_run_winrt_ocr_on_png(fallback_png))
+
+
+# --- Server Join Mode & Deeplink Helpers ---
+def normalize_server_mode(mode: object) -> str:
+    if not isinstance(mode, str):
+        return "normal"
+    cleaned = mode.strip().lower()
+    return cleaned if cleaned in VALID_SERVER_MODES else "normal"
+
+
+def build_roblox_launch_deeplink(place_id: int, job_id: str | None = None) -> str:
+    clean_job = str(job_id or "").strip()
+    if clean_job and _JOB_ID_RE.fullmatch(clean_job):
+        return f"roblox://experiences/start?placeId={place_id}&gameInstanceId={clean_job}"
+    return f"roblox://placeId={place_id}"
+
+
+def pick_roblox_server_job_id(
+    place_id: int,
+    mode: str,
+    exclude_job_id: str = "",
+) -> tuple[str | None, str]:
+    normalized = normalize_server_mode(mode)
+    if normalized == "normal" or not place_id or place_id <= 0:
+        return (None, "normal")
+
+    sort_order = "Desc" if normalized == "high_pop" else "Asc"
+    url = (
+        f"https://games.roblox.com/v1/games/{place_id}/servers/Public"
+        f"?sortOrder={sort_order}&excludeFullGames=true&limit=25"
+    )
+    exclude_clean = str(exclude_job_id or "").strip()
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 Genesis/3.0"})
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError):
+        return (None, f"{normalized}_fallback_normal")
+    except Exception:
+        return (None, f"{normalized}_fallback_normal")
+
+    raw_items = payload.get("data", []) if isinstance(payload, dict) else []
+    if not isinstance(raw_items, list):
+        return (None, f"{normalized}_fallback_normal")
+
+    candidates: list[tuple[str, int, int, int | None]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        job_id = str(item.get("id") or "").strip()
+        if not _JOB_ID_RE.fullmatch(job_id):
+            continue
+        if exclude_clean and job_id == exclude_clean:
+            continue
+        playing = item.get("playing")
+        max_players = item.get("maxPlayers")
+        if (
+            isinstance(playing, bool)
+            or isinstance(max_players, bool)
+            or not isinstance(playing, int)
+            or not isinstance(max_players, int)
+        ):
+            continue
+        if not (0 < playing < max_players):
+            continue
+        raw_ping = item.get("ping")
+        ping_val: int | None = None
+        if not isinstance(raw_ping, bool) and isinstance(raw_ping, (int, float)) and raw_ping > 0:
+            ping_val = int(round(raw_ping))
+        candidates.append((job_id, playing, max_players, ping_val))
+
+    if not candidates:
+        return (None, f"{normalized}_fallback_normal")
+
+    if normalized == "low_pop":
+        candidates.sort(key=lambda c: (c[1], c[3] if c[3] is not None else 9999))
+        job_id, playing, max_players, _ = candidates[0]
+        return (job_id, f"low_pop:{playing}/{max_players}")
+
+    if normalized == "high_pop":
+        buffered = [c for c in candidates if (c[2] - c[1]) >= 2]
+        pool = buffered if buffered else candidates
+        pool.sort(key=lambda c: (-c[1], c[3] if c[3] is not None else 9999))
+        job_id, playing, max_players, _ = pool[0]
+        return (job_id, f"high_pop:{playing}/{max_players}")
+
+    with_ping = [c for c in candidates if c[3] is not None and c[3] > 0]
+    if with_ping:
+        with_ping.sort(key=lambda c: (c[3] if c[3] is not None else 9999, -c[1]))
+        job_id, _, _, ping_val = with_ping[0]
+        return (job_id, f"low_ping:{ping_val}ms")
+
+    job_id, playing, max_players, _ = candidates[0]
+    return (job_id, f"low_ping:{playing}/{max_players}")

@@ -287,6 +287,21 @@ export function useWebSocket() {
             : `Instance #${msg.instance} Auto-Rejoin ${msg.enabled ? 'enabled' : 'disabled'}`
         );
         break;
+      case 'server_mode_updated': {
+        store.clearPendingOp(`serverMode:${msg.instance}`);
+        store.applyServerModeUpdate(msg);
+        const modeLabels: Record<string, string> = {
+          normal: 'Normal',
+          low_pop: 'Low Pop',
+          high_pop: 'High Pop',
+          low_ping: 'Low Ping',
+        };
+        store.addToast(
+          'system',
+          `Instance #${msg.instance} Server Join Mode set to ${modeLabels[msg.mode] ?? msg.mode}`
+        );
+        break;
+      }
       case 'mumu_trim_result':
         store.clearPendingPrefix('trim:');
         if (msg.data.success) {

@@ -41,6 +41,7 @@ from backend.services.mumu_monitor import (
     governor_instance_action,
     rejoin_preset_instances,
     set_auto_rejoin,
+    set_instance_server_mode,
     set_instance_username,
     update_game_preset,
 )
@@ -685,6 +686,27 @@ async def handle_ws_command(ws: WebSocket, data: dict) -> None:
         enabled = bool(data.get("enabled", True))
         res = await asyncio.to_thread(set_auto_rejoin, inst_val, enabled)
         await broadcast_event({"type": "auto_rejoin_updated", **res})
+
+    elif cmd == "set_server_mode":
+        raw_inst = data.get("instance")
+        if raw_inst is None or isinstance(raw_inst, bool):
+            await manager.send_to(ws, {"type": "error", "error": "Invalid instance index"})
+            return
+        try:
+            inst_val = int(raw_inst)
+        except (TypeError, ValueError):
+            await manager.send_to(ws, {"type": "error", "error": "Invalid instance index"})
+            return
+        if inst_val < 1:
+            await manager.send_to(ws, {"type": "error", "error": "Invalid instance index"})
+            return
+        mode_val = str(data.get("mode", "") or "")
+        try:
+            res = await asyncio.to_thread(set_instance_server_mode, inst_val, mode_val)
+        except ValueError as exc:
+            await manager.send_to(ws, {"type": "error", "error": str(exc)})
+            return
+        await broadcast_event({"type": "server_mode_updated", **res})
 
     elif cmd == "toggle_timer_resolution":
         enable = bool(data.get("enabled", True))

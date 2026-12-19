@@ -105,6 +105,14 @@ export interface SystemMetrics {
 }
 
 // --- MuMu Fleet & Roblox Presence ---
+export type ServerJoinMode = 'normal' | 'low_pop' | 'high_pop' | 'low_ping';
+
+export interface ServerModeUpdateResult {
+  instance: number;
+  mode: ServerJoinMode;
+  instance_server_modes: Record<string, ServerJoinMode>;
+}
+
 export interface GamePreset {
   place_id: number;
   name: string;
@@ -143,6 +151,7 @@ export interface MuMuDevice {
   instance_index: number;
   adb_port?: number;
   auto_rejoin?: boolean;
+  server_mode?: ServerJoinMode;
   watchdog_status?: WatchdogStatus;
   type: 'Emulator' | 'Launcher' | string;
   username: string;
@@ -182,6 +191,7 @@ export interface MuMuHealth {
   game_presets: GamePreset[];
   auto_rejoin_global?: boolean;
   instance_auto_rejoin?: Record<string, boolean>;
+  instance_server_modes?: Record<string, ServerJoinMode>;
 }
 
 export interface RobloxLivePresence {
@@ -705,6 +715,7 @@ export interface ClientConfig {
     instance_places?: Record<string, number>;
     instance_usernames?: Record<string, string>;
     instance_auto_rejoin?: Record<string, boolean>;
+    instance_server_modes?: Record<string, ServerJoinMode>;
     game_presets?: GamePreset[];
     default_place_id?: number;
     auto_reconnect?: boolean;

@@ -269,11 +269,13 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
             "instance_auto_rejoin": dict(mm.CONFIG["mumu"].get("instance_auto_rejoin", {})),
             "instance_places": dict(mm.CONFIG["mumu"].get("instance_places", {})),
             "instance_usernames": dict(mm.CONFIG["mumu"].get("instance_usernames", {})),
+            "instance_server_modes": dict(mm.CONFIG["mumu"].get("instance_server_modes", {})),
         }
         mm.CONFIG["mumu"]["auto_reconnect"] = True
         mm.CONFIG["mumu"]["instance_auto_rejoin"] = {}
         mm.CONFIG["mumu"]["instance_places"] = {"1": 2753915549}
         mm.CONFIG["mumu"]["instance_usernames"] = {}
+        mm.CONFIG["mumu"]["instance_server_modes"] = {}
 
     def tearDown(self) -> None:
         rw.clear_watchdog_state()
@@ -284,6 +286,7 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         mm.CONFIG["mumu"]["instance_auto_rejoin"] = self._orig_cfg["instance_auto_rejoin"]
         mm.CONFIG["mumu"]["instance_places"] = self._orig_cfg["instance_places"]
         mm.CONFIG["mumu"]["instance_usernames"] = self._orig_cfg["instance_usernames"]
+        mm.CONFIG["mumu"]["instance_server_modes"] = self._orig_cfg["instance_server_modes"]
 
     def test_recover_roblox_instance_uses_force_stop_and_deeplink_unconditionally(self) -> None:
         serial = "127.0.0.1:16384"
@@ -588,6 +591,176 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         )
         self.assertEqual(sig_active, "in_game")
         self.assertEqual(reason_active, "InGame:2202352383")
+
+    def test_stale_heartbeat_expires_without_triggering_recovery(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+        mm._bot_heartbeats[serial] = {"last_seen": 900.0, "status": "ok", "place_id": 2753915549}
+
+        with patch.object(mm, "probe_roblox_pid", return_value="4321"), patch.object(
+            mm, "probe_roblox_focus_and_display", return_value=(True, 14)
+        ), patch.object(mm, "probe_roblox_logcat_error", return_value=(False, None, "")), patch.object(
+            mm, "probe_device_net_bytes", return_value=100000
+        ), patch.object(
+            mm, "probe_screen_ocr_error", return_value=(False, None, "")
+        ), patch.object(
+            mm, "recover_roblox_instance"
+        ) as mock_rec:
+            result = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=2, now=1000.0)
+
+        self.assertEqual(result, "ok")
+        self.assertNotIn(serial, mm._bot_heartbeats)
+        mock_rec.assert_not_called()
+
+    def test_grace_period_takes_precedence_over_bot_heartbeat(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16416"
+        mm._bot_heartbeats[serial] = {"last_seen": 900.0, "status": "ok", "place_id": 2753915549}
+        rw.mark_recovery_result(
+            serial,
+            success=True,
+            reason="disconnect_modal",
+            grace_seconds=90.0,
+            now=1000.0,
+        )
+
+        with patch.object(mm, "recover_roblox_instance") as mock_rec:
+            status = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=2, now=1030.0)
+
+        self.assertEqual(status, "grace_period")
+        self.assertIn(serial, mm._bot_heartbeats)
+        mock_rec.assert_not_called()
+
+    def test_unfocused_pauses_rejoin_without_recovery_across_ticks(self) -> None:
+        adb = Path("adb.exe")
+        serial = "127.0.0.1:16384"
+
+        with patch.object(mm, "probe_roblox_pid", return_value="4321"), patch.object(
+            mm, "probe_roblox_focus_and_display", return_value=(False, None)
+        ), patch.object(mm, "recover_roblox_instance") as mock_rec:
+            r1 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1000.0)
+            r2 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1020.0)
+            r3 = mm.evaluate_watchdog_device_sync(adb, serial, enum_idx=1, now=1040.0)
+
+        self.assertEqual([r1, r2, r3], ["unfocused", "unfocused", "unfocused"])
+        st = rw.get_watchdog_state(serial)
+        self.assertEqual(st.state, "unfocused")
+        self.assertEqual(st.consecutive_unfocused, 3)
+        self.assertIn("rejoin paused", st.reason)
+        mock_rec.assert_not_called()
+
+    def test_pick_roblox_server_job_id_modes_and_fallback(self) -> None:
+        import json as _json
+        import urllib.error as _urlerr
+
+        class _FakeResp:
+            def __init__(self, body: dict) -> None:
+                self._raw = _json.dumps(body).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+        servers = {
+            "data": [
+                {"id": "aaaaaaaa-1111-2222-3333-444444444444", "playing": 19, "maxPlayers": 20, "ping": 80},
+                {"id": "bbbbbbbb-1111-2222-3333-444444444444", "playing": 18, "maxPlayers": 20, "ping": 120},
+                {"id": "cccccccc-1111-2222-3333-444444444444", "playing": 3, "maxPlayers": 20, "ping": 150},
+                {"id": "dddddddd-1111-2222-3333-444444444444", "playing": 5, "maxPlayers": 20, "ping": 35},
+                {"id": "eeeeeeee-1111-2222-3333-444444444444", "playing": 20, "maxPlayers": 20, "ping": 10},
+            ]
+        }
+
+        with patch.object(rw.urllib.request, "urlopen", return_value=_FakeResp(servers)):
+            low_id, low_detail = rw.pick_roblox_server_job_id(2753915549, "low_pop")
+            self.assertEqual(low_id, "cccccccc-1111-2222-3333-444444444444")
+            self.assertIn("low_pop:3/20", low_detail)
+
+            high_id, high_detail = rw.pick_roblox_server_job_id(2753915549, "high_pop")
+            self.assertEqual(high_id, "bbbbbbbb-1111-2222-3333-444444444444")
+            self.assertIn("high_pop:18/20", high_detail)
+
+            ping_id, ping_detail = rw.pick_roblox_server_job_id(2753915549, "low_ping")
+            self.assertEqual(ping_id, "dddddddd-1111-2222-3333-444444444444")
+            self.assertIn("low_ping:35ms", ping_detail)
+
+        with patch.object(
+            rw.urllib.request,
+            "urlopen",
+            side_effect=_urlerr.URLError("timeout"),
+        ):
+            err_id, err_detail = rw.pick_roblox_server_job_id(2753915549, "low_pop")
+            self.assertIsNone(err_id)
+            self.assertEqual(err_detail, "low_pop_fallback_normal")
+
+        with patch.object(rw.urllib.request, "urlopen", return_value=_FakeResp({"data": []})):
+            empty_id, empty_detail = rw.pick_roblox_server_job_id(2753915549, "high_pop")
+            self.assertIsNone(empty_id)
+            self.assertEqual(empty_detail, "high_pop_fallback_normal")
+
+    def test_recover_roblox_instance_quotes_game_instance_id_for_android_shell(self) -> None:
+        serial = "127.0.0.1:16416"
+        adb = Path("adb.exe")
+        mm.CONFIG["mumu"]["instance_server_modes"] = {"2": "low_pop"}
+        mm._bot_heartbeats[serial] = {"last_seen": 900.0, "status": "ok", "place_id": 2753915549}
+        cmds: list[list[str]] = []
+
+        def fake_run(cmd, *args, **kwargs):
+            cmds.append(cmd)
+            return MagicMock(returncode=0, stdout="")
+
+        job_id = "cccccccc-1111-2222-3333-444444444444"
+        expected_link = f"roblox://experiences/start?placeId=2753915549&gameInstanceId={job_id}"
+
+        with patch.object(mm, "find_mumu_adb", return_value=adb), patch.object(
+            mm, "pick_roblox_server_job_id", return_value=(job_id, "low_pop:3/20")
+        ), patch.object(mm.subprocess, "run", side_effect=fake_run), patch.object(
+            mm.time, "sleep"
+        ), patch.object(mm, "add_event"), patch.object(
+            mm, "increment_watchdog_recovery"
+        ), patch.object(mm.notifier, "notify_sync") as mock_notify:
+            ok = mm.recover_roblox_instance(
+                serial,
+                place_id=2753915549,
+                instance_idx=2,
+                reason="disconnect_modal",
+                error_code=277,
+                now=1000.0,
+            )
+
+        self.assertTrue(ok)
+        self.assertNotIn(serial, mm._bot_heartbeats)
+        self.assertEqual(
+            cmds[1][-1],
+            f'am start -a android.intent.action.VIEW -d "{expected_link}"',
+        )
+        notify_event = mock_notify.call_args.args[0]
+        field_names = [f["name"] for f in notify_event.fields]
+        self.assertIn("Server Mode", field_names)
+
+    def test_set_instance_server_mode_persists_and_validates(self) -> None:
+        with patch.object(mm, "save_config") as mock_save, patch.object(mm, "add_event"):
+            res = mm.set_instance_server_mode(2, "high_pop")
+            self.assertEqual(res["instance"], 2)
+            self.assertEqual(res["mode"], "high_pop")
+            self.assertEqual(mm.get_instance_server_mode(2), "high_pop")
+            self.assertEqual(mm.CONFIG["mumu"]["instance_server_modes"]["2"], "high_pop")
+            mock_save.assert_called_once()
+
+            res_normal = mm.set_instance_server_mode(2, "normal")
+            self.assertEqual(res_normal["mode"], "normal")
+            self.assertEqual(mm.get_instance_server_mode(2), "normal")
+            self.assertNotIn("2", mm.CONFIG["mumu"]["instance_server_modes"])
+
+            with self.assertRaises(ValueError):
+                mm.set_instance_server_mode(0, "low_pop")
+            with self.assertRaises(ValueError):
+                mm.set_instance_server_mode(1, "invalid_mode")
 
 
 if __name__ == "__main__":

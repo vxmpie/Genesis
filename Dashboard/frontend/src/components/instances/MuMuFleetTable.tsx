@@ -13,7 +13,12 @@ import {
 } from 'lucide-react';
 import { useDashboardStore } from '../../store/useDashboard';
 import { formatPercent } from '../../lib/format';
-import type { GovernorAction, MuMuDevice, WatchdogStatus } from '../../types/dashboard';
+import type {
+  GovernorAction,
+  MuMuDevice,
+  ServerJoinMode,
+  WatchdogStatus,
+} from '../../types/dashboard';
 import {
   CardHeader,
   ConfirmButton,
@@ -40,6 +45,20 @@ function getPresenceTone(status: string): SemanticTone {
     default:
       return 'muted';
   }
+}
+
+function renderServerModeBadge(mode?: ServerJoinMode): React.ReactNode {
+  if (!mode || mode === 'normal') return null;
+  const labelMap: Record<Exclude<ServerJoinMode, 'normal'>, string> = {
+    low_pop: 'Low Pop',
+    high_pop: 'High Pop',
+    low_ping: 'Low Ping',
+  };
+  return (
+    <StatusBadge tone="accent" title={`Server Join Mode: ${labelMap[mode]}`}>
+      {labelMap[mode]}
+    </StatusBadge>
+  );
 }
 
 function renderWatchdogBadge(ws?: WatchdogStatus): React.ReactNode {
@@ -147,6 +166,7 @@ export const MuMuFleetTable: React.FC<MuMuFleetTableProps> = ({
               <StatusBadge tone={tone} dot>
                 {dev.presence_status || 'Unknown'}
               </StatusBadge>
+              {renderServerModeBadge(dev.server_mode)}
               {!rejoinOff && renderWatchdogBadge(dev.watchdog_status)}
               {rejoinOff && <StatusBadge tone="muted">Rejoin off</StatusBadge>}
             </div>
