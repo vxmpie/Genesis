@@ -16,6 +16,7 @@ local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
 local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
+local DEATH_REPORT_PATH = "GenesisHub/diagnostics/last_death.json"
 local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
 local MAX_HIGH_SIGNAL = 30
@@ -36,6 +37,13 @@ local runtimeErrorLastLogAt = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
 local recoveryHandlers = nil
+local deathForensicsState = {
+    maxEvents = 24,
+    events = {},
+    lastReport = nil,
+    lastDodgeReason = "None",
+}
+
 local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
@@ -186,6 +194,122 @@ function Watcher.getHighSignalActionsText(limit)
         table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
     end
     return table.concat(lines, "\n")
+end
+
+function Watcher.recordCombatEvent(kind, detail)
+    local kindStr = tostring(kind or "EVENT")
+    if kindStr == "UI_DODGE" and type(detail) == "table" and detail.reason then
+        deathForensicsState.lastDodgeReason = tostring(detail.reason)
+    end
+    local entry = {
+        t = os.clock(),
+        clockStr = os.date("%H:%M:%S"),
+        kind = kindStr,
+        detail = detail,
+    }
+    table.insert(deathForensicsState.events, entry)
+    if #deathForensicsState.events > deathForensicsState.maxEvents then
+        table.remove(deathForensicsState.events, 1)
+    end
+end
+
+function Watcher.captureDeathReport(extra)
+    local now = os.clock()
+    local playersSvc = nil
+    pcall(function()
+        playersSvc = game:GetService("Players")
+    end)
+    local localPlr = playersSvc and playersSvc.LocalPlayer or nil
+    local hrp = State.getHRP()
+    local char = State.getCharacter()
+    local posTbl = nil
+    if hrp and hrp.Parent then
+        local p = hrp.Position
+        posTbl = {
+            x = math.floor(p.X * 10) / 10,
+            y = math.floor(p.Y * 10) / 10,
+            z = math.floor(p.Z * 10) / 10,
+        }
+    end
+    local hasShield = char ~= nil and char:FindFirstChild("SafeZoneShield") ~= nil
+    local inSafeZone = hasShield
+    local okMov, mov = pcall(require, "movement")
+    if okMov and type(mov) == "table" and type(mov.isInSafeZone) == "function" then
+        local okSz, szVal = pcall(mov.isInSafeZone)
+        if okSz then
+            inSafeZone = szVal == true
+        end
+    end
+    local lastDodge = deathForensicsState.lastDodgeReason
+    local okDs, ds = pcall(require, "services/dodge_service")
+    if okDs and type(ds) == "table" and type(ds.getStats) == "function" then
+        local okStats, st = pcall(ds.getStats)
+        if okStats and type(st) == "table" and type(st.lastReason) == "string" and #st.lastReason > 0 then
+            lastDodge = st.lastReason
+        end
+    end
+    local nearestPlayers = {}
+    if playersSvc and hrp and hrp.Parent then
+        local myPos = hrp.Position
+        for _, plr in ipairs(playersSvc:GetPlayers()) do
+            if plr ~= localPlr and plr.Character then
+                local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                if pHrp then
+                    local d = (pHrp.Position - myPos).Magnitude
+                    if d <= 650 then
+                        local pInSafe = plr.Character:FindFirstChild("SafeZoneShield") ~= nil
+                            or plr.Character:FindFirstChildOfClass("ForceField") ~= nil
+                        table.insert(nearestPlayers, {
+                            name = plr.Name,
+                            dist = math.floor(d * 10) / 10,
+                            rep = State.getPlayerReputation(plr),
+                            maxHp = State.getPlayerRealMaxHp(plr),
+                            inSafe = pInSafe,
+                        })
+                    end
+                end
+            end
+        end
+        table.sort(nearestPlayers, function(a, b)
+            return a.dist < b.dist
+        end)
+    end
+    local recentEvents = {}
+    for _, ev in ipairs(deathForensicsState.events) do
+        local age = now - (tonumber(ev.t) or 0)
+        if age <= 8.0 then
+            table.insert(recentEvents, {
+                agoSec = math.floor(age * 100) / 100,
+                time = ev.clockStr,
+                kind = ev.kind,
+                detail = ev.detail,
+            })
+        end
+    end
+    local report = {
+        timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+        doing = (type(extra) == "table" and extra.doing) or tostring(State.doing or ""),
+        currentZone = (type(extra) == "table" and extra.currentZone) or tostring(State.currentZone or ""),
+        pos = posTbl,
+        inSafeZone = inSafeZone,
+        hasSafeZoneShield = hasShield,
+        hpPct = (type(extra) == "table" and extra.hpPct) or State.getHpPercent(),
+        lastDodgeReason = lastDodge,
+        nearestPlayers = nearestPlayers,
+        recentEvents = recentEvents,
+        recentDefeats = KillLogService.getRecentDefeats(5),
+    }
+    deathForensicsState.lastReport = report
+    if type(writefile) == "function" then
+        ensureDirs()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(report)
+        end)
+        if okEnc and type(json) == "string" then
+            pcall(writefile, DEATH_REPORT_PATH, json)
+        end
+    end
+    return report
 end
 
 function Watcher.setPerfMetaProvider(fn)
@@ -640,7 +764,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -705,7 +829,9 @@ function Watcher.dumpNow()
             squadOnlineCount = klSquadOnline.onlineCount or 0,
             dataStatus = klSummary.dataStatus or "",
             relStatus = klSummary.relStatus or "",
+            recentDefeats = KillLogService.getRecentDefeats(5),
         },
+        lastDeathReport = deathForensicsState.lastReport,
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
@@ -964,6 +1090,30 @@ function Watcher.runSelfTest(services)
         end
     end
 
+    local uiVisible = false
+    local uiRefresh = nil
+    if type(svc.getUiRefreshHealth) == "function" then
+        local okRh, rh = pcall(svc.getUiRefreshHealth)
+        if okRh and type(rh) == "table" then
+            uiRefresh = rh
+        end
+    end
+    if type(perfMetaProvider) == "function" then
+        local okMeta, meta = pcall(perfMetaProvider)
+        if okMeta and type(meta) == "table" then
+            uiVisible = meta.uiVisible == true
+            if uiRefresh == nil and type(meta.uiRefresh) == "table" then
+                uiRefresh = meta.uiRefresh
+            end
+        end
+    end
+    if type(uiRefresh) == "table" then
+        local rfCount = tonumber(uiRefresh.count) or 0
+        local rfHasErr = uiRefresh.lastErr ~= nil
+        local rfOk = (not rfHasErr) and ((not uiVisible) or rfCount > 0)
+        record("UI.RefreshAlive", rfOk, uiRefresh)
+    end
+
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))
     local remotesPerMin = (State.remoteCount or 0) / math.max(1 / 60, elapsedSec / 60)
     local maxRate = 120
@@ -1013,7 +1163,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -1049,6 +1199,9 @@ function Watcher.destroy()
     highSignalActions = {}
     runtimeErrors = {}
     runtimeErrorLastLogAt = {}
+    deathForensicsState.events = {}
+    deathForensicsState.lastReport = nil
+    deathForensicsState.lastDodgeReason = "None"
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}

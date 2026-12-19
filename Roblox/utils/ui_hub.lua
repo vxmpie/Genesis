@@ -2583,7 +2583,11 @@ local function buildAfkOverlay(hub, opts)
         end)
     end
     function ctrl:isVisible()
-        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+        elevateIdentity()
+        local ok, vis = pcall(function()
+            return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+        end)
+        return ok and vis == true
     end
     function ctrl:update(data)
         if type(data) ~= "table" then
@@ -3924,16 +3928,23 @@ function UIHub.create(opts)
     end
 
     function hub:getActiveTabName()
-        local active = self.Library and self.Library.ActiveTab
-        if type(active) == "table" then
-            if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
-                return active._genesisTabName
+        elevateIdentity()
+        local ok, name = pcall(function()
+            local active = self.Library and self.Library.ActiveTab
+            if type(active) == "table" then
+                if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
+                    return active._genesisTabName
+                end
+                if type(active.Name) == "string" and #active.Name > 0 then
+                    return active.Name
+                end
             end
-            if type(active.Name) == "string" and #active.Name > 0 then
-                return active.Name
-            end
+            return self._activeTabName
+        end)
+        if not ok then
+            return false
         end
-        return self._activeTabName
+        return name
     end
 
     function hub:onTabChanged(callback)
@@ -4246,21 +4257,28 @@ function UIHub.create(opts)
     end
 
     function hub:isVisible()
-        if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+        elevateIdentity()
+        local ok, vis = pcall(function()
+            if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+                return false
+            end
+            if self.Library.Toggled == false then
+                return false
+            end
+            local mf = self.mainFrame
+            if (not mf or not mf.Parent) and self.Library.ScreenGui then
+                mf = self.Library.ScreenGui:FindFirstChild("Main")
+                self.mainFrame = mf
+            end
+            if mf and mf:IsA("GuiObject") and mf.Visible == false then
+                return false
+            end
+            return true
+        end)
+        if not ok then
             return false
         end
-        if self.Library.Toggled == false then
-            return false
-        end
-        local mf = self.mainFrame
-        if (not mf or not mf.Parent) and self.Library.ScreenGui then
-            mf = self.Library.ScreenGui:FindFirstChild("Main")
-            self.mainFrame = mf
-        end
-        if mf and mf:IsA("GuiObject") and mf.Visible == false then
-            return false
-        end
-        return true
+        return vis == true
     end
 
     function hub:getChromeDiagnostics()

@@ -32,7 +32,23 @@ local UI = {
     universalCtrl = nil,
     tabChangedUnsub = nil,
     running = false,
+    refreshStats = {
+        count = 0,
+        lastAt = 0,
+        lastErr = nil,
+    },
 }
+
+function UI.getRefreshHealth()
+    local stats = UI.refreshStats or { count = 0, lastAt = 0, lastErr = nil }
+    local lastAgeSec = (stats.lastAt and stats.lastAt > 0) and (math.floor((os.clock() - stats.lastAt) * 100) / 100) or -1
+    return {
+        running = UI.running == true,
+        count = tonumber(stats.count) or 0,
+        lastAgeSec = lastAgeSec,
+        lastErr = stats.lastErr,
+    }
+end
 
 local TAB_REFRESHERS = {
     Command = TabCommand.refresh,
@@ -324,6 +340,7 @@ local function bindServices(hub)
     Watcher.setPerfMetaProvider(function()
         return {
             uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            uiRefresh = UI.getRefreshHealth(),
             perf = PerfService.getStats(),
         }
     end)
@@ -655,34 +672,53 @@ end
 
 local function startLiveRefreshLoop(ctx)
     local lastRefreshAt = {}
+    UI.refreshStats = {
+        count = 0,
+        lastAt = 0,
+        lastErr = nil,
+    }
     if ctx.hub and type(ctx.hub.onTabChanged) == "function" then
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
-            refreshActiveTab(ctx, lastRefreshAt, nil)
+            pcall(refreshActiveTab, ctx, lastRefreshAt, nil)
         end)
     end
     UI.refreshThread = task.spawn(function()
         local lastAfkAt = 0
         while UI.running and State.running do
-            local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
-            local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
-            local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
-            if mainVisible or miniVisible or afkVisible then
-                local t0 = os.clock()
-                local perf = Watcher.getPerfSnapshot()
-                local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
-                local sharedSnap = okSnap and liveSnap or nil
-                if miniVisible then
-                    updateMiniHud(ctx, perf, sharedSnap)
+            local okTick, tickErr = xpcall(function()
+                if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
+                    ctx.hub:ensureIdentity()
                 end
-                if mainVisible then
-                    refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
+                local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
+                if mainVisible or miniVisible or afkVisible then
+                    local t0 = os.clock()
+                    local perf = Watcher.getPerfSnapshot()
+                    local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
+                    local sharedSnap = okSnap and liveSnap or nil
+                    if miniVisible then
+                        updateMiniHud(ctx, perf, sharedSnap)
+                    end
+                    if mainVisible then
+                        refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                    end
+                    if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                        lastAfkAt = t0
+                        updateAfkOverlay(ctx, perf, sharedSnap)
+                    end
+                    Watcher.recordTiming("ui_refresh", os.clock() - t0)
                 end
-                if afkVisible and (t0 - lastAfkAt) >= 2.0 then
-                    lastAfkAt = t0
-                    updateAfkOverlay(ctx, perf, sharedSnap)
-                end
-                Watcher.recordTiming("ui_refresh", os.clock() - t0)
+            end, function(err)
+                return tostring(err)
+            end)
+            if okTick then
+                UI.refreshStats.count = (UI.refreshStats.count or 0) + 1
+                UI.refreshStats.lastAt = os.clock()
+            else
+                UI.refreshStats.lastErr = tostring(tickErr)
+                Watcher.recordRuntimeError("ui_refresh", tickErr)
             end
             task.wait(1.0)
         end

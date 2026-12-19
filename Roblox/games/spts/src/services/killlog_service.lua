@@ -594,6 +594,39 @@ function KillLogService.getDefeatLogEntries()
     return out
 end
 
+function KillLogService.getRecentDefeats(limit)
+    local maxRows = math.max(1, tonumber(limit) or 5)
+    local rows = {}
+    if type(defeatLogData) == "table" then
+        for _, row in pairs(defeatLogData) do
+            if type(row) == "table" and (tonumber(row.K) or 0) > 0 then
+                local isEnv = type(row.X) == "string" and #row.X > 0
+                local cause = isEnv and formatDefeatCause(row) or "Player"
+                local name = isEnv and cause or tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                table.insert(rows, {
+                    name = name,
+                    count = tonumber(row.K) or 0,
+                    cause = cause,
+                    time = tonumber(row.T) or 0,
+                    aliveLostMin = tonumber(row.AT) or 0,
+                    isAfk = row.TR == true,
+                })
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        return (a.time or 0) > (b.time or 0)
+    end)
+    if #rows > maxRows then
+        local trimmed = {}
+        for i = 1, maxRows do
+            trimmed[i] = rows[i]
+        end
+        return trimmed
+    end
+    return rows
+end
+
 function KillLogService.getBlackListEntries()
     local out = {}
     if type(blackListData) ~= "table" then

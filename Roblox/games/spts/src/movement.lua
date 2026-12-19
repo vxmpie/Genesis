@@ -300,7 +300,7 @@ function Movement.tpToSafeZone()
     Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
     end
     return Movement.tpToSkyPerch()
 end
@@ -352,15 +352,24 @@ function Movement.isInsideBox(pos, part, margin)
         and math.abs(localPos.Z) <= (half.Z + m)
 end
 
-function Movement.isInSafeZone()
+function Movement.hasSafeZoneShield()
     local char = State.getCharacter()
-    if char and char:FindFirstChild("SafeZoneShield") then
+    return char ~= nil and char:FindFirstChild("SafeZoneShield") ~= nil
+end
+
+function Movement.isInSafeZone()
+    if Movement.hasSafeZoneShield() then
         return true
     end
     local hrp = State.getHRP()
     local sz = Registry.getSafeZonePart()
-    if hrp and sz then
-        return Movement.isInsideBox(hrp.Position, sz, 2)
+    if hrp and sz and sz:IsA("BasePart") then
+        local localPos = sz.CFrame:PointToObjectSpace(hrp.Position)
+        local half = sz.Size * 0.5
+        return math.abs(localPos.X) <= (half.X + 2)
+            and math.abs(localPos.Z) <= (half.Z + 2)
+            and localPos.Y >= -4
+            and localPos.Y <= math.max(half.Y + 12, 16)
     end
     return false
 end

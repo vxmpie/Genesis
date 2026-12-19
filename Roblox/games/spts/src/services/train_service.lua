@@ -81,6 +81,10 @@ local tsState = {
     crowdOverSince = 0,
     activeHopCandidates = nil,
     activeHopIndex = 0,
+    activeHopIsCrowd = false,
+    activeHopFallbackAttempted = false,
+    activeHopFallbackJobId = "",
+    activeHopFallbackUntil = 0,
     hopInitFailedConn = nil,
     lastFlyAttemptAt = 0,
     lastFlyExitAt = 0,
@@ -2279,7 +2283,20 @@ local function ensureHopInitFailedListener()
     end
     local okConn, conn = pcall(function()
         return TeleportService.TeleportInitFailed:Connect(function(_, result, errMsg)
-            if not tsState.activeHopCandidates or tsState.activeHopIndex <= 0 then
+            if (not tsState.activeHopCandidates or tsState.activeHopIndex <= 0) and not tsState.activeHopFallbackAttempted then
+                return
+            end
+            if tsState.activeHopFallbackAttempted then
+                tsState.activeHopFallbackAttempted = false
+                tsState.activeHopFallbackUntil = 0
+                tsState.activeHopFallbackJobId = ""
+                tsState.activeHopCandidates = nil
+                tsState.activeHopIndex = 0
+                hopShieldUntil = 0
+                if not tsState.activeHopIsCrowd then
+                    proxDodgeUntil = math.max(proxDodgeUntil, os.clock() + 10.0)
+                    Watcher.recordAction("HOP", "Fallback hop failed, holding SafeZone 10s")
+                end
                 return
             end
             local failedSrv = tsState.activeHopCandidates[tsState.activeHopIndex]
@@ -2302,6 +2319,18 @@ local function ensureHopInitFailedListener()
             end
             tsState.activeHopCandidates = nil
             tsState.activeHopIndex = 0
+            if not tsState.activeHopIsCrowd then
+                tsState.activeHopFallbackAttempted = true
+                tsState.activeHopFallbackJobId = tostring(game.JobId or "")
+                tsState.activeHopFallbackUntil = os.clock() + 14.0
+                hopShieldUntil = os.clock() + 14.0
+                _G.GenesisIntentionalTeleportAt = os.clock()
+                Watcher.recordAction("HOP", "Candidates exhausted, trying random fallback Teleport")
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                return
+            end
             hopShieldUntil = 0
             if errMsg and #errMsg > 0 then
                 Watcher.recordAction("HOP", "All hop candidates failed: " .. tostring(errMsg))
@@ -2689,6 +2718,10 @@ function TrainService.triggerServerHop(reason, opts)
                 })
                 tsState.activeHopCandidates = selectedList
                 tsState.activeHopIndex = 1
+                tsState.activeHopIsCrowd = opts.isCrowdHop == true
+                tsState.activeHopFallbackAttempted = false
+                tsState.activeHopFallbackJobId = ""
+                tsState.activeHopFallbackUntil = 0
                 ensureHopInitFailedListener()
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
@@ -2710,6 +2743,11 @@ function TrainService.triggerServerHop(reason, opts)
                 })
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 initiatedTeleport = true
+                tsState.activeHopIsCrowd = false
+                tsState.activeHopFallbackAttempted = true
+                tsState.activeHopFallbackJobId = tostring(game.JobId or "")
+                tsState.activeHopFallbackUntil = os.clock() + 14.0
+                ensureHopInitFailedListener()
                 hopShieldUntil = os.clock() + 14.0
                 State.recordHop()
                 pcall(function()
@@ -3139,33 +3177,45 @@ function TrainService.inspectCharacterAuras()
     if not char then
         return result
     end
-    local seen = {}
+    local auraMap = {}
+    local auraOrder = {}
+    local function registerAura(inst, isActive)
+        local entry = auraMap[inst]
+        if not entry then
+            entry = {
+                name = inst.Name,
+                class = inst.ClassName,
+                active = isActive == true,
+            }
+            auraMap[inst] = entry
+            table.insert(auraOrder, inst)
+        elseif isActive then
+            entry.active = true
+        end
+    end
     for _, desc in ipairs(char:GetDescendants()) do
+        local active = isEmitterActive(desc)
         if isAuraObjectName(desc.Name) then
-            local active = false
-            if isEmitterActive(desc) then
-                active = true
-            elseif desc:IsA("Attachment") or desc:IsA("Folder") or desc:IsA("Model") then
-                for _, sub in ipairs(desc:GetDescendants()) do
-                    if isEmitterActive(sub) then
-                        active = true
-                        break
-                    end
+            registerAura(desc, active)
+        end
+        if active then
+            local anc = desc.Parent
+            while anc and anc ~= char do
+                if isAuraObjectName(anc.Name) then
+                    registerAura(anc, true)
+                    break
                 end
+                anc = anc.Parent
             end
-            if not seen[desc] then
-                seen[desc] = true
-                result.count = result.count + 1
-                table.insert(result.details, {
-                    name = desc.Name,
-                    class = desc.ClassName,
-                    active = active,
-                })
-                if active then
-                    result.visible = true
-                    table.insert(result.activeNames, desc.Name)
-                end
-            end
+        end
+    end
+    for _, inst in ipairs(auraOrder) do
+        local entry = auraMap[inst]
+        result.count = result.count + 1
+        table.insert(result.details, entry)
+        if entry.active then
+            result.visible = true
+            table.insert(result.activeNames, entry.name)
         end
     end
     return result
@@ -3492,6 +3542,13 @@ function TrainService.stepSurvival()
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
             Watcher.recordAction("DEATH", currentDeathTrainActive and "BT Death-Train cycle" or "Player died")
+            if (not currentDeathTrainActive) and type(Watcher.captureDeathReport) == "function" then
+                pcall(Watcher.captureDeathReport, {
+                    hpPct = State.getHpPercent(),
+                    doing = State.doing,
+                    currentZone = State.currentZone,
+                })
+            end
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
                 local recent = State.getRecentGriefDeaths(Config.get("surv_grief_window"))
                 if recent >= (tonumber(Config.get("surv_grief_deaths")) or 3) then
@@ -3572,6 +3629,15 @@ function TrainService.stepSurvival()
         end
         State.setDoing("Server Hopping (SafeZone Shield)", "Evade")
         return true
+    end
+    if tsState.activeHopFallbackUntil and tsState.activeHopFallbackUntil > 0 and os.clock() >= tsState.activeHopFallbackUntil then
+        tsState.activeHopFallbackUntil = 0
+        tsState.activeHopFallbackAttempted = false
+        if tsState.activeHopFallbackJobId ~= "" and tostring(game.JobId or "") == tsState.activeHopFallbackJobId then
+            proxDodgeUntil = math.max(proxDodgeUntil, os.clock() + 10.0)
+            Watcher.recordAction("HOP", "Still on same server after fallback expiry, holding SafeZone 10s")
+        end
+        tsState.activeHopFallbackJobId = ""
     end
 
     if State.uiDodgeHopRequested == true then
@@ -3989,6 +4055,10 @@ function TrainService.destroy()
     end
     tsState.activeHopCandidates = nil
     tsState.activeHopIndex = 0
+    tsState.activeHopIsCrowd = false
+    tsState.activeHopFallbackAttempted = false
+    tsState.activeHopFallbackJobId = ""
+    tsState.activeHopFallbackUntil = 0
     tsState.crowdOverSince = 0
     isHopping = false
     hopShieldUntil = 0

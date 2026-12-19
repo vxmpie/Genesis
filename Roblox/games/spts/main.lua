@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.0.3",
-    commit = "3c5cfa1",
-    builtAt = "2026-12-19 17:06",
+    version = "v7.0.4",
+    commit = "53940c0",
+    builtAt = "2026-12-19 17:50",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "53940c0", date = "2026-12-19", message = "fix(watchdog): derive presence fallback from live watchdog state instead of Offline" },
+        { hash = "506fe2e", date = "2026-12-19", message = "fix(watchdog): enforce disconnect-only rejoin and add server join modes" },
+        { hash = "58941f0", date = "2026-12-19", message = "fix(spts): v7.0.3 0ms SafeZone escape, Hero/Innocent & UseSkill dodge fix, & Shard Blitz minKeep floor" },
         { hash = "3c5cfa1", date = "2026-12-19", message = "fix(spts): v7.0.2 harden anti-explosion dodge, villain/glass-cannon prox guard, SpecialVFX cast dodge, & blitz wait height" },
         { hash = "ca2e7f4", date = "2026-12-19", message = "fix(spts): v7.0.1 hotfix table-packed Inv_Handler, Wing collections, Panic Hide float restore, SpecialNpc talk guard, & Blitz prune" },
         { hash = "fb3f6ef", date = "2026-12-19", message = "feat(spts): release v7.0.0 apex sovereign (wave 4 protocols, economy, ui polish, & w3 fixes)" },
         { hash = "caf3834", date = "2026-12-19", message = "feat(spts): v7.0 wave 3 combat v4, dual perch, piercing bulletpunch, & w2 fixes" },
         { hash = "dc71fe1", date = "2026-12-19", message = "feat(spts): v7.0 wave 2 ram leak eradication, 60fps unlock, modern_nightgrade kill switch, & w1 fixes" },
-        { hash = "6ce5353", date = "2026-12-19", message = "feat(spts): v7.0 wave 1 anti-ban hardening, native skill tp, & private fortress core" },
-        { hash = "2864ecb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.5 bundle (commit 83c8329)" },
-        { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
     },
 }
 end
@@ -2630,7 +2630,11 @@ local function buildAfkOverlay(hub, opts)
         end)
     end
     function ctrl:isVisible()
-        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+        elevateIdentity()
+        local ok, vis = pcall(function()
+            return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+        end)
+        return ok and vis == true
     end
     function ctrl:update(data)
         if type(data) ~= "table" then
@@ -3971,16 +3975,23 @@ function UIHub.create(opts)
     end
 
     function hub:getActiveTabName()
-        local active = self.Library and self.Library.ActiveTab
-        if type(active) == "table" then
-            if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
-                return active._genesisTabName
+        elevateIdentity()
+        local ok, name = pcall(function()
+            local active = self.Library and self.Library.ActiveTab
+            if type(active) == "table" then
+                if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
+                    return active._genesisTabName
+                end
+                if type(active.Name) == "string" and #active.Name > 0 then
+                    return active.Name
+                end
             end
-            if type(active.Name) == "string" and #active.Name > 0 then
-                return active.Name
-            end
+            return self._activeTabName
+        end)
+        if not ok then
+            return false
         end
-        return self._activeTabName
+        return name
     end
 
     function hub:onTabChanged(callback)
@@ -4293,21 +4304,28 @@ function UIHub.create(opts)
     end
 
     function hub:isVisible()
-        if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+        elevateIdentity()
+        local ok, vis = pcall(function()
+            if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+                return false
+            end
+            if self.Library.Toggled == false then
+                return false
+            end
+            local mf = self.mainFrame
+            if (not mf or not mf.Parent) and self.Library.ScreenGui then
+                mf = self.Library.ScreenGui:FindFirstChild("Main")
+                self.mainFrame = mf
+            end
+            if mf and mf:IsA("GuiObject") and mf.Visible == false then
+                return false
+            end
+            return true
+        end)
+        if not ok then
             return false
         end
-        if self.Library.Toggled == false then
-            return false
-        end
-        local mf = self.mainFrame
-        if (not mf or not mf.Parent) and self.Library.ScreenGui then
-            mf = self.Library.ScreenGui:FindFirstChild("Main")
-            self.mainFrame = mf
-        end
-        if mf and mf:IsA("GuiObject") and mf.Visible == false then
-            return false
-        end
-        return true
+        return vis == true
     end
 
     function hub:getChromeDiagnostics()
@@ -11111,7 +11129,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.3 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.4 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -11541,7 +11559,7 @@ function Movement.tpToSafeZone()
     Movement.setNoclip(false)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 4, 0)), { skyPlatform = false })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
     end
     return Movement.tpToSkyPerch()
 end
@@ -11593,15 +11611,24 @@ function Movement.isInsideBox(pos, part, margin)
         and math.abs(localPos.Z) <= (half.Z + m)
 end
 
-function Movement.isInSafeZone()
+function Movement.hasSafeZoneShield()
     local char = State.getCharacter()
-    if char and char:FindFirstChild("SafeZoneShield") then
+    return char ~= nil and char:FindFirstChild("SafeZoneShield") ~= nil
+end
+
+function Movement.isInSafeZone()
+    if Movement.hasSafeZoneShield() then
         return true
     end
     local hrp = State.getHRP()
     local sz = Registry.getSafeZonePart()
-    if hrp and sz then
-        return Movement.isInsideBox(hrp.Position, sz, 2)
+    if hrp and sz and sz:IsA("BasePart") then
+        local localPos = sz.CFrame:PointToObjectSpace(hrp.Position)
+        local half = sz.Size * 0.5
+        return math.abs(localPos.X) <= (half.X + 2)
+            and math.abs(localPos.Z) <= (half.Z + 2)
+            and localPos.Y >= -4
+            and localPos.Y <= math.max(half.Y + 12, 16)
     end
     return false
 end
@@ -13759,7 +13786,7 @@ end
 
 local function getEffectiveEmptyConfirmSec(zoneId)
     if zoneVisitState.zoneId ~= zoneId then
-        return EMPTY_CONFIRM_SEC
+        return (not isStreamingEnabled()) and 0.22 or EMPTY_CONFIRM_SEC
     end
     local killsHere = (tonumber(State.mobKills) or 0) - (zoneVisitState.startKills or 0)
     local waveSize = tracker.zoneWaveSize[zoneId] or 0
@@ -13769,7 +13796,7 @@ local function getEffectiveEmptyConfirmSec(zoneId)
     if killsHere > 0 then
         return 0.12
     end
-    return EMPTY_CONFIRM_SEC
+    return (not isStreamingEnabled()) and 0.22 or EMPTY_CONFIRM_SEC
 end
 
 local function pruneRemoteWindow(now)
@@ -14008,6 +14035,11 @@ local function canSwitchZone()
 end
 
 local function hasNonAllyPlayerInServer()
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local myPos = myHrp.Position
     local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
     local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -14015,7 +14047,13 @@ local function hasNonAllyPlayerInServer()
             and not (allowFriends and State.isFriendCached(plr, false))
             and not (allowSquad and KillLogService.isAllySquadMember(plr))
         then
-            return true
+            local pChar = plr.Character
+            local pHrp = pChar and pChar:FindFirstChild("HumanoidRootPart")
+            if pChar and pHrp and pChar:FindFirstChild("SafeZoneShield") == nil then
+                if (pHrp.Position - myPos).Magnitude <= 700 then
+                    return true
+                end
+            end
         end
     end
     return false
@@ -14323,39 +14361,73 @@ local function distPointToSegment(p, segA, segB)
     return (p - (segA + segVec * t)).Magnitude
 end
 
-local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards)
-    if not hazards or not hazards.hasHazard or Config.get("cb_avoid_unsafe_neighbor") ~= true then
-        return true
-    end
+local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards, isPiercing)
     if not aimPos then
         return true
     end
-    if not isPointSafeFromHazards(aimPos, splashRadius, hazards) then
+    local checkHazards = hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
+    if checkHazards and not isPointSafeFromHazards(aimPos, splashRadius, hazards) then
         return false
     end
+    local segB = nil
     if originPos then
         local dir = aimPos - originPos
         local dist = dir.Magnitude
         if dist > 0.01 then
             local unitDir = dir / dist
             local horizDist = Vector3.new(dir.X, 0, dir.Z).Magnitude
-            local maxT = (horizDist <= 8 and originPos.Y >= aimPos.Y + 14) and (dist + 6) or (dist + 180)
-            if unitDir.Y < -0.01 then
-                local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
-                if groundT > dist and groundT < maxT then
-                    maxT = groundT
+            local maxT
+            if isPiercing == true then
+                maxT = 5000
+                if unitDir.Y < -0.05 then
+                    local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
+                    if groundT > dist and groundT < maxT then
+                        maxT = groundT
+                    end
+                end
+            else
+                maxT = (horizDist <= 8 and originPos.Y >= aimPos.Y + 14) and (dist + 6) or (dist + 180)
+                if unitDir.Y < -0.01 then
+                    local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
+                    if groundT > dist and groundT < maxT then
+                        maxT = groundT
+                    end
                 end
             end
-            local segB = originPos + unitDir * maxT
-            for _, mobPos in ipairs(hazards.mobs) do
-                if distPointToSegment(mobPos, originPos, segB) <= splashRadius then
-                    return false
+            segB = originPos + unitDir * maxT
+            if checkHazards then
+                for _, mobPos in ipairs(hazards.mobs) do
+                    if distPointToSegment(mobPos, originPos, segB) <= splashRadius then
+                        return false
+                    end
+                end
+                if #hazards.mobs == 0 then
+                    local centerRadius = math.max(splashRadius, 24)
+                    for _, centerPos in ipairs(hazards.centers) do
+                        if distPointToSegment(centerPos, originPos, segB) <= centerRadius then
+                            return false
+                        end
+                    end
                 end
             end
-            if #hazards.mobs == 0 then
-                local centerRadius = math.max(splashRadius, 24)
-                for _, centerPos in ipairs(hazards.centers) do
-                    if distPointToSegment(centerPos, originPos, segB) <= centerRadius then
+        end
+    end
+    local myFs = tonumber(State.getStat("FS")) or 0
+    local pierceRad = math.max(tonumber(splashRadius) or 0, 12)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local pChar = plr.Character
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
+            if pHum and pHum.Health > 0 and pHrp and not inSafe then
+                local theirMaxHp = State.getPlayerRealMaxHp(plr)
+                if theirMaxHp <= 0 or theirMaxHp > myFs * 5 then
+                    local pPos = pHrp.Position
+                    if (splashRadius or 0) > 0 and (pPos - aimPos).Magnitude <= splashRadius then
+                        return false
+                    end
+                    if isPiercing == true and segB ~= nil and distPointToSegment(pPos, originPos, segB) <= pierceRad then
                         return false
                     end
                 end
@@ -15719,7 +15791,7 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
         and isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
         and (isManual or (zoneBt > 0 and fs > zoneBt))
     local canSphere = sphereReady and isShotSafeFromHazards(myPos, spherePos, 28, hazards)
-    local canBullet = bulletReady and isShotSafeFromHazards(myPos, bulletPos, 10, hazards)
+    local canBullet = bulletReady and isShotSafeFromHazards(myPos, bulletPos, 10, hazards, true)
     if not canSphere and not canBullet then
         return 0, (sphereReady or bulletReady)
     end
@@ -17061,18 +17133,20 @@ function CombatService.step()
                 State.setDoing("Combat: Probing " .. zone.label, "Combat")
                 return true
             end
-            local streamGrace = getAdaptiveStreamGrace()
             if zoneArrivedAt == 0 then
                 zoneArrivedAt = now
                 snapshotBlitzZoneArrival(zone.id, now)
             end
-            if (now - zoneArrivedAt) < streamGrace then
-                positionNearTarget(zone.position, nil, stance)
-                v3State.emptyConfirmSinceAt = 0
-                State.setCurrentZone(zone.label)
-                State.setCombatTarget("Streaming " .. tostring(zone.name))
-                State.setDoing("Combat: Probing " .. zone.label, "Combat")
-                return true
+            if isStreamingEnabled() then
+                local streamGrace = getAdaptiveStreamGrace()
+                if (now - zoneArrivedAt) < streamGrace then
+                    positionNearTarget(zone.position, nil, stance)
+                    v3State.emptyConfirmSinceAt = 0
+                    State.setCurrentZone(zone.label)
+                    State.setCombatTarget("Streaming " .. tostring(zone.name))
+                    State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                    return true
+                end
             end
             if v3State.emptyConfirmSinceAt == 0 then
                 v3State.emptyConfirmSinceAt = now
@@ -17448,15 +17522,18 @@ local IGNORED_SPECIAL_VFX = {
 }
 
 local SPECIAL_HIT_SUBTAGS = {
+    Gate = true,
     GatePull = true,
+    GateHit = true,
     ReapAppear = true,
+    ReapHit = true,
+    Burn = true,
+    Awaken = true,
+    Hit = true,
+    Meteor = true,
     InfernalChain = true,
     HellfrostReap = true,
-    Burn = true,
-    GateHit = true,
-    ReapHit = true,
-    Meteor = true,
-    Hit = true,
+    HellfireChain = true,
 }
 
 local BLAST_NAME_PATTERNS = {
@@ -17875,6 +17952,13 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         trackedThreatPart = threatPart
         State.recordUiDodge()
         Watcher.recordAction("UI_DODGE", lastReason)
+        if type(Watcher.recordCombatEvent) == "function" then
+            Watcher.recordCombatEvent("UI_DODGE", {
+                reason = lastReason,
+                attacker = tostring(attackerName or "Unknown"),
+                wantHop = wantHop == true,
+            })
+        end
         if not wantHop and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
             Movement.tpToSkyPerch()
         else
@@ -18264,6 +18348,13 @@ local function handleRemoteClientEvent(...)
             end
         end
         if targetMatch then
+            if type(Watcher.recordCombatEvent) == "function" then
+                Watcher.recordCombatEvent("UseSkill", {
+                    skill = tostring(args[2] or "Skill"),
+                    isMob = isMobAttacker == true,
+                    attacker = attackerPlr and attackerPlr.Name or tostring(attackerObj or "nil"),
+                })
+            end
             if isMobAttacker then
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
             elseif attackerPlr ~= LocalPlayer then
@@ -18271,16 +18362,52 @@ local function handleRemoteClientEvent(...)
             end
         end
     elseif evt == "CreateDamageBbGui" then
-        local dmgTarget = args[2]
-        local hitsMe = typeof(dmgTarget) == "Instance"
-            and (dmgTarget == myChar or dmgTarget == myHrp or dmgTarget:IsDescendantOf(myChar))
-        if hitsMe
-            and (not State.isBtDamaging)
-            and (not hasNearbyDamagingMob(myHrp.Position, 32))
-        then
-            local attacker = resolveProjectileAttacker(myHrp.Position, nil)
-            if attacker ~= LocalPlayer then
-                tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+        local dmgAmount = tonumber(args[2]) or 0
+        local dmgTarget = args[3]
+        local iconId = tonumber(args[4]) or 0
+        local hitsMe = (dmgTarget == LocalPlayer)
+            or (dmgTarget == myChar)
+            or (resolvePlayerFromObj(dmgTarget) == LocalPlayer)
+        if hitsMe then
+            if type(Watcher.recordCombatEvent) == "function" then
+                Watcher.recordCombatEvent("CreateDamageBbGui", {
+                    amount = dmgAmount,
+                    iconId = iconId,
+                    isBtDamaging = State.isBtDamaging == true,
+                })
+            end
+            local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+            local isSignificant = (dmgAmount > 0 and dmgAmount >= State.getEffectiveMaxHp() * 0.10)
+                or iconId == 2429890961
+                or iconId == 2429890438
+            if (not State.isBtDamaging)
+                and isSignificant
+                and ((not hasNearbyDamagingMob(myHrp.Position, hoverMobRad)) or hasNearbyNonAllyPlayer(myHrp.Position, 650))
+            then
+                local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+                if attacker ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+                end
+            end
+        end
+    elseif evt == "CreateNPCDamage" then
+        local info = args[2]
+        if type(info) == "table" and info.reflect == true then
+            local dmgAmt = tonumber(info.damage or info.Damage or info.amount or info.Amount or info.dmg) or 0
+            local maxHp = State.getEffectiveMaxHp()
+            if type(Watcher.recordCombatEvent) == "function" then
+                Watcher.recordCombatEvent("ReflectDamage", {
+                    amount = dmgAmt,
+                    pct = (maxHp > 0 and dmgAmt > 0) and (math.floor((dmgAmt / maxHp) * 1000) / 10) or 0,
+                    target = tostring(info.npc or info.name or info.target or ""),
+                })
+            end
+            if maxHp > 0 and dmgAmt > maxHp * 0.15 then
+                if State.getHpPercent() <= 35 then
+                    Movement.tpToSafeZone()
+                else
+                    triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
+                end
             end
         end
     elseif evt == "SpecialVFX" then
@@ -18324,7 +18451,15 @@ local function handleRemoteClientEvent(...)
                 and not KillLogService.isAllySquadMember(casterPlr)
             then
                 local casterPos = getInstancePos(casterPlr.Character or casterObj)
-                if casterPos and (casterPos - myHrp.Position).Magnitude <= 240 then
+                if casterPos and (casterPos - myHrp.Position).Magnitude <= 650 then
+                    if type(Watcher.recordCombatEvent) == "function" then
+                        Watcher.recordCombatEvent("SpecialVFX", {
+                            tag = vfxTag,
+                            sub = subTag,
+                            caster = casterPlr.Name,
+                            dist = math.floor((casterPos - myHrp.Position).Magnitude),
+                        })
+                    end
                     tryCounterOrDodgePlayer(casterPlr, nil, "SpecialCast:" .. vfxTag, 0)
                 end
             end
@@ -18333,15 +18468,25 @@ local function handleRemoteClientEvent(...)
         local targetMatchesMe = typeof(targetObj) == "Instance"
             and (targetObj == myChar or targetObj == LocalPlayer or targetObj:IsDescendantOf(myChar))
 
-        if vfxTag == "HellfireChain" and subTag == "Gate" then
+        if (vfxTag == "HellfireChain" or vfxTag == "Gate") and subTag == "Gate" then
             if casterPlr and casterPlr ~= LocalPlayer
                 and not State.isFriendCached(casterPlr, false)
                 and not KillLogService.isAllySquadMember(casterPlr) then
-                local payload = args[6]
-                local floorPos = type(payload) == "table" and payload.Floor or nil
+                local payload = (type(args[6]) == "table" and typeof(args[6].Floor) == "Vector3" and args[6])
+                    or (type(args[5]) == "table" and typeof(args[5].Floor) == "Vector3" and args[5])
+                    or nil
+                local floorPos = payload and payload.Floor or nil
                 if typeof(floorPos) == "Vector3" and myHrp then
-                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
+                    local radius = (payload and tonumber(payload.Radius)) or 30
                     if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
+                        if type(Watcher.recordCombatEvent) == "function" then
+                            Watcher.recordCombatEvent("SpecialVFX", {
+                                tag = vfxTag,
+                                sub = subTag,
+                                caster = casterPlr.Name,
+                                radius = radius,
+                            })
+                        end
                         tryCounterOrDodgePlayer(casterPlr, nil, "HellGate", 0)
                     end
                 end
@@ -18355,6 +18500,13 @@ local function handleRemoteClientEvent(...)
                 local attackerPlr = casterPlr
                 if not attackerPlr then
                     attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+                end
+                if type(Watcher.recordCombatEvent) == "function" then
+                    Watcher.recordCombatEvent("SpecialVFX", {
+                        tag = vfxTag,
+                        sub = subTag,
+                        caster = attackerPlr and attackerPlr.Name or tostring(casterObj or "nil"),
+                    })
                 end
                 if attackerPlr ~= LocalPlayer then
                     tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
@@ -18432,6 +18584,14 @@ local function bindCharacterHealth(char)
             return
         end
         local dropPct = ((prevHp - newHp) / hum.MaxHealth) * 100
+        local hpPctNow = (newHp / hum.MaxHealth) * 100
+        if dropPct >= 5 and type(Watcher.recordCombatEvent) == "function" then
+            Watcher.recordCombatEvent("HealthChanged", {
+                dropPct = math.floor(dropPct * 10) / 10,
+                hpPct = math.floor(hpPctNow * 10) / 10,
+                isBtDamaging = State.isBtDamaging == true,
+            })
+        end
         local minDrop = State.isBtDamaging and 25 or 15
         if dropPct < minDrop then
             return
@@ -18440,7 +18600,13 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
-        if hasNearbyDamagingMob(myHrp.Position, 30) then
+        local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+        if hasNearbyDamagingMob(myHrp.Position, hoverMobRad) and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
+            if hpPctNow <= 35 then
+                Movement.tpToSafeZone()
+            else
+                triggerMobMicroBlink(myHrp.Position, "MobBurst", false)
+            end
             return
         end
         local nearestThreat = nil
@@ -20247,6 +20413,39 @@ function KillLogService.getDefeatLogEntries()
         end
     end
     return out
+end
+
+function KillLogService.getRecentDefeats(limit)
+    local maxRows = math.max(1, tonumber(limit) or 5)
+    local rows = {}
+    if type(defeatLogData) == "table" then
+        for _, row in pairs(defeatLogData) do
+            if type(row) == "table" and (tonumber(row.K) or 0) > 0 then
+                local isEnv = type(row.X) == "string" and #row.X > 0
+                local cause = isEnv and formatDefeatCause(row) or "Player"
+                local name = isEnv and cause or tostring(row.N or row.Name or row.PlayerName or row.Killer or "Unknown")
+                table.insert(rows, {
+                    name = name,
+                    count = tonumber(row.K) or 0,
+                    cause = cause,
+                    time = tonumber(row.T) or 0,
+                    aliveLostMin = tonumber(row.AT) or 0,
+                    isAfk = row.TR == true,
+                })
+            end
+        end
+    end
+    table.sort(rows, function(a, b)
+        return (a.time or 0) > (b.time or 0)
+    end)
+    if #rows > maxRows then
+        local trimmed = {}
+        for i = 1, maxRows do
+            trimmed[i] = rows[i]
+        end
+        return trimmed
+    end
+    return rows
 end
 
 function KillLogService.getBlackListEntries()
@@ -23338,8 +23537,27 @@ function QuestService.stepTutorial()
                 local mods = ReplicatedStorage:FindFirstChild("Modules")
                 local tutCfgMod = mods and mods:FindFirstChild("Tutorial_Config")
                 if tutCfgMod and tutCfgMod:IsA("ModuleScript") then
-                    local tutCfg = require(tutCfgMod)
-                    if type(tutCfg) == "table" and type(tutCfg.Steps) == "table" then
+                    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+                    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+                    local prevId = nil
+                    if type(getter) == "function" then
+                        local okId, id = pcall(getter)
+                        if okId and type(id) == "number" then
+                            prevId = id
+                        end
+                    end
+                    local okReq, tutCfg = pcall(require, tutCfgMod)
+                    if type(setter) == "function" then
+                        local target = math.max(prevId or 8, 8)
+                        if not pcall(setter, target) then
+                            if prevId and prevId ~= target then
+                                pcall(setter, prevId)
+                            else
+                                pcall(setter, 8)
+                            end
+                        end
+                    end
+                    if okReq and type(tutCfg) == "table" and type(tutCfg.Steps) == "table" then
                         cfgSteps = tutCfg.Steps
                     end
                 end
@@ -24718,6 +24936,10 @@ local tsState = {
     crowdOverSince = 0,
     activeHopCandidates = nil,
     activeHopIndex = 0,
+    activeHopIsCrowd = false,
+    activeHopFallbackAttempted = false,
+    activeHopFallbackJobId = "",
+    activeHopFallbackUntil = 0,
     hopInitFailedConn = nil,
     lastFlyAttemptAt = 0,
     lastFlyExitAt = 0,
@@ -26916,7 +27138,20 @@ local function ensureHopInitFailedListener()
     end
     local okConn, conn = pcall(function()
         return TeleportService.TeleportInitFailed:Connect(function(_, result, errMsg)
-            if not tsState.activeHopCandidates or tsState.activeHopIndex <= 0 then
+            if (not tsState.activeHopCandidates or tsState.activeHopIndex <= 0) and not tsState.activeHopFallbackAttempted then
+                return
+            end
+            if tsState.activeHopFallbackAttempted then
+                tsState.activeHopFallbackAttempted = false
+                tsState.activeHopFallbackUntil = 0
+                tsState.activeHopFallbackJobId = ""
+                tsState.activeHopCandidates = nil
+                tsState.activeHopIndex = 0
+                hopShieldUntil = 0
+                if not tsState.activeHopIsCrowd then
+                    proxDodgeUntil = math.max(proxDodgeUntil, os.clock() + 10.0)
+                    Watcher.recordAction("HOP", "Fallback hop failed, holding SafeZone 10s")
+                end
                 return
             end
             local failedSrv = tsState.activeHopCandidates[tsState.activeHopIndex]
@@ -26939,6 +27174,18 @@ local function ensureHopInitFailedListener()
             end
             tsState.activeHopCandidates = nil
             tsState.activeHopIndex = 0
+            if not tsState.activeHopIsCrowd then
+                tsState.activeHopFallbackAttempted = true
+                tsState.activeHopFallbackJobId = tostring(game.JobId or "")
+                tsState.activeHopFallbackUntil = os.clock() + 14.0
+                hopShieldUntil = os.clock() + 14.0
+                _G.GenesisIntentionalTeleportAt = os.clock()
+                Watcher.recordAction("HOP", "Candidates exhausted, trying random fallback Teleport")
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+                return
+            end
             hopShieldUntil = 0
             if errMsg and #errMsg > 0 then
                 Watcher.recordAction("HOP", "All hop candidates failed: " .. tostring(errMsg))
@@ -27326,6 +27573,10 @@ function TrainService.triggerServerHop(reason, opts)
                 })
                 tsState.activeHopCandidates = selectedList
                 tsState.activeHopIndex = 1
+                tsState.activeHopIsCrowd = opts.isCrowdHop == true
+                tsState.activeHopFallbackAttempted = false
+                tsState.activeHopFallbackJobId = ""
+                tsState.activeHopFallbackUntil = 0
                 ensureHopInitFailedListener()
                 initiatedTeleport = true
                 hopShieldUntil = os.clock() + 14.0
@@ -27347,6 +27598,11 @@ function TrainService.triggerServerHop(reason, opts)
                 })
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 initiatedTeleport = true
+                tsState.activeHopIsCrowd = false
+                tsState.activeHopFallbackAttempted = true
+                tsState.activeHopFallbackJobId = tostring(game.JobId or "")
+                tsState.activeHopFallbackUntil = os.clock() + 14.0
+                ensureHopInitFailedListener()
                 hopShieldUntil = os.clock() + 14.0
                 State.recordHop()
                 pcall(function()
@@ -27776,33 +28032,45 @@ function TrainService.inspectCharacterAuras()
     if not char then
         return result
     end
-    local seen = {}
+    local auraMap = {}
+    local auraOrder = {}
+    local function registerAura(inst, isActive)
+        local entry = auraMap[inst]
+        if not entry then
+            entry = {
+                name = inst.Name,
+                class = inst.ClassName,
+                active = isActive == true,
+            }
+            auraMap[inst] = entry
+            table.insert(auraOrder, inst)
+        elseif isActive then
+            entry.active = true
+        end
+    end
     for _, desc in ipairs(char:GetDescendants()) do
+        local active = isEmitterActive(desc)
         if isAuraObjectName(desc.Name) then
-            local active = false
-            if isEmitterActive(desc) then
-                active = true
-            elseif desc:IsA("Attachment") or desc:IsA("Folder") or desc:IsA("Model") then
-                for _, sub in ipairs(desc:GetDescendants()) do
-                    if isEmitterActive(sub) then
-                        active = true
-                        break
-                    end
+            registerAura(desc, active)
+        end
+        if active then
+            local anc = desc.Parent
+            while anc and anc ~= char do
+                if isAuraObjectName(anc.Name) then
+                    registerAura(anc, true)
+                    break
                 end
+                anc = anc.Parent
             end
-            if not seen[desc] then
-                seen[desc] = true
-                result.count = result.count + 1
-                table.insert(result.details, {
-                    name = desc.Name,
-                    class = desc.ClassName,
-                    active = active,
-                })
-                if active then
-                    result.visible = true
-                    table.insert(result.activeNames, desc.Name)
-                end
-            end
+        end
+    end
+    for _, inst in ipairs(auraOrder) do
+        local entry = auraMap[inst]
+        result.count = result.count + 1
+        table.insert(result.details, entry)
+        if entry.active then
+            result.visible = true
+            table.insert(result.activeNames, entry.name)
         end
     end
     return result
@@ -28129,6 +28397,13 @@ function TrainService.stepSurvival()
             wasDead = true
             State.recordDeath(currentDeathTrainActive)
             Watcher.recordAction("DEATH", currentDeathTrainActive and "BT Death-Train cycle" or "Player died")
+            if (not currentDeathTrainActive) and type(Watcher.captureDeathReport) == "function" then
+                pcall(Watcher.captureDeathReport, {
+                    hpPct = State.getHpPercent(),
+                    doing = State.doing,
+                    currentZone = State.currentZone,
+                })
+            end
             if Config.get("surv_hop_on_grief") == true and not currentDeathTrainActive then
                 local recent = State.getRecentGriefDeaths(Config.get("surv_grief_window"))
                 if recent >= (tonumber(Config.get("surv_grief_deaths")) or 3) then
@@ -28209,6 +28484,15 @@ function TrainService.stepSurvival()
         end
         State.setDoing("Server Hopping (SafeZone Shield)", "Evade")
         return true
+    end
+    if tsState.activeHopFallbackUntil and tsState.activeHopFallbackUntil > 0 and os.clock() >= tsState.activeHopFallbackUntil then
+        tsState.activeHopFallbackUntil = 0
+        tsState.activeHopFallbackAttempted = false
+        if tsState.activeHopFallbackJobId ~= "" and tostring(game.JobId or "") == tsState.activeHopFallbackJobId then
+            proxDodgeUntil = math.max(proxDodgeUntil, os.clock() + 10.0)
+            Watcher.recordAction("HOP", "Still on same server after fallback expiry, holding SafeZone 10s")
+        end
+        tsState.activeHopFallbackJobId = ""
     end
 
     if State.uiDodgeHopRequested == true then
@@ -28626,6 +28910,10 @@ function TrainService.destroy()
     end
     tsState.activeHopCandidates = nil
     tsState.activeHopIndex = 0
+    tsState.activeHopIsCrowd = false
+    tsState.activeHopFallbackAttempted = false
+    tsState.activeHopFallbackJobId = ""
+    tsState.activeHopFallbackUntil = 0
     tsState.crowdOverSince = 0
     isHopping = false
     hopShieldUntil = 0
@@ -30006,7 +30294,29 @@ local function resolveRankInfoTable()
         if not rcMod then
             return nil
         end
-        local rc = require(rcMod)
+        local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+        local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+        local prevId = nil
+        if type(getter) == "function" then
+            local okId, id = pcall(getter)
+            if okId and type(id) == "number" then
+                prevId = id
+            end
+        end
+        local okReq, rc = pcall(require, rcMod)
+        if type(setter) == "function" then
+            local target = math.max(prevId or 8, 8)
+            if not pcall(setter, target) then
+                if prevId and prevId ~= target then
+                    pcall(setter, prevId)
+                else
+                    pcall(setter, 8)
+                end
+            end
+        end
+        if not okReq then
+            return nil
+        end
         if type(rc) == "table" then
             if type(rc.DataStorage) == "table" and type(rc.DataStorage.Rank_INFO) == "table" then
                 return rc.DataStorage.Rank_INFO
@@ -34029,7 +34339,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.3"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.4"
 end
 
 function TabSystem.formatHealthRichText()
@@ -35114,7 +35424,23 @@ local UI = {
     universalCtrl = nil,
     tabChangedUnsub = nil,
     running = false,
+    refreshStats = {
+        count = 0,
+        lastAt = 0,
+        lastErr = nil,
+    },
 }
+
+function UI.getRefreshHealth()
+    local stats = UI.refreshStats or { count = 0, lastAt = 0, lastErr = nil }
+    local lastAgeSec = (stats.lastAt and stats.lastAt > 0) and (math.floor((os.clock() - stats.lastAt) * 100) / 100) or -1
+    return {
+        running = UI.running == true,
+        count = tonumber(stats.count) or 0,
+        lastAgeSec = lastAgeSec,
+        lastErr = stats.lastErr,
+    }
+end
 
 local TAB_REFRESHERS = {
     Command = TabCommand.refresh,
@@ -35406,6 +35732,7 @@ local function bindServices(hub)
     Watcher.setPerfMetaProvider(function()
         return {
             uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
+            uiRefresh = UI.getRefreshHealth(),
             perf = PerfService.getStats(),
         }
     end)
@@ -35737,34 +36064,53 @@ end
 
 local function startLiveRefreshLoop(ctx)
     local lastRefreshAt = {}
+    UI.refreshStats = {
+        count = 0,
+        lastAt = 0,
+        lastErr = nil,
+    }
     if ctx.hub and type(ctx.hub.onTabChanged) == "function" then
         UI.tabChangedUnsub = ctx.hub:onTabChanged(function()
             lastRefreshAt = {}
-            refreshActiveTab(ctx, lastRefreshAt, nil)
+            pcall(refreshActiveTab, ctx, lastRefreshAt, nil)
         end)
     end
     UI.refreshThread = task.spawn(function()
         local lastAfkAt = 0
         while UI.running and State.running do
-            local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
-            local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
-            local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
-            if mainVisible or miniVisible or afkVisible then
-                local t0 = os.clock()
-                local perf = Watcher.getPerfSnapshot()
-                local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
-                local sharedSnap = okSnap and liveSnap or nil
-                if miniVisible then
-                    updateMiniHud(ctx, perf, sharedSnap)
+            local okTick, tickErr = xpcall(function()
+                if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
+                    ctx.hub:ensureIdentity()
                 end
-                if mainVisible then
-                    refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                local mainVisible = ctx.hub and type(ctx.hub.isVisible) == "function" and ctx.hub:isVisible() == true
+                local miniVisible = ctx.miniHudPill ~= nil and Config.get("ui_mini_hud") == true
+                local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
+                if mainVisible or miniVisible or afkVisible then
+                    local t0 = os.clock()
+                    local perf = Watcher.getPerfSnapshot()
+                    local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
+                    local sharedSnap = okSnap and liveSnap or nil
+                    if miniVisible then
+                        updateMiniHud(ctx, perf, sharedSnap)
+                    end
+                    if mainVisible then
+                        refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                    end
+                    if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                        lastAfkAt = t0
+                        updateAfkOverlay(ctx, perf, sharedSnap)
+                    end
+                    Watcher.recordTiming("ui_refresh", os.clock() - t0)
                 end
-                if afkVisible and (t0 - lastAfkAt) >= 2.0 then
-                    lastAfkAt = t0
-                    updateAfkOverlay(ctx, perf, sharedSnap)
-                end
-                Watcher.recordTiming("ui_refresh", os.clock() - t0)
+            end, function(err)
+                return tostring(err)
+            end)
+            if okTick then
+                UI.refreshStats.count = (UI.refreshStats.count or 0) + 1
+                UI.refreshStats.lastAt = os.clock()
+            else
+                UI.refreshStats.lastErr = tostring(tickErr)
+                Watcher.recordRuntimeError("ui_refresh", tickErr)
             end
             task.wait(1.0)
         end
@@ -35966,6 +36312,7 @@ local HUB_DIR = "GenesisHub"
 local DIAG_DIR = "GenesisHub/diagnostics"
 local DIAG_PATH = "GenesisHub/diagnostics/spts_diag.json"
 local SELFTEST_PATH = "GenesisHub/diagnostics/spts_selftest.json"
+local DEATH_REPORT_PATH = "GenesisHub/diagnostics/last_death.json"
 local AUTO_DUMP_INTERVAL = 30
 local MAX_ACTIONS = 40
 local MAX_HIGH_SIGNAL = 30
@@ -35986,6 +36333,13 @@ local runtimeErrorLastLogAt = {}
 local lastDumpAt = 0
 local perfMetaProvider = nil
 local recoveryHandlers = nil
+local deathForensicsState = {
+    maxEvents = 24,
+    events = {},
+    lastReport = nil,
+    lastDodgeReason = "None",
+}
+
 local rateWatchdog = {
     stat = nil,
     sessionStartedAt = 0,
@@ -36136,6 +36490,122 @@ function Watcher.getHighSignalActionsText(limit)
         table.insert(lines, string.format("[%s] [%s] %s", tostring(entry.t), tostring(entry.tag), tostring(entry.detail)))
     end
     return table.concat(lines, "\n")
+end
+
+function Watcher.recordCombatEvent(kind, detail)
+    local kindStr = tostring(kind or "EVENT")
+    if kindStr == "UI_DODGE" and type(detail) == "table" and detail.reason then
+        deathForensicsState.lastDodgeReason = tostring(detail.reason)
+    end
+    local entry = {
+        t = os.clock(),
+        clockStr = os.date("%H:%M:%S"),
+        kind = kindStr,
+        detail = detail,
+    }
+    table.insert(deathForensicsState.events, entry)
+    if #deathForensicsState.events > deathForensicsState.maxEvents then
+        table.remove(deathForensicsState.events, 1)
+    end
+end
+
+function Watcher.captureDeathReport(extra)
+    local now = os.clock()
+    local playersSvc = nil
+    pcall(function()
+        playersSvc = game:GetService("Players")
+    end)
+    local localPlr = playersSvc and playersSvc.LocalPlayer or nil
+    local hrp = State.getHRP()
+    local char = State.getCharacter()
+    local posTbl = nil
+    if hrp and hrp.Parent then
+        local p = hrp.Position
+        posTbl = {
+            x = math.floor(p.X * 10) / 10,
+            y = math.floor(p.Y * 10) / 10,
+            z = math.floor(p.Z * 10) / 10,
+        }
+    end
+    local hasShield = char ~= nil and char:FindFirstChild("SafeZoneShield") ~= nil
+    local inSafeZone = hasShield
+    local okMov, mov = pcall(require, "movement")
+    if okMov and type(mov) == "table" and type(mov.isInSafeZone) == "function" then
+        local okSz, szVal = pcall(mov.isInSafeZone)
+        if okSz then
+            inSafeZone = szVal == true
+        end
+    end
+    local lastDodge = deathForensicsState.lastDodgeReason
+    local okDs, ds = pcall(require, "services/dodge_service")
+    if okDs and type(ds) == "table" and type(ds.getStats) == "function" then
+        local okStats, st = pcall(ds.getStats)
+        if okStats and type(st) == "table" and type(st.lastReason) == "string" and #st.lastReason > 0 then
+            lastDodge = st.lastReason
+        end
+    end
+    local nearestPlayers = {}
+    if playersSvc and hrp and hrp.Parent then
+        local myPos = hrp.Position
+        for _, plr in ipairs(playersSvc:GetPlayers()) do
+            if plr ~= localPlr and plr.Character then
+                local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                if pHrp then
+                    local d = (pHrp.Position - myPos).Magnitude
+                    if d <= 650 then
+                        local pInSafe = plr.Character:FindFirstChild("SafeZoneShield") ~= nil
+                            or plr.Character:FindFirstChildOfClass("ForceField") ~= nil
+                        table.insert(nearestPlayers, {
+                            name = plr.Name,
+                            dist = math.floor(d * 10) / 10,
+                            rep = State.getPlayerReputation(plr),
+                            maxHp = State.getPlayerRealMaxHp(plr),
+                            inSafe = pInSafe,
+                        })
+                    end
+                end
+            end
+        end
+        table.sort(nearestPlayers, function(a, b)
+            return a.dist < b.dist
+        end)
+    end
+    local recentEvents = {}
+    for _, ev in ipairs(deathForensicsState.events) do
+        local age = now - (tonumber(ev.t) or 0)
+        if age <= 8.0 then
+            table.insert(recentEvents, {
+                agoSec = math.floor(age * 100) / 100,
+                time = ev.clockStr,
+                kind = ev.kind,
+                detail = ev.detail,
+            })
+        end
+    end
+    local report = {
+        timestamp = os.date("%Y-%m-%d %H:%M:%S"),
+        doing = (type(extra) == "table" and extra.doing) or tostring(State.doing or ""),
+        currentZone = (type(extra) == "table" and extra.currentZone) or tostring(State.currentZone or ""),
+        pos = posTbl,
+        inSafeZone = inSafeZone,
+        hasSafeZoneShield = hasShield,
+        hpPct = (type(extra) == "table" and extra.hpPct) or State.getHpPercent(),
+        lastDodgeReason = lastDodge,
+        nearestPlayers = nearestPlayers,
+        recentEvents = recentEvents,
+        recentDefeats = KillLogService.getRecentDefeats(5),
+    }
+    deathForensicsState.lastReport = report
+    if type(writefile) == "function" then
+        ensureDirs()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(report)
+        end)
+        if okEnc and type(json) == "string" then
+            pcall(writefile, DEATH_REPORT_PATH, json)
+        end
+    end
+    return report
 end
 
 function Watcher.setPerfMetaProvider(fn)
@@ -36590,7 +37060,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -36655,7 +37125,9 @@ function Watcher.dumpNow()
             squadOnlineCount = klSquadOnline.onlineCount or 0,
             dataStatus = klSummary.dataStatus or "",
             relStatus = klSummary.relStatus or "",
+            recentDefeats = KillLogService.getRecentDefeats(5),
         },
+        lastDeathReport = deathForensicsState.lastReport,
         discoveredCounts = Registry.getDiscoveredCounts(),
         perf = Watcher.getPerfSnapshot(),
         meta = (type(perfMetaProvider) == "function") and select(2, pcall(perfMetaProvider)) or nil,
@@ -36914,6 +37386,30 @@ function Watcher.runSelfTest(services)
         end
     end
 
+    local uiVisible = false
+    local uiRefresh = nil
+    if type(svc.getUiRefreshHealth) == "function" then
+        local okRh, rh = pcall(svc.getUiRefreshHealth)
+        if okRh and type(rh) == "table" then
+            uiRefresh = rh
+        end
+    end
+    if type(perfMetaProvider) == "function" then
+        local okMeta, meta = pcall(perfMetaProvider)
+        if okMeta and type(meta) == "table" then
+            uiVisible = meta.uiVisible == true
+            if uiRefresh == nil and type(meta.uiRefresh) == "table" then
+                uiRefresh = meta.uiRefresh
+            end
+        end
+    end
+    if type(uiRefresh) == "table" then
+        local rfCount = tonumber(uiRefresh.count) or 0
+        local rfHasErr = uiRefresh.lastErr ~= nil
+        local rfOk = (not rfHasErr) and ((not uiVisible) or rfCount > 0)
+        record("UI.RefreshAlive", rfOk, uiRefresh)
+    end
+
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))
     local remotesPerMin = (State.remoteCount or 0) / math.max(1 / 60, elapsedSec / 60)
     local maxRate = 120
@@ -36963,7 +37459,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
@@ -36999,6 +37495,9 @@ function Watcher.destroy()
     highSignalActions = {}
     runtimeErrors = {}
     runtimeErrorLastLogAt = {}
+    deathForensicsState.events = {}
+    deathForensicsState.lastReport = nil
+    deathForensicsState.lastDodgeReason = "None"
     perfMetaProvider = nil
     recoveryHandlers = nil
     rateWatchdog.peakWindow = {}

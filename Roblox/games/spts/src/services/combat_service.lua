@@ -140,7 +140,7 @@ end
 
 local function getEffectiveEmptyConfirmSec(zoneId)
     if zoneVisitState.zoneId ~= zoneId then
-        return EMPTY_CONFIRM_SEC
+        return (not isStreamingEnabled()) and 0.22 or EMPTY_CONFIRM_SEC
     end
     local killsHere = (tonumber(State.mobKills) or 0) - (zoneVisitState.startKills or 0)
     local waveSize = tracker.zoneWaveSize[zoneId] or 0
@@ -150,7 +150,7 @@ local function getEffectiveEmptyConfirmSec(zoneId)
     if killsHere > 0 then
         return 0.12
     end
-    return EMPTY_CONFIRM_SEC
+    return (not isStreamingEnabled()) and 0.22 or EMPTY_CONFIRM_SEC
 end
 
 local function pruneRemoteWindow(now)
@@ -389,6 +389,11 @@ local function canSwitchZone()
 end
 
 local function hasNonAllyPlayerInServer()
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local myPos = myHrp.Position
     local allowFriends = Config.get("surv_prox_farm_allow_friends") == true
     local allowSquad = Config.get("surv_prox_farm_allow_squad") == true
     for _, plr in ipairs(Players:GetPlayers()) do
@@ -396,7 +401,13 @@ local function hasNonAllyPlayerInServer()
             and not (allowFriends and State.isFriendCached(plr, false))
             and not (allowSquad and KillLogService.isAllySquadMember(plr))
         then
-            return true
+            local pChar = plr.Character
+            local pHrp = pChar and pChar:FindFirstChild("HumanoidRootPart")
+            if pChar and pHrp and pChar:FindFirstChild("SafeZoneShield") == nil then
+                if (pHrp.Position - myPos).Magnitude <= 700 then
+                    return true
+                end
+            end
         end
     end
     return false
@@ -704,39 +715,73 @@ local function distPointToSegment(p, segA, segB)
     return (p - (segA + segVec * t)).Magnitude
 end
 
-local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards)
-    if not hazards or not hazards.hasHazard or Config.get("cb_avoid_unsafe_neighbor") ~= true then
-        return true
-    end
+local function isShotSafeFromHazards(originPos, aimPos, splashRadius, hazards, isPiercing)
     if not aimPos then
         return true
     end
-    if not isPointSafeFromHazards(aimPos, splashRadius, hazards) then
+    local checkHazards = hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
+    if checkHazards and not isPointSafeFromHazards(aimPos, splashRadius, hazards) then
         return false
     end
+    local segB = nil
     if originPos then
         local dir = aimPos - originPos
         local dist = dir.Magnitude
         if dist > 0.01 then
             local unitDir = dir / dist
             local horizDist = Vector3.new(dir.X, 0, dir.Z).Magnitude
-            local maxT = (horizDist <= 8 and originPos.Y >= aimPos.Y + 14) and (dist + 6) or (dist + 180)
-            if unitDir.Y < -0.01 then
-                local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
-                if groundT > dist and groundT < maxT then
-                    maxT = groundT
+            local maxT
+            if isPiercing == true then
+                maxT = 5000
+                if unitDir.Y < -0.05 then
+                    local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
+                    if groundT > dist and groundT < maxT then
+                        maxT = groundT
+                    end
+                end
+            else
+                maxT = (horizDist <= 8 and originPos.Y >= aimPos.Y + 14) and (dist + 6) or (dist + 180)
+                if unitDir.Y < -0.01 then
+                    local groundT = (aimPos.Y - 10 - originPos.Y) / unitDir.Y
+                    if groundT > dist and groundT < maxT then
+                        maxT = groundT
+                    end
                 end
             end
-            local segB = originPos + unitDir * maxT
-            for _, mobPos in ipairs(hazards.mobs) do
-                if distPointToSegment(mobPos, originPos, segB) <= splashRadius then
-                    return false
+            segB = originPos + unitDir * maxT
+            if checkHazards then
+                for _, mobPos in ipairs(hazards.mobs) do
+                    if distPointToSegment(mobPos, originPos, segB) <= splashRadius then
+                        return false
+                    end
+                end
+                if #hazards.mobs == 0 then
+                    local centerRadius = math.max(splashRadius, 24)
+                    for _, centerPos in ipairs(hazards.centers) do
+                        if distPointToSegment(centerPos, originPos, segB) <= centerRadius then
+                            return false
+                        end
+                    end
                 end
             end
-            if #hazards.mobs == 0 then
-                local centerRadius = math.max(splashRadius, 24)
-                for _, centerPos in ipairs(hazards.centers) do
-                    if distPointToSegment(centerPos, originPos, segB) <= centerRadius then
+        end
+    end
+    local myFs = tonumber(State.getStat("FS")) or 0
+    local pierceRad = math.max(tonumber(splashRadius) or 0, 12)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local pChar = plr.Character
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            local inSafe = pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil
+            if pHum and pHum.Health > 0 and pHrp and not inSafe then
+                local theirMaxHp = State.getPlayerRealMaxHp(plr)
+                if theirMaxHp <= 0 or theirMaxHp > myFs * 5 then
+                    local pPos = pHrp.Position
+                    if (splashRadius or 0) > 0 and (pPos - aimPos).Magnitude <= splashRadius then
+                        return false
+                    end
+                    if isPiercing == true and segB ~= nil and distPointToSegment(pPos, originPos, segB) <= pierceRad then
                         return false
                     end
                 end
@@ -2100,7 +2145,7 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
         and isSkillAllowed("BulletPunch", unlocked) and isSkillReady("BulletPunch")
         and (isManual or (zoneBt > 0 and fs > zoneBt))
     local canSphere = sphereReady and isShotSafeFromHazards(myPos, spherePos, 28, hazards)
-    local canBullet = bulletReady and isShotSafeFromHazards(myPos, bulletPos, 10, hazards)
+    local canBullet = bulletReady and isShotSafeFromHazards(myPos, bulletPos, 10, hazards, true)
     if not canSphere and not canBullet then
         return 0, (sphereReady or bulletReady)
     end
@@ -3442,18 +3487,20 @@ function CombatService.step()
                 State.setDoing("Combat: Probing " .. zone.label, "Combat")
                 return true
             end
-            local streamGrace = getAdaptiveStreamGrace()
             if zoneArrivedAt == 0 then
                 zoneArrivedAt = now
                 snapshotBlitzZoneArrival(zone.id, now)
             end
-            if (now - zoneArrivedAt) < streamGrace then
-                positionNearTarget(zone.position, nil, stance)
-                v3State.emptyConfirmSinceAt = 0
-                State.setCurrentZone(zone.label)
-                State.setCombatTarget("Streaming " .. tostring(zone.name))
-                State.setDoing("Combat: Probing " .. zone.label, "Combat")
-                return true
+            if isStreamingEnabled() then
+                local streamGrace = getAdaptiveStreamGrace()
+                if (now - zoneArrivedAt) < streamGrace then
+                    positionNearTarget(zone.position, nil, stance)
+                    v3State.emptyConfirmSinceAt = 0
+                    State.setCurrentZone(zone.label)
+                    State.setCombatTarget("Streaming " .. tostring(zone.name))
+                    State.setDoing("Combat: Probing " .. zone.label, "Combat")
+                    return true
+                end
             end
             if v3State.emptyConfirmSinceAt == 0 then
                 v3State.emptyConfirmSinceAt = now

@@ -796,7 +796,29 @@ local function resolveRankInfoTable()
         if not rcMod then
             return nil
         end
-        local rc = require(rcMod)
+        local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+        local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+        local prevId = nil
+        if type(getter) == "function" then
+            local okId, id = pcall(getter)
+            if okId and type(id) == "number" then
+                prevId = id
+            end
+        end
+        local okReq, rc = pcall(require, rcMod)
+        if type(setter) == "function" then
+            local target = math.max(prevId or 8, 8)
+            if not pcall(setter, target) then
+                if prevId and prevId ~= target then
+                    pcall(setter, prevId)
+                else
+                    pcall(setter, 8)
+                end
+            end
+        end
+        if not okReq then
+            return nil
+        end
         if type(rc) == "table" then
             if type(rc.DataStorage) == "table" and type(rc.DataStorage.Rank_INFO) == "table" then
                 return rc.DataStorage.Rank_INFO

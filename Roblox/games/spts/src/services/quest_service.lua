@@ -1572,8 +1572,27 @@ function QuestService.stepTutorial()
                 local mods = ReplicatedStorage:FindFirstChild("Modules")
                 local tutCfgMod = mods and mods:FindFirstChild("Tutorial_Config")
                 if tutCfgMod and tutCfgMod:IsA("ModuleScript") then
-                    local tutCfg = require(tutCfgMod)
-                    if type(tutCfg) == "table" and type(tutCfg.Steps) == "table" then
+                    local getter = getthreadidentity or getidentity or get_thread_identity or (syn and syn.get_thread_identity)
+                    local setter = setthreadidentity or setidentity or set_thread_identity or (syn and syn.set_thread_identity)
+                    local prevId = nil
+                    if type(getter) == "function" then
+                        local okId, id = pcall(getter)
+                        if okId and type(id) == "number" then
+                            prevId = id
+                        end
+                    end
+                    local okReq, tutCfg = pcall(require, tutCfgMod)
+                    if type(setter) == "function" then
+                        local target = math.max(prevId or 8, 8)
+                        if not pcall(setter, target) then
+                            if prevId and prevId ~= target then
+                                pcall(setter, prevId)
+                            else
+                                pcall(setter, 8)
+                            end
+                        end
+                    end
+                    if okReq and type(tutCfg) == "table" and type(tutCfg.Steps) == "table" then
                         cfgSteps = tutCfg.Steps
                     end
                 end

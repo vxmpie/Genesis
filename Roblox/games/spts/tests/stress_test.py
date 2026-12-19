@@ -318,7 +318,7 @@ def test_spts_contracts() -> None:
     check(
         "Contract: Auto Conceal Aura inspects SPTS_*_AURA + Attachment + Rate + anti-flap",
         "SPTS_.*_AURA" in train_src
-        and "Attachment" in train_src
+        and "isAuraObjectName(anc.Name)" in train_src
         and "inst.Rate" in train_src
         and "AURA_BACKOFF_STEPS" in train_src
         and "auraBackoffUntil" in train_src
@@ -2418,7 +2418,7 @@ def test_update_1_34_v1570_contracts() -> None:
     vfx_block = dodge_src.split('elseif evt == "SpecialVFX" then', 1)[1].split("local function bindCharacterHealth(", 1)[0]
     check(
         "Update 1.34 (v1570) DodgeService: SpecialVFX proactively dodges aimed HellfireChain Gate",
-        'vfxTag == "HellfireChain" and subTag == "Gate"' in vfx_block
+        '(vfxTag == "HellfireChain" or vfxTag == "Gate") and subTag == "Gate"' in vfx_block
         and "payload.Floor" in vfx_block
         and "tonumber(payload.Radius)) or 30" in vfx_block
         and '"HellGate"' in vfx_block,
@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.0.3"' in build_src
-        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
-        and 'or "v7.0.3"' in watcher_src,
+        and '"version": "v7.0.4"' in build_src
+        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
+        and 'or "v7.0.4"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4190,10 +4190,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.0.3"' in build_src
-        and "v7.0.3" in init_src
-        and '"v7.0.3"' in watcher_src
-        and "v7.0.3" in tab_sys_src,
+        and '"v7.0.4"' in build_src
+        and "v7.0.4" in init_src
+        and '"v7.0.4"' in watcher_src
+        and "v7.0.4" in tab_sys_src,
     )
 
 
@@ -4269,7 +4269,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "function DodgeService.setCampHoldHandler(" in dodge_src
         and "campHoldHandler" in dodge_step_block
         and "LocalPlayer.Character ~= char" in dodge_src
-        and "hasNearbyDamagingMob(myHrp.Position, 30)" in dodge_src
+        and "hasNearbyDamagingMob(myHrp.Position, hoverMobRad)" in dodge_src
         and "attempt < 3" in dodge_src,
     )
 
@@ -4602,10 +4602,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.0.3"' in build_src
-        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
-        and 'or "v7.0.3"' in watcher_src
-        and 'or "v7.0.3"' in sy_ui_src,
+        and '"version": "v7.0.4"' in build_src
+        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
+        and 'or "v7.0.4"' in watcher_src
+        and 'or "v7.0.4"' in sy_ui_src,
     )
 
 
@@ -4674,11 +4674,11 @@ def test_v7_0_1_audit_hotfixes() -> None:
     )
 
     check(
-        "v7.0.3 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.3"' in build_src
-        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
-        and 'or "v7.0.3"' in watcher_src
-        and 'or "v7.0.3"' in sy_ui_src,
+        "v7.0.4 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.4"' in build_src
+        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
+        and 'or "v7.0.4"' in watcher_src
+        and 'or "v7.0.4"' in sy_ui_src,
     )
 
 
@@ -4738,13 +4738,13 @@ def test_v7_0_2_anti_explosion_defense() -> None:
         and "Magnitude <= 50" in remote_fn
         and "Magnitude <= 45" in remote_fn
         and 'elseif evt == "CreateDamageBbGui" then' in remote_fn
-        and "hasNearbyDamagingMob(myHrp.Position, 32)" in remote_fn,
+        and "hasNearbyDamagingMob(myHrp.Position, hoverMobRad)" in remote_fn,
     )
 
     check(
         "v7.0.2 #4: DodgeService AmbushBurst skips zero-damage mobs & catches 650+ stud snipers",
         "local function hasNearbyDamagingMob(" in dodge_src
-        and "hasNearbyDamagingMob(myHrp.Position, 30)" in health_fn
+        and "hasNearbyDamagingMob(myHrp.Position, hoverMobRad)" in health_fn
         and "local bestDist = 650" in health_fn
         and "if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) then" in health_fn,
     )
@@ -4757,10 +4757,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.3"' in build_src
-        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
-        and 'or "v7.0.3"' in watcher_src
-        and 'or "v7.0.3"' in sy_ui_src,
+        '"version": "v7.0.4"' in build_src
+        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
+        and 'or "v7.0.4"' in watcher_src
+        and 'or "v7.0.4"' in sy_ui_src,
     )
 
 
@@ -4830,15 +4830,129 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.3"' in build_src
-        and "Genesis Hub SPTS v7.0.3 initialized" in init_src
-        and 'or "v7.0.3"' in watcher_src
-        and 'or "v7.0.3"' in sy_ui_src,
+        '"version": "v7.0.4"' in build_src
+        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
+        and 'or "v7.0.4"' in watcher_src
+        and 'or "v7.0.4"' in sy_ui_src,
+    )
+
+
+def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    ui_hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    kl_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+
+    refresh_fn = ui_src.split("local function startLiveRefreshLoop(ctx)", 1)[1].split("local function schedulePostBootDynamicRefresh(", 1)[0]
+    hub_vis_fn = ui_hub_src.split("function hub:isVisible()", 1)[1].split("function hub:getChromeDiagnostics()", 1)[0]
+    hub_tab_fn = ui_hub_src.split("function hub:getActiveTabName()", 1)[1].split("function hub:onTabChanged(", 1)[0]
+    afk_vis_fn = ui_hub_src.split("function ctrl:isVisible()", 1)[1].split("function ctrl:update(", 1)[0]
+    rank_fn = state_src.split("local function resolveRankInfoTable()", 1)[1].split("function State.getRankNumber()", 1)[0]
+    tut_fn = quest_src.split("local tutCfgMod = mods and mods:FindFirstChild(\"Tutorial_Config\")", 1)[1].split("local foundPending = false", 1)[0]
+    remote_fn = dodge_src.split("local function handleRemoteClientEvent(", 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    health_fn = dodge_src.split("local function bindCharacterHealth(", 1)[1].split("local function ensureRemoteBound()", 1)[0]
+    safe_fn = move_src.split("function Movement.tpToSafeZone()", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
+    in_safe_fn = move_src.split("function Movement.isInSafeZone()", 1)[1].split("function Movement.cleanup()", 1)[0]
+    shot_fn = combat_src.split("local function isShotSafeFromHazards(", 1)[1].split("local function getActiveZoneLiveMonsters(", 1)[0]
+    non_ally_fn = combat_src.split("local function hasNonAllyPlayerInServer()", 1)[1].split("local function maintainCombatDumbbell()", 1)[0]
+    empty_fn = combat_src.split("local function getEffectiveEmptyConfirmSec(", 1)[1].split("local function pruneRemoteWindow(", 1)[0]
+    aura_fn = train_src.split("function TrainService.inspectCharacterAuras()", 1)[1].split("local function isAuraCurrentlyVisible()", 1)[0]
+    hop_fail_fn = train_src.split("local function ensureHopInitFailedListener()", 1)[1].split("local function ensureBadServersLoaded()", 1)[0]
+
+    check(
+        "v7.0.4 #1: Unkillable ui_refresh loop, UI.getRefreshHealth, & UI.RefreshAlive self-test check",
+        "refreshStats =" in ui_src
+        and "function UI.getRefreshHealth()" in ui_src
+        and "xpcall(" in refresh_fn
+        and "ctx.hub:ensureIdentity()" in refresh_fn
+        and 'Watcher.recordRuntimeError("ui_refresh"' in refresh_fn
+        and "uiRefresh = UI.getRefreshHealth()" in ui_src
+        and 'record("UI.RefreshAlive"' in watcher_src,
+    )
+
+    check(
+        "v7.0.4 #2: ui_hub CoreGui reads elevated+pcall & require identity save/restore in state/quest_service",
+        "elevateIdentity()" in hub_vis_fn and "pcall(" in hub_vis_fn
+        and "elevateIdentity()" in hub_tab_fn and "pcall(" in hub_tab_fn
+        and "elevateIdentity()" in afk_vis_fn and "pcall(" in afk_vis_fn
+        and "getthreadidentity" in rank_fn and "setthreadidentity" in rank_fn
+        and "getthreadidentity" in tut_fn and "setthreadidentity" in tut_fn,
+    )
+
+    check(
+        "v7.0.4 #3: DodgeService CreateDamageBbGui args[3], SpecialVFX 650, ReflectDamage, & hover mob radius",
+        "local dmgTarget = args[3]" in remote_fn
+        and "local dmgAmount = tonumber(args[2]) or 0" in remote_fn
+        and "local iconId = tonumber(args[4]) or 0" in remote_fn
+        and "2429890961" in remote_fn and "2429890438" in remote_fn
+        and "Magnitude <= 650" in remote_fn
+        and "Gate = true" in dodge_src and "Awaken = true" in dodge_src and "HellfireChain = true" in dodge_src
+        and "args[6]" in remote_fn and "args[5]" in remote_fn
+        and 'elseif evt == "CreateNPCDamage" then' in remote_fn
+        and '"ReflectDamage"' in remote_fn
+        and "math.max(60, (tonumber(Config.get(\"cb_hover_height\")) or 26) + 28)" in remote_fn
+        and "math.max(60, (tonumber(Config.get(\"cb_hover_height\")) or 26) + 28)" in health_fn
+        and "hasNearbyDamagingMob(myHrp.Position, hoverMobRad)" in health_fn,
+    )
+
+    check(
+        "v7.0.4 #4: Movement SafeZone geometry (3.2Y land, hasSafeZoneShield, >=12Y tolerance)",
+        "Vector3.new(0, 3.2, 0)" in safe_fn
+        and "function Movement.hasSafeZoneShield()" in move_src
+        and "localPos.Y >= -4" in in_safe_fn
+        and "math.max(half.Y + 12, 16)" in in_safe_fn,
+    )
+
+    check(
+        "v7.0.4 #5: CombatService 5000-stud piercing BulletPunch, player reflect guard, & Blitz gap tightening",
+        "isPiercing" in shot_fn
+        and "maxT = 5000" in shot_fn
+        and "theirMaxHp <= 0 or theirMaxHp > myFs * 5" in shot_fn
+        and "isShotSafeFromHazards(myPos, bulletPos, 10, hazards, true)" in combat_src
+        and 'SafeZoneShield' in non_ally_fn and "Magnitude <= 700" in non_ally_fn
+        and "0.22" in empty_fn,
+    )
+
+    check(
+        "v7.0.4 #6: TrainService failed hop random fallback, 10s hold, & single-pass inspectCharacterAuras",
+        "activeHopIsCrowd" in train_src
+        and "TeleportService:Teleport(game.PlaceId, LocalPlayer)" in hop_fail_fn
+        and "os.clock() + 10.0" in hop_fail_fn
+        and "desc:GetDescendants()" not in aura_fn
+        and "Watcher.captureDeathReport" in train_src,
+    )
+
+    check(
+        "v7.0.4 #7: KillLogService.getRecentDefeats & Watcher Death Forensics Ring Buffer",
+        "function KillLogService.getRecentDefeats(limit)" in kl_src
+        and "function Watcher.recordCombatEvent(kind, detail)" in watcher_src
+        and "function Watcher.captureDeathReport(extra)" in watcher_src
+        and "GenesisHub/diagnostics/last_death.json" in watcher_src
+        and "lastDeathReport = deathForensicsState.lastReport" in watcher_src
+        and "recentDefeats = KillLogService.getRecentDefeats(5)" in watcher_src
+        and "Watcher.recordCombatEvent(" in dodge_src,
+    )
+
+    check(
+        "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.4"' in build_src
+        and "Genesis Hub SPTS v7.0.4 initialized" in init_src
+        and 'or "v7.0.4"' in watcher_src
+        and 'or "v7.0.4"' in sy_ui_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.0.3 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.0.4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4900,6 +5014,7 @@ def main() -> int:
     test_v7_0_1_audit_hotfixes()
     test_v7_0_2_anti_explosion_defense()
     test_v7_0_3_instant_escape_and_blitz_floor()
+    test_v7_0_4_ui_refresh_survival_and_forensics()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

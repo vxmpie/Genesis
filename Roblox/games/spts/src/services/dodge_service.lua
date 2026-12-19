@@ -29,15 +29,18 @@ local IGNORED_SPECIAL_VFX = {
 }
 
 local SPECIAL_HIT_SUBTAGS = {
+    Gate = true,
     GatePull = true,
+    GateHit = true,
     ReapAppear = true,
+    ReapHit = true,
+    Burn = true,
+    Awaken = true,
+    Hit = true,
+    Meteor = true,
     InfernalChain = true,
     HellfrostReap = true,
-    Burn = true,
-    GateHit = true,
-    ReapHit = true,
-    Meteor = true,
-    Hit = true,
+    HellfireChain = true,
 }
 
 local BLAST_NAME_PATTERNS = {
@@ -456,6 +459,13 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         trackedThreatPart = threatPart
         State.recordUiDodge()
         Watcher.recordAction("UI_DODGE", lastReason)
+        if type(Watcher.recordCombatEvent) == "function" then
+            Watcher.recordCombatEvent("UI_DODGE", {
+                reason = lastReason,
+                attacker = tostring(attackerName or "Unknown"),
+                wantHop = wantHop == true,
+            })
+        end
         if not wantHop and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
             Movement.tpToSkyPerch()
         else
@@ -845,6 +855,13 @@ local function handleRemoteClientEvent(...)
             end
         end
         if targetMatch then
+            if type(Watcher.recordCombatEvent) == "function" then
+                Watcher.recordCombatEvent("UseSkill", {
+                    skill = tostring(args[2] or "Skill"),
+                    isMob = isMobAttacker == true,
+                    attacker = attackerPlr and attackerPlr.Name or tostring(attackerObj or "nil"),
+                })
+            end
             if isMobAttacker then
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
             elseif attackerPlr ~= LocalPlayer then
@@ -852,16 +869,52 @@ local function handleRemoteClientEvent(...)
             end
         end
     elseif evt == "CreateDamageBbGui" then
-        local dmgTarget = args[2]
-        local hitsMe = typeof(dmgTarget) == "Instance"
-            and (dmgTarget == myChar or dmgTarget == myHrp or dmgTarget:IsDescendantOf(myChar))
-        if hitsMe
-            and (not State.isBtDamaging)
-            and (not hasNearbyDamagingMob(myHrp.Position, 32))
-        then
-            local attacker = resolveProjectileAttacker(myHrp.Position, nil)
-            if attacker ~= LocalPlayer then
-                tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+        local dmgAmount = tonumber(args[2]) or 0
+        local dmgTarget = args[3]
+        local iconId = tonumber(args[4]) or 0
+        local hitsMe = (dmgTarget == LocalPlayer)
+            or (dmgTarget == myChar)
+            or (resolvePlayerFromObj(dmgTarget) == LocalPlayer)
+        if hitsMe then
+            if type(Watcher.recordCombatEvent) == "function" then
+                Watcher.recordCombatEvent("CreateDamageBbGui", {
+                    amount = dmgAmount,
+                    iconId = iconId,
+                    isBtDamaging = State.isBtDamaging == true,
+                })
+            end
+            local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+            local isSignificant = (dmgAmount > 0 and dmgAmount >= State.getEffectiveMaxHp() * 0.10)
+                or iconId == 2429890961
+                or iconId == 2429890438
+            if (not State.isBtDamaging)
+                and isSignificant
+                and ((not hasNearbyDamagingMob(myHrp.Position, hoverMobRad)) or hasNearbyNonAllyPlayer(myHrp.Position, 650))
+            then
+                local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+                if attacker ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
+                end
+            end
+        end
+    elseif evt == "CreateNPCDamage" then
+        local info = args[2]
+        if type(info) == "table" and info.reflect == true then
+            local dmgAmt = tonumber(info.damage or info.Damage or info.amount or info.Amount or info.dmg) or 0
+            local maxHp = State.getEffectiveMaxHp()
+            if type(Watcher.recordCombatEvent) == "function" then
+                Watcher.recordCombatEvent("ReflectDamage", {
+                    amount = dmgAmt,
+                    pct = (maxHp > 0 and dmgAmt > 0) and (math.floor((dmgAmt / maxHp) * 1000) / 10) or 0,
+                    target = tostring(info.npc or info.name or info.target or ""),
+                })
+            end
+            if maxHp > 0 and dmgAmt > maxHp * 0.15 then
+                if State.getHpPercent() <= 35 then
+                    Movement.tpToSafeZone()
+                else
+                    triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
+                end
             end
         end
     elseif evt == "SpecialVFX" then
@@ -905,7 +958,15 @@ local function handleRemoteClientEvent(...)
                 and not KillLogService.isAllySquadMember(casterPlr)
             then
                 local casterPos = getInstancePos(casterPlr.Character or casterObj)
-                if casterPos and (casterPos - myHrp.Position).Magnitude <= 240 then
+                if casterPos and (casterPos - myHrp.Position).Magnitude <= 650 then
+                    if type(Watcher.recordCombatEvent) == "function" then
+                        Watcher.recordCombatEvent("SpecialVFX", {
+                            tag = vfxTag,
+                            sub = subTag,
+                            caster = casterPlr.Name,
+                            dist = math.floor((casterPos - myHrp.Position).Magnitude),
+                        })
+                    end
                     tryCounterOrDodgePlayer(casterPlr, nil, "SpecialCast:" .. vfxTag, 0)
                 end
             end
@@ -914,15 +975,25 @@ local function handleRemoteClientEvent(...)
         local targetMatchesMe = typeof(targetObj) == "Instance"
             and (targetObj == myChar or targetObj == LocalPlayer or targetObj:IsDescendantOf(myChar))
 
-        if vfxTag == "HellfireChain" and subTag == "Gate" then
+        if (vfxTag == "HellfireChain" or vfxTag == "Gate") and subTag == "Gate" then
             if casterPlr and casterPlr ~= LocalPlayer
                 and not State.isFriendCached(casterPlr, false)
                 and not KillLogService.isAllySquadMember(casterPlr) then
-                local payload = args[6]
-                local floorPos = type(payload) == "table" and payload.Floor or nil
+                local payload = (type(args[6]) == "table" and typeof(args[6].Floor) == "Vector3" and args[6])
+                    or (type(args[5]) == "table" and typeof(args[5].Floor) == "Vector3" and args[5])
+                    or nil
+                local floorPos = payload and payload.Floor or nil
                 if typeof(floorPos) == "Vector3" and myHrp then
-                    local radius = (type(payload) == "table" and tonumber(payload.Radius)) or 30
+                    local radius = (payload and tonumber(payload.Radius)) or 30
                     if (floorPos - myHrp.Position).Magnitude <= (radius + 6) then
+                        if type(Watcher.recordCombatEvent) == "function" then
+                            Watcher.recordCombatEvent("SpecialVFX", {
+                                tag = vfxTag,
+                                sub = subTag,
+                                caster = casterPlr.Name,
+                                radius = radius,
+                            })
+                        end
                         tryCounterOrDodgePlayer(casterPlr, nil, "HellGate", 0)
                     end
                 end
@@ -936,6 +1007,13 @@ local function handleRemoteClientEvent(...)
                 local attackerPlr = casterPlr
                 if not attackerPlr then
                     attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
+                end
+                if type(Watcher.recordCombatEvent) == "function" then
+                    Watcher.recordCombatEvent("SpecialVFX", {
+                        tag = vfxTag,
+                        sub = subTag,
+                        caster = attackerPlr and attackerPlr.Name or tostring(casterObj or "nil"),
+                    })
                 end
                 if attackerPlr ~= LocalPlayer then
                     tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
@@ -1013,6 +1091,14 @@ local function bindCharacterHealth(char)
             return
         end
         local dropPct = ((prevHp - newHp) / hum.MaxHealth) * 100
+        local hpPctNow = (newHp / hum.MaxHealth) * 100
+        if dropPct >= 5 and type(Watcher.recordCombatEvent) == "function" then
+            Watcher.recordCombatEvent("HealthChanged", {
+                dropPct = math.floor(dropPct * 10) / 10,
+                hpPct = math.floor(hpPctNow * 10) / 10,
+                isBtDamaging = State.isBtDamaging == true,
+            })
+        end
         local minDrop = State.isBtDamaging and 25 or 15
         if dropPct < minDrop then
             return
@@ -1021,7 +1107,13 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
-        if hasNearbyDamagingMob(myHrp.Position, 30) then
+        local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+        if hasNearbyDamagingMob(myHrp.Position, hoverMobRad) and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
+            if hpPctNow <= 35 then
+                Movement.tpToSafeZone()
+            else
+                triggerMobMicroBlink(myHrp.Position, "MobBurst", false)
+            end
             return
         end
         local nearestThreat = nil
