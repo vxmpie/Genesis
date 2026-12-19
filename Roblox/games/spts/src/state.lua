@@ -415,26 +415,58 @@ function State.getPlayerRealMaxHp(plrOrHum)
     return 0
 end
 
-function State.getPlayerDecodedPower(plrOrChar)
+function State.getPlayerRawPowerValues(plrOrChar)
     if typeof(plrOrChar) ~= "Instance" then
-        return nil, nil
+        return nil, nil, nil
     end
+    local plr = nil
     local char = nil
     if plrOrChar:IsA("Player") then
+        plr = plrOrChar
         char = plrOrChar.Character
     elseif plrOrChar:IsA("Model") then
         char = plrOrChar
     end
-    if not char then
-        return nil, nil
+    if char then
+        local cpVal = char:FindFirstChild("SPTS_CP")
+        local mkVal = char:FindFirstChild("SPTS_MK")
+        if cpVal and cpVal:IsA("ValueBase") and mkVal and mkVal:IsA("ValueBase") then
+            return tonumber(cpVal.Value), tonumber(mkVal.Value), "Character.ValueBase"
+        end
+        local cpAttr = char:GetAttribute("SPTS_CP")
+        local mkAttr = char:GetAttribute("SPTS_MK")
+        if cpAttr ~= nil and mkAttr ~= nil then
+            return tonumber(cpAttr), tonumber(mkAttr), "Character.Attribute"
+        end
+        local head = char:FindFirstChild("Head")
+        if head then
+            local hCp = head:FindFirstChild("SPTS_CP")
+            local hMk = head:FindFirstChild("SPTS_MK")
+            if hCp and hCp:IsA("ValueBase") and hMk and hMk:IsA("ValueBase") then
+                return tonumber(hCp.Value), tonumber(hMk.Value), "Head.ValueBase"
+            end
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            local uCp = hum:FindFirstChild("SPTS_CP")
+            local uMk = hum:FindFirstChild("SPTS_MK")
+            if uCp and uCp:IsA("ValueBase") and uMk and uMk:IsA("ValueBase") then
+                return tonumber(uCp.Value), tonumber(uMk.Value), "Humanoid.ValueBase"
+            end
+        end
     end
-    local cpVal = char:FindFirstChild("SPTS_CP")
-    local mkVal = char:FindFirstChild("SPTS_MK")
-    if not (cpVal and cpVal:IsA("ValueBase") and mkVal and mkVal:IsA("ValueBase")) then
-        return nil, nil
+    if plr then
+        local pCp = plr:GetAttribute("SPTS_CP")
+        local pMk = plr:GetAttribute("SPTS_MK")
+        if pCp ~= nil and pMk ~= nil then
+            return tonumber(pCp), tonumber(pMk), "Player.Attribute"
+        end
     end
-    local cp = tonumber(cpVal.Value)
-    local mk = tonumber(mkVal.Value)
+    return nil, nil, nil
+end
+
+function State.getPlayerDecodedPower(plrOrChar)
+    local cp, mk = State.getPlayerRawPowerValues(plrOrChar)
     if not cp or not mk or cp ~= cp or mk ~= mk or cp == math.huge or cp == -math.huge or mk == math.huge or mk == -math.huge then
         return nil, nil
     end

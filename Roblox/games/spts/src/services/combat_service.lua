@@ -1630,11 +1630,14 @@ local function pruneBlitzSafeZones(safeZones)
         end
     end
     local RELATIVE_YIELD_FLOOR = 0.35
+    local IDLE_FILL_YIELD_FLOOR = 0.12
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
+        local zid = tonumber(z.id) or 0
+        local minSamples = (zid >= (topZoneId - 1)) and 5 or 3
         local entry = zoneYield[z.id]
-        if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > 0 then
+        if entry and (entry.samples or 0) >= minSamples and (entry.emaShardsPerSec or 0) > 0 then
             table.insert(sampled, { zone = z, entry = entry })
         else
             table.insert(unsampled, z)
@@ -1654,6 +1657,7 @@ local function pruneBlitzSafeZones(safeZones)
 
     local topRate = sampled[1].entry.emaShardsPerSec or 0
     local yieldFloor = topRate * RELATIVE_YIELD_FLOOR
+    local idleFillFloor = topRate * IDLE_FILL_YIELD_FLOOR
 
     local function netRate(items)
         local sumWaveShards = 0
@@ -1672,11 +1676,11 @@ local function pruneBlitzSafeZones(safeZones)
             end
         end
         local denom = math.max(sumClearSec, maxRespawnCd, 0.5)
-        return sumWaveShards / denom
+        return sumWaveShards / denom, sumClearSec, maxRespawnCd
     end
 
     local selected = { sampled[1] }
-    local selectedRate = netRate(selected)
+    local selectedRate, selectedClearSec, selectedMaxCd = netRate(selected)
     local pruned = { sampled[1].zone }
     local prunedCount = 0
     for i = 2, #sampled do
@@ -1684,7 +1688,14 @@ local function pruneBlitzSafeZones(safeZones)
         local candId = tonumber(cand.zone.id) or 0
         local candRate = cand.entry.emaShardsPerSec or 0
         local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
-        if candRate < yieldFloor then
+        local hasIdleCapacity = selectedClearSec < (selectedMaxCd * 0.90)
+        local passesFloor = false
+        if hasIdleCapacity then
+            passesFloor = (candRate >= idleFillFloor) or (candId >= (topZoneId - 2))
+        else
+            passesFloor = (candRate >= yieldFloor)
+        end
+        if not passesFloor then
             if dueForReprobe then
                 table.insert(pruned, cand.zone)
             else
@@ -1696,10 +1707,12 @@ local function pruneBlitzSafeZones(safeZones)
                 table.insert(trial, s)
             end
             table.insert(trial, cand)
-            local trialRate = netRate(trial)
+            local trialRate, trialClearSec, trialMaxCd = netRate(trial)
             if dueForReprobe or trialRate > selectedRate * 1.02 then
                 selected = trial
                 selectedRate = trialRate
+                selectedClearSec = trialClearSec
+                selectedMaxCd = trialMaxCd
                 table.insert(pruned, cand.zone)
             else
                 prunedCount = prunedCount + 1

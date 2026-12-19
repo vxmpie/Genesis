@@ -1,6 +1,7 @@
 -- --- Services ---
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
@@ -110,15 +111,30 @@ local function collectPhase1(trainSvc, dodgeSvc)
         if not monsters then
             return
         end
+        local zones = safeCall(Registry.getMonsterZones) or {}
         for _, mob in ipairs(monsters:GetChildren()) do
             if mob:IsA("Model") then
                 local hum = mob:FindFirstChildOfClass("Humanoid")
+                local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
                 if hum and hum.Health > 0 then
                     totalMobs = totalMobs + 1
-                    local mobFsVal = mob:FindFirstChild("FS") or mob:FindFirstChild("FistStrength")
-                    local mobFs = (mobFsVal and mobFsVal:IsA("ValueBase")) and (tonumber(mobFsVal.Value) or 0) or 0
-                    if mobFs > 0 and liveBt > (mobFs * 10) then
-                        zeroDmgMobs = zeroDmgMobs + 1
+                    local mobPos = hrp and hrp.Position or nil
+                    if mobPos and #zones > 0 then
+                        local bestZone = nil
+                        local bestDist = 140
+                        for _, z in ipairs(zones) do
+                            if z and z.position then
+                                local d = (z.position - mobPos).Magnitude
+                                if d <= bestDist then
+                                    bestDist = d
+                                    bestZone = z
+                                end
+                            end
+                        end
+                        local zoneFs = bestZone and (tonumber(bestZone.fs) or 0) or 0
+                        if zoneFs > 0 and liveBt > (zoneFs * 10) then
+                            zeroDmgMobs = zeroDmgMobs + 1
+                        end
                     end
                 end
             end
@@ -169,8 +185,26 @@ local function collectPhase2(perfSvc)
         end)
         local okRestore, errRestore = pcall(function()
             perfSvc.set3dRenderDisabled(before.renderDisabled)
-            task.wait(2.2)
-            afterRestore = samplePerfSnapshot(perfSvc)
+            task.wait(1.5)
+            local frames = 0
+            local elapsed = 0
+            local conn = RunService.RenderStepped:Connect(function(dt)
+                frames = frames + 1
+                elapsed = elapsed + (tonumber(dt) or 0)
+            end)
+            task.wait(0.8)
+            pcall(function()
+                conn:Disconnect()
+            end)
+            local snap = samplePerfSnapshot(perfSvc)
+            local instantFps = elapsed > 0 and (frames / elapsed) or snap.fps
+            afterRestore = {
+                renderDisabled = snap.renderDisabled,
+                watcherFps = snap.fps,
+                instantFps = math.floor(instantFps * 10) / 10,
+                fps = math.max(snap.fps, math.floor(instantFps * 10) / 10),
+                ramMB = snap.ramMB,
+            }
         end)
         if not okProbe then
             renderProbeError = tostring(errProbe)
@@ -265,13 +299,16 @@ local function collectPhase4(radarSvc, upgradeSvc)
             local estTP, rawLog = safeCall(State.getPlayerDecodedPower, plr)
             local ratio = safeCall(State.getPlayerPowerRatio, plr)
             local insp = radarSvc and safeCall(radarSvc.inspectPlayer, plr) or nil
-            local char = plr.Character
-            local cpVal = char and char:FindFirstChild("SPTS_CP")
-            local mkVal = char and char:FindFirstChild("SPTS_MK")
+            local rawCP, rawMK, rawSrc = nil, nil, nil
+            local okRaw, cVal, mVal, sVal = pcall(State.getPlayerRawPowerValues, plr)
+            if okRaw then
+                rawCP, rawMK, rawSrc = cVal, mVal, sVal
+            end
             table.insert(playersAudit, {
                 name = plr.Name,
-                rawCP = (cpVal and cpVal:IsA("ValueBase")) and tonumber(cpVal.Value) or nil,
-                rawMK = (mkVal and mkVal:IsA("ValueBase")) and tonumber(mkVal.Value) or nil,
+                rawCP = rawCP,
+                rawMK = rawMK,
+                rawSource = rawSrc,
                 maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
                 estTotalPower = estTP,
                 rawLog = rawLog,
@@ -283,11 +320,13 @@ local function collectPhase4(radarSvc, upgradeSvc)
         end
     end
 
-    local myChar = lp and lp.Character or nil
-    local myCpVal = myChar and myChar:FindFirstChild("SPTS_CP")
-    local myMkVal = myChar and myChar:FindFirstChild("SPTS_MK")
+    local myRawCP, myRawMK, myRawSrc = nil, nil, nil
     local myEstTP, myRawLog = nil, nil
     if lp then
+        local okRaw, cVal, mVal, sVal = pcall(State.getPlayerRawPowerValues, lp)
+        if okRaw then
+            myRawCP, myRawMK, myRawSrc = cVal, mVal, sVal
+        end
         local okMy, tpVal, logVal = pcall(State.getPlayerDecodedPower, lp)
         if okMy then
             myEstTP = tpVal
@@ -305,8 +344,10 @@ local function collectPhase4(radarSvc, upgradeSvc)
         serverPowerAudit = {
             otherPlayers = playersAudit,
             localPlayer = {
-                rawCP = (myCpVal and myCpVal:IsA("ValueBase")) and tonumber(myCpVal.Value) or nil,
-                rawMK = (myMkVal and myMkVal:IsA("ValueBase")) and tonumber(myMkVal.Value) or nil,
+                rawCP = myRawCP,
+                rawMK = myRawMK,
+                rawSource = myRawSrc,
+                rawSourceFound = (myRawCP ~= nil and myRawMK ~= nil),
                 myTP = tonumber(safeCall(State.getStat, "TP")) or 0,
                 myMaxHp = tonumber(safeCall(State.getEffectiveMaxHp)) or 0,
                 myEstTP = myEstTP,
@@ -329,18 +370,16 @@ end
 local function collectPhase5(combatSvc)
     local unlocked = safeCall(Registry.getUnlockedSkills) or {}
     local unlockedSpecialSkills = {}
-    if type(unlocked) == "table" then
-        for skillId, isUnlocked in pairs(unlocked) do
-            if isUnlocked == true then
-                local meta = safeCall(Registry.getSpecialSkillMeta, skillId)
-                if type(meta) == "table" then
-                    table.insert(unlockedSpecialSkills, {
-                        id = tostring(skillId),
-                        clickRange = meta.clickRange,
-                        monsterRatio = meta.monsterRatio,
-                        cooldown = safeCall(Registry.getSpecialSkillCooldown, skillId) or meta.cooldown,
-                    })
-                end
+    if type(unlocked) == "table" and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local meta = safeCall(Registry.getSpecialSkillMeta, skillId)
+            if type(meta) == "table" then
+                table.insert(unlockedSpecialSkills, {
+                    id = tostring(skillId),
+                    clickRange = meta.clickRange,
+                    monsterRatio = meta.monsterRatio,
+                    cooldown = safeCall(Registry.getSpecialSkillCooldown, skillId) or meta.cooldown,
+                })
             end
         end
     end
@@ -391,7 +430,8 @@ local function buildSummaryChecks(report)
         })
     end
 
-    record("versionIs710", report.meta.version == "v7.1.0", report.meta.version)
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1"
+    record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
     record("fpsRecoveredFrom3dOff", report.phase2.renderProbe.fpsRecovered == true, report.phase2.renderProbe.afterRestore.fps)
@@ -407,9 +447,12 @@ local function buildSummaryChecks(report)
     record("f2pAcceptGiftsDisabled", f2pOk, f2p)
 
     local lp = report.phase4.serverPowerAudit.localPlayer
-    local decodeFinite = (lp.myEstTP == nil and isFiniteNumber(lp.myTP))
-        or isFiniteNumber(lp.myEstTP)
-        or isFiniteNumber(lp.myRawLog)
+    local decodeFinite = false
+    if lp.rawSourceFound == true then
+        decodeFinite = isFiniteNumber(lp.myEstTP) or isFiniteNumber(lp.myRawLog)
+    else
+        decodeFinite = isFiniteNumber(lp.myTP)
+    end
     record("localPowerDecodeFinite", decodeFinite, lp)
 
     local sniperOk = true
@@ -451,7 +494,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),

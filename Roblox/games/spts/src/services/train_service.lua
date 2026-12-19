@@ -118,6 +118,16 @@ local gearState = {
     combatEquipAt = 0,
     chainEquipAt = 0,
     dumbbellEquipAt = 0,
+    pendingDumbbellTier = 0,
+    pendingDumbbellCheckAt = 0,
+    dumbbellBackoffTier = 0,
+    dumbbellBackoffUntil = 0,
+    dumbbellFailCount = 0,
+    pendingChainTier = 0,
+    pendingChainCheckAt = 0,
+    chainBackoffTier = 0,
+    chainBackoffUntil = 0,
+    chainFailCount = 0,
 }
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
@@ -829,6 +839,52 @@ function TrainService.getChainDumbbellStatus()
     )
 end
 
+local function verifyPendingDumbbell(now)
+    local pending = gearState.pendingDumbbellTier
+    if pending <= 0 or now < gearState.pendingDumbbellCheckAt then
+        return
+    end
+    gearState.pendingDumbbellTier = 0
+    gearState.pendingDumbbellCheckAt = 0
+    local liveTier = getLiveDumbbellTier()
+    if liveTier == pending then
+        gearState.dumbbellFailCount = 0
+        gearState.dumbbellBackoffTier = 0
+        gearState.dumbbellBackoffUntil = 0
+        hideWeightFrame("FistUpgradeFrame")
+    else
+        gearState.dumbbellFailCount = (gearState.dumbbellFailCount or 0) + 1
+        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.dumbbellFailCount))
+        gearState.dumbbellBackoffTier = pending
+        gearState.dumbbellBackoffUntil = now + backoffSec
+        appliedDumbbellIdx = liveTier
+        Watcher.recordAction("DUMBBELL", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
+    end
+end
+
+local function verifyPendingChain(now)
+    local pending = gearState.pendingChainTier
+    if pending <= 0 or now < gearState.pendingChainCheckAt then
+        return
+    end
+    gearState.pendingChainTier = 0
+    gearState.pendingChainCheckAt = 0
+    local liveTier = getLiveBTChainTier()
+    if liveTier == pending then
+        gearState.chainFailCount = 0
+        gearState.chainBackoffTier = 0
+        gearState.chainBackoffUntil = 0
+        hideWeightFrame("BTWeightFrame")
+    else
+        gearState.chainFailCount = (gearState.chainFailCount or 0) + 1
+        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.chainFailCount))
+        gearState.chainBackoffTier = pending
+        gearState.chainBackoffUntil = now + backoffSec
+        appliedChainIdx = liveTier
+        Watcher.recordAction("CHAIN", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
+    end
+end
+
 function TrainService.applyDumbbellNow(idx, force)
     local target = tonumber(idx) or 0
     local alive, char, _, hum = isCharAlive()
@@ -837,11 +893,19 @@ function TrainService.applyDumbbellNow(idx, force)
             return false
         end
         local now = os.clock()
+        verifyPendingDumbbell(now)
         local liveTier = getLiveDumbbellTier()
-        if char:FindFirstChild("Fist Training2") ~= nil and liveTier == target then
-            appliedDumbbellIdx = liveTier
+        if char:FindFirstChild("Fist Training2") ~= nil and (liveTier == target or appliedDumbbellIdx == target) then
+            if gearState.pendingDumbbellTier == target and now < gearState.pendingDumbbellCheckAt then
+                hideWeightFrame("FistUpgradeFrame")
+                return true
+            end
+            appliedDumbbellIdx = target
             hideWeightFrame("FistUpgradeFrame")
             return true
+        end
+        if gearState.dumbbellBackoffTier == target and now < gearState.dumbbellBackoffUntil then
+            return false
         end
         if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
@@ -862,15 +926,15 @@ function TrainService.applyDumbbellNow(idx, force)
             local tNow = os.clock()
             State.lastSwapAt = tNow
             gearState.lastDumbbellFireAt = tNow
-            Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(target))
-        end
-        gearState.dumbbellEquipAt = 0
-        local verifiedTier = getLiveDumbbellTier()
-        appliedDumbbellIdx = verifiedTier
-        if verifiedTier == target then
+            appliedDumbbellIdx = target
+            gearState.pendingDumbbellTier = target
+            gearState.pendingDumbbellCheckAt = tNow + 0.75
+            gearState.dumbbellEquipAt = 0
             hideWeightFrame("FistUpgradeFrame")
+            Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(target))
             return true
         end
+        gearState.dumbbellEquipAt = 0
         return false
     end
 
@@ -894,6 +958,11 @@ function TrainService.applyDumbbellNow(idx, force)
         appliedDumbbellIdx = 0
         gearState.lastDumbbellFireAt = 0
         gearState.dumbbellEquipAt = 0
+        gearState.pendingDumbbellTier = 0
+        gearState.pendingDumbbellCheckAt = 0
+        gearState.dumbbellBackoffTier = 0
+        gearState.dumbbellBackoffUntil = 0
+        gearState.dumbbellFailCount = 0
     end
     hideWeightFrame("FistUpgradeFrame")
     return firedOk or liveTier == 0
@@ -915,13 +984,21 @@ function TrainService.applyBodyChainNow(idx, force)
         if (not alive) or findTool("BTWeight") == nil then
             return false
         end
+        local now = os.clock()
+        verifyPendingChain(now)
         local liveTier = getLiveBTChainTier()
-        if char:FindFirstChild("BTWeight") ~= nil and liveTier == target then
-            appliedChainIdx = liveTier
+        if char:FindFirstChild("BTWeight") ~= nil and (liveTier == target or appliedChainIdx == target) then
+            if gearState.pendingChainTier == target and now < gearState.pendingChainCheckAt then
+                hideWeightFrame("BTWeightFrame")
+                return true
+            end
+            appliedChainIdx = target
             hideWeightFrame("BTWeightFrame")
             return true
         end
-        local now = os.clock()
+        if gearState.chainBackoffTier == target and now < gearState.chainBackoffUntil then
+            return false
+        end
         if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
         end
@@ -938,16 +1015,17 @@ function TrainService.applyBodyChainNow(idx, force)
             if not ok then
                 return false
             end
-            State.lastSwapAt = os.clock()
-            Watcher.recordAction("CHAIN", "Requested Body Chain tier " .. tostring(target))
-        end
-        gearState.chainEquipAt = 0
-        local verifiedTier = getLiveBTChainTier()
-        appliedChainIdx = verifiedTier
-        if verifiedTier == target then
+            local tNow = os.clock()
+            State.lastSwapAt = tNow
+            appliedChainIdx = target
+            gearState.pendingChainTier = target
+            gearState.pendingChainCheckAt = tNow + 0.75
+            gearState.chainEquipAt = 0
             hideWeightFrame("BTWeightFrame")
+            Watcher.recordAction("CHAIN", "Requested Body Chain tier " .. tostring(target))
             return true
         end
+        gearState.chainEquipAt = 0
         return false
     end
 
@@ -970,6 +1048,11 @@ function TrainService.applyBodyChainNow(idx, force)
     if firedOk or liveTier == 0 then
         appliedChainIdx = 0
         gearState.chainEquipAt = 0
+        gearState.pendingChainTier = 0
+        gearState.pendingChainCheckAt = 0
+        gearState.chainBackoffTier = 0
+        gearState.chainBackoffUntil = 0
+        gearState.chainFailCount = 0
     end
     hideWeightFrame("BTWeightFrame")
     return firedOk or liveTier == 0
@@ -1104,22 +1187,27 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         return false
     end
     if (now - gearState.combatEquipAt) >= 0.08 then
+        verifyPendingDumbbell(now)
         local db = pickBestDumbbell()
         if db then
             local liveTier = getLiveDumbbellTier()
             local trusted = char:FindFirstChild("Fist Training2") ~= nil
-                and liveTier == db.id
-            if (not trusted) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
+                and (liveTier == db.id or appliedDumbbellIdx == db.id)
+            local pendingSame = gearState.pendingDumbbellTier == db.id and now < gearState.pendingDumbbellCheckAt
+            local backedOff = gearState.dumbbellBackoffTier == db.id and now < gearState.dumbbellBackoffUntil
+            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
                     State.lastSwapAt = now
                     gearState.lastDumbbellFireAt = now
-                    appliedDumbbellIdx = getLiveDumbbellTier()
+                    appliedDumbbellIdx = db.id
+                    gearState.pendingDumbbellTier = db.id
+                    gearState.pendingDumbbellCheckAt = now + 0.75
                     hideWeightFrame("FistUpgradeFrame")
                     Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(db.id))
                 end
             elseif trusted then
-                appliedDumbbellIdx = liveTier
+                appliedDumbbellIdx = db.id
                 hideWeightFrame("FistUpgradeFrame")
             end
         end
