@@ -2778,6 +2778,15 @@ local function checkProximityThreat()
         prof.action = "SafeZone"
     end
     local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
+    if prof.smartOnly then
+        local rawBtHp = (tonumber(State.getStat("BT")) or 0) * 10
+        if rawBtHp > 0 and myMaxHp > 0 then
+            myMaxHp = math.min(myMaxHp, rawBtHp)
+        end
+    end
+    local villainRadius = (isFarming and Config.get("cb_stealth_mode") == true)
+        and math.max(prof.radius, math.min(tonumber(Config.get("cb_stealth_witness_radius")) or 450, 450))
+        or prof.radius
     for _, plr in ipairs(Players:GetPlayers()) do
         local skipPlr = (plr == LocalPlayer)
             or (prof.allowFriends and State.isFriendCached(plr, false))
@@ -2785,79 +2794,87 @@ local function checkProximityThreat()
         if not skipPlr then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and (hrp.Position - myHrp.Position).Magnitude <= prof.radius then
-                local isHostile = KillLogService.isBlackListed(plr)
+            if hrp then
+                local distExact = (hrp.Position - myHrp.Position).Magnitude
+                local isVillain = (State.getPlayerReputation(plr) < 0)
+                    and (not State.isFriendCached(plr, false))
+                    and (not KillLogService.isAllySquadMember(plr))
+                local isHostile = isVillain
+                    or KillLogService.isBlackListed(plr)
                     or KillLogService.isEnemySquadMember(plr)
                     or KillLogService.isRevengeTarget(plr)
-                local isThreat = true
-                if prof.smartOnly then
-                    if not isHostile then
-                        local theirMaxHp = State.getPlayerRealMaxHp(char)
-                        if theirMaxHp <= 0 or myMaxHp <= 0 then
-                            isThreat = true
-                        else
-                            isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                local effRadius = isVillain and villainRadius or prof.radius
+                if distExact <= effRadius then
+                    local isThreat = true
+                    if prof.smartOnly then
+                        if not isHostile then
+                            local theirMaxHp = State.getPlayerRealMaxHp(char)
+                            if theirMaxHp <= 0 or myMaxHp <= 0 then
+                                isThreat = true
+                            else
+                                isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                            end
                         end
                     end
-                end
-                if isThreat then
-                    local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
-                    local now = os.clock()
-                    if isFarming == true
-                        and Config.get("surv_prox_farm_zone_sidestep") == true
-                        and (not isHostile)
-                        and type(farmZoneSidestepHandler) == "function"
-                    then
-                        local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
-                        if okSide and sidestepped == true then
-                            Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
-                            State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
-                            return false
+                    if isThreat then
+                        local dist = math.floor(distExact)
+                        local now = os.clock()
+                        if isFarming == true
+                            and Config.get("surv_prox_farm_zone_sidestep") == true
+                            and (not isHostile)
+                            and type(farmZoneSidestepHandler) == "function"
+                        then
+                            local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
+                            if okSide and sidestepped == true then
+                                Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
+                                State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
+                                return false
+                            end
                         end
-                    end
-                    if (now - proxLoopWindowStart) > 90 then
-                        proxLoopWindowStart = now
-                        proxLoopCount = 0
-                    end
-                    proxLoopCount = proxLoopCount + 1
-                    tsState.proxLastThreatPlr = plr
-                    State.recordProxDodge()
-                    local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
-                    local sinceJoin = now - (tonumber(State.startedAt) or now)
-                    local sinceHop = (tsState.lastHopAt > 0) and (now - tsState.lastHopAt) or sinceJoin
-                    local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
-                    if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
-                        local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
-                        Movement.tpToSafeZone()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                    elseif prof.action == "Server Hop" then
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                        Movement.tpToSafeZone()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                        local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
-                            isCrowdHop = true,
-                            fallbackMode = "Smart (Lower Only)",
-                        })
-                        if not hopped then
+                        if (now - proxLoopWindowStart) > 90 then
+                            proxLoopWindowStart = now
+                            proxLoopCount = 0
+                        end
+                        proxLoopCount = proxLoopCount + 1
+                        tsState.proxLastThreatPlr = plr
+                        State.recordProxDodge()
+                        local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
+                        local sinceJoin = now - (tonumber(State.startedAt) or now)
+                        local sinceHop = (tsState.lastHopAt > 0) and (now - tsState.lastHopAt) or sinceJoin
+                        local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
+                        if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
+                            local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
                             Movement.tpToSafeZone()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        elseif prof.action == "Server Hop" then
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                            Movement.tpToSafeZone()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                            local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                                isCrowdHop = true,
+                                fallbackMode = "Smart (Lower Only)",
+                            })
+                            if not hopped then
+                                Movement.tpToSafeZone()
+                                proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            end
+                        elseif prof.action == "Sky Perch (In-Bounds)" then
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                            Movement.tpToSkyPerch()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        else
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                            Movement.tpToSafeZone()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         end
-                    elseif prof.action == "Sky Perch (In-Bounds)" then
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                        Movement.tpToSkyPerch()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                    else
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                        Movement.tpToSafeZone()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
+                        return true
                     end
-                    State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
-                    return true
                 end
             end
         end

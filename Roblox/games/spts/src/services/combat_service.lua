@@ -3208,7 +3208,11 @@ function CombatService.step()
         resetZoneVisitState()
         maintainCombatDumbbell()
         local waitStance = resolveEffectiveStance(zone, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", (snap and snap.fs) or State.getStat("FS"), (snap and snap.pp) or State.getStat("PP"))
-        positionNearTarget(zone.position, nil, waitStance)
+        if State.getStat("BT") <= (tonumber(zone.fs) or 0) * 10 then
+            Movement.hoverAbove(zone.position, math.max(tonumber(Config.get("cb_hover_height")) or 26, 42))
+        else
+            positionNearTarget(zone.position, nil, waitStance)
+        end
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Blitz Wait (Dumbbell FS)")
         State.setDoing("Combat: Blitz Wait in " .. zone.label, "Combat")

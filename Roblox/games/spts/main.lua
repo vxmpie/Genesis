@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.0.1",
-    commit = "fb3f6ef",
-    builtAt = "2026-12-19 15:11",
+    version = "v7.0.2",
+    commit = "ca2e7f4",
+    builtAt = "2026-12-19 16:05",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "ca2e7f4", date = "2026-12-19", message = "fix(spts): v7.0.1 hotfix table-packed Inv_Handler, Wing collections, Panic Hide float restore, SpecialNpc talk guard, & Blitz prune" },
         { hash = "fb3f6ef", date = "2026-12-19", message = "feat(spts): release v7.0.0 apex sovereign (wave 4 protocols, economy, ui polish, & w3 fixes)" },
         { hash = "caf3834", date = "2026-12-19", message = "feat(spts): v7.0 wave 3 combat v4, dual perch, piercing bulletpunch, & w2 fixes" },
         { hash = "dc71fe1", date = "2026-12-19", message = "feat(spts): v7.0 wave 2 ram leak eradication, 60fps unlock, modern_nightgrade kill switch, & w1 fixes" },
@@ -38,7 +39,6 @@ return {
         { hash = "2864ecb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.5 bundle (commit 83c8329)" },
         { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
         { hash = "72e40fb", date = "2026-12-19", message = "build(spts): bundle v6.4.4 (commit 96445d3)" },
-        { hash = "96445d3", date = "2026-12-19", message = "feat(spts): v6.4.4 zero-stream blitz, hover melee filter, and root-clean fixes" },
     },
 }
 end
@@ -11111,7 +11111,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -16827,7 +16827,11 @@ function CombatService.step()
         resetZoneVisitState()
         maintainCombatDumbbell()
         local waitStance = resolveEffectiveStance(zone, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", (snap and snap.fs) or State.getStat("FS"), (snap and snap.pp) or State.getStat("PP"))
-        positionNearTarget(zone.position, nil, waitStance)
+        if State.getStat("BT") <= (tonumber(zone.fs) or 0) * 10 then
+            Movement.hoverAbove(zone.position, math.max(tonumber(Config.get("cb_hover_height")) or 26, 42))
+        else
+            positionNearTarget(zone.position, nil, waitStance)
+        end
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Blitz Wait (Dumbbell FS)")
         State.setDoing("Combat: Blitz Wait in " .. zone.label, "Combat")
@@ -17415,12 +17419,33 @@ local IGNORED_MOB_ACTIONS = {
 }
 
 local IGNORED_SPECIAL_VFX = {
-    Cast = true,
     GateFree = true,
     GateRepel = true,
     BurnKill = true,
     ReapKill = true,
     GateKill = true,
+}
+
+local SPECIAL_HIT_SUBTAGS = {
+    GatePull = true,
+    ReapAppear = true,
+    InfernalChain = true,
+    HellfrostReap = true,
+    Burn = true,
+    GateHit = true,
+    ReapHit = true,
+    Meteor = true,
+    Hit = true,
+}
+
+local BLAST_NAME_PATTERNS = {
+    "SPTS_AHP",
+    "Sphere",
+    "Orb",
+    "VFX",
+    "Meteor",
+    "Fire",
+    "Blast",
 }
 
 local IGNORED_COSMETIC_VFX = {
@@ -17502,6 +17527,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         if KillLogService.isBlackListed(attackerPlr)
             or KillLogService.isEnemySquadMember(attackerPlr)
             or KillLogService.isRevengeTarget(attackerPlr)
+            or State.getPlayerReputation(attackerPlr) < 0
         then
             return false
         end
@@ -17510,7 +17536,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         return false
     end
     local sz = tonumber(projSizeMag) or 0
-    if sz >= 10 then
+    if sz >= 5 then
         return false
     end
     if reason == "SoulAttackBeam"
@@ -17523,12 +17549,14 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
         return false
     end
     local myMaxHp = State.getEffectiveMaxHp()
+    local rawBtHp = (tonumber(State.getStat("BT")) or 0) * 10
+    local baselineHp = (rawBtHp > 0 and myMaxHp > 0) and math.min(myMaxHp, rawBtHp) or (myMaxHp > 0 and myMaxHp or rawBtHp)
     local theirMaxHp = State.getPlayerRealMaxHp(attackerPlr)
-    if theirMaxHp <= 0 then
+    if theirMaxHp <= 0 or baselineHp <= 0 then
         return false
     end
     local endurancePct = tonumber(Config.get("surv_ui_endurance_pct")) or 50
-    if theirMaxHp >= myMaxHp * (endurancePct / 100) then
+    if theirMaxHp >= baselineHp * (endurancePct / 100) then
         return false
     end
     return true
@@ -17559,6 +17587,36 @@ local function resolveProjectileAttacker(originPos, dirUnit)
         end
     end
     return bestPlr
+end
+
+local function isBlastEffectName(name)
+    if type(name) ~= "string" or #name == 0 then
+        return false
+    end
+    for _, pat in ipairs(BLAST_NAME_PATTERNS) do
+        if string.find(name, pat, 1, true) ~= nil then
+            return true
+        end
+    end
+    return false
+end
+
+local function hasNearbyNonAllyPlayer(pos, maxDist)
+    local limit = tonumber(maxDist) or 650
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and plr.Character
+            and not State.isFriendCached(plr, false)
+            and not KillLogService.isAllySquadMember(plr)
+        then
+            local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+            local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+            if pHum and pHum.Health > 0 and pHrp and (pHrp.Position - pos).Magnitude <= limit then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function isNearLiveMob(pos, maxDist)
@@ -17609,6 +17667,23 @@ local function isZeroDamageMob(mob)
     end
     local safeMult = math.max(10, rh * 2.0)
     return State.getStat("BT") > (zoneFs * safeMult)
+end
+
+local function hasNearbyDamagingMob(pos, maxDist)
+    local monsters = Workspace:FindFirstChild("Monsters")
+    if not monsters then
+        return false
+    end
+    for _, mob in ipairs(monsters:GetChildren()) do
+        local hum = mob:FindFirstChildOfClass("Humanoid")
+        local hrp = mob:FindFirstChild("HumanoidRootPart")
+        if hum and hum.Health > 0 and hrp and (hrp.Position - pos).Magnitude <= maxDist then
+            if not isZeroDamageMob(mob) then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 local function readPartVelocity(obj, part, prevPos, dt, cachedBv, cachedLv)
@@ -17898,7 +17973,8 @@ local function stepProjectiles(dt)
                         local cpa = (myHrp.Position - closestPt).Magnitude
                         local sz = entry.part.Size
                         local radius = math.max(sz.X, sz.Y, sz.Z) * 0.5
-                        if eta >= 0 and eta <= 1.2 and cpa <= (radius + 12) then
+                        local cpaMargin = entry.fromMob and 12 or 32
+                        if eta >= 0 and eta <= 1.2 and cpa <= (radius + cpaMargin) then
                             entry.triggered = true
                             if entry.fromMob then
                                 triggerMobMicroBlink(pos, "MobProjectile", false)
@@ -17906,6 +17982,20 @@ local function stepProjectiles(dt)
                                 local attacker = resolveProjectileAttacker(pos, dir)
                                 tryCounterOrDodgePlayer(attacker, entry.part, "Projectile", sz.Magnitude)
                             end
+                        end
+                    end
+                elseif (not entry.fromMob) and (now - entry.bornAt) <= 1.5 then
+                    local sz = entry.part.Size
+                    local radius = math.max(sz.X, sz.Y, sz.Z) * 0.5
+                    local expanding = sz.Magnitude > ((entry.initSizeMag or 0) + 1.5)
+                    if dist <= math.max(radius + 28, 42)
+                        and (expanding or dist <= 24)
+                        and hasNearbyNonAllyPlayer(pos, 650)
+                    then
+                        if Config.get("surv_ui_dodge") == true or Config.get("surv_auto_counter") == true then
+                            entry.triggered = true
+                            local attacker = resolveProjectileAttacker(pos, nil)
+                            tryCounterOrDodgePlayer(attacker, entry.part, "ExplosionAoE", sz.Magnitude)
                         end
                     end
                 end
@@ -17999,8 +18089,18 @@ local function hookEffectsFolder(effects)
         if not myHrp then
             return
         end
+        local expInst = obj:IsA("Explosion") and obj or obj:FindFirstChildWhichIsA("Explosion", true)
         local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
         if not part then
+            if expInst then
+                local expPos = expInst.Position
+                if (expPos - myHrp.Position).Magnitude <= 48
+                    and not select(1, isNearLiveMob(expPos, 18))
+                    and hasNearbyNonAllyPlayer(expPos, 650)
+                then
+                    tryCounterOrDodgePlayer(resolveProjectileAttacker(expPos, nil), nil, "ExplosionAoE", tonumber(expInst.BlastRadius) or 0)
+                end
+            end
             return
         end
         local distToMe = (part.Position - myHrp.Position).Magnitude
@@ -18009,8 +18109,13 @@ local function hookEffectsFolder(effects)
         local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
         local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
         local toMe = myHrp.Position - part.Position
-        if distToMe <= 18 and (now - (State.lastSelfProjectileAt or 0)) <= 0.85 then
-            if vel.Magnitude < 8 or toMe.Magnitude <= 0.01 or vel.Unit:Dot(toMe.Unit) <= 0.25 then
+        local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
+        if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 then
+            local movingAwayFromMe = distToMe <= 8
+                and vel.Magnitude >= 8
+                and toMe.Magnitude > 0.01
+                and vel.Unit:Dot(toMe.Unit) < -0.2
+            if (not hasEnemyNearby) or movingAwayFromMe then
                 return
             end
         end
@@ -18020,12 +18125,23 @@ local function hookEffectsFolder(effects)
             end
         end
         local fromMob, mobPos = isNearLiveMob(part.Position, 18)
+        local isBlastPart = (expInst ~= nil) or isBlastEffectName(obj.Name) or isBlastEffectName(part.Name)
+        if isBlastPart
+            and distToMe <= 48
+            and (not fromMob)
+            and hasEnemyNearby
+        then
+            local attacker = resolveProjectileAttacker(part.Position, nil)
+            tryCounterOrDodgePlayer(attacker, part, "ExplosionAoE", part.Size.Magnitude)
+            return
+        end
         table.insert(trackedProjectiles, {
             obj = obj,
             part = part,
             bv = cachedBv,
             lv = cachedLv,
             prevPos = part.Position,
+            initSizeMag = part.Size.Magnitude,
             bornAt = now,
             fromMob = fromMob,
             mobPos = mobPos,
@@ -18076,20 +18192,42 @@ local function handleRemoteClientEvent(...)
             elseif typeof(args[5]) == "Vector3" then
                 pos = args[5]
             end
-            if pos and (pos - myHrp.Position).Magnitude <= 35 then
+            if pos and (pos - myHrp.Position).Magnitude <= 50 then
+                targetMatch = true
+            end
+        end
+        local attackerObj = args[3]
+        local monsters = Workspace:FindFirstChild("Monsters")
+        local isMobAttacker = typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters)
+        local attackerPlr = (not isMobAttacker and typeof(attackerObj) == "Instance") and Players:GetPlayerFromCharacter(attackerObj) or nil
+        if (not targetMatch) and attackerPlr and attackerPlr ~= LocalPlayer
+            and not State.isFriendCached(attackerPlr, false)
+            and not KillLogService.isAllySquadMember(attackerPlr)
+            and typeof(args[4]) == "Instance"
+        then
+            local tPos = getInstancePos(args[4])
+            if tPos and (tPos - myHrp.Position).Magnitude <= 45 then
                 targetMatch = true
             end
         end
         if targetMatch then
-            local attackerObj = args[3]
-            local monsters = Workspace:FindFirstChild("Monsters")
-            if typeof(attackerObj) == "Instance" and monsters and attackerObj:IsDescendantOf(monsters) then
+            if isMobAttacker then
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
-            elseif typeof(attackerObj) == "Instance" then
-                local attackerPlr = Players:GetPlayerFromCharacter(attackerObj)
-                if attackerPlr and attackerPlr ~= LocalPlayer then
-                    tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
-                end
+            elseif attackerPlr and attackerPlr ~= LocalPlayer then
+                tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
+            end
+        end
+    elseif evt == "CreateDamageBbGui" then
+        local dmgTarget = args[2]
+        local hitsMe = typeof(dmgTarget) == "Instance"
+            and (dmgTarget == myChar or dmgTarget == myHrp or dmgTarget:IsDescendantOf(myChar))
+        if hitsMe
+            and (not State.isBtDamaging)
+            and (not hasNearbyDamagingMob(myHrp.Position, 32))
+        then
+            local attacker = resolveProjectileAttacker(myHrp.Position, nil)
+            if attacker ~= LocalPlayer then
+                tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
             end
         end
     elseif evt == "SpecialVFX" then
@@ -18130,12 +18268,28 @@ local function handleRemoteClientEvent(...)
                 return obj
             elseif obj:IsA("Model") then
                 return Players:GetPlayerFromCharacter(obj)
+            elseif obj:IsA("BasePart") then
+                local m = obj:FindFirstAncestorOfClass("Model")
+                return m and Players:GetPlayerFromCharacter(m) or nil
             end
             return nil
         end
 
         local casterPlr = resolvePlayer(casterObj)
         if casterPlr == LocalPlayer then
+            return
+        end
+        if subTag == "Cast" then
+            if casterPlr
+                and casterPlr ~= LocalPlayer
+                and not State.isFriendCached(casterPlr, false)
+                and not KillLogService.isAllySquadMember(casterPlr)
+            then
+                local casterPos = getInstancePos(casterPlr.Character or casterObj)
+                if casterPos and (casterPos - myHrp.Position).Magnitude <= 240 then
+                    tryCounterOrDodgePlayer(casterPlr, nil, "SpecialCast:" .. vfxTag, 0)
+                end
+            end
             return
         end
         local targetMatchesMe = typeof(targetObj) == "Instance"
@@ -18156,17 +18310,15 @@ local function handleRemoteClientEvent(...)
             end
             return
         end
-        local isPullOrReap = (vfxTag == "GatePull" or vfxTag == "ReapAppear" or vfxTag == "InfernalChain" or vfxTag == "HellfrostReap"
-            or subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
+        local isPullOrReap = (SPECIAL_HIT_SUBTAGS[vfxTag] == true or SPECIAL_HIT_SUBTAGS[subTag] == true)
         if isPullOrReap then
             if targetMatchesMe then
-                local reasonName = (subTag == "GatePull" or subTag == "ReapAppear" or subTag == "InfernalChain" or subTag == "HellfrostReap")
-                    and subTag or vfxTag
+                local reasonName = SPECIAL_HIT_SUBTAGS[subTag] and subTag or vfxTag
                 local attackerPlr = casterPlr
                 if not attackerPlr then
                     attackerPlr = resolveProjectileAttacker(myHrp.Position, nil)
                 end
-                if attackerPlr and attackerPlr ~= LocalPlayer then
+                if attackerPlr ~= LocalPlayer then
                     tryCounterOrDodgePlayer(attackerPlr, nil, reasonName, 0)
                 end
             end
@@ -18250,11 +18402,11 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
-        if isNearLiveMob(myHrp.Position, 28) then
+        if hasNearbyDamagingMob(myHrp.Position, 30) then
             return
         end
         local nearestThreat = nil
-        local bestDist = 260
+        local bestDist = 650
         for _, plr in ipairs(Players:GetPlayers()) do
             if plr ~= LocalPlayer and plr.Character and not State.isFriendCached(plr, false) and not KillLogService.isAllySquadMember(plr) then
                 local pChar = plr.Character
@@ -18270,7 +18422,7 @@ local function bindCharacterHealth(char)
                 end
             end
         end
-        if nearestThreat then
+        if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) then
             tryCounterOrDodgePlayer(nearestThreat, nil, "AmbushBurst", 0)
         end
     end)
@@ -18323,6 +18475,12 @@ function DodgeService.init()
             hookEffectsFolder(child)
         elseif string.sub(child.Name, 1, 14) == "SoulAttackBeam" then
             handleSoulAttackBeam(child)
+        elseif child:IsA("Explosion") then
+            local myHrp = State.getHRP()
+            if myHrp and (child.Position - myHrp.Position).Magnitude <= 55 and hasNearbyNonAllyPlayer(child.Position, 650) then
+                local attacker = resolveProjectileAttacker(child.Position, nil)
+                tryCounterOrDodgePlayer(attacker, nil, "ExplosionAoE", tonumber(child.BlastRadius) or 0)
+            end
         end
     end))
 
@@ -27219,6 +27377,15 @@ local function checkProximityThreat()
         prof.action = "SafeZone"
     end
     local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
+    if prof.smartOnly then
+        local rawBtHp = (tonumber(State.getStat("BT")) or 0) * 10
+        if rawBtHp > 0 and myMaxHp > 0 then
+            myMaxHp = math.min(myMaxHp, rawBtHp)
+        end
+    end
+    local villainRadius = (isFarming and Config.get("cb_stealth_mode") == true)
+        and math.max(prof.radius, math.min(tonumber(Config.get("cb_stealth_witness_radius")) or 450, 450))
+        or prof.radius
     for _, plr in ipairs(Players:GetPlayers()) do
         local skipPlr = (plr == LocalPlayer)
             or (prof.allowFriends and State.isFriendCached(plr, false))
@@ -27226,79 +27393,87 @@ local function checkProximityThreat()
         if not skipPlr then
             local char = plr.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp and (hrp.Position - myHrp.Position).Magnitude <= prof.radius then
-                local isHostile = KillLogService.isBlackListed(plr)
+            if hrp then
+                local distExact = (hrp.Position - myHrp.Position).Magnitude
+                local isVillain = (State.getPlayerReputation(plr) < 0)
+                    and (not State.isFriendCached(plr, false))
+                    and (not KillLogService.isAllySquadMember(plr))
+                local isHostile = isVillain
+                    or KillLogService.isBlackListed(plr)
                     or KillLogService.isEnemySquadMember(plr)
                     or KillLogService.isRevengeTarget(plr)
-                local isThreat = true
-                if prof.smartOnly then
-                    if not isHostile then
-                        local theirMaxHp = State.getPlayerRealMaxHp(char)
-                        if theirMaxHp <= 0 or myMaxHp <= 0 then
-                            isThreat = true
-                        else
-                            isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                local effRadius = isVillain and villainRadius or prof.radius
+                if distExact <= effRadius then
+                    local isThreat = true
+                    if prof.smartOnly then
+                        if not isHostile then
+                            local theirMaxHp = State.getPlayerRealMaxHp(char)
+                            if theirMaxHp <= 0 or myMaxHp <= 0 then
+                                isThreat = true
+                            else
+                                isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                            end
                         end
                     end
-                end
-                if isThreat then
-                    local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
-                    local now = os.clock()
-                    if isFarming == true
-                        and Config.get("surv_prox_farm_zone_sidestep") == true
-                        and (not isHostile)
-                        and type(farmZoneSidestepHandler) == "function"
-                    then
-                        local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
-                        if okSide and sidestepped == true then
-                            Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
-                            State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
-                            return false
+                    if isThreat then
+                        local dist = math.floor(distExact)
+                        local now = os.clock()
+                        if isFarming == true
+                            and Config.get("surv_prox_farm_zone_sidestep") == true
+                            and (not isHostile)
+                            and type(farmZoneSidestepHandler) == "function"
+                        then
+                            local okSide, sidestepped = pcall(farmZoneSidestepHandler, 45)
+                            if okSide and sidestepped == true then
+                                Watcher.recordAction("PROX", string.format("[Farm] %s within %dm -> Sidestep zone (45s)", plr.Name, dist))
+                                State.setDoing("Zone Sidestep (" .. plr.Name .. ")", "Combat")
+                                return false
+                            end
                         end
-                    end
-                    if (now - proxLoopWindowStart) > 90 then
-                        proxLoopWindowStart = now
-                        proxLoopCount = 0
-                    end
-                    proxLoopCount = proxLoopCount + 1
-                    tsState.proxLastThreatPlr = plr
-                    State.recordProxDodge()
-                    local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
-                    local sinceJoin = now - (tonumber(State.startedAt) or now)
-                    local sinceHop = (tsState.lastHopAt > 0) and (now - tsState.lastHopAt) or sinceJoin
-                    local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
-                    if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
-                        local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
-                        Movement.tpToSafeZone()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                    elseif prof.action == "Server Hop" then
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                        Movement.tpToSafeZone()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                        local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
-                            isCrowdHop = true,
-                            fallbackMode = "Smart (Lower Only)",
-                        })
-                        if not hopped then
+                        if (now - proxLoopWindowStart) > 90 then
+                            proxLoopWindowStart = now
+                            proxLoopCount = 0
+                        end
+                        proxLoopCount = proxLoopCount + 1
+                        tsState.proxLastThreatPlr = plr
+                        State.recordProxDodge()
+                        local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
+                        local sinceJoin = now - (tonumber(State.startedAt) or now)
+                        local sinceHop = (tsState.lastHopAt > 0) and (now - tsState.lastHopAt) or sinceJoin
+                        local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
+                        if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
+                            local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
                             Movement.tpToSafeZone()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        elseif prof.action == "Server Hop" then
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                            Movement.tpToSafeZone()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                            local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
+                                isCrowdHop = true,
+                                fallbackMode = "Smart (Lower Only)",
+                            })
+                            if not hopped then
+                                Movement.tpToSafeZone()
+                                proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            end
+                        elseif prof.action == "Sky Perch (In-Bounds)" then
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                            Movement.tpToSkyPerch()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        else
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
+                            Movement.tpToSafeZone()
+                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         end
-                    elseif prof.action == "Sky Perch (In-Bounds)" then
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                        Movement.tpToSkyPerch()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                    else
-                        Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                        Movement.tpToSafeZone()
-                        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
+                        return true
                     end
-                    State.setDoing("Proximity Dodge [" .. prof.tag .. "] (" .. plr.Name .. ")", "Evade")
-                    return true
                 end
             end
         end
@@ -33801,7 +33976,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -36362,7 +36537,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -36735,7 +36910,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

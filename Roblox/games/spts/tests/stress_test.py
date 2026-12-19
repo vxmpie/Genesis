@@ -765,7 +765,7 @@ def test_spts_contracts() -> None:
         and "skyPlatform = true" in dodge_src
         and "skyPlatform = not isUnderground" not in dodge_src
         and 'typeof(attackerObj) == "Instance"' in dodge_src
-        and "bestDist = 260" in dodge_src
+        and "bestDist = 650" in dodge_src
         and "distMe <= 620" in dodge_src,
     )
     check(
@@ -1933,7 +1933,7 @@ def test_phase3_sovereign_command_layer() -> None:
         "local function isCombatAutomationActive()" in dodge_src
         and "not isCombatAutomationActive()" in blink_fn
         and "not isCombatAutomationActive()" in hook_mob_fn
-        and "vel.Unit:Dot(toMe.Unit) <= 0.25" in effects_fn,
+        and "vel.Unit:Dot(toMe.Unit) < -0.2" in effects_fn,
     )
 
 
@@ -2006,7 +2006,7 @@ def test_pvp_survival_regressions() -> None:
         "args[4]:IsDescendantOf(myChar)" in use_skill_src
         and 'typeof(args[5]) == "CFrame"' in use_skill_src
         and 'typeof(args[5]) == "Vector3"' in use_skill_src
-        and "(pos - myHrp.Position).Magnitude <= 35" in use_skill_src,
+        and "(pos - myHrp.Position).Magnitude <= 50" in use_skill_src,
     )
     check(
         "PvP Survival: triggerPlayerSkyBlink keeps savedReturnCFrame = nil when wantHop is true",
@@ -2015,8 +2015,8 @@ def test_pvp_survival_regressions() -> None:
     check(
         "Update 1.32 Dodge: resolveProjectileAttacker covers 620 studs & SpecialVFX includes InfernalChain/HellfrostReap",
         "distMe <= 620" in dodge_src
-        and '"InfernalChain"' in dodge_src
-        and '"HellfrostReap"' in dodge_src,
+        and "InfernalChain = true" in dodge_src
+        and "HellfrostReap = true" in dodge_src,
     )
 
     reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.0.1"' in build_src
-        and "Genesis Hub SPTS v7.0.1 initialized" in init_src
-        and 'or "v7.0.1"' in watcher_src,
+        and '"version": "v7.0.2"' in build_src
+        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
+        and 'or "v7.0.2"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4190,10 +4190,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.0.1"' in build_src
-        and "v7.0.1" in init_src
-        and '"v7.0.1"' in watcher_src
-        and "v7.0.1" in tab_sys_src,
+        and '"v7.0.2"' in build_src
+        and "v7.0.2" in init_src
+        and '"v7.0.2"' in watcher_src
+        and "v7.0.2" in tab_sys_src,
     )
 
 
@@ -4269,7 +4269,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "function DodgeService.setCampHoldHandler(" in dodge_src
         and "campHoldHandler" in dodge_step_block
         and "LocalPlayer.Character ~= char" in dodge_src
-        and "isNearLiveMob(myHrp.Position, 28)" in dodge_src
+        and "hasNearbyDamagingMob(myHrp.Position, 30)" in dodge_src
         and "attempt < 3" in dodge_src,
     )
 
@@ -4602,10 +4602,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.0.1"' in build_src
-        and "Genesis Hub SPTS v7.0.1 initialized" in init_src
-        and 'or "v7.0.1"' in watcher_src
-        and 'or "v7.0.1"' in sy_ui_src,
+        and '"version": "v7.0.2"' in build_src
+        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
+        and 'or "v7.0.2"' in watcher_src
+        and 'or "v7.0.2"' in sy_ui_src,
     )
 
 
@@ -4674,16 +4674,98 @@ def test_v7_0_1_audit_hotfixes() -> None:
     )
 
     check(
-        "v7.0.1 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.0.1"' in build_src
-        and "Genesis Hub SPTS v7.0.1 initialized" in init_src
-        and 'or "v7.0.1"' in watcher_src
-        and 'or "v7.0.1"' in sy_ui_src,
+        "v7.0.2 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.2"' in build_src
+        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
+        and 'or "v7.0.2"' in watcher_src
+        and 'or "v7.0.2"' in sy_ui_src,
+    )
+
+
+def test_v7_0_2_anti_explosion_defense() -> None:
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    prox_fn = train_src.split("local function checkProximityThreat()", 1)[1].split("function TrainService.stepBootAndNotices()", 1)[0]
+    endure_fn = dodge_src.split("local function canEndurePlayerAttack(", 1)[1].split("local function resolveProjectileAttacker(", 1)[0]
+    effects_fn = dodge_src.split("local function hookEffectsFolder(", 1)[1].split("local function handleRemoteClientEvent(", 1)[0]
+    step_proj_fn = dodge_src.split("local function stepProjectiles(", 1)[1].split("local function ensureHeartbeat()", 1)[0]
+    remote_fn = dodge_src.split("local function handleRemoteClientEvent(", 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    health_fn = dodge_src.split("local function bindCharacterHealth(", 1)[1].split("local function ensureRemoteBound()", 1)[0]
+    blitz_wait_block = combat_src.split('if reason == "shard_blitz_idle"', 1)[1].split("local mobs = nil", 1)[0]
+
+    check(
+        "v7.0.2 #1: TrainService villain hostility, raw BT HP smartOnly, & stealth villain radius",
+        "State.getPlayerReputation(plr) < 0" in prox_fn
+        and "local isHostile = isVillain" in prox_fn
+        and "math.min(myMaxHp, rawBtHp)" in prox_fn
+        and 'Config.get("cb_stealth_mode") == true' in prox_fn
+        and 'math.min(tonumber(Config.get("cb_stealth_witness_radius")) or 450, 450)' in prox_fn,
+    )
+
+    check(
+        "v7.0.2 #1b: DodgeService canEndurePlayerAttack blocks Villains, sz >= 5, & raw BT HP baseline",
+        "State.getPlayerReputation(attackerPlr) < 0" in endure_fn
+        and "if sz >= 5 then" in endure_fn
+        and "math.min(myMaxHp, rawBtHp)" in endure_fn
+        and "baselineHp * (endurancePct / 100)" in endure_fn,
+    )
+
+    check(
+        "v7.0.2 #2: DodgeService anti-explosion, self-projectile filter, Workspace.Explosion, & expanding blast tracking",
+        "local function hasNearbyNonAllyPlayer(" in dodge_src
+        and "vel.Unit:Dot(toMe.Unit) < -0.2" in effects_fn
+        and "if (not hasEnemyNearby) or movingAwayFromMe then" in effects_fn
+        and '"ExplosionAoE"' in effects_fn
+        and "initSizeMag = part.Size.Magnitude" in effects_fn
+        and 'elseif child:IsA("Explosion") then' in dodge_src
+        and "local cpaMargin = entry.fromMob and 12 or 32" in step_proj_fn
+        and "entry.initSizeMag or 0" in step_proj_fn,
+    )
+
+    check(
+        "v7.0.2 #3: DodgeService SpecialVFX Cast/BasePart/nil-attacker, UseSkill 50/45, & CreateDamageBbGui",
+        "Cast = true" not in dodge_src
+        and 'elseif obj:IsA("BasePart") then' in remote_fn
+        and 'if subTag == "Cast" then' in remote_fn
+        and '"SpecialCast:" .. vfxTag' in remote_fn
+        and "if attackerPlr ~= LocalPlayer then" in remote_fn
+        and "Magnitude <= 50" in remote_fn
+        and "Magnitude <= 45" in remote_fn
+        and 'elseif evt == "CreateDamageBbGui" then' in remote_fn
+        and "hasNearbyDamagingMob(myHrp.Position, 32)" in remote_fn,
+    )
+
+    check(
+        "v7.0.2 #4: DodgeService AmbushBurst skips zero-damage mobs & catches 650+ stud snipers",
+        "local function hasNearbyDamagingMob(" in dodge_src
+        and "hasNearbyDamagingMob(myHrp.Position, 30)" in health_fn
+        and "local bestDist = 650" in health_fn
+        and "if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) then" in health_fn,
+    )
+
+    check(
+        "v7.0.2 #5: CombatService Blitz Wait elevates hover to >= 42 studs on damaging zones",
+        "State.getStat(\"BT\") <= (tonumber(zone.fs) or 0) * 10" in blitz_wait_block
+        and "Movement.hoverAbove(zone.position, math.max(tonumber(Config.get(\"cb_hover_height\")) or 26, 42))" in blitz_wait_block,
+    )
+
+    check(
+        "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.2"' in build_src
+        and "Genesis Hub SPTS v7.0.2 initialized" in init_src
+        and 'or "v7.0.2"' in watcher_src
+        and 'or "v7.0.2"' in sy_ui_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.0.1 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.0.2 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4743,6 +4825,7 @@ def main() -> int:
     test_v7_0_wave3_combat_v4_and_blitz()
     test_v7_0_wave4_protocols_economy_and_ui()
     test_v7_0_1_audit_hotfixes()
+    test_v7_0_2_anti_explosion_defense()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
