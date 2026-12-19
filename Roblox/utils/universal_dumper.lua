@@ -43,6 +43,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local cachedGameName = nil
 local cachedCleanName = nil
+local cachedNameFailedAt = 0
 local cachedUpdatedIso = ""
 local cachedCreatorId = 0
 local dumpRunning = false
@@ -90,16 +91,21 @@ local function isRemoteEventLike(inst)
 end
 
 local function resolveGameNames()
+    local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
-        return cachedGameName, cachedCleanName
+        if cachedCleanName ~= fallbackClean or (os.clock() - cachedNameFailedAt) < 30.0 then
+            return cachedGameName, cachedCleanName
+        end
     end
 
-    local rawName = "Place_" .. tostring(game.PlaceId)
+    local rawName = fallbackClean
+    local gotInfo = false
     pcall(function()
         local info = MarketplaceService:GetProductInfo(game.PlaceId)
         if type(info) == "table" then
             if type(info.Name) == "string" and #info.Name > 0 then
                 rawName = info.Name
+                gotInfo = true
             end
             if type(info.Updated) == "string" then
                 cachedUpdatedIso = info.Updated
@@ -116,7 +122,7 @@ local function resolveGameNames()
     clean = string.gsub(clean, "^_+", "")
     clean = string.gsub(clean, "_+$", "")
     if #clean == 0 then
-        clean = "Place_" .. tostring(game.PlaceId)
+        clean = fallbackClean
     end
     if #clean > 48 then
         clean = string.sub(clean, 1, 48)
@@ -124,6 +130,11 @@ local function resolveGameNames()
 
     cachedGameName = rawName
     cachedCleanName = clean
+    if not gotInfo or clean == fallbackClean then
+        cachedNameFailedAt = os.clock()
+    else
+        cachedNameFailedAt = 0
+    end
     return cachedGameName, cachedCleanName
 end
 
@@ -198,16 +209,19 @@ local function fnv1a32(str)
     end
     local hash = 2166136261
     local bxor = type(bit32) == "table" and bit32.bxor or nil
-    local band = type(bit32) == "table" and bit32.band or nil
     local len = #str
     for i = 1, len do
         local b = string.byte(str, i)
-        if bxor and band then
+        if bxor then
             hash = bxor(hash, b)
-            hash = band(hash * 16777619, 0xFFFFFFFF)
         else
-            hash = ((hash + b * 131) * 16777619) % 4294967296
+            hash = (hash + b * 131) % 4294967296
         end
+        local lo = hash % 65536
+        local hi = (hash - lo) / 65536
+        local pLo = lo * 403
+        local pMid = (hi * 403 + lo * 256) % 65536
+        hash = (pLo + pMid * 65536) % 4294967296
     end
     return string.format("%08x", hash)
 end
@@ -940,7 +954,7 @@ local function collectRuntimeGlobals()
 end
 
 -- --- Stage 4: Tools & Character ---
-local function collectToolsAndChar()
+local function collectToolsAndChar(decompiledSeen)
     local out = {
         Backpack = {},
         Character = {},
@@ -973,6 +987,9 @@ local function collectToolsAndChar()
                     local okDec, src = pcall(decompile, child)
                     if okDec and type(src) == "string" then
                         entry.Source = src
+                        if type(decompiledSeen) == "table" then
+                            decompiledSeen[entry.Path] = true
+                        end
                     end
                 end
                 table.insert(bucket, entry)
@@ -1258,7 +1275,7 @@ local function isNoisyScriptPath(path, otherPlayers)
     return false
 end
 
-local function collectDecompiled(info)
+local function collectDecompiled(info, decompiledSeen)
     local canDecompile = type(decompile) == "function"
     local canConstants = type(getscriptclosure) == "function"
     local decompileData = {
@@ -1319,6 +1336,8 @@ local function collectDecompiled(info)
         local wsChild = string.match(instPath, "^Workspace%.([^%.]+)%.")
         local skipTarget = false
         if wsChild and otherPlayers[wsChild] then
+            skipTarget = true
+        elseif type(decompiledSeen) == "table" and decompiledSeen[instPath] == true then
             skipTarget = true
         elseif string.sub(instPath, 1, #spsPrefix) == spsPrefix then
             local rel = string.sub(instPath, #spsPrefix + 1)
@@ -1435,7 +1454,7 @@ local function collectAttributesAndValues()
 end
 
 -- --- Signature, Diff & Version Pruning ---
-local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
+local function buildRemotesSigMap(remotesTree)
     local remotesMap = {}
     for _, list in pairs(remotesTree or {}) do
         if type(list) == "table" then
@@ -1446,20 +1465,25 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             end
         end
     end
+    return remotesMap
+end
 
+local function buildModulesSigMap(allModules)
     local modulesMap = {}
     for _, modEntry in pairs(allModules or {}) do
         if type(modEntry) == "table" and modEntry.Path then
-            local keys = {}
-            local keyCount = 0
+            local allKeys = {}
             if type(modEntry.Data) == "table" then
                 for k, _ in pairs(modEntry.Data) do
-                    keyCount = keyCount + 1
-                    if #keys < 60 then
-                        table.insert(keys, tostring(k))
-                    end
+                    table.insert(allKeys, tostring(k))
                 end
-                table.sort(keys)
+                table.sort(allKeys)
+            end
+            local keyCount = #allKeys
+            local keys = {}
+            local sliceEnd = math.min(keyCount, 60)
+            for i = 1, sliceEnd do
+                keys[i] = allKeys[i]
             end
             modulesMap[modEntry.Path] = {
                 keyCount = keyCount,
@@ -1467,7 +1491,10 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             }
         end
     end
+    return modulesMap
+end
 
+local function buildScriptsSigMap(decompileData)
     local otherPlayers = getOtherPlayerNamesSet()
     local scriptsMap = {}
     for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
@@ -1479,16 +1506,19 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             }
         end
     end
+    return scriptsMap
+end
 
+local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
     return {
         schemaVersion = DUMP_SCHEMA_VERSION,
         placeId = info.placeId,
         placeVersion = info.placeVersion,
         updatedIso = info.updatedIso,
         timestamp = os.date("%Y-%m-%d %X"),
-        remotes = remotesMap,
-        modules = modulesMap,
-        scripts = scriptsMap,
+        remotes = buildRemotesSigMap(remotesTree),
+        modules = buildModulesSigMap(allModules),
+        scripts = buildScriptsSigMap(decompileData),
         attrCount = attrData and attrData.entriesCount or 0,
     }
 end
@@ -1681,21 +1711,65 @@ function UniversalDumper.runFullDump(onStatus, opts)
         end)
 
         local remotesTree, remoteCount = collectRemotes()
+        local remotesSigMap = buildRemotesSigMap(remotesTree)
+        saveJson(dumpDir .. "/Remotes.json", remotesTree)
+        remotesTree = nil
+
         report("2/8 Extracting deep ModuleScripts (depth 8)...")
         local allModules, moduleCount = collectModules()
+        local modulesSigMap = buildModulesSigMap(allModules)
+        saveJson(dumpDir .. "/Modules.json", allModules)
+        allModules = nil
+
         report("3/8 Capturing RuntimeGlobals & CollectionService...")
         local runtimeGlobals = collectRuntimeGlobals()
+        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
+        runtimeGlobals = nil
+
         report("4/8 Inspecting Tools & Character...")
-        local toolsAndChar = collectToolsAndChar()
+        local decompiledSeen = {}
+        local toolsAndChar = collectToolsAndChar(decompiledSeen)
+        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
+        toolsAndChar = nil
+
         report("5/8 Scanning Workspace (depth 5/8)...")
         local wsTree = collectWorkspace()
+        saveJson(dumpDir .. "/Workspace.json", wsTree)
+        wsTree = nil
+
         report("6/8 Inspecting full PlayerGui...")
         local guiTree = collectPlayerGui()
+        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
+        guiTree = nil
+
         report("7/8 Decompiling scripts & fallback constants...")
-        local decompileData = collectDecompiled(info)
+        local decompileData = collectDecompiled(info, decompiledSeen)
+        decompiledSeen = nil
+        local decompileSucceeded = decompileData.succeeded
+        local decompileFallbackSucceeded = decompileData.fallbackSucceeded
+        local scriptsSigMap = buildScriptsSigMap(decompileData)
+        saveJson(dumpDir .. "/Decompile.json", decompileData)
+
         report("8/8 Capturing Attributes, Values & Signature...")
         local attrData = collectAttributesAndValues()
-        local signature = buildSignature(info, remotesTree, allModules, decompileData, attrData)
+        local attrCount = attrData and attrData.entriesCount or 0
+        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        attrData = nil
+
+        local signature = {
+            schemaVersion = DUMP_SCHEMA_VERSION,
+            placeId = info.placeId,
+            placeVersion = info.placeVersion,
+            updatedIso = info.updatedIso,
+            timestamp = os.date("%Y-%m-%d %X"),
+            remotes = remotesSigMap,
+            modules = modulesSigMap,
+            scripts = scriptsSigMap,
+            attrCount = attrCount,
+        }
+        remotesSigMap = nil
+        modulesSigMap = nil
+        scriptsSigMap = nil
 
         local prevSig = nil
         local prevVer = tonumber(opts.prevVersion)
@@ -1716,16 +1790,9 @@ function UniversalDumper.runFullDump(onStatus, opts)
             diffSummaryOut = diffData.summaryCounts
         end
 
-        report("Writing v3 JSON files to " .. dumpDir .. "...")
-        saveJson(dumpDir .. "/Remotes.json", remotesTree)
-        saveJson(dumpDir .. "/Modules.json", allModules)
-        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
-        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
-        saveJson(dumpDir .. "/Workspace.json", wsTree)
-        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
-        saveJson(dumpDir .. "/Decompile.json", decompileData)
-        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        report("Writing Signature & diff files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/Signature.json", signature)
+        signature = nil
         if diffData then
             saveJson(dumpDir .. "/UpdateDiff.json", diffData)
             local scriptByPath = {}
@@ -1769,6 +1836,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 })
             end
         end
+        decompileData = nil
         UniversalDumper.flushSpy(dumpDir)
 
         local masterDump = {
@@ -1788,9 +1856,9 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 Executor = info.executor,
                 RemoteCount = remoteCount,
                 ModuleCount = moduleCount,
-                DecompiledCount = decompileData.succeeded,
-                FallbackConstantsCount = decompileData.fallbackSucceeded,
-                AttributesValuesCount = attrData.entriesCount,
+                DecompiledCount = decompileSucceeded,
+                FallbackConstantsCount = decompileFallbackSucceeded,
+                AttributesValuesCount = attrCount,
             },
             SystemMemory = {
                 TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
@@ -2017,7 +2085,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         entry.gameName = info.gameName
         entry.cleanName = info.cleanName
         UniversalDumper.saveGuardConfig(cfg)
-        if entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
+        if cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
             pcall(opts.onUpdateDetected, {
                 updated = true,
                 pendingAudit = true,
@@ -2151,6 +2219,9 @@ function UniversalDumper.destroy()
     spyEnabled = false
     blockBindToClose = false
     disconnectIncomingSpy()
+    if type(_G.GenesisDumperNamecallState) == "table" then
+        _G.GenesisDumperNamecallState.delegate = nil
+    end
     if spyTotalLogged > 0 then
         pcall(UniversalDumper.flushSpy)
     end

@@ -1362,6 +1362,7 @@ local function buildHeroCard(box, opts)
     applyStatus(opts.statusTag or "ACTIVE", opts.statusState or "active")
     resizeGroupContainer(box)
 
+    local lastMetricsSig = tostring(opts.metrics or "")
     local ctrl = {}
     function ctrl:setTitle(text)
         elevateIdentity()
@@ -1376,9 +1377,14 @@ local function buildHeroCard(box, opts)
         end)
     end
     function ctrl:setMetrics(richText)
+        local sig = tostring(richText or "")
+        if sig == lastMetricsSig then
+            return
+        end
+        lastMetricsSig = sig
         elevateIdentity()
         pcall(function()
-            metricsLabel.Text = tostring(richText or "")
+            metricsLabel.Text = sig
             resizeGroupContainer(box)
         end)
     end
@@ -1509,27 +1515,69 @@ local function buildProgressBar(box, opts)
     resizeGroupContainer(box)
 
     local tweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local lastPct = math.clamp(sanitizeFiniteNumber(opts.progress, 0), 0, 100)
+    local lastLeft = tostring(opts.label or "Progress")
+    local lastRight = tostring(opts.valueText or "0%")
+    local lastState = opts.state or "gold"
+    local activeTween = nil
     local ctrl = {}
     function ctrl:setProgress(pct, leftText, rightText, state)
+        local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
+        local nextLeft = (leftText ~= nil) and tostring(leftText) or lastLeft
+        local nextRight = (rightText ~= nil) and tostring(rightText) or lastRight
+        local nextState = (state ~= nil) and state or lastState
+        local pctChanged = math.abs(clamped - lastPct) > 0.05
+        if (not pctChanged) and nextLeft == lastLeft and nextRight == lastRight and nextState == lastState then
+            return
+        end
         elevateIdentity()
         pcall(function()
-            local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
-            if leftText ~= nil then
-                leftLabel.Text = tostring(leftText)
+            if nextLeft ~= lastLeft then
+                lastLeft = nextLeft
+                leftLabel.Text = nextLeft
             end
-            if rightText ~= nil then
-                rightLabel.Text = tostring(rightText)
+            if nextRight ~= lastRight then
+                lastRight = nextRight
+                rightLabel.Text = nextRight
             end
-            if state ~= nil then
-                applyBarColor(state)
+            if nextState ~= lastState then
+                lastState = nextState
+                applyBarColor(nextState)
             end
-            TweenService:Create(fill, tweenInfo, {
-                Size = UDim2.new(clamped / 100, 0, 1, 0),
-            }):Play()
+            if pctChanged then
+                lastPct = clamped
+                if activeTween then
+                    pcall(function()
+                        activeTween:Cancel()
+                        activeTween:Destroy()
+                    end)
+                    activeTween = nil
+                end
+                local tw = TweenService:Create(fill, tweenInfo, {
+                    Size = UDim2.new(clamped / 100, 0, 1, 0),
+                })
+                activeTween = tw
+                tw.Completed:Once(function()
+                    pcall(function()
+                        tw:Destroy()
+                    end)
+                    if activeTween == tw then
+                        activeTween = nil
+                    end
+                end)
+                tw:Play()
+            end
         end)
     end
     function ctrl:destroy()
         pcall(function()
+            if activeTween then
+                pcall(function()
+                    activeTween:Cancel()
+                    activeTween:Destroy()
+                end)
+                activeTween = nil
+            end
             if root and root.Parent then
                 root:Destroy()
             end

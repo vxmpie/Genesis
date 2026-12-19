@@ -332,7 +332,20 @@ local function createHidePlayersEngine(state)
         end
     end
 
+    local descConns = {}
+
+    local function disconnectDesc(plr)
+        local dc = descConns[plr]
+        if dc then
+            pcall(function()
+                dc:Disconnect()
+            end)
+            descConns[plr] = nil
+        end
+    end
+
     local function disconnectPlayer(plr)
+        disconnectDesc(plr)
         local list = charConns[plr]
         if type(list) == "table" then
             for _, c in ipairs(list) do
@@ -345,18 +358,18 @@ local function createHidePlayersEngine(state)
     end
 
     local function bindCharacter(plr, char)
-        if not char or plr == LocalPlayer then
+        if not state.hidePlayers or not char or plr == LocalPlayer then
             return
         end
+        disconnectDesc(plr)
         for _, desc in ipairs(char:GetDescendants()) do
             hideDescendant(desc)
         end
-        charConns[plr] = charConns[plr] or {}
-        table.insert(charConns[plr], char.DescendantAdded:Connect(function(desc)
+        descConns[plr] = char.DescendantAdded:Connect(function(desc)
             if state.hidePlayers then
                 hideDescendant(desc)
             end
-        end))
+        end)
     end
 
     local function bindPlayer(plr)
@@ -758,7 +771,19 @@ local function attachPerfExtras(hub, perfTab, state, applyFpsCap, compactMode)
                     while state.running and state.gcCleaner and gcGen == myGen do
                         task.wait(45)
                         if state.running and state.gcCleaner and gcGen == myGen then
-                            pcall(collectgarbage, "step", 200)
+                            local orig = _G.GenesisOriginalGfx
+                            if type(orig) == "table" then
+                                for _, key in ipairs({ "parts", "decals", "effects", "postEffects", "atmospheres" }) do
+                                    local tbl = orig[key]
+                                    if type(tbl) == "table" then
+                                        for inst in pairs(tbl) do
+                                            if not inst or not inst.Parent then
+                                                tbl[inst] = nil
+                                            end
+                                        end
+                                    end
+                                end
+                            end
                         end
                     end
                 end)
@@ -1589,12 +1614,15 @@ function UniversalTab.attach(hub, opts)
         updateStaffLabel()
     end
 
-    local function ensureStrongTable(tbl)
+    local function ensureWeakTable(tbl)
         if type(tbl) ~= "table" then
-            return {}
+            return newWeakKeyTable()
         end
-        if getmetatable(tbl) ~= nil then
-            pcall(setmetatable, tbl, nil)
+        pcall(setmetatable, tbl, { __mode = "k" })
+        for inst in pairs(tbl) do
+            if not inst or not inst.Parent then
+                tbl[inst] = nil
+            end
         end
         return tbl
     end
@@ -1606,20 +1634,20 @@ function UniversalTab.attach(hub, opts)
             lighting = nil,
             terrain = nil,
             quality = nil,
-            postEffects = {},
-            parts = {},
-            decals = {},
-            effects = {},
-            atmospheres = {},
+            postEffects = newWeakKeyTable(),
+            parts = newWeakKeyTable(),
+            decals = newWeakKeyTable(),
+            effects = newWeakKeyTable(),
+            atmospheres = newWeakKeyTable(),
             restoreGen = 0,
         }
         _G.GenesisOriginalGfx = origGfx
     else
-        origGfx.postEffects = ensureStrongTable(origGfx.postEffects)
-        origGfx.parts = ensureStrongTable(origGfx.parts)
-        origGfx.decals = ensureStrongTable(origGfx.decals)
-        origGfx.effects = ensureStrongTable(origGfx.effects)
-        origGfx.atmospheres = ensureStrongTable(origGfx.atmospheres)
+        origGfx.postEffects = ensureWeakTable(origGfx.postEffects)
+        origGfx.parts = ensureWeakTable(origGfx.parts)
+        origGfx.decals = ensureWeakTable(origGfx.decals)
+        origGfx.effects = ensureWeakTable(origGfx.effects)
+        origGfx.atmospheres = ensureWeakTable(origGfx.atmospheres)
         if type(origGfx.restoreGen) ~= "number" then origGfx.restoreGen = 0 end
     end
 
@@ -1641,8 +1669,11 @@ function UniversalTab.attach(hub, opts)
             return
         end
         local cap = FPS_CAP_MAP[state.fpsCap]
+        if cap == nil then
+            cap = tonumber(state.fpsCap)
+        end
         if cap ~= nil then
-            pcall(setfpscap, cap)
+            pcall(setfpscap, cap <= 0 and 0 or cap)
         end
     end
 
@@ -1714,7 +1745,20 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function applyRender3d(turnOff)
-        state.render3dOff = turnOff == true
+        local want = turnOff == true
+        if want and not state.render3dOff then
+            if state.fpsCap ~= nil and tostring(state.fpsCap) ~= "15" then
+                state.preRender3dFpsCap = state.fpsCap
+            elseif state.preRender3dFpsCap == nil then
+                state.preRender3dFpsCap = "60"
+            end
+        elseif (not want) and state.render3dOff then
+            if state.preRender3dFpsCap ~= nil then
+                state.fpsCap = state.preRender3dFpsCap
+                state.preRender3dFpsCap = nil
+            end
+        end
+        state.render3dOff = want
         pcall(function()
             RunService:Set3dRenderingEnabled(not state.render3dOff)
         end)
@@ -1815,6 +1859,16 @@ function UniversalTab.attach(hub, opts)
     local function applyLowGfxToInstance(inst)
         if not inst then
             return
+        end
+        local cur = inst
+        while cur and cur ~= Workspace do
+            if (cur.Name == "Monsters" or cur.Name == "Effects") and cur.Parent == Workspace then
+                return
+            end
+            if cur:IsA("Model") and Players:GetPlayerFromCharacter(cur) ~= nil then
+                return
+            end
+            cur = cur.Parent
         end
         if inst:IsA("BasePart") then
             pcall(function()

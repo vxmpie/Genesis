@@ -41,6 +41,9 @@ local function unload()
     Watcher.destroy()
     Movement.cleanup()
     UI.destroy()
+    if type(_G.GenesisReconnectStop) == "function" then
+        pcall(_G.GenesisReconnectStop)
+    end
     if _G.GenesisUnload == unload then
         _G.GenesisUnload = nil
     end
@@ -160,31 +163,37 @@ end)
 
 -- --- Action & World Loop (0.12s combat / 0.35s idle) ---
 task.spawn(function()
+    local wasHandlingRep = false
     while State.running and _G.GenesisSessionToken == sessionToken do
         local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if okSurv and handledSurv == true then
+                wasHandlingRep = false
                 CombatService.resetTransientState()
             elseif State.isQuestTalking == true then
+                wasHandlingRep = false
                 CombatService.resetTransientState()
                 State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
             elseif State.isRollingPack == true then
+                wasHandlingRep = false
                 CombatService.resetTransientState()
                 State.setDoing("Gear: Rolling Pack", "Gear")
             else
                 local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
                 if okDodge and handledDodge == true then
+                    wasHandlingRep = false
                     CombatService.resetTransientState()
                 else
                     local handledRep = false
                     if RepService.needsStep() then
-                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                        handledRep = okRep and resRep == true
-                        if handledRep then
+                        if not wasHandlingRep then
                             CombatService.resetTransientState()
                         end
+                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                        handledRep = okRep and resRep == true
                     end
+                    wasHandlingRep = handledRep
                     if not handledRep then
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
                         local trMode = Config.get("tr_mode")

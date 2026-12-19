@@ -2734,7 +2734,7 @@ def test_v5_6_4_afk_sync_and_upgrade_reanchor_contracts() -> None:
     check(
         "v5.6.4 AFK Settings: verified Hide_AdvSkill_EFX key, no ghost HideRankFx, nil-check & paced remotes",
         '{ "Hide_AdvSkill_EFX", true }' in opt_block
-        and "HideRankFx" not in train_src
+        and "HideRankFx" not in opt_block
         and "curSettings[pair[1]] ~= nil" in sync_afk_block
         and "task.wait(0.35)" in sync_afk_block
         and "task.spawn(" in apply_afk_block
@@ -3479,7 +3479,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Save JSON"' not in sys_ui_src
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
-        and '"Force GC"' in sys_ui_src
+        and '"Purge RAM"' in sys_ui_src
         and '"SPTS v6.4.5' in sys_ui_src,
     )
 
@@ -3511,7 +3511,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         "v6.2 Endgame Feature #1: PerfService 60s Auto-GC under perf_extreme_afk",
         "lastGcStepAt" in perf_fast_block
         and "60.0" in perf_fast_block
-        and 'pcall(collectgarbage, "step", 200)' in perf_fast_block
+        and "PerfService.purgeRuntimeGarbage()" in perf_fast_block
         and "lastGcStepAt = 0" in perf_destroy_block,
     )
 
@@ -3942,7 +3942,7 @@ def test_v6_4_2_final_masterpiece() -> None:
         and "rateWatchdog.hopRecoveryGraceUntil = now + 60" in wd_block
         and "now >= (rateWatchdog.hopRecoveryGraceUntil or 0)" in wd_block
         and 'monitorKills and "Kills"' in wd_block
-        and "collectgarbage" in perf_fast_block
+        and "PerfService.purgeRuntimeGarbage()" in perf_fast_block
         and 'Config.get("perf_extreme_afk")' not in perf_fast_block,
     )
 
@@ -4240,14 +4240,14 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "dist <= 16" in atk_block
         and "SpecialCastOk" in rep_src
         and "SpecialCooldownWarn" in rep_src
-        and "if handledRep then\n                            CombatService.resetTransientState()" in init_src
+        and "if not wasHandlingRep then\n                            CombatService.resetTransientState()" in init_src
         and "DodgeService.setCampHoldHandler(" in init_src,
     )
 
     check(
         "v7.0 Wave 1: RadarService PP melt, SPTS_Invisible, [MOD], RichText escape, spectate cleanup, airborne skyPlatform",
         "local enemyInvisPP = type(invisAttr) == \"number\" and invisAttr > 0 and invisAttr or nil" in radar_src
-        and "local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP > enemyInvisPP" in radar_src
+        and "local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP >= enemyInvisPP * 10" in radar_src
         and '"[MOD]"' in radar_src
         and "State.escapeRichText(info.name)" in radar_src
         and "Players.PlayerRemoving:Connect(" in radar_src
@@ -4285,6 +4285,93 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "GenesisHub/cache/spts_main.lua" in reconnect_src
         and "_G.GenesisReconnectStop" in loader_src
         and "_G.GenesisAutoRejoinEnabled = Config.get(\"surv_auto_rejoin\") ~= false" in train_src,
+    )
+
+
+def test_v7_0_wave2_ram_fps_and_w1_fixes() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    sys_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    killlog_src = (SPTS_SRC / "services" / "killlog_service.lua").read_text(encoding="utf-8")
+    hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    univ_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+    dumper_src = (UTILS_DIR / "universal_dumper.lua").read_text(encoding="utf-8")
+    reconnect_src = (UTILS_DIR / "reconnect.lua").read_text(encoding="utf-8")
+
+    check(
+        "v7.0 Wave 2: 6 Wave 1 audit bug fixes",
+        "local wasHandlingRep = false" in init_src
+        and "if not wasHandlingRep then" in init_src
+        and "wasHandlingRep = handledRep" in init_src
+        and "_G.GenesisReconnectStop" in init_src
+        and "info.hasData = true" in train_src
+        and "info.hasData == true or game.PrivateServerId == \"\"" in train_src
+        and "local curMs = State.getStat(\"MS\")" in train_src
+        and "if doMs then\n        if concurrentMsJfState.lastMs ~= nil" in train_src
+        and "localPP >= enemyInvisPP * 10" in radar_src
+        and "State.counterKills" in killlog_src
+        and "State.kills" not in killlog_src
+        and "cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true" in dumper_src
+        and "_G.GenesisDumperNamecallState.delegate = nil" in dumper_src
+        and "resp.Success ~= false and statusCode >= 200 and statusCode < 400" in reconnect_src,
+    )
+
+    check(
+        "v7.0 Wave 2: FPS cap unlock & SaveManager ignore guards",
+        '"u_fps_cap_slider"' in ui_src.split("local saveIgnoreIndexes = {}", 1)[1].split("local function enforceSptsAuthority()", 1)[0]
+        and '"u_hide_players"' in ui_src.split("local saveIgnoreIndexes = {}", 1)[1].split("local function enforceSptsAuthority()", 1)[0]
+        and "cap = tonumber(state.fpsCap)" in univ_src
+        and "state.preRender3dFpsCap" in univ_src
+        and "savedFpsCapBefore3d" in perf_src,
+    )
+
+    check(
+        "v7.0 Wave 2: RAM/Tween/Connection leak eradication",
+        "ensureStrongTable" not in univ_src
+        and "ensureWeakTable" in univ_src
+        and "local descConns = {}" in univ_src
+        and "if not state.hidePlayers or not char or plr == LocalPlayer then" in univ_src
+        and "local lastMetricsSig =" in hub_src
+        and "tw.Completed:Once(" in hub_src
+        and "activeTween:Destroy()" in hub_src
+        and "FSXpFrame = true" in perf_src
+        and "BTXpFrame = true" in perf_src
+        and "MSXpFrame = true" in perf_src
+        and "JFXpFrame = true" in perf_src
+        and "PPXpFrame = true" in perf_src
+        and "Modern_NightGrade" in perf_src
+        and "Modern_StreetLight" in perf_src
+        and "Modern_Lantern" in perf_src
+        and "function PerfService.purgeRuntimeGarbage()" in perf_src
+        and "collectgarbage" not in perf_src
+        and "collectgarbage" not in sys_ui_src
+        and 'pcall(collectgarbage, "step", 200)' not in univ_src
+        and "SPTS_LT_BG" in perf_src
+        and "KillLog_BG" in perf_src
+        and "effectExpiryQueue" in perf_src
+        and "dropConnQueue" in perf_src
+        and "PhysicsDebrisScatter" in perf_src,
+    )
+
+    check(
+        "v7.0 Wave 2: Dedicated popup silencer, AuraConcealed, RestartNotice claim & dumper streaming",
+        "perf_silence_game_popups = false" in cfg_src
+        and "SILENCE_POPUP_SERVER_SETTINGS" in train_src
+        and "function TrainService.applySilencePopupSettings(" in train_src
+        and '"DmgToOpp"' not in train_src.split("local OPTIMAL_AFK_SETTINGS = {", 1)[1].split("}", 1)[0]
+        and '"Silence Game Popups (Server)"' in sys_ui_src
+        and "data.Settings.AuraConcealed == true" in train_src
+        and "fireRestartClaim()" in train_src
+        and "task.delay(0.25," in train_src
+        and "local decompiledSeen = {}" in dumper_src
+        and "local function buildModulesSigMap(" in dumper_src
+        and "table.sort(allKeys)" in dumper_src
+        and "pLo + pMid * 65536" in dumper_src
+        and "cachedNameFailedAt" in dumper_src,
     )
 
 
@@ -4345,6 +4432,7 @@ def main() -> int:
     test_v6_4_4_overtier_blitz_and_roots()
     test_v6_4_5_crash_guard_and_observability()
     test_v7_0_wave1_safety_and_stealth()
+    test_v7_0_wave2_ram_fps_and_w1_fixes()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

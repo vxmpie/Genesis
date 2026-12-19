@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v6.4.5",
-    commit = "2864ecb",
-    builtAt = "2026-12-19 10:50",
+    commit = "6ce5353",
+    builtAt = "2026-12-19 11:04",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6ce5353", date = "2026-12-19", message = "feat(spts): v7.0 wave 1 anti-ban hardening, native skill tp, & private fortress core" },
         { hash = "2864ecb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.5 bundle (commit 83c8329)" },
         { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
         { hash = "72e40fb", date = "2026-12-19", message = "build(spts): bundle v6.4.4 (commit 96445d3)" },
@@ -38,7 +39,6 @@ return {
         { hash = "a32a1e4", date = "2026-12-19", message = "build(spts): rebuild main.lua for v6.4.3 (a8c7d82)" },
         { hash = "a8c7d82", date = "2026-12-19", message = "fix(spts): ship v6.4.3 final root-clean fixes and regression tests" },
         { hash = "a5237eb", date = "2026-12-19", message = "chore(spts): rebuild v6.4.2 main.lua bundle" },
-        { hash = "7fff842", date = "2026-12-19", message = "feat(spts): ship v6.4.2 final masterpiece fixes, telemetry overhaul & OP upgrades" },
     },
 }
 end
@@ -1409,6 +1409,7 @@ local function buildHeroCard(box, opts)
     applyStatus(opts.statusTag or "ACTIVE", opts.statusState or "active")
     resizeGroupContainer(box)
 
+    local lastMetricsSig = tostring(opts.metrics or "")
     local ctrl = {}
     function ctrl:setTitle(text)
         elevateIdentity()
@@ -1423,9 +1424,14 @@ local function buildHeroCard(box, opts)
         end)
     end
     function ctrl:setMetrics(richText)
+        local sig = tostring(richText or "")
+        if sig == lastMetricsSig then
+            return
+        end
+        lastMetricsSig = sig
         elevateIdentity()
         pcall(function()
-            metricsLabel.Text = tostring(richText or "")
+            metricsLabel.Text = sig
             resizeGroupContainer(box)
         end)
     end
@@ -1556,27 +1562,69 @@ local function buildProgressBar(box, opts)
     resizeGroupContainer(box)
 
     local tweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local lastPct = math.clamp(sanitizeFiniteNumber(opts.progress, 0), 0, 100)
+    local lastLeft = tostring(opts.label or "Progress")
+    local lastRight = tostring(opts.valueText or "0%")
+    local lastState = opts.state or "gold"
+    local activeTween = nil
     local ctrl = {}
     function ctrl:setProgress(pct, leftText, rightText, state)
+        local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
+        local nextLeft = (leftText ~= nil) and tostring(leftText) or lastLeft
+        local nextRight = (rightText ~= nil) and tostring(rightText) or lastRight
+        local nextState = (state ~= nil) and state or lastState
+        local pctChanged = math.abs(clamped - lastPct) > 0.05
+        if (not pctChanged) and nextLeft == lastLeft and nextRight == lastRight and nextState == lastState then
+            return
+        end
         elevateIdentity()
         pcall(function()
-            local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
-            if leftText ~= nil then
-                leftLabel.Text = tostring(leftText)
+            if nextLeft ~= lastLeft then
+                lastLeft = nextLeft
+                leftLabel.Text = nextLeft
             end
-            if rightText ~= nil then
-                rightLabel.Text = tostring(rightText)
+            if nextRight ~= lastRight then
+                lastRight = nextRight
+                rightLabel.Text = nextRight
             end
-            if state ~= nil then
-                applyBarColor(state)
+            if nextState ~= lastState then
+                lastState = nextState
+                applyBarColor(nextState)
             end
-            TweenService:Create(fill, tweenInfo, {
-                Size = UDim2.new(clamped / 100, 0, 1, 0),
-            }):Play()
+            if pctChanged then
+                lastPct = clamped
+                if activeTween then
+                    pcall(function()
+                        activeTween:Cancel()
+                        activeTween:Destroy()
+                    end)
+                    activeTween = nil
+                end
+                local tw = TweenService:Create(fill, tweenInfo, {
+                    Size = UDim2.new(clamped / 100, 0, 1, 0),
+                })
+                activeTween = tw
+                tw.Completed:Once(function()
+                    pcall(function()
+                        tw:Destroy()
+                    end)
+                    if activeTween == tw then
+                        activeTween = nil
+                    end
+                end)
+                tw:Play()
+            end
         end)
     end
     function ctrl:destroy()
         pcall(function()
+            if activeTween then
+                pcall(function()
+                    activeTween:Cancel()
+                    activeTween:Destroy()
+                end)
+                activeTween = nil
+            end
             if root and root.Parent then
                 root:Destroy()
             end
@@ -4355,6 +4403,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local cachedGameName = nil
 local cachedCleanName = nil
+local cachedNameFailedAt = 0
 local cachedUpdatedIso = ""
 local cachedCreatorId = 0
 local dumpRunning = false
@@ -4402,16 +4451,21 @@ local function isRemoteEventLike(inst)
 end
 
 local function resolveGameNames()
+    local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
-        return cachedGameName, cachedCleanName
+        if cachedCleanName ~= fallbackClean or (os.clock() - cachedNameFailedAt) < 30.0 then
+            return cachedGameName, cachedCleanName
+        end
     end
 
-    local rawName = "Place_" .. tostring(game.PlaceId)
+    local rawName = fallbackClean
+    local gotInfo = false
     pcall(function()
         local info = MarketplaceService:GetProductInfo(game.PlaceId)
         if type(info) == "table" then
             if type(info.Name) == "string" and #info.Name > 0 then
                 rawName = info.Name
+                gotInfo = true
             end
             if type(info.Updated) == "string" then
                 cachedUpdatedIso = info.Updated
@@ -4428,7 +4482,7 @@ local function resolveGameNames()
     clean = string.gsub(clean, "^_+", "")
     clean = string.gsub(clean, "_+$", "")
     if #clean == 0 then
-        clean = "Place_" .. tostring(game.PlaceId)
+        clean = fallbackClean
     end
     if #clean > 48 then
         clean = string.sub(clean, 1, 48)
@@ -4436,6 +4490,11 @@ local function resolveGameNames()
 
     cachedGameName = rawName
     cachedCleanName = clean
+    if not gotInfo or clean == fallbackClean then
+        cachedNameFailedAt = os.clock()
+    else
+        cachedNameFailedAt = 0
+    end
     return cachedGameName, cachedCleanName
 end
 
@@ -4510,16 +4569,19 @@ local function fnv1a32(str)
     end
     local hash = 2166136261
     local bxor = type(bit32) == "table" and bit32.bxor or nil
-    local band = type(bit32) == "table" and bit32.band or nil
     local len = #str
     for i = 1, len do
         local b = string.byte(str, i)
-        if bxor and band then
+        if bxor then
             hash = bxor(hash, b)
-            hash = band(hash * 16777619, 0xFFFFFFFF)
         else
-            hash = ((hash + b * 131) * 16777619) % 4294967296
+            hash = (hash + b * 131) % 4294967296
         end
+        local lo = hash % 65536
+        local hi = (hash - lo) / 65536
+        local pLo = lo * 403
+        local pMid = (hi * 403 + lo * 256) % 65536
+        hash = (pLo + pMid * 65536) % 4294967296
     end
     return string.format("%08x", hash)
 end
@@ -5252,7 +5314,7 @@ local function collectRuntimeGlobals()
 end
 
 -- --- Stage 4: Tools & Character ---
-local function collectToolsAndChar()
+local function collectToolsAndChar(decompiledSeen)
     local out = {
         Backpack = {},
         Character = {},
@@ -5285,6 +5347,9 @@ local function collectToolsAndChar()
                     local okDec, src = pcall(decompile, child)
                     if okDec and type(src) == "string" then
                         entry.Source = src
+                        if type(decompiledSeen) == "table" then
+                            decompiledSeen[entry.Path] = true
+                        end
                     end
                 end
                 table.insert(bucket, entry)
@@ -5570,7 +5635,7 @@ local function isNoisyScriptPath(path, otherPlayers)
     return false
 end
 
-local function collectDecompiled(info)
+local function collectDecompiled(info, decompiledSeen)
     local canDecompile = type(decompile) == "function"
     local canConstants = type(getscriptclosure) == "function"
     local decompileData = {
@@ -5631,6 +5696,8 @@ local function collectDecompiled(info)
         local wsChild = string.match(instPath, "^Workspace%.([^%.]+)%.")
         local skipTarget = false
         if wsChild and otherPlayers[wsChild] then
+            skipTarget = true
+        elseif type(decompiledSeen) == "table" and decompiledSeen[instPath] == true then
             skipTarget = true
         elseif string.sub(instPath, 1, #spsPrefix) == spsPrefix then
             local rel = string.sub(instPath, #spsPrefix + 1)
@@ -5747,7 +5814,7 @@ local function collectAttributesAndValues()
 end
 
 -- --- Signature, Diff & Version Pruning ---
-local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
+local function buildRemotesSigMap(remotesTree)
     local remotesMap = {}
     for _, list in pairs(remotesTree or {}) do
         if type(list) == "table" then
@@ -5758,20 +5825,25 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             end
         end
     end
+    return remotesMap
+end
 
+local function buildModulesSigMap(allModules)
     local modulesMap = {}
     for _, modEntry in pairs(allModules or {}) do
         if type(modEntry) == "table" and modEntry.Path then
-            local keys = {}
-            local keyCount = 0
+            local allKeys = {}
             if type(modEntry.Data) == "table" then
                 for k, _ in pairs(modEntry.Data) do
-                    keyCount = keyCount + 1
-                    if #keys < 60 then
-                        table.insert(keys, tostring(k))
-                    end
+                    table.insert(allKeys, tostring(k))
                 end
-                table.sort(keys)
+                table.sort(allKeys)
+            end
+            local keyCount = #allKeys
+            local keys = {}
+            local sliceEnd = math.min(keyCount, 60)
+            for i = 1, sliceEnd do
+                keys[i] = allKeys[i]
             end
             modulesMap[modEntry.Path] = {
                 keyCount = keyCount,
@@ -5779,7 +5851,10 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             }
         end
     end
+    return modulesMap
+end
 
+local function buildScriptsSigMap(decompileData)
     local otherPlayers = getOtherPlayerNamesSet()
     local scriptsMap = {}
     for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
@@ -5791,16 +5866,19 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             }
         end
     end
+    return scriptsMap
+end
 
+local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
     return {
         schemaVersion = DUMP_SCHEMA_VERSION,
         placeId = info.placeId,
         placeVersion = info.placeVersion,
         updatedIso = info.updatedIso,
         timestamp = os.date("%Y-%m-%d %X"),
-        remotes = remotesMap,
-        modules = modulesMap,
-        scripts = scriptsMap,
+        remotes = buildRemotesSigMap(remotesTree),
+        modules = buildModulesSigMap(allModules),
+        scripts = buildScriptsSigMap(decompileData),
         attrCount = attrData and attrData.entriesCount or 0,
     }
 end
@@ -5993,21 +6071,65 @@ function UniversalDumper.runFullDump(onStatus, opts)
         end)
 
         local remotesTree, remoteCount = collectRemotes()
+        local remotesSigMap = buildRemotesSigMap(remotesTree)
+        saveJson(dumpDir .. "/Remotes.json", remotesTree)
+        remotesTree = nil
+
         report("2/8 Extracting deep ModuleScripts (depth 8)...")
         local allModules, moduleCount = collectModules()
+        local modulesSigMap = buildModulesSigMap(allModules)
+        saveJson(dumpDir .. "/Modules.json", allModules)
+        allModules = nil
+
         report("3/8 Capturing RuntimeGlobals & CollectionService...")
         local runtimeGlobals = collectRuntimeGlobals()
+        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
+        runtimeGlobals = nil
+
         report("4/8 Inspecting Tools & Character...")
-        local toolsAndChar = collectToolsAndChar()
+        local decompiledSeen = {}
+        local toolsAndChar = collectToolsAndChar(decompiledSeen)
+        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
+        toolsAndChar = nil
+
         report("5/8 Scanning Workspace (depth 5/8)...")
         local wsTree = collectWorkspace()
+        saveJson(dumpDir .. "/Workspace.json", wsTree)
+        wsTree = nil
+
         report("6/8 Inspecting full PlayerGui...")
         local guiTree = collectPlayerGui()
+        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
+        guiTree = nil
+
         report("7/8 Decompiling scripts & fallback constants...")
-        local decompileData = collectDecompiled(info)
+        local decompileData = collectDecompiled(info, decompiledSeen)
+        decompiledSeen = nil
+        local decompileSucceeded = decompileData.succeeded
+        local decompileFallbackSucceeded = decompileData.fallbackSucceeded
+        local scriptsSigMap = buildScriptsSigMap(decompileData)
+        saveJson(dumpDir .. "/Decompile.json", decompileData)
+
         report("8/8 Capturing Attributes, Values & Signature...")
         local attrData = collectAttributesAndValues()
-        local signature = buildSignature(info, remotesTree, allModules, decompileData, attrData)
+        local attrCount = attrData and attrData.entriesCount or 0
+        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        attrData = nil
+
+        local signature = {
+            schemaVersion = DUMP_SCHEMA_VERSION,
+            placeId = info.placeId,
+            placeVersion = info.placeVersion,
+            updatedIso = info.updatedIso,
+            timestamp = os.date("%Y-%m-%d %X"),
+            remotes = remotesSigMap,
+            modules = modulesSigMap,
+            scripts = scriptsSigMap,
+            attrCount = attrCount,
+        }
+        remotesSigMap = nil
+        modulesSigMap = nil
+        scriptsSigMap = nil
 
         local prevSig = nil
         local prevVer = tonumber(opts.prevVersion)
@@ -6028,16 +6150,9 @@ function UniversalDumper.runFullDump(onStatus, opts)
             diffSummaryOut = diffData.summaryCounts
         end
 
-        report("Writing v3 JSON files to " .. dumpDir .. "...")
-        saveJson(dumpDir .. "/Remotes.json", remotesTree)
-        saveJson(dumpDir .. "/Modules.json", allModules)
-        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
-        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
-        saveJson(dumpDir .. "/Workspace.json", wsTree)
-        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
-        saveJson(dumpDir .. "/Decompile.json", decompileData)
-        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        report("Writing Signature & diff files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/Signature.json", signature)
+        signature = nil
         if diffData then
             saveJson(dumpDir .. "/UpdateDiff.json", diffData)
             local scriptByPath = {}
@@ -6081,6 +6196,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 })
             end
         end
+        decompileData = nil
         UniversalDumper.flushSpy(dumpDir)
 
         local masterDump = {
@@ -6100,9 +6216,9 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 Executor = info.executor,
                 RemoteCount = remoteCount,
                 ModuleCount = moduleCount,
-                DecompiledCount = decompileData.succeeded,
-                FallbackConstantsCount = decompileData.fallbackSucceeded,
-                AttributesValuesCount = attrData.entriesCount,
+                DecompiledCount = decompileSucceeded,
+                FallbackConstantsCount = decompileFallbackSucceeded,
+                AttributesValuesCount = attrCount,
             },
             SystemMemory = {
                 TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
@@ -6329,7 +6445,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         entry.gameName = info.gameName
         entry.cleanName = info.cleanName
         UniversalDumper.saveGuardConfig(cfg)
-        if entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
+        if cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
             pcall(opts.onUpdateDetected, {
                 updated = true,
                 pendingAudit = true,
@@ -6463,6 +6579,9 @@ function UniversalDumper.destroy()
     spyEnabled = false
     blockBindToClose = false
     disconnectIncomingSpy()
+    if type(_G.GenesisDumperNamecallState) == "table" then
+        _G.GenesisDumperNamecallState.delegate = nil
+    end
     if spyTotalLogged > 0 then
         pcall(UniversalDumper.flushSpy)
     end
@@ -6807,7 +6926,20 @@ local function createHidePlayersEngine(state)
         end
     end
 
+    local descConns = {}
+
+    local function disconnectDesc(plr)
+        local dc = descConns[plr]
+        if dc then
+            pcall(function()
+                dc:Disconnect()
+            end)
+            descConns[plr] = nil
+        end
+    end
+
     local function disconnectPlayer(plr)
+        disconnectDesc(plr)
         local list = charConns[plr]
         if type(list) == "table" then
             for _, c in ipairs(list) do
@@ -6820,18 +6952,18 @@ local function createHidePlayersEngine(state)
     end
 
     local function bindCharacter(plr, char)
-        if not char or plr == LocalPlayer then
+        if not state.hidePlayers or not char or plr == LocalPlayer then
             return
         end
+        disconnectDesc(plr)
         for _, desc in ipairs(char:GetDescendants()) do
             hideDescendant(desc)
         end
-        charConns[plr] = charConns[plr] or {}
-        table.insert(charConns[plr], char.DescendantAdded:Connect(function(desc)
+        descConns[plr] = char.DescendantAdded:Connect(function(desc)
             if state.hidePlayers then
                 hideDescendant(desc)
             end
-        end))
+        end)
     end
 
     local function bindPlayer(plr)
@@ -7233,7 +7365,19 @@ local function attachPerfExtras(hub, perfTab, state, applyFpsCap, compactMode)
                     while state.running and state.gcCleaner and gcGen == myGen do
                         task.wait(45)
                         if state.running and state.gcCleaner and gcGen == myGen then
-                            pcall(collectgarbage, "step", 200)
+                            local orig = _G.GenesisOriginalGfx
+                            if type(orig) == "table" then
+                                for _, key in ipairs({ "parts", "decals", "effects", "postEffects", "atmospheres" }) do
+                                    local tbl = orig[key]
+                                    if type(tbl) == "table" then
+                                        for inst in pairs(tbl) do
+                                            if not inst or not inst.Parent then
+                                                tbl[inst] = nil
+                                            end
+                                        end
+                                    end
+                                end
+                            end
                         end
                     end
                 end)
@@ -8064,12 +8208,15 @@ function UniversalTab.attach(hub, opts)
         updateStaffLabel()
     end
 
-    local function ensureStrongTable(tbl)
+    local function ensureWeakTable(tbl)
         if type(tbl) ~= "table" then
-            return {}
+            return newWeakKeyTable()
         end
-        if getmetatable(tbl) ~= nil then
-            pcall(setmetatable, tbl, nil)
+        pcall(setmetatable, tbl, { __mode = "k" })
+        for inst in pairs(tbl) do
+            if not inst or not inst.Parent then
+                tbl[inst] = nil
+            end
         end
         return tbl
     end
@@ -8081,20 +8228,20 @@ function UniversalTab.attach(hub, opts)
             lighting = nil,
             terrain = nil,
             quality = nil,
-            postEffects = {},
-            parts = {},
-            decals = {},
-            effects = {},
-            atmospheres = {},
+            postEffects = newWeakKeyTable(),
+            parts = newWeakKeyTable(),
+            decals = newWeakKeyTable(),
+            effects = newWeakKeyTable(),
+            atmospheres = newWeakKeyTable(),
             restoreGen = 0,
         }
         _G.GenesisOriginalGfx = origGfx
     else
-        origGfx.postEffects = ensureStrongTable(origGfx.postEffects)
-        origGfx.parts = ensureStrongTable(origGfx.parts)
-        origGfx.decals = ensureStrongTable(origGfx.decals)
-        origGfx.effects = ensureStrongTable(origGfx.effects)
-        origGfx.atmospheres = ensureStrongTable(origGfx.atmospheres)
+        origGfx.postEffects = ensureWeakTable(origGfx.postEffects)
+        origGfx.parts = ensureWeakTable(origGfx.parts)
+        origGfx.decals = ensureWeakTable(origGfx.decals)
+        origGfx.effects = ensureWeakTable(origGfx.effects)
+        origGfx.atmospheres = ensureWeakTable(origGfx.atmospheres)
         if type(origGfx.restoreGen) ~= "number" then origGfx.restoreGen = 0 end
     end
 
@@ -8116,8 +8263,11 @@ function UniversalTab.attach(hub, opts)
             return
         end
         local cap = FPS_CAP_MAP[state.fpsCap]
+        if cap == nil then
+            cap = tonumber(state.fpsCap)
+        end
         if cap ~= nil then
-            pcall(setfpscap, cap)
+            pcall(setfpscap, cap <= 0 and 0 or cap)
         end
     end
 
@@ -8189,7 +8339,20 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function applyRender3d(turnOff)
-        state.render3dOff = turnOff == true
+        local want = turnOff == true
+        if want and not state.render3dOff then
+            if state.fpsCap ~= nil and tostring(state.fpsCap) ~= "15" then
+                state.preRender3dFpsCap = state.fpsCap
+            elseif state.preRender3dFpsCap == nil then
+                state.preRender3dFpsCap = "60"
+            end
+        elseif (not want) and state.render3dOff then
+            if state.preRender3dFpsCap ~= nil then
+                state.fpsCap = state.preRender3dFpsCap
+                state.preRender3dFpsCap = nil
+            end
+        end
+        state.render3dOff = want
         pcall(function()
             RunService:Set3dRenderingEnabled(not state.render3dOff)
         end)
@@ -8290,6 +8453,16 @@ function UniversalTab.attach(hub, opts)
     local function applyLowGfxToInstance(inst)
         if not inst then
             return
+        end
+        local cur = inst
+        while cur and cur ~= Workspace do
+            if (cur.Name == "Monsters" or cur.Name == "Effects") and cur.Parent == Workspace then
+                return
+            end
+            if cur:IsA("Model") and Players:GetPlayerFromCharacter(cur) ~= nil then
+                return
+            end
+            cur = cur.Parent
         end
         if inst:IsA("BasePart") then
             pcall(function()
@@ -10564,6 +10737,7 @@ local DEFAULTS = {
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
     perf_hide_drop_vfx = false,
+    perf_silence_game_popups = false,
     perf_extreme_afk = false,
     perf_3d_disabled = false,
     perf_streamer_privacy = false,
@@ -10808,6 +10982,9 @@ local function unload()
     Watcher.destroy()
     Movement.cleanup()
     UI.destroy()
+    if type(_G.GenesisReconnectStop) == "function" then
+        pcall(_G.GenesisReconnectStop)
+    end
     if _G.GenesisUnload == unload then
         _G.GenesisUnload = nil
     end
@@ -10927,31 +11104,37 @@ end)
 
 -- --- Action & World Loop (0.12s combat / 0.35s idle) ---
 task.spawn(function()
+    local wasHandlingRep = false
     while State.running and _G.GenesisSessionToken == sessionToken do
         local okBoot, handledBoot = profileCall("boot_notices", TrainService.stepBootAndNotices)
         if not (okBoot and handledBoot == true) and not State.paused then
             local okSurv, handledSurv = profileCall("survival", TrainService.stepSurvival)
             if okSurv and handledSurv == true then
+                wasHandlingRep = false
                 CombatService.resetTransientState()
             elseif State.isQuestTalking == true then
+                wasHandlingRep = false
                 CombatService.resetTransientState()
                 State.setDoing("Quest: Talking to " .. tostring(State.questTalkTarget or "NPC"), "Quest")
             elseif State.isRollingPack == true then
+                wasHandlingRep = false
                 CombatService.resetTransientState()
                 State.setDoing("Gear: Rolling Pack", "Gear")
             else
                 local okDodge, handledDodge = profileCall("dodge", DodgeService.step)
                 if okDodge and handledDodge == true then
+                    wasHandlingRep = false
                     CombatService.resetTransientState()
                 else
                     local handledRep = false
                     if RepService.needsStep() then
-                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                        handledRep = okRep and resRep == true
-                        if handledRep then
+                        if not wasHandlingRep then
                             CombatService.resetTransientState()
                         end
+                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                        handledRep = okRep and resRep == true
                     end
+                    wasHandlingRep = handledRep
                     if not handledRep then
                         State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
                         local trMode = Config.get("tr_mode")
@@ -19309,7 +19492,7 @@ function KillLogService.init()
     pollState.uiActive = false
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = tonumber(State.deaths) or 0
-    pollState.lastKnownKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
+    pollState.lastKnownKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
     resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
@@ -19331,7 +19514,7 @@ function KillLogService.step()
     end
     local now = os.clock()
     local curDeaths = tonumber(State.deaths) or 0
-    local curKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
+    local curKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
     if not pollState.initialLoadedRefreshed then
         pollState.initialLoadedRefreshed = true
         pollState.lastKnownDeaths = curDeaths
@@ -19395,10 +19578,12 @@ end
 -- ================= MODULE: services/perf_service =================
 __modules["services/perf_service"] = function(require)
 -- --- Services ---
+local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
+local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
@@ -19408,11 +19593,18 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local XP_FRAME_NAMES = {
+    FSXpFrame = true,
+    BTXpFrame = true,
+    MSXpFrame = true,
+    JFXpFrame = true,
     PPXpFrame = true,
-    BT_XpFrame = true,
-    FS_XpFrame = true,
-    MS_XpFrame = true,
-    JF_XpFrame = true,
+}
+
+local SKILL_DEBRIS_NAMES = {
+    PhysicsDebrisScatter = true,
+    ShockwaveRing = true,
+    LightningPart = true,
+    ImpactFlash = true,
 }
 
 -- --- Module ---
@@ -19420,17 +19612,25 @@ local PerfService = {}
 
 local LocalPlayer = Players.LocalPlayer
 local effectsConn = nil
+local specialVfxConn = nil
+local chainLinksConn = nil
+local wsFolderConn = nil
 local wsDropConn = nil
 local sgConn = nil
 local pgLowHpConn = nil
 local lowHpEnabledConn = nil
 local privacyCharConn = nil
+local privacyDescConn = nil
 local universalCtrl = nil
 local toggleSyncFn = nil
 local notifier = nil
 local nukedCount = 0
 local suppressedEffects = setmetatable({}, { __mode = "k" })
+local effectExpiryQueue = {}
+local dropConnQueue = {}
 local savedLighting = nil
+local savedMapFx = setmetatable({}, { __mode = "k" })
+local savedFpsCapBefore3d = "60"
 local potatoApplied = false
 local renderDisabled = false
 local privacyApplied = false
@@ -19438,6 +19638,7 @@ local vfxNukeApplied = false
 local hideDropVfxApplied = false
 local lowHpActive = false
 local lastGcStepAt = 0
+local lastChainPurgeAt = 0
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -19451,8 +19652,17 @@ function PerfService.setNotifier(fn)
 end
 
 local function applyFpsCapFor3d(disabled)
+    if disabled and universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
+        local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+        if okMeta and type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15" then
+            savedFpsCapBefore3d = tostring(meta.fpsCap)
+        end
+    end
     local capStr = disabled and "15" or "60"
-    local capNum = disabled and 15 or 60
+    if (not disabled) and savedFpsCapBefore3d ~= nil and tostring(savedFpsCapBefore3d) ~= "15" then
+        capStr = tostring(savedFpsCapBefore3d)
+    end
+    local capNum = disabled and 15 or (tonumber(capStr) or 60)
     if universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, capStr)
     elseif type(setfpscap) == "function" then
@@ -19464,9 +19674,17 @@ function PerfService.setUniversalController(ctrl)
     universalCtrl = ctrl
     if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, "15")
+    elseif renderDisabled == false and universalCtrl and type(universalCtrl.setFpsCap) == "function" and type(universalCtrl.getPerfMeta) == "function" then
+        local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+        if okMeta and type(meta) == "table" and tostring(meta.fpsCap) == "15" then
+            pcall(universalCtrl.setFpsCap, (savedFpsCapBefore3d and tostring(savedFpsCapBefore3d) ~= "15") and tostring(savedFpsCapBefore3d) or "60")
+        end
     end
     if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
         pcall(universalCtrl.setHidePlayers, true)
+    end
+    if potatoApplied == true and universalCtrl and type(universalCtrl.setLowGfx) == "function" then
+        pcall(universalCtrl.setLowGfx, true)
     end
 end
 
@@ -19475,6 +19693,14 @@ function PerfService.setToggleSync(fn)
 end
 
 -- --- VFX & Effects Nuker ---
+local function shouldVfxNuke()
+    return Config.get("perf_vfx_nuke") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function shouldHideDropVfx()
+    return Config.get("perf_hide_drop_vfx") == true or Config.get("perf_extreme_afk") == true
+end
+
 local function isDodgeTrackingActive()
     return Config.get("cb_mob_auto_dodge") == true
         or Config.get("surv_ui_dodge") == true
@@ -19492,8 +19718,22 @@ local function suppressSingleVisual(obj)
         or obj:IsA("Fire")
         or obj:IsA("Smoke")
         or obj:IsA("Sparkles")
+        or obj:IsA("BillboardGui")
+        or obj:IsA("SurfaceGui")
+        or obj:IsA("Highlight")
     then
         obj.Enabled = false
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+        obj.Transparency = 1
+    elseif obj:IsA("Sound") then
+        obj.Volume = 0
+        obj.Playing = false
+        pcall(function()
+            obj:Stop()
+        end)
+    elseif obj:IsA("Explosion") then
+        obj.Visible = false
+        obj.BlastRadius = 0
     end
 end
 
@@ -19514,57 +19754,100 @@ end
 local function cleanSpecialFolder(folderName)
     local folder = Workspace:FindFirstChild(folderName)
     if not folder then
-        return
+        return 0
     end
+    local count = 0
     for _, child in ipairs(folder:GetChildren()) do
         pcall(function()
             child:Destroy()
             nukedCount = nukedCount + 1
+            count = count + 1
         end)
     end
+    return count
 end
 
-local function cleanEffectsFolder()
-    local effects = Workspace:FindFirstChild("Effects")
-    if effects then
-        local dodgeActive = isDodgeTrackingActive()
-        for _, child in ipairs(effects:GetChildren()) do
-            if dodgeActive then
-                suppressEffectVisuals(child)
-            else
-                pcall(function()
-                    child:Destroy()
-                    nukedCount = nukedCount + 1
-                end)
-            end
+local function cleanDirectSkillDebris()
+    local count = 0
+    for _, child in ipairs(Workspace:GetChildren()) do
+        if SKILL_DEBRIS_NAMES[child.Name] then
+            pcall(function()
+                child:Destroy()
+                nukedCount = nukedCount + 1
+                count = count + 1
+            end)
         end
     end
-    if Config.get("perf_vfx_nuke") == true or Config.get("perf_extreme_afk") == true then
-        cleanSpecialFolder("SpecialSkillVFX_Local")
-        cleanSpecialFolder("SpecialChainLinks")
-    end
+    return count
 end
 
-function PerfService.applyVfxNuke(enabled)
-    local target = enabled == true
-    if target == vfxNukeApplied and ((not target) or effectsConn ~= nil) then
-        return
-    end
-    vfxNukeApplied = target
-    if effectsConn then
-        pcall(function()
-            effectsConn:Disconnect()
-        end)
-        effectsConn = nil
-    end
-    if not target then
-        return
-    end
-    cleanEffectsFolder()
+local function sweepEffectExpiryQueue(now)
     local effects = Workspace:FindFirstChild("Effects")
-    if effects then
-        effectsConn = effects.ChildAdded:Connect(function(child)
-            if Config.get("perf_vfx_nuke") ~= true then
+    local writeIdx = 1
+    local count = 0
+    for readIdx = 1, #effectExpiryQueue do
+        local entry = effectExpiryQueue[readIdx]
+        local inst = entry and entry.inst
+        if (not inst) or (not inst.Parent) then
+            count = count + 1
+        elseif now >= entry.expireAt then
+            if effects and inst.Parent == effects then
+                pcall(function()
+                    inst:Destroy()
+                end)
+            end
+            count = count + 1
+        else
+            effectExpiryQueue[writeIdx] = entry
+            writeIdx = writeIdx + 1
+        end
+    end
+    for i = writeIdx, #effectExpiryQueue do
+        effectExpiryQueue[i] = nil
+    end
+    return count
+end
+
+local function sweepDropConnQueue(now, forceAll)
+    local writeIdx = 1
+    local count = 0
+    for readIdx = 1, #dropConnQueue do
+        local entry = dropConnQueue[readIdx]
+        local inst = entry and entry.inst
+        if forceAll or (not inst) or (not inst.Parent) or now >= entry.expireAt then
+            if entry and entry.conn then
+                pcall(function()
+                    entry.conn:Disconnect()
+                end)
+            end
+            count = count + 1
+        else
+            dropConnQueue[writeIdx] = entry
+            writeIdx = writeIdx + 1
+        end
+    end
+    for i = writeIdx, #dropConnQueue do
+        dropConnQueue[i] = nil
+    end
+    return count
+end
+
+local function attachSpecialFolderListener(folder)
+    if not folder or not folder.Parent then
+        return
+    end
+    local name = folder.Name
+    if name == "SpecialSkillVFX_Local" then
+        if specialVfxConn and specialVfxConn.Connected then
+            return
+        end
+        if specialVfxConn then
+            pcall(function()
+                specialVfxConn:Disconnect()
+            end)
+        end
+        specialVfxConn = folder.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
                 return
             end
             if isDodgeTrackingActive() then
@@ -19573,13 +19856,169 @@ function PerfService.applyVfxNuke(enabled)
                         suppressEffectVisuals(child)
                     end
                 end)
-                task.delay(3.5, function()
+            else
+                task.defer(function()
                     pcall(function()
-                        if child and child.Parent == effects then
+                        if child and child.Parent then
                             child:Destroy()
+                            nukedCount = nukedCount + 1
                         end
                     end)
                 end)
+            end
+        end)
+    elseif name == "SpecialChainLinks" then
+        if chainLinksConn and chainLinksConn.Connected then
+            return
+        end
+        if chainLinksConn then
+            pcall(function()
+                chainLinksConn:Disconnect()
+            end)
+        end
+        chainLinksConn = folder.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            task.defer(function()
+                pcall(function()
+                    if child and child.Parent then
+                        if isDodgeTrackingActive() then
+                            suppressEffectVisuals(child)
+                        else
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end
+                end)
+            end)
+        end)
+    end
+end
+
+local function ensureSpecialFolderListeners()
+    if not shouldVfxNuke() then
+        return
+    end
+    local sv = Workspace:FindFirstChild("SpecialSkillVFX_Local")
+    if sv then
+        attachSpecialFolderListener(sv)
+    end
+    local cl = Workspace:FindFirstChild("SpecialChainLinks")
+    if cl then
+        attachSpecialFolderListener(cl)
+    end
+    if not (wsFolderConn and wsFolderConn.Connected) then
+        if wsFolderConn then
+            pcall(function()
+                wsFolderConn:Disconnect()
+            end)
+        end
+        wsFolderConn = Workspace.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            local n = child.Name
+            if n == "SpecialSkillVFX_Local" or n == "SpecialChainLinks" then
+                attachSpecialFolderListener(child)
+            elseif SKILL_DEBRIS_NAMES[n] then
+                task.defer(function()
+                    pcall(function()
+                        if child and child.Parent then
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end)
+                end)
+            end
+        end)
+    end
+end
+
+local function disconnectVfxListeners()
+    if effectsConn then
+        pcall(function()
+            effectsConn:Disconnect()
+        end)
+        effectsConn = nil
+    end
+    if specialVfxConn then
+        pcall(function()
+            specialVfxConn:Disconnect()
+        end)
+        specialVfxConn = nil
+    end
+    if chainLinksConn then
+        pcall(function()
+            chainLinksConn:Disconnect()
+        end)
+        chainLinksConn = nil
+    end
+    if wsFolderConn then
+        pcall(function()
+            wsFolderConn:Disconnect()
+        end)
+        wsFolderConn = nil
+    end
+end
+
+local function cleanEffectsFolder()
+    local cleaned = 0
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        local dodgeActive = isDodgeTrackingActive()
+        for _, child in ipairs(effects:GetChildren()) do
+            if dodgeActive then
+                suppressEffectVisuals(child)
+                cleaned = cleaned + 1
+            else
+                pcall(function()
+                    child:Destroy()
+                    nukedCount = nukedCount + 1
+                    cleaned = cleaned + 1
+                end)
+            end
+        end
+    end
+    if shouldVfxNuke() then
+        cleaned = cleaned + cleanSpecialFolder("SpecialSkillVFX_Local")
+        cleaned = cleaned + cleanSpecialFolder("SpecialChainLinks")
+        cleaned = cleaned + cleanDirectSkillDebris()
+    end
+    return cleaned
+end
+
+function PerfService.applyVfxNuke(enabled)
+    local target = enabled == true
+    if target == vfxNukeApplied and ((not target) or (effectsConn ~= nil and effectsConn.Connected)) then
+        if target then
+            ensureSpecialFolderListeners()
+        end
+        return
+    end
+    vfxNukeApplied = target
+    disconnectVfxListeners()
+    if not target then
+        return
+    end
+    cleanEffectsFolder()
+    ensureSpecialFolderListeners()
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        effectsConn = effects.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            if isDodgeTrackingActive() then
+                task.defer(function()
+                    if child and child.Parent then
+                        suppressEffectVisuals(child)
+                    end
+                end)
+                table.insert(effectExpiryQueue, {
+                    inst = child,
+                    expireAt = os.clock() + 3.5,
+                })
             else
                 task.defer(function()
                     pcall(function()
@@ -19626,13 +20065,31 @@ local function isDropVfxInstance(inst)
     return false
 end
 
+local function suppressDropVfxInstance(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    suppressEffectVisuals(inst)
+    local okConn, conn = pcall(function()
+        return inst.DescendantAdded:Connect(function(desc)
+            if desc and desc.Parent and shouldHideDropVfx() then
+                pcall(suppressSingleVisual, desc)
+            end
+        end)
+    end)
+    if okConn and conn then
+        table.insert(dropConnQueue, {
+            inst = inst,
+            conn = conn,
+            expireAt = os.clock() + 4.0,
+        })
+    end
+end
+
 local function cleanWorkspaceDropVfx()
     for _, child in ipairs(Workspace:GetChildren()) do
         if isDropVfxInstance(child) then
-            pcall(function()
-                child:Destroy()
-                nukedCount = nukedCount + 1
-            end)
+            suppressDropVfxInstance(child)
         end
     end
 end
@@ -19734,9 +20191,42 @@ local function suppressLowHealthGui(hide)
     end)
 end
 
+local function attachScreenGuiConn()
+    if sgConn and sgConn.Connected then
+        return
+    end
+    if sgConn then
+        pcall(function()
+            sgConn:Disconnect()
+        end)
+        sgConn = nil
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg then
+        sgConn = sg.ChildAdded:Connect(function(child)
+            if not shouldHideDropVfx() then
+                return
+            end
+            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
+                pcall(function()
+                    child.Visible = false
+                end)
+            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
+                pcall(function()
+                    child.Visible = false
+                end)
+            end
+        end)
+    end
+end
+
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
-    if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and sgConn ~= nil)) then
+    if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and wsDropConn.Connected)) then
+        if target then
+            attachScreenGuiConn()
+        end
         suppressLowHealthGui(shouldSuppressLowHealth())
         return
     end
@@ -19754,6 +20244,7 @@ function PerfService.applyHideDropVfx(enabled)
         sgConn = nil
     end
     if not target then
+        sweepDropConnQueue(os.clock(), true)
         suppressScreenGuiPopups(false)
         suppressLowHealthGui(shouldSuppressLowHealth())
         return
@@ -19764,61 +20255,114 @@ function PerfService.applyHideDropVfx(enabled)
     suppressLowHealthGui(true)
 
     wsDropConn = Workspace.ChildAdded:Connect(function(child)
-        if Config.get("perf_hide_drop_vfx") == true and isDropVfxInstance(child) then
+        if shouldHideDropVfx() and isDropVfxInstance(child) then
             task.defer(function()
-                pcall(function()
-                    if child and child.Parent then
-                        child:Destroy()
-                        nukedCount = nukedCount + 1
-                    end
-                end)
+                if child and child.Parent then
+                    suppressDropVfxInstance(child)
+                end
             end)
         end
     end)
 
+    attachScreenGuiConn()
+end
+
+-- --- Streamer Privacy Mode ---
+local PRIVACY_HRP_TAGS = {
+    SPTS_PN_BG = true,
+    SPTS_RK_BG = true,
+    SPTS_LT_BG = true,
+}
+
+local function setKillLogGuiVisible(visible)
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    local sg = pg and pg:FindFirstChild("ScreenGui")
-    if sg then
-        sgConn = sg.ChildAdded:Connect(function(child)
-            if Config.get("perf_hide_drop_vfx") ~= true then
-                return
-            end
-            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
-                pcall(function()
-                    child.Visible = false
-                end)
-            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
-                pcall(function()
-                    child.Visible = false
-                end)
-            end
+    local killLogBg = pg and pg:FindFirstChild("KillLog_BG")
+    if killLogBg and killLogBg:IsA("GuiObject") then
+        pcall(function()
+            killLogBg.Visible = visible
+        end)
+    elseif killLogBg and killLogBg:IsA("ScreenGui") then
+        pcall(function()
+            killLogBg.Enabled = visible
         end)
     end
 end
 
--- --- Streamer Privacy Mode ---
 local function setOverheadTagsVisible(char, visible)
-    if not char then
-        return
-    end
-    local head = char:FindFirstChild("Head")
-    if head then
-        for _, child in ipairs(head:GetChildren()) do
-            if child:IsA("BillboardGui") or string.find(string.lower(child.Name), "nametag", 1, true) then
-                pcall(function()
-                    if child:IsA("BillboardGui") then
+    if char then
+        local head = char:FindFirstChild("Head")
+        if head then
+            for _, child in ipairs(head:GetChildren()) do
+                if child:IsA("BillboardGui") or string.find(string.lower(child.Name), "nametag", 1, true) then
+                    pcall(function()
+                        if child:IsA("BillboardGui") then
+                            child.Enabled = visible
+                        end
+                    end)
+                end
+            end
+        end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            for _, child in ipairs(hrp:GetChildren()) do
+                if PRIVACY_HRP_TAGS[child.Name] and child:IsA("BillboardGui") then
+                    pcall(function()
                         child.Enabled = visible
-                    end
+                    end)
+                end
+            end
+        end
+        for _, child in ipairs(char:GetChildren()) do
+            if child:IsA("BillboardGui") then
+                pcall(function()
+                    child.Enabled = visible
                 end)
             end
         end
     end
-    for _, child in ipairs(char:GetChildren()) do
-        if child:IsA("BillboardGui") then
-            pcall(function()
-                child.Enabled = visible
-            end)
-        end
+    setKillLogGuiVisible(visible)
+end
+
+local function disconnectPrivacyConns()
+    if privacyCharConn then
+        pcall(function()
+            privacyCharConn:Disconnect()
+        end)
+        privacyCharConn = nil
+    end
+    if privacyDescConn then
+        pcall(function()
+            privacyDescConn:Disconnect()
+        end)
+        privacyDescConn = nil
+    end
+end
+
+local function bindPrivacyCharDesc(char)
+    if privacyDescConn then
+        pcall(function()
+            privacyDescConn:Disconnect()
+        end)
+        privacyDescConn = nil
+    end
+    if not char or not privacyApplied then
+        return
+    end
+    local ok, conn = pcall(function()
+        return char.DescendantAdded:Connect(function(desc)
+            if privacyApplied and desc and desc:IsA("BillboardGui") then
+                if PRIVACY_HRP_TAGS[desc.Name]
+                    or (desc.Parent and (desc.Parent.Name == "Head" or desc.Parent == char))
+                then
+                    pcall(function()
+                        desc.Enabled = false
+                    end)
+                end
+            end
+        end)
+    end)
+    if ok then
+        privacyDescConn = conn
     end
 end
 
@@ -19828,15 +20372,15 @@ function PerfService.applyStreamerPrivacy(enabled)
         return
     end
     privacyApplied = target
-    if privacyCharConn then
-        pcall(function()
-            privacyCharConn:Disconnect()
-        end)
-        privacyCharConn = nil
-    end
+    disconnectPrivacyConns()
 
     if LocalPlayer and LocalPlayer.Character then
         setOverheadTagsVisible(LocalPlayer.Character, not privacyApplied)
+        if privacyApplied then
+            bindPrivacyCharDesc(LocalPlayer.Character)
+        end
+    else
+        setKillLogGuiVisible(not privacyApplied)
     end
 
     pcall(function()
@@ -19853,6 +20397,9 @@ function PerfService.applyStreamerPrivacy(enabled)
 
     if privacyApplied and LocalPlayer then
         privacyCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
+            if privacyApplied then
+                bindPrivacyCharDesc(char)
+            end
             task.delay(1.0, function()
                 if privacyApplied then
                     setOverheadTagsVisible(char, false)
@@ -19891,7 +20438,23 @@ local function captureLighting()
         FogEnd = Lighting.FogEnd,
         Brightness = Lighting.Brightness,
         Effects = {},
+        QualityLevel = nil,
+        Terrain = nil,
     }
+    pcall(function()
+        savedLighting.QualityLevel = settings().Rendering.QualityLevel
+    end)
+    pcall(function()
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            savedLighting.Terrain = {
+                WaterWaveSize = terrain.WaterWaveSize,
+                WaterWaveSpeed = terrain.WaterWaveSpeed,
+                WaterReflectance = terrain.WaterReflectance,
+                WaterTransparency = terrain.WaterTransparency,
+            }
+        end
+    end)
     for _, child in ipairs(Lighting:GetChildren()) do
         if child:IsA("PostEffect") then
             savedLighting.Effects[child] = child.Enabled
@@ -19912,8 +20475,99 @@ local function restoreLighting()
                 eff.Enabled = wasEnabled
             end
         end
+        if savedLighting.QualityLevel ~= nil then
+            pcall(function()
+                settings().Rendering.QualityLevel = savedLighting.QualityLevel
+            end)
+        end
+        if savedLighting.Terrain then
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = savedLighting.Terrain.WaterWaveSize
+                terrain.WaterWaveSpeed = savedLighting.Terrain.WaterWaveSpeed
+                terrain.WaterReflectance = savedLighting.Terrain.WaterReflectance
+                terrain.WaterTransparency = savedLighting.Terrain.WaterTransparency
+            end
+        end
     end)
     savedLighting = nil
+end
+
+local function disableFxTree(root)
+    if not root then
+        return
+    end
+    local function handle(inst)
+        if inst:IsA("Light")
+            or inst:IsA("ParticleEmitter")
+            or inst:IsA("Beam")
+            or inst:IsA("Trail")
+            or inst:IsA("Fire")
+            or inst:IsA("Smoke")
+            or inst:IsA("Sparkles")
+        then
+            if savedMapFx[inst] == nil then
+                savedMapFx[inst] = inst.Enabled
+            end
+            inst.Enabled = false
+        end
+    end
+    pcall(handle, root)
+    for _, desc in ipairs(root:GetDescendants()) do
+        pcall(handle, desc)
+    end
+end
+
+local function applyModernNightAndMapKillSwitch()
+    pcall(RunService.UnbindFromRenderStep, RunService, "Modern_NightGrade")
+    for _, tag in ipairs({ "Modern_StreetLight", "Modern_Lantern" }) do
+        pcall(function()
+            for _, tagged in ipairs(CollectionService:GetTagged(tag)) do
+                disableFxTree(tagged)
+            end
+        end)
+    end
+    local map = Workspace:FindFirstChild("Map")
+    if map then
+        task.spawn(function()
+            local descendants = map:GetDescendants()
+            for i = 1, #descendants do
+                if not potatoApplied then
+                    return
+                end
+                local inst = descendants[i]
+                if inst:IsA("Light")
+                    or inst:IsA("ParticleEmitter")
+                    or inst:IsA("Beam")
+                    or inst:IsA("Trail")
+                    or inst:IsA("Fire")
+                    or inst:IsA("Smoke")
+                    or inst:IsA("Sparkles")
+                then
+                    pcall(function()
+                        if savedMapFx[inst] == nil then
+                            savedMapFx[inst] = inst.Enabled
+                        end
+                        inst.Enabled = false
+                    end)
+                end
+                if (i % 400) == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
+end
+
+local function restoreMapFx()
+    for inst, wasEnabled in pairs(savedMapFx) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Enabled = wasEnabled
+            end)
+        end
+        savedMapFx[inst] = nil
+    end
 end
 
 function PerfService.applyExtremeAfk(enabled)
@@ -19933,14 +20587,24 @@ function PerfService.applyExtremeAfk(enabled)
                 end
             end
         end)
-        Config.set("perf_vfx_nuke", true)
-        Config.set("perf_hide_drop_vfx", true)
+        pcall(function()
+            settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        end)
+        pcall(function()
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 1
+            end
+        end)
+        applyModernNightAndMapKillSwitch()
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
         suppressLowHealthGui(true)
-        if type(toggleSyncFn) == "function" then
-            pcall(toggleSyncFn, "perf_vfx_nuke", true)
-            pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
+        if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
+            pcall(universalCtrl.setLowGfx, true)
         end
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
             pcall(universalCtrl.setHidePlayers, true)
@@ -19949,12 +20613,68 @@ function PerfService.applyExtremeAfk(enabled)
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
     else
         restoreLighting()
+        restoreMapFx()
+        PerfService.applyVfxNuke(Config.get("perf_vfx_nuke") == true)
+        PerfService.applyHideDropVfx(Config.get("perf_hide_drop_vfx") == true)
         suppressLowHealthGui(shouldSuppressLowHealth())
+        if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
+            pcall(universalCtrl.setLowGfx, false)
+        end
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
             pcall(universalCtrl.setHidePlayers, false)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode disabled")
     end
+end
+
+-- --- Runtime Memory Purger ---
+local function readTotalMemoryMb()
+    local ok, mb = pcall(function()
+        return Stats:GetTotalMemoryUsageMb()
+    end)
+    if ok and type(mb) == "number" then
+        return mb
+    end
+    return 0
+end
+
+function PerfService.purgeRuntimeGarbage()
+    local beforeMb = readTotalMemoryMb()
+    local now = os.clock()
+    local cleaned = 0
+    cleaned = cleaned + cleanSpecialFolder("SpecialSkillVFX_Local")
+    cleaned = cleaned + cleanSpecialFolder("SpecialChainLinks")
+    cleaned = cleaned + cleanDirectSkillDebris()
+    cleaned = cleaned + sweepEffectExpiryQueue(now)
+    cleaned = cleaned + sweepDropConnQueue(now, false)
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        local dodgeActive = isDodgeTrackingActive()
+        for _, child in ipairs(effects:GetChildren()) do
+            if dodgeActive then
+                suppressEffectVisuals(child)
+            else
+                pcall(function()
+                    child:Destroy()
+                    nukedCount = nukedCount + 1
+                    cleaned = cleaned + 1
+                end)
+            end
+        end
+    end
+    for inst in pairs(suppressedEffects) do
+        if not inst or not inst.Parent then
+            suppressedEffects[inst] = nil
+            cleaned = cleaned + 1
+        end
+    end
+    local afterMb = readTotalMemoryMb()
+    return {
+        beforeMb = beforeMb,
+        afterMb = afterMb,
+        freedMb = math.max(0, beforeMb - afterMb),
+        cleaned = cleaned,
+    }
 end
 
 -- --- Lifecycle ---
@@ -19977,12 +20697,24 @@ function PerfService.init()
 end
 
 function PerfService.stepFast()
-    if Config.get("perf_vfx_nuke") == true and not effectsConn then
-        PerfService.applyVfxNuke(true)
+    local now = os.clock()
+    if shouldVfxNuke() then
+        if not effectsConn or not effectsConn.Connected then
+            PerfService.applyVfxNuke(true)
+        else
+            ensureSpecialFolderListeners()
+        end
+        if (now - lastChainPurgeAt) >= 15.0 then
+            lastChainPurgeAt = now
+            cleanSpecialFolder("SpecialChainLinks")
+        end
     end
-    if Config.get("perf_hide_drop_vfx") == true and sgConn == nil then
-        suppressScreenGuiPopups(true)
-        PerfService.applyHideDropVfx(true)
+    if shouldHideDropVfx() then
+        if not wsDropConn or not wsDropConn.Connected then
+            PerfService.applyHideDropVfx(true)
+        else
+            attachScreenGuiConn()
+        end
     end
     if shouldSuppressLowHealth() then
         if (not lowHpActive) or pgLowHpConn == nil then
@@ -19991,10 +20723,11 @@ function PerfService.stepFast()
     elseif lowHpActive then
         suppressLowHealthGui(false)
     end
-    local now = os.clock()
+    sweepEffectExpiryQueue(now)
+    sweepDropConnQueue(now, false)
     if (now - lastGcStepAt) >= 60.0 then
         lastGcStepAt = now
-        pcall(collectgarbage, "step", 200)
+        PerfService.purgeRuntimeGarbage()
     end
 end
 
@@ -20008,12 +20741,7 @@ function PerfService.getStats()
 end
 
 function PerfService.destroy()
-    if effectsConn then
-        pcall(function()
-            effectsConn:Disconnect()
-        end)
-        effectsConn = nil
-    end
+    disconnectVfxListeners()
     if wsDropConn then
         pcall(function()
             wsDropConn:Disconnect()
@@ -20026,18 +20754,25 @@ function PerfService.destroy()
         end)
         sgConn = nil
     end
+    effectExpiryQueue = {}
+    sweepDropConnQueue(os.clock(), true)
     lowHpActive = false
     disconnectLowHealthGuards()
+    disconnectPrivacyConns()
     if privacyApplied then
-        PerfService.applyStreamerPrivacy(false)
-    elseif privacyCharConn then
+        privacyApplied = false
+        if LocalPlayer and LocalPlayer.Character then
+            setOverheadTagsVisible(LocalPlayer.Character, true)
+        else
+            setKillLogGuiVisible(true)
+        end
         pcall(function()
-            privacyCharConn:Disconnect()
+            StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, true)
         end)
-        privacyCharConn = nil
     end
     suppressScreenGuiPopups(false)
     restoreLighting()
+    restoreMapFx()
     if renderDisabled then
         pcall(function()
             RunService:Set3dRenderingEnabled(true)
@@ -20052,6 +20787,7 @@ function PerfService.destroy()
     hideDropVfxApplied = false
     potatoApplied = false
     lastGcStepAt = 0
+    lastChainPurgeAt = 0
 end
 
 return PerfService
@@ -21790,7 +22526,7 @@ function RadarService.inspectPlayer(plr)
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * 2
         local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
-        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP > enemyInvisPP
+        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP >= enemyInvisPP * 10
         if fsOneShot or ppMelt then
             if ppMelt and ((not fsOneShot) or localPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
@@ -25142,6 +25878,7 @@ function TrainService.getPrivateServerInfo(forceRefresh)
         return privateServerState.cachedInfo
     end
     local info = {
+        hasData = false,
         isReserved = false,
         serverType = "Public",
         joinCode = "",
@@ -25162,15 +25899,16 @@ function TrainService.getPrivateServerInfo(forceRefresh)
         local mods = ReplicatedStorage:FindFirstChild("Modules")
         local modInst = mods and mods:FindFirstChild("PrivateServer_Module") or nil
         if modInst and modInst:IsA("ModuleScript") then
-            local okReq, psMod = pcall(require, modInst)
-            if okReq and type(psMod) == "table" and type(psMod.VipServer_Data) == "table" then
-                local vip = psMod.VipServer_Data
-                info.serverType = tostring(vip.ServerType or "Public")
-                info.isReserved = info.serverType == "Reserved"
-                info.joinCode = type(vip.JoinCode) == "string" and vip.JoinCode or (vip.JoinCode ~= nil and tostring(vip.JoinCode) or "")
-                info.hostId = tonumber(vip.HostId) or 0
-                info.isLocked = vip.IsLocked == true
-            end
+                local okReq, psMod = pcall(require, modInst)
+                if okReq and type(psMod) == "table" and type(psMod.VipServer_Data) == "table" then
+                    local vip = psMod.VipServer_Data
+                    info.hasData = true
+                    info.serverType = tostring(vip.ServerType or "Public")
+                    info.isReserved = info.serverType == "Reserved"
+                    info.joinCode = type(vip.JoinCode) == "string" and vip.JoinCode or (vip.JoinCode ~= nil and tostring(vip.JoinCode) or "")
+                    info.hostId = tonumber(vip.HostId) or 0
+                    info.isLocked = vip.IsLocked == true
+                end
         end
     end)
     if prevId ~= nil and type(setId) == "function" then
@@ -25217,6 +25955,9 @@ local function stepPrivateServerFortress()
     if not privateServerState.rejoinAttempted
         and _G.GenesisFromTeleport == true
         and Config.get("surv_private_auto_rejoin") == true
+        and State.isSaveLoaded()
+        and (os.clock() - (tonumber(State.startedAt) or 0)) >= 6.0
+        and (info.hasData == true or game.PrivateServerId == "")
     then
         privateServerState.rejoinAttempted = true
         local saved = readSavedPrivateServer()
@@ -25575,7 +26316,27 @@ function TrainService.stepBootAndNotices()
         if (now - lastRestartClaimAt) >= 2.0 then
             lastRestartClaimAt = now
             local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
-            if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
+            local function clickRestartBtn(btn)
+                if not btn or not btn:IsA("GuiButton") then
+                    return
+                end
+                local fired = false
+                if type(getconnections) == "function" then
+                    local okC, conns = pcall(getconnections, btn.Activated)
+                    if okC and type(conns) == "table" and #conns > 0 then
+                        for _, conn in ipairs(conns) do
+                            pcall(function()
+                                conn:Fire()
+                            end)
+                        end
+                        fired = true
+                    end
+                end
+                if not fired and type(firesignal) == "function" then
+                    pcall(firesignal, btn.Activated)
+                end
+            end
+            local function fireRestartClaim()
                 pcall(function()
                     local ev = ReplicatedStorage:FindFirstChild("RestartNoticeEvent")
                     if ev and ev:IsA("RemoteEvent") then
@@ -25584,10 +26345,31 @@ function TrainService.stepBootAndNotices()
                 end)
                 Watcher.recordAction("BOOT", "Claimed RestartNoticeEvent reward")
             end
-            pcall(function()
-                restartGui.Enabled = false
-            end)
-            Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+            if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
+                fireRestartClaim()
+                pcall(function()
+                    restartGui.Enabled = false
+                end)
+                Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+            else
+                clickRestartBtn(okBtn)
+                task.delay(0.25, function()
+                    if not restartGui or not restartGui.Parent then
+                        return
+                    end
+                    local postBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
+                    if postBtn and postBtn:IsA("TextButton") and string.lower(tostring(postBtn.Text or "")) == "claim" then
+                        fireRestartClaim()
+                        clickRestartBtn(postBtn)
+                    end
+                    if restartGui.Enabled then
+                        pcall(function()
+                            restartGui.Enabled = false
+                        end)
+                        Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+                    end
+                end)
+            end
         end
     end
 
@@ -25676,6 +26458,52 @@ function TrainService.syncOptimalGameSettingsIfNeeded()
     return sent
 end
 
+local SILENCE_POPUP_SERVER_SETTINGS = {
+    { "DmgToOpp", false },
+    { "DmgToSelf", false },
+    { "FSXpTxt", false },
+    { "BTXpTxt", false },
+    { "PPXpTxt", false },
+    { "MSXpTxt", false },
+    { "JFXpTxt", false },
+    { "Show_TAR_BbGui", false },
+    { "HideRankFx", true },
+}
+
+function TrainService.applySilencePopupSettings(silenceEnabled)
+    local silence = silenceEnabled == true
+    local data = State.getClientData()
+    local curSettings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if not curSettings then
+        return 0
+    end
+    local pending = {}
+    for _, pair in ipairs(SILENCE_POPUP_SERVER_SETTINGS) do
+        local key = pair[1]
+        local targetVal = silence and pair[2] or (not pair[2])
+        if curSettings[key] ~= nil and curSettings[key] ~= targetVal then
+            table.insert(pending, { key, targetVal })
+        end
+    end
+    local total = #pending
+    if total == 0 then
+        return 0
+    end
+    task.spawn(function()
+        local sent = 0
+        for idx, pair in ipairs(pending) do
+            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+                sent = sent + 1
+            end
+            if idx < total then
+                task.wait(0.25)
+            end
+        end
+        Watcher.recordAction("PERF", string.format("%s %d server popup settings", silence and "Silenced" or "Restored", sent))
+    end)
+    return total
+end
+
 local function isEmitterActive(inst)
     if inst:IsA("ParticleEmitter") then
         return inst.Enabled == true and (tonumber(inst.Rate) or 0) > 0
@@ -25742,7 +26570,7 @@ end
 
 local function isAuraCurrentlyVisible()
     local data = State.getClientData()
-    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideAura == true then
+    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.AuraConcealed == true then
         return false
     end
     local info = TrainService.inspectCharacterAuras()
@@ -26452,22 +27280,24 @@ function TrainService.stepConcurrentMsJf()
     lastMsJfAt = now
     local curMs = State.getStat("MS")
     local curJf = State.getStat("JF")
-    if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
-        if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
-            concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
-            if concurrentMsJfState.zeroStreak >= 5 then
-                concurrentMsJfState.backoffUntil = now + 30
+    if doMs then
+        if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
+            if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
+                concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+                if concurrentMsJfState.zeroStreak >= 5 then
+                    concurrentMsJfState.backoffUntil = now + 30
+                    concurrentMsJfState.zeroStreak = 0
+                    concurrentMsJfState.lastMs = curMs
+                    concurrentMsJfState.lastJf = curJf
+                    return
+                end
+            else
                 concurrentMsJfState.zeroStreak = 0
-                concurrentMsJfState.lastMs = curMs
-                concurrentMsJfState.lastJf = curJf
-                return
             end
-        else
-            concurrentMsJfState.zeroStreak = 0
         end
+        concurrentMsJfState.lastMs = curMs
+        concurrentMsJfState.lastJf = curJf
     end
-    concurrentMsJfState.lastMs = curMs
-    concurrentMsJfState.lastJf = curJf
     verifyPendingLegWeight()
     ensureDesiredLegWeight()
     if doMs then
@@ -31793,8 +32623,11 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
+    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Suppress Workspace DropVFX clones and hide real XP frames", function(val)
         PerfService.applyHideDropVfx(val)
+    end)
+    Theme.addToggle(perfBox, "perf_silence_game_popups", "Silence Game Popups (Server)", "Opt-in toggle to silence server-side damage/XP popups and rank FX", function(val)
+        TrainService.applySilencePopupSettings(val)
     end)
     Theme.addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
@@ -31889,16 +32722,16 @@ local function buildDiagnosticsSubTab(ctx, box)
             hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Force GC",
-        Tooltip = "Run Lua garbage collection now and report freed memory",
+        Text = "Purge RAM",
+        Tooltip = "Purge runtime VFX/caches and report real memory delta",
         Func = function()
-            local okBefore, beforeKb = pcall(collectgarbage, "count")
-            pcall(collectgarbage, "collect")
-            local okAfter, afterKb = pcall(collectgarbage, "count")
-            local freedMb = (okBefore and okAfter and type(beforeKb) == "number" and type(afterKb) == "number")
-                and math.max(0, (beforeKb - afterKb) / 1024)
-                or 0
-            hub:notify("Memory", string.format("GC complete (freed %.2f MB)", freedMb), 3, "cpu")
+            local res = PerfService.purgeRuntimeGarbage()
+            hub:notify(
+                "Memory",
+                string.format("Purged %d items (%.1f -> %.1f MB, freed %.1f MB)", res.cleaned or 0, res.beforeMb or 0, res.afterMb or 0, res.freedMb or 0),
+                3,
+                "cpu"
+            )
         end,
     })
 end
@@ -33257,6 +34090,8 @@ local function attachSettingsTab(hub, ctx, onUnload)
         "u_update_guard_enabled",
         "u_update_guard_autodump",
         "u_update_guard_autopause",
+        "u_fps_cap_slider",
+        "u_hide_players",
     }) do
         addIgnore(proxyKey)
     end
@@ -33264,6 +34099,15 @@ local function attachSettingsTab(hub, ctx, onUnload)
     local function enforceSptsAuthority()
         if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
             pcall(UI.universalCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+        end
+        if UI.universalCtrl and type(UI.universalCtrl.setHidePlayers) == "function" then
+            pcall(UI.universalCtrl.setHidePlayers, Config.get("perf_extreme_afk") == true)
+        end
+        if Config.get("perf_3d_disabled") ~= true and UI.universalCtrl and type(UI.universalCtrl.setFpsCap) == "function" then
+            local meta = type(UI.universalCtrl.getPerfMeta) == "function" and UI.universalCtrl.getPerfMeta() or nil
+            if type(meta) == "table" and tostring(meta.fpsCap) == "15" then
+                pcall(UI.universalCtrl.setFpsCap, "60")
+            end
         end
         PerfService.setUniversalController(UI.universalCtrl)
     end

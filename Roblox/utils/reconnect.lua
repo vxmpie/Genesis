@@ -175,7 +175,8 @@ local function sendDashboardHeartbeat(status, extra)
                     Timeout = 3,
                 })
             end)
-            local okStatus = okReq and (resp == nil or type(resp) ~= "table" or (tonumber(resp.StatusCode or resp.status) or 200) < 400)
+            local statusCode = type(resp) == "table" and (tonumber(resp.StatusCode or resp.status) or 0) or 0
+            local okStatus = okReq and type(resp) == "table" and resp.Success ~= false and statusCode >= 200 and statusCode < 400
             if okStatus then
                 runtimeState.hbFailStreak = 0
             else

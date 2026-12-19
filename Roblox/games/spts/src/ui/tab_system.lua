@@ -41,8 +41,11 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Clear Workspace DropVFX clones and hide real XP frames", function(val)
+    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Suppress Workspace DropVFX clones and hide real XP frames", function(val)
         PerfService.applyHideDropVfx(val)
+    end)
+    Theme.addToggle(perfBox, "perf_silence_game_popups", "Silence Game Popups (Server)", "Opt-in toggle to silence server-side damage/XP popups and rank FX", function(val)
+        TrainService.applySilencePopupSettings(val)
     end)
     Theme.addToggle(perfBox, "perf_extreme_afk", "Extreme AFK Mode", "Combine effects cleaner, low lighting, and Hide Other Players", function(val)
         PerfService.applyExtremeAfk(val)
@@ -137,16 +140,16 @@ local function buildDiagnosticsSubTab(ctx, box)
             hub:notify("Diagnostics", ok and "Copied summary to clipboard" or "Clipboard unavailable", 3, ok and "check" or "alert-triangle")
         end,
     }, {
-        Text = "Force GC",
-        Tooltip = "Run Lua garbage collection now and report freed memory",
+        Text = "Purge RAM",
+        Tooltip = "Purge runtime VFX/caches and report real memory delta",
         Func = function()
-            local okBefore, beforeKb = pcall(collectgarbage, "count")
-            pcall(collectgarbage, "collect")
-            local okAfter, afterKb = pcall(collectgarbage, "count")
-            local freedMb = (okBefore and okAfter and type(beforeKb) == "number" and type(afterKb) == "number")
-                and math.max(0, (beforeKb - afterKb) / 1024)
-                or 0
-            hub:notify("Memory", string.format("GC complete (freed %.2f MB)", freedMb), 3, "cpu")
+            local res = PerfService.purgeRuntimeGarbage()
+            hub:notify(
+                "Memory",
+                string.format("Purged %d items (%.1f -> %.1f MB, freed %.1f MB)", res.cleaned or 0, res.beforeMb or 0, res.afterMb or 0, res.freedMb or 0),
+                3,
+                "cpu"
+            )
         end,
     })
 end

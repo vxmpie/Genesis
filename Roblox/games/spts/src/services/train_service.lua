@@ -2359,6 +2359,7 @@ function TrainService.getPrivateServerInfo(forceRefresh)
         return privateServerState.cachedInfo
     end
     local info = {
+        hasData = false,
         isReserved = false,
         serverType = "Public",
         joinCode = "",
@@ -2379,15 +2380,16 @@ function TrainService.getPrivateServerInfo(forceRefresh)
         local mods = ReplicatedStorage:FindFirstChild("Modules")
         local modInst = mods and mods:FindFirstChild("PrivateServer_Module") or nil
         if modInst and modInst:IsA("ModuleScript") then
-            local okReq, psMod = pcall(require, modInst)
-            if okReq and type(psMod) == "table" and type(psMod.VipServer_Data) == "table" then
-                local vip = psMod.VipServer_Data
-                info.serverType = tostring(vip.ServerType or "Public")
-                info.isReserved = info.serverType == "Reserved"
-                info.joinCode = type(vip.JoinCode) == "string" and vip.JoinCode or (vip.JoinCode ~= nil and tostring(vip.JoinCode) or "")
-                info.hostId = tonumber(vip.HostId) or 0
-                info.isLocked = vip.IsLocked == true
-            end
+                local okReq, psMod = pcall(require, modInst)
+                if okReq and type(psMod) == "table" and type(psMod.VipServer_Data) == "table" then
+                    local vip = psMod.VipServer_Data
+                    info.hasData = true
+                    info.serverType = tostring(vip.ServerType or "Public")
+                    info.isReserved = info.serverType == "Reserved"
+                    info.joinCode = type(vip.JoinCode) == "string" and vip.JoinCode or (vip.JoinCode ~= nil and tostring(vip.JoinCode) or "")
+                    info.hostId = tonumber(vip.HostId) or 0
+                    info.isLocked = vip.IsLocked == true
+                end
         end
     end)
     if prevId ~= nil and type(setId) == "function" then
@@ -2434,6 +2436,9 @@ local function stepPrivateServerFortress()
     if not privateServerState.rejoinAttempted
         and _G.GenesisFromTeleport == true
         and Config.get("surv_private_auto_rejoin") == true
+        and State.isSaveLoaded()
+        and (os.clock() - (tonumber(State.startedAt) or 0)) >= 6.0
+        and (info.hasData == true or game.PrivateServerId == "")
     then
         privateServerState.rejoinAttempted = true
         local saved = readSavedPrivateServer()
@@ -2792,7 +2797,27 @@ function TrainService.stepBootAndNotices()
         if (now - lastRestartClaimAt) >= 2.0 then
             lastRestartClaimAt = now
             local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
-            if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
+            local function clickRestartBtn(btn)
+                if not btn or not btn:IsA("GuiButton") then
+                    return
+                end
+                local fired = false
+                if type(getconnections) == "function" then
+                    local okC, conns = pcall(getconnections, btn.Activated)
+                    if okC and type(conns) == "table" and #conns > 0 then
+                        for _, conn in ipairs(conns) do
+                            pcall(function()
+                                conn:Fire()
+                            end)
+                        end
+                        fired = true
+                    end
+                end
+                if not fired and type(firesignal) == "function" then
+                    pcall(firesignal, btn.Activated)
+                end
+            end
+            local function fireRestartClaim()
                 pcall(function()
                     local ev = ReplicatedStorage:FindFirstChild("RestartNoticeEvent")
                     if ev and ev:IsA("RemoteEvent") then
@@ -2801,10 +2826,31 @@ function TrainService.stepBootAndNotices()
                 end)
                 Watcher.recordAction("BOOT", "Claimed RestartNoticeEvent reward")
             end
-            pcall(function()
-                restartGui.Enabled = false
-            end)
-            Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+            if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
+                fireRestartClaim()
+                pcall(function()
+                    restartGui.Enabled = false
+                end)
+                Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+            else
+                clickRestartBtn(okBtn)
+                task.delay(0.25, function()
+                    if not restartGui or not restartGui.Parent then
+                        return
+                    end
+                    local postBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
+                    if postBtn and postBtn:IsA("TextButton") and string.lower(tostring(postBtn.Text or "")) == "claim" then
+                        fireRestartClaim()
+                        clickRestartBtn(postBtn)
+                    end
+                    if restartGui.Enabled then
+                        pcall(function()
+                            restartGui.Enabled = false
+                        end)
+                        Watcher.recordAction("BOOT", "Dismissed RestartNoticeGui")
+                    end
+                end)
+            end
         end
     end
 
@@ -2893,6 +2939,52 @@ function TrainService.syncOptimalGameSettingsIfNeeded()
     return sent
 end
 
+local SILENCE_POPUP_SERVER_SETTINGS = {
+    { "DmgToOpp", false },
+    { "DmgToSelf", false },
+    { "FSXpTxt", false },
+    { "BTXpTxt", false },
+    { "PPXpTxt", false },
+    { "MSXpTxt", false },
+    { "JFXpTxt", false },
+    { "Show_TAR_BbGui", false },
+    { "HideRankFx", true },
+}
+
+function TrainService.applySilencePopupSettings(silenceEnabled)
+    local silence = silenceEnabled == true
+    local data = State.getClientData()
+    local curSettings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+    if not curSettings then
+        return 0
+    end
+    local pending = {}
+    for _, pair in ipairs(SILENCE_POPUP_SERVER_SETTINGS) do
+        local key = pair[1]
+        local targetVal = silence and pair[2] or (not pair[2])
+        if curSettings[key] ~= nil and curSettings[key] ~= targetVal then
+            table.insert(pending, { key, targetVal })
+        end
+    end
+    local total = #pending
+    if total == 0 then
+        return 0
+    end
+    task.spawn(function()
+        local sent = 0
+        for idx, pair in ipairs(pending) do
+            if State.fireRemote({ "Setting", pair[1], pair[2] }) then
+                sent = sent + 1
+            end
+            if idx < total then
+                task.wait(0.25)
+            end
+        end
+        Watcher.recordAction("PERF", string.format("%s %d server popup settings", silence and "Silenced" or "Restored", sent))
+    end)
+    return total
+end
+
 local function isEmitterActive(inst)
     if inst:IsA("ParticleEmitter") then
         return inst.Enabled == true and (tonumber(inst.Rate) or 0) > 0
@@ -2959,7 +3051,7 @@ end
 
 local function isAuraCurrentlyVisible()
     local data = State.getClientData()
-    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideAura == true then
+    if type(data) == "table" and type(data.Settings) == "table" and data.Settings.AuraConcealed == true then
         return false
     end
     local info = TrainService.inspectCharacterAuras()
@@ -3669,22 +3761,24 @@ function TrainService.stepConcurrentMsJf()
     lastMsJfAt = now
     local curMs = State.getStat("MS")
     local curJf = State.getStat("JF")
-    if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
-        if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
-            concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
-            if concurrentMsJfState.zeroStreak >= 5 then
-                concurrentMsJfState.backoffUntil = now + 30
+    if doMs then
+        if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
+            if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
+                concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+                if concurrentMsJfState.zeroStreak >= 5 then
+                    concurrentMsJfState.backoffUntil = now + 30
+                    concurrentMsJfState.zeroStreak = 0
+                    concurrentMsJfState.lastMs = curMs
+                    concurrentMsJfState.lastJf = curJf
+                    return
+                end
+            else
                 concurrentMsJfState.zeroStreak = 0
-                concurrentMsJfState.lastMs = curMs
-                concurrentMsJfState.lastJf = curJf
-                return
             end
-        else
-            concurrentMsJfState.zeroStreak = 0
         end
+        concurrentMsJfState.lastMs = curMs
+        concurrentMsJfState.lastJf = curJf
     end
-    concurrentMsJfState.lastMs = curMs
-    concurrentMsJfState.lastJf = curJf
     verifyPendingLegWeight()
     ensureDesiredLegWeight()
     if doMs then

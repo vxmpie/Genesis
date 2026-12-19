@@ -1,8 +1,10 @@
 -- --- Services ---
+local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local StarterGui = game:GetService("StarterGui")
+local Stats = game:GetService("Stats")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
@@ -12,11 +14,18 @@ local Watcher = require("watcher")
 
 -- --- Constants ---
 local XP_FRAME_NAMES = {
+    FSXpFrame = true,
+    BTXpFrame = true,
+    MSXpFrame = true,
+    JFXpFrame = true,
     PPXpFrame = true,
-    BT_XpFrame = true,
-    FS_XpFrame = true,
-    MS_XpFrame = true,
-    JF_XpFrame = true,
+}
+
+local SKILL_DEBRIS_NAMES = {
+    PhysicsDebrisScatter = true,
+    ShockwaveRing = true,
+    LightningPart = true,
+    ImpactFlash = true,
 }
 
 -- --- Module ---
@@ -24,17 +33,25 @@ local PerfService = {}
 
 local LocalPlayer = Players.LocalPlayer
 local effectsConn = nil
+local specialVfxConn = nil
+local chainLinksConn = nil
+local wsFolderConn = nil
 local wsDropConn = nil
 local sgConn = nil
 local pgLowHpConn = nil
 local lowHpEnabledConn = nil
 local privacyCharConn = nil
+local privacyDescConn = nil
 local universalCtrl = nil
 local toggleSyncFn = nil
 local notifier = nil
 local nukedCount = 0
 local suppressedEffects = setmetatable({}, { __mode = "k" })
+local effectExpiryQueue = {}
+local dropConnQueue = {}
 local savedLighting = nil
+local savedMapFx = setmetatable({}, { __mode = "k" })
+local savedFpsCapBefore3d = "60"
 local potatoApplied = false
 local renderDisabled = false
 local privacyApplied = false
@@ -42,6 +59,7 @@ local vfxNukeApplied = false
 local hideDropVfxApplied = false
 local lowHpActive = false
 local lastGcStepAt = 0
+local lastChainPurgeAt = 0
 
 -- --- Helpers ---
 local function notify(title, msg, dur, icon)
@@ -55,8 +73,17 @@ function PerfService.setNotifier(fn)
 end
 
 local function applyFpsCapFor3d(disabled)
+    if disabled and universalCtrl and type(universalCtrl.getPerfMeta) == "function" then
+        local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+        if okMeta and type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15" then
+            savedFpsCapBefore3d = tostring(meta.fpsCap)
+        end
+    end
     local capStr = disabled and "15" or "60"
-    local capNum = disabled and 15 or 60
+    if (not disabled) and savedFpsCapBefore3d ~= nil and tostring(savedFpsCapBefore3d) ~= "15" then
+        capStr = tostring(savedFpsCapBefore3d)
+    end
+    local capNum = disabled and 15 or (tonumber(capStr) or 60)
     if universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, capStr)
     elseif type(setfpscap) == "function" then
@@ -68,9 +95,17 @@ function PerfService.setUniversalController(ctrl)
     universalCtrl = ctrl
     if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, "15")
+    elseif renderDisabled == false and universalCtrl and type(universalCtrl.setFpsCap) == "function" and type(universalCtrl.getPerfMeta) == "function" then
+        local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+        if okMeta and type(meta) == "table" and tostring(meta.fpsCap) == "15" then
+            pcall(universalCtrl.setFpsCap, (savedFpsCapBefore3d and tostring(savedFpsCapBefore3d) ~= "15") and tostring(savedFpsCapBefore3d) or "60")
+        end
     end
     if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
         pcall(universalCtrl.setHidePlayers, true)
+    end
+    if potatoApplied == true and universalCtrl and type(universalCtrl.setLowGfx) == "function" then
+        pcall(universalCtrl.setLowGfx, true)
     end
 end
 
@@ -79,6 +114,14 @@ function PerfService.setToggleSync(fn)
 end
 
 -- --- VFX & Effects Nuker ---
+local function shouldVfxNuke()
+    return Config.get("perf_vfx_nuke") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function shouldHideDropVfx()
+    return Config.get("perf_hide_drop_vfx") == true or Config.get("perf_extreme_afk") == true
+end
+
 local function isDodgeTrackingActive()
     return Config.get("cb_mob_auto_dodge") == true
         or Config.get("surv_ui_dodge") == true
@@ -96,8 +139,22 @@ local function suppressSingleVisual(obj)
         or obj:IsA("Fire")
         or obj:IsA("Smoke")
         or obj:IsA("Sparkles")
+        or obj:IsA("BillboardGui")
+        or obj:IsA("SurfaceGui")
+        or obj:IsA("Highlight")
     then
         obj.Enabled = false
+    elseif obj:IsA("Decal") or obj:IsA("Texture") then
+        obj.Transparency = 1
+    elseif obj:IsA("Sound") then
+        obj.Volume = 0
+        obj.Playing = false
+        pcall(function()
+            obj:Stop()
+        end)
+    elseif obj:IsA("Explosion") then
+        obj.Visible = false
+        obj.BlastRadius = 0
     end
 end
 
@@ -118,57 +175,100 @@ end
 local function cleanSpecialFolder(folderName)
     local folder = Workspace:FindFirstChild(folderName)
     if not folder then
-        return
+        return 0
     end
+    local count = 0
     for _, child in ipairs(folder:GetChildren()) do
         pcall(function()
             child:Destroy()
             nukedCount = nukedCount + 1
+            count = count + 1
         end)
     end
+    return count
 end
 
-local function cleanEffectsFolder()
-    local effects = Workspace:FindFirstChild("Effects")
-    if effects then
-        local dodgeActive = isDodgeTrackingActive()
-        for _, child in ipairs(effects:GetChildren()) do
-            if dodgeActive then
-                suppressEffectVisuals(child)
-            else
-                pcall(function()
-                    child:Destroy()
-                    nukedCount = nukedCount + 1
-                end)
-            end
+local function cleanDirectSkillDebris()
+    local count = 0
+    for _, child in ipairs(Workspace:GetChildren()) do
+        if SKILL_DEBRIS_NAMES[child.Name] then
+            pcall(function()
+                child:Destroy()
+                nukedCount = nukedCount + 1
+                count = count + 1
+            end)
         end
     end
-    if Config.get("perf_vfx_nuke") == true or Config.get("perf_extreme_afk") == true then
-        cleanSpecialFolder("SpecialSkillVFX_Local")
-        cleanSpecialFolder("SpecialChainLinks")
-    end
+    return count
 end
 
-function PerfService.applyVfxNuke(enabled)
-    local target = enabled == true
-    if target == vfxNukeApplied and ((not target) or effectsConn ~= nil) then
-        return
-    end
-    vfxNukeApplied = target
-    if effectsConn then
-        pcall(function()
-            effectsConn:Disconnect()
-        end)
-        effectsConn = nil
-    end
-    if not target then
-        return
-    end
-    cleanEffectsFolder()
+local function sweepEffectExpiryQueue(now)
     local effects = Workspace:FindFirstChild("Effects")
-    if effects then
-        effectsConn = effects.ChildAdded:Connect(function(child)
-            if Config.get("perf_vfx_nuke") ~= true then
+    local writeIdx = 1
+    local count = 0
+    for readIdx = 1, #effectExpiryQueue do
+        local entry = effectExpiryQueue[readIdx]
+        local inst = entry and entry.inst
+        if (not inst) or (not inst.Parent) then
+            count = count + 1
+        elseif now >= entry.expireAt then
+            if effects and inst.Parent == effects then
+                pcall(function()
+                    inst:Destroy()
+                end)
+            end
+            count = count + 1
+        else
+            effectExpiryQueue[writeIdx] = entry
+            writeIdx = writeIdx + 1
+        end
+    end
+    for i = writeIdx, #effectExpiryQueue do
+        effectExpiryQueue[i] = nil
+    end
+    return count
+end
+
+local function sweepDropConnQueue(now, forceAll)
+    local writeIdx = 1
+    local count = 0
+    for readIdx = 1, #dropConnQueue do
+        local entry = dropConnQueue[readIdx]
+        local inst = entry and entry.inst
+        if forceAll or (not inst) or (not inst.Parent) or now >= entry.expireAt then
+            if entry and entry.conn then
+                pcall(function()
+                    entry.conn:Disconnect()
+                end)
+            end
+            count = count + 1
+        else
+            dropConnQueue[writeIdx] = entry
+            writeIdx = writeIdx + 1
+        end
+    end
+    for i = writeIdx, #dropConnQueue do
+        dropConnQueue[i] = nil
+    end
+    return count
+end
+
+local function attachSpecialFolderListener(folder)
+    if not folder or not folder.Parent then
+        return
+    end
+    local name = folder.Name
+    if name == "SpecialSkillVFX_Local" then
+        if specialVfxConn and specialVfxConn.Connected then
+            return
+        end
+        if specialVfxConn then
+            pcall(function()
+                specialVfxConn:Disconnect()
+            end)
+        end
+        specialVfxConn = folder.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
                 return
             end
             if isDodgeTrackingActive() then
@@ -177,13 +277,169 @@ function PerfService.applyVfxNuke(enabled)
                         suppressEffectVisuals(child)
                     end
                 end)
-                task.delay(3.5, function()
+            else
+                task.defer(function()
                     pcall(function()
-                        if child and child.Parent == effects then
+                        if child and child.Parent then
                             child:Destroy()
+                            nukedCount = nukedCount + 1
                         end
                     end)
                 end)
+            end
+        end)
+    elseif name == "SpecialChainLinks" then
+        if chainLinksConn and chainLinksConn.Connected then
+            return
+        end
+        if chainLinksConn then
+            pcall(function()
+                chainLinksConn:Disconnect()
+            end)
+        end
+        chainLinksConn = folder.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            task.defer(function()
+                pcall(function()
+                    if child and child.Parent then
+                        if isDodgeTrackingActive() then
+                            suppressEffectVisuals(child)
+                        else
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end
+                end)
+            end)
+        end)
+    end
+end
+
+local function ensureSpecialFolderListeners()
+    if not shouldVfxNuke() then
+        return
+    end
+    local sv = Workspace:FindFirstChild("SpecialSkillVFX_Local")
+    if sv then
+        attachSpecialFolderListener(sv)
+    end
+    local cl = Workspace:FindFirstChild("SpecialChainLinks")
+    if cl then
+        attachSpecialFolderListener(cl)
+    end
+    if not (wsFolderConn and wsFolderConn.Connected) then
+        if wsFolderConn then
+            pcall(function()
+                wsFolderConn:Disconnect()
+            end)
+        end
+        wsFolderConn = Workspace.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            local n = child.Name
+            if n == "SpecialSkillVFX_Local" or n == "SpecialChainLinks" then
+                attachSpecialFolderListener(child)
+            elseif SKILL_DEBRIS_NAMES[n] then
+                task.defer(function()
+                    pcall(function()
+                        if child and child.Parent then
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end)
+                end)
+            end
+        end)
+    end
+end
+
+local function disconnectVfxListeners()
+    if effectsConn then
+        pcall(function()
+            effectsConn:Disconnect()
+        end)
+        effectsConn = nil
+    end
+    if specialVfxConn then
+        pcall(function()
+            specialVfxConn:Disconnect()
+        end)
+        specialVfxConn = nil
+    end
+    if chainLinksConn then
+        pcall(function()
+            chainLinksConn:Disconnect()
+        end)
+        chainLinksConn = nil
+    end
+    if wsFolderConn then
+        pcall(function()
+            wsFolderConn:Disconnect()
+        end)
+        wsFolderConn = nil
+    end
+end
+
+local function cleanEffectsFolder()
+    local cleaned = 0
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        local dodgeActive = isDodgeTrackingActive()
+        for _, child in ipairs(effects:GetChildren()) do
+            if dodgeActive then
+                suppressEffectVisuals(child)
+                cleaned = cleaned + 1
+            else
+                pcall(function()
+                    child:Destroy()
+                    nukedCount = nukedCount + 1
+                    cleaned = cleaned + 1
+                end)
+            end
+        end
+    end
+    if shouldVfxNuke() then
+        cleaned = cleaned + cleanSpecialFolder("SpecialSkillVFX_Local")
+        cleaned = cleaned + cleanSpecialFolder("SpecialChainLinks")
+        cleaned = cleaned + cleanDirectSkillDebris()
+    end
+    return cleaned
+end
+
+function PerfService.applyVfxNuke(enabled)
+    local target = enabled == true
+    if target == vfxNukeApplied and ((not target) or (effectsConn ~= nil and effectsConn.Connected)) then
+        if target then
+            ensureSpecialFolderListeners()
+        end
+        return
+    end
+    vfxNukeApplied = target
+    disconnectVfxListeners()
+    if not target then
+        return
+    end
+    cleanEffectsFolder()
+    ensureSpecialFolderListeners()
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        effectsConn = effects.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            if isDodgeTrackingActive() then
+                task.defer(function()
+                    if child and child.Parent then
+                        suppressEffectVisuals(child)
+                    end
+                end)
+                table.insert(effectExpiryQueue, {
+                    inst = child,
+                    expireAt = os.clock() + 3.5,
+                })
             else
                 task.defer(function()
                     pcall(function()
@@ -230,13 +486,31 @@ local function isDropVfxInstance(inst)
     return false
 end
 
+local function suppressDropVfxInstance(inst)
+    if not inst or not inst.Parent then
+        return
+    end
+    suppressEffectVisuals(inst)
+    local okConn, conn = pcall(function()
+        return inst.DescendantAdded:Connect(function(desc)
+            if desc and desc.Parent and shouldHideDropVfx() then
+                pcall(suppressSingleVisual, desc)
+            end
+        end)
+    end)
+    if okConn and conn then
+        table.insert(dropConnQueue, {
+            inst = inst,
+            conn = conn,
+            expireAt = os.clock() + 4.0,
+        })
+    end
+end
+
 local function cleanWorkspaceDropVfx()
     for _, child in ipairs(Workspace:GetChildren()) do
         if isDropVfxInstance(child) then
-            pcall(function()
-                child:Destroy()
-                nukedCount = nukedCount + 1
-            end)
+            suppressDropVfxInstance(child)
         end
     end
 end
@@ -338,9 +612,42 @@ local function suppressLowHealthGui(hide)
     end)
 end
 
+local function attachScreenGuiConn()
+    if sgConn and sgConn.Connected then
+        return
+    end
+    if sgConn then
+        pcall(function()
+            sgConn:Disconnect()
+        end)
+        sgConn = nil
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if sg then
+        sgConn = sg.ChildAdded:Connect(function(child)
+            if not shouldHideDropVfx() then
+                return
+            end
+            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
+                pcall(function()
+                    child.Visible = false
+                end)
+            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
+                pcall(function()
+                    child.Visible = false
+                end)
+            end
+        end)
+    end
+end
+
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
-    if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and sgConn ~= nil)) then
+    if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and wsDropConn.Connected)) then
+        if target then
+            attachScreenGuiConn()
+        end
         suppressLowHealthGui(shouldSuppressLowHealth())
         return
     end
@@ -358,6 +665,7 @@ function PerfService.applyHideDropVfx(enabled)
         sgConn = nil
     end
     if not target then
+        sweepDropConnQueue(os.clock(), true)
         suppressScreenGuiPopups(false)
         suppressLowHealthGui(shouldSuppressLowHealth())
         return
@@ -368,61 +676,114 @@ function PerfService.applyHideDropVfx(enabled)
     suppressLowHealthGui(true)
 
     wsDropConn = Workspace.ChildAdded:Connect(function(child)
-        if Config.get("perf_hide_drop_vfx") == true and isDropVfxInstance(child) then
+        if shouldHideDropVfx() and isDropVfxInstance(child) then
             task.defer(function()
-                pcall(function()
-                    if child and child.Parent then
-                        child:Destroy()
-                        nukedCount = nukedCount + 1
-                    end
-                end)
+                if child and child.Parent then
+                    suppressDropVfxInstance(child)
+                end
             end)
         end
     end)
 
+    attachScreenGuiConn()
+end
+
+-- --- Streamer Privacy Mode ---
+local PRIVACY_HRP_TAGS = {
+    SPTS_PN_BG = true,
+    SPTS_RK_BG = true,
+    SPTS_LT_BG = true,
+}
+
+local function setKillLogGuiVisible(visible)
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    local sg = pg and pg:FindFirstChild("ScreenGui")
-    if sg then
-        sgConn = sg.ChildAdded:Connect(function(child)
-            if Config.get("perf_hide_drop_vfx") ~= true then
-                return
-            end
-            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
-                pcall(function()
-                    child.Visible = false
-                end)
-            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
-                pcall(function()
-                    child.Visible = false
-                end)
-            end
+    local killLogBg = pg and pg:FindFirstChild("KillLog_BG")
+    if killLogBg and killLogBg:IsA("GuiObject") then
+        pcall(function()
+            killLogBg.Visible = visible
+        end)
+    elseif killLogBg and killLogBg:IsA("ScreenGui") then
+        pcall(function()
+            killLogBg.Enabled = visible
         end)
     end
 end
 
--- --- Streamer Privacy Mode ---
 local function setOverheadTagsVisible(char, visible)
-    if not char then
-        return
-    end
-    local head = char:FindFirstChild("Head")
-    if head then
-        for _, child in ipairs(head:GetChildren()) do
-            if child:IsA("BillboardGui") or string.find(string.lower(child.Name), "nametag", 1, true) then
-                pcall(function()
-                    if child:IsA("BillboardGui") then
+    if char then
+        local head = char:FindFirstChild("Head")
+        if head then
+            for _, child in ipairs(head:GetChildren()) do
+                if child:IsA("BillboardGui") or string.find(string.lower(child.Name), "nametag", 1, true) then
+                    pcall(function()
+                        if child:IsA("BillboardGui") then
+                            child.Enabled = visible
+                        end
+                    end)
+                end
+            end
+        end
+        local hrp = char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            for _, child in ipairs(hrp:GetChildren()) do
+                if PRIVACY_HRP_TAGS[child.Name] and child:IsA("BillboardGui") then
+                    pcall(function()
                         child.Enabled = visible
-                    end
+                    end)
+                end
+            end
+        end
+        for _, child in ipairs(char:GetChildren()) do
+            if child:IsA("BillboardGui") then
+                pcall(function()
+                    child.Enabled = visible
                 end)
             end
         end
     end
-    for _, child in ipairs(char:GetChildren()) do
-        if child:IsA("BillboardGui") then
-            pcall(function()
-                child.Enabled = visible
-            end)
-        end
+    setKillLogGuiVisible(visible)
+end
+
+local function disconnectPrivacyConns()
+    if privacyCharConn then
+        pcall(function()
+            privacyCharConn:Disconnect()
+        end)
+        privacyCharConn = nil
+    end
+    if privacyDescConn then
+        pcall(function()
+            privacyDescConn:Disconnect()
+        end)
+        privacyDescConn = nil
+    end
+end
+
+local function bindPrivacyCharDesc(char)
+    if privacyDescConn then
+        pcall(function()
+            privacyDescConn:Disconnect()
+        end)
+        privacyDescConn = nil
+    end
+    if not char or not privacyApplied then
+        return
+    end
+    local ok, conn = pcall(function()
+        return char.DescendantAdded:Connect(function(desc)
+            if privacyApplied and desc and desc:IsA("BillboardGui") then
+                if PRIVACY_HRP_TAGS[desc.Name]
+                    or (desc.Parent and (desc.Parent.Name == "Head" or desc.Parent == char))
+                then
+                    pcall(function()
+                        desc.Enabled = false
+                    end)
+                end
+            end
+        end)
+    end)
+    if ok then
+        privacyDescConn = conn
     end
 end
 
@@ -432,15 +793,15 @@ function PerfService.applyStreamerPrivacy(enabled)
         return
     end
     privacyApplied = target
-    if privacyCharConn then
-        pcall(function()
-            privacyCharConn:Disconnect()
-        end)
-        privacyCharConn = nil
-    end
+    disconnectPrivacyConns()
 
     if LocalPlayer and LocalPlayer.Character then
         setOverheadTagsVisible(LocalPlayer.Character, not privacyApplied)
+        if privacyApplied then
+            bindPrivacyCharDesc(LocalPlayer.Character)
+        end
+    else
+        setKillLogGuiVisible(not privacyApplied)
     end
 
     pcall(function()
@@ -457,6 +818,9 @@ function PerfService.applyStreamerPrivacy(enabled)
 
     if privacyApplied and LocalPlayer then
         privacyCharConn = LocalPlayer.CharacterAdded:Connect(function(char)
+            if privacyApplied then
+                bindPrivacyCharDesc(char)
+            end
             task.delay(1.0, function()
                 if privacyApplied then
                     setOverheadTagsVisible(char, false)
@@ -495,7 +859,23 @@ local function captureLighting()
         FogEnd = Lighting.FogEnd,
         Brightness = Lighting.Brightness,
         Effects = {},
+        QualityLevel = nil,
+        Terrain = nil,
     }
+    pcall(function()
+        savedLighting.QualityLevel = settings().Rendering.QualityLevel
+    end)
+    pcall(function()
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            savedLighting.Terrain = {
+                WaterWaveSize = terrain.WaterWaveSize,
+                WaterWaveSpeed = terrain.WaterWaveSpeed,
+                WaterReflectance = terrain.WaterReflectance,
+                WaterTransparency = terrain.WaterTransparency,
+            }
+        end
+    end)
     for _, child in ipairs(Lighting:GetChildren()) do
         if child:IsA("PostEffect") then
             savedLighting.Effects[child] = child.Enabled
@@ -516,8 +896,99 @@ local function restoreLighting()
                 eff.Enabled = wasEnabled
             end
         end
+        if savedLighting.QualityLevel ~= nil then
+            pcall(function()
+                settings().Rendering.QualityLevel = savedLighting.QualityLevel
+            end)
+        end
+        if savedLighting.Terrain then
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = savedLighting.Terrain.WaterWaveSize
+                terrain.WaterWaveSpeed = savedLighting.Terrain.WaterWaveSpeed
+                terrain.WaterReflectance = savedLighting.Terrain.WaterReflectance
+                terrain.WaterTransparency = savedLighting.Terrain.WaterTransparency
+            end
+        end
     end)
     savedLighting = nil
+end
+
+local function disableFxTree(root)
+    if not root then
+        return
+    end
+    local function handle(inst)
+        if inst:IsA("Light")
+            or inst:IsA("ParticleEmitter")
+            or inst:IsA("Beam")
+            or inst:IsA("Trail")
+            or inst:IsA("Fire")
+            or inst:IsA("Smoke")
+            or inst:IsA("Sparkles")
+        then
+            if savedMapFx[inst] == nil then
+                savedMapFx[inst] = inst.Enabled
+            end
+            inst.Enabled = false
+        end
+    end
+    pcall(handle, root)
+    for _, desc in ipairs(root:GetDescendants()) do
+        pcall(handle, desc)
+    end
+end
+
+local function applyModernNightAndMapKillSwitch()
+    pcall(RunService.UnbindFromRenderStep, RunService, "Modern_NightGrade")
+    for _, tag in ipairs({ "Modern_StreetLight", "Modern_Lantern" }) do
+        pcall(function()
+            for _, tagged in ipairs(CollectionService:GetTagged(tag)) do
+                disableFxTree(tagged)
+            end
+        end)
+    end
+    local map = Workspace:FindFirstChild("Map")
+    if map then
+        task.spawn(function()
+            local descendants = map:GetDescendants()
+            for i = 1, #descendants do
+                if not potatoApplied then
+                    return
+                end
+                local inst = descendants[i]
+                if inst:IsA("Light")
+                    or inst:IsA("ParticleEmitter")
+                    or inst:IsA("Beam")
+                    or inst:IsA("Trail")
+                    or inst:IsA("Fire")
+                    or inst:IsA("Smoke")
+                    or inst:IsA("Sparkles")
+                then
+                    pcall(function()
+                        if savedMapFx[inst] == nil then
+                            savedMapFx[inst] = inst.Enabled
+                        end
+                        inst.Enabled = false
+                    end)
+                end
+                if (i % 400) == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
+end
+
+local function restoreMapFx()
+    for inst, wasEnabled in pairs(savedMapFx) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Enabled = wasEnabled
+            end)
+        end
+        savedMapFx[inst] = nil
+    end
 end
 
 function PerfService.applyExtremeAfk(enabled)
@@ -537,14 +1008,24 @@ function PerfService.applyExtremeAfk(enabled)
                 end
             end
         end)
-        Config.set("perf_vfx_nuke", true)
-        Config.set("perf_hide_drop_vfx", true)
+        pcall(function()
+            settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+        end)
+        pcall(function()
+            local terrain = Workspace:FindFirstChildOfClass("Terrain")
+            if terrain then
+                terrain.WaterWaveSize = 0
+                terrain.WaterWaveSpeed = 0
+                terrain.WaterReflectance = 0
+                terrain.WaterTransparency = 1
+            end
+        end)
+        applyModernNightAndMapKillSwitch()
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
         suppressLowHealthGui(true)
-        if type(toggleSyncFn) == "function" then
-            pcall(toggleSyncFn, "perf_vfx_nuke", true)
-            pcall(toggleSyncFn, "perf_hide_drop_vfx", true)
+        if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
+            pcall(universalCtrl.setLowGfx, true)
         end
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
             pcall(universalCtrl.setHidePlayers, true)
@@ -553,12 +1034,68 @@ function PerfService.applyExtremeAfk(enabled)
         notify("Extreme AFK", "Potato Mode & VFX Nuker enabled", 3, "cpu")
     else
         restoreLighting()
+        restoreMapFx()
+        PerfService.applyVfxNuke(Config.get("perf_vfx_nuke") == true)
+        PerfService.applyHideDropVfx(Config.get("perf_hide_drop_vfx") == true)
         suppressLowHealthGui(shouldSuppressLowHealth())
+        if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
+            pcall(universalCtrl.setLowGfx, false)
+        end
         if universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
             pcall(universalCtrl.setHidePlayers, false)
         end
         Watcher.recordAction("PERF", "Extreme AFK / Potato Mode disabled")
     end
+end
+
+-- --- Runtime Memory Purger ---
+local function readTotalMemoryMb()
+    local ok, mb = pcall(function()
+        return Stats:GetTotalMemoryUsageMb()
+    end)
+    if ok and type(mb) == "number" then
+        return mb
+    end
+    return 0
+end
+
+function PerfService.purgeRuntimeGarbage()
+    local beforeMb = readTotalMemoryMb()
+    local now = os.clock()
+    local cleaned = 0
+    cleaned = cleaned + cleanSpecialFolder("SpecialSkillVFX_Local")
+    cleaned = cleaned + cleanSpecialFolder("SpecialChainLinks")
+    cleaned = cleaned + cleanDirectSkillDebris()
+    cleaned = cleaned + sweepEffectExpiryQueue(now)
+    cleaned = cleaned + sweepDropConnQueue(now, false)
+    local effects = Workspace:FindFirstChild("Effects")
+    if effects then
+        local dodgeActive = isDodgeTrackingActive()
+        for _, child in ipairs(effects:GetChildren()) do
+            if dodgeActive then
+                suppressEffectVisuals(child)
+            else
+                pcall(function()
+                    child:Destroy()
+                    nukedCount = nukedCount + 1
+                    cleaned = cleaned + 1
+                end)
+            end
+        end
+    end
+    for inst in pairs(suppressedEffects) do
+        if not inst or not inst.Parent then
+            suppressedEffects[inst] = nil
+            cleaned = cleaned + 1
+        end
+    end
+    local afterMb = readTotalMemoryMb()
+    return {
+        beforeMb = beforeMb,
+        afterMb = afterMb,
+        freedMb = math.max(0, beforeMb - afterMb),
+        cleaned = cleaned,
+    }
 end
 
 -- --- Lifecycle ---
@@ -581,12 +1118,24 @@ function PerfService.init()
 end
 
 function PerfService.stepFast()
-    if Config.get("perf_vfx_nuke") == true and not effectsConn then
-        PerfService.applyVfxNuke(true)
+    local now = os.clock()
+    if shouldVfxNuke() then
+        if not effectsConn or not effectsConn.Connected then
+            PerfService.applyVfxNuke(true)
+        else
+            ensureSpecialFolderListeners()
+        end
+        if (now - lastChainPurgeAt) >= 15.0 then
+            lastChainPurgeAt = now
+            cleanSpecialFolder("SpecialChainLinks")
+        end
     end
-    if Config.get("perf_hide_drop_vfx") == true and sgConn == nil then
-        suppressScreenGuiPopups(true)
-        PerfService.applyHideDropVfx(true)
+    if shouldHideDropVfx() then
+        if not wsDropConn or not wsDropConn.Connected then
+            PerfService.applyHideDropVfx(true)
+        else
+            attachScreenGuiConn()
+        end
     end
     if shouldSuppressLowHealth() then
         if (not lowHpActive) or pgLowHpConn == nil then
@@ -595,10 +1144,11 @@ function PerfService.stepFast()
     elseif lowHpActive then
         suppressLowHealthGui(false)
     end
-    local now = os.clock()
+    sweepEffectExpiryQueue(now)
+    sweepDropConnQueue(now, false)
     if (now - lastGcStepAt) >= 60.0 then
         lastGcStepAt = now
-        pcall(collectgarbage, "step", 200)
+        PerfService.purgeRuntimeGarbage()
     end
 end
 
@@ -612,12 +1162,7 @@ function PerfService.getStats()
 end
 
 function PerfService.destroy()
-    if effectsConn then
-        pcall(function()
-            effectsConn:Disconnect()
-        end)
-        effectsConn = nil
-    end
+    disconnectVfxListeners()
     if wsDropConn then
         pcall(function()
             wsDropConn:Disconnect()
@@ -630,18 +1175,25 @@ function PerfService.destroy()
         end)
         sgConn = nil
     end
+    effectExpiryQueue = {}
+    sweepDropConnQueue(os.clock(), true)
     lowHpActive = false
     disconnectLowHealthGuards()
+    disconnectPrivacyConns()
     if privacyApplied then
-        PerfService.applyStreamerPrivacy(false)
-    elseif privacyCharConn then
+        privacyApplied = false
+        if LocalPlayer and LocalPlayer.Character then
+            setOverheadTagsVisible(LocalPlayer.Character, true)
+        else
+            setKillLogGuiVisible(true)
+        end
         pcall(function()
-            privacyCharConn:Disconnect()
+            StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, true)
         end)
-        privacyCharConn = nil
     end
     suppressScreenGuiPopups(false)
     restoreLighting()
+    restoreMapFx()
     if renderDisabled then
         pcall(function()
             RunService:Set3dRenderingEnabled(true)
@@ -656,6 +1208,7 @@ function PerfService.destroy()
     hideDropVfxApplied = false
     potatoApplied = false
     lastGcStepAt = 0
+    lastChainPurgeAt = 0
 end
 
 return PerfService

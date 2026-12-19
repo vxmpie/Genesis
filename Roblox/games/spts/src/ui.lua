@@ -502,6 +502,8 @@ local function attachSettingsTab(hub, ctx, onUnload)
         "u_update_guard_enabled",
         "u_update_guard_autodump",
         "u_update_guard_autopause",
+        "u_fps_cap_slider",
+        "u_hide_players",
     }) do
         addIgnore(proxyKey)
     end
@@ -509,6 +511,15 @@ local function attachSettingsTab(hub, ctx, onUnload)
     local function enforceSptsAuthority()
         if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
             pcall(UI.universalCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
+        end
+        if UI.universalCtrl and type(UI.universalCtrl.setHidePlayers) == "function" then
+            pcall(UI.universalCtrl.setHidePlayers, Config.get("perf_extreme_afk") == true)
+        end
+        if Config.get("perf_3d_disabled") ~= true and UI.universalCtrl and type(UI.universalCtrl.setFpsCap) == "function" then
+            local meta = type(UI.universalCtrl.getPerfMeta) == "function" and UI.universalCtrl.getPerfMeta() or nil
+            if type(meta) == "table" and tostring(meta.fpsCap) == "15" then
+                pcall(UI.universalCtrl.setFpsCap, "60")
+            end
         end
         PerfService.setUniversalController(UI.universalCtrl)
     end

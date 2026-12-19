@@ -791,7 +791,7 @@ function KillLogService.init()
     pollState.uiActive = false
     pollState.initialLoadedRefreshed = false
     pollState.lastKnownDeaths = tonumber(State.deaths) or 0
-    pollState.lastKnownKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
+    pollState.lastKnownKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
     resetSquadOnlineState(0)
     bindRemoteEvents()
     bindSquadRemoteEvents()
@@ -813,7 +813,7 @@ function KillLogService.step()
     end
     local now = os.clock()
     local curDeaths = tonumber(State.deaths) or 0
-    local curKills = (tonumber(State.kills) or 0) + (tonumber(State.repKills) or 0)
+    local curKills = (tonumber(State.repKills) or 0) + (tonumber(State.counterKills) or 0)
     if not pollState.initialLoadedRefreshed then
         pollState.initialLoadedRefreshed = true
         pollState.lastKnownDeaths = curDeaths

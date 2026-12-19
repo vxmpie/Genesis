@@ -162,7 +162,7 @@ function RadarService.inspectPlayer(plr)
     elseif maxHp > 0 then
         local fsOneShot = localFS >= maxHp * 2
         local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
-        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP > enemyInvisPP
+        local ppMelt = hasSoul and enemyInvisPP ~= nil and localPP >= enemyInvisPP * 10
         if fsOneShot or ppMelt then
             if ppMelt and ((not fsOneShot) or localPP > localFS) then
                 verdict = "YOU CAN MELT (PP)"
