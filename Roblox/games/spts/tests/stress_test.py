@@ -4655,7 +4655,7 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.1 Hotfix #4: QuestService SpecialNpc unequip BTWeight + safe QuestTalkBtn Npc match poll",
-        '{ "EquipBTWeight_Request", 0 }' in sn_block
+        '{ "BTWeight_Request", 0 }' in sn_block
         and "local btnWaitDeadline = os.clock() + 0.8" in sn_block
         and 'sg:FindFirstChild("QuestTalkBtn")' in sn_block
         and "candidate.Visible == true" in sn_block
@@ -5042,6 +5042,71 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
     )
 
 
+def test_phase1_v1_35_core_compatibility() -> None:
+    equip_bt_hits = [
+        str(p.relative_to(SPTS_SRC))
+        for p in sorted(SPTS_SRC.rglob("*.lua"))
+        if "EquipBTWeight_Request" in p.read_text(encoding="utf-8")
+    ]
+    check(
+        "Phase 1 v1.35: Zero EquipBTWeight_Request occurrences under src/",
+        len(equip_bt_hits) == 0,
+        ", ".join(equip_bt_hits) or "clean",
+    )
+
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    check(
+        "Phase 1 v1.35: Zero HideRankFx occurrences in train_service.lua",
+        "HideRankFx" not in train_src,
+    )
+
+    boot_block = train_src.split("function TrainService.stepBootAndNotices()", 1)[1].split(
+        "local OPTIMAL_AFK_SETTINGS", 1
+    )[0]
+    check(
+        "Phase 1 v1.35: stepBootAndNotices guards RestartNoticeGui on save-load / hidden / Wait state",
+        "not State.isSaveLoaded()" in boot_block
+        and "okBtn == nil" in boot_block
+        and "okBtn.Visible ~= true" in boot_block
+        and '"wait"' in boot_block
+        and 'State.setDoing("Waiting for Save Data...", "Boot")' in boot_block
+        and boot_block.index("okBtn.Visible ~= true") < boot_block.index("clickRestartBtn(okBtn)"),
+    )
+
+    verify_block = train_src.split("local function verifyPendingLegWeight()", 1)[1].split(
+        "local function handleWarnText(txt)", 1
+    )[0]
+    warn_block = train_src.split("local function handleWarnText(txt)", 1)[1].split(
+        "function TrainService.ensureWarnWatcher()", 1
+    )[0]
+    chain_block = train_src.split("function TrainService.applyBodyChainNow(idx, force)", 1)[1].split(
+        "function TrainService.unequipChainIfNeeded()", 1
+    )[0]
+    check(
+        "Phase 1 v1.35: train_service silent-reject verify, chain bypass removal, & WarnTxt guard",
+        "pending.tier > 0 and liveWeight ~= pending.tier" in verify_block
+        and "isLegWeightWindow" in warn_block
+        and "isEquippingOtherGear" in warn_block
+        and "appliedChainIdx == target and liveTier == 0" not in chain_block
+        and "liveTier == target" in chain_block,
+    )
+
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    use_skill_block = dodge_src.split('elseif evt == "UseSkill" then', 1)[1].split(
+        'elseif evt == "CreateDamageBbGui" then', 1
+    )[0]
+    proj_block = dodge_src.split("local function stepProjectiles(dt)", 1)[1].split(
+        "local function ensureHeartbeat()", 1
+    )[0]
+    check(
+        "Phase 1 v1.35: dodge_service guards UseSkill & trackedProjectiles with isZeroDamageMob",
+        "isZeroDamageMob(mobModel)" in use_skill_block
+        and use_skill_block.index("isZeroDamageMob(mobModel)") < use_skill_block.index("triggerMobMicroBlink(")
+        and "mobModel = mobModel" in dodge_src
+        and "isZeroDamageMob(entry.mobModel)" in proj_block,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.0.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5107,6 +5172,7 @@ def main() -> int:
     test_v7_0_3_instant_escape_and_blitz_floor()
     test_v7_0_4_ui_refresh_survival_and_forensics()
     test_v7_0_5_parallel_blitz_and_bbgui_fix()
+    test_phase1_v1_35_core_compatibility()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

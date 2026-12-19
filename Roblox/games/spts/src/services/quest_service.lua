@@ -1227,7 +1227,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         local data = State.getClientData()
         local liveBtWeight = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
         if liveBtWeight > 0 then
-            State.fireRemote({ "EquipBTWeight_Request", 0 })
+            State.fireRemote({ "BTWeight_Request", 0 })
             task.wait(0.12)
         end
 

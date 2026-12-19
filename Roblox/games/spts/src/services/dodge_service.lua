@@ -624,7 +624,9 @@ local function stepProjectiles(dt)
                         if eta >= 0 and eta <= 1.2 and cpa <= (radius + cpaMargin) then
                             entry.triggered = true
                             if entry.fromMob then
-                                triggerMobMicroBlink(pos, "MobProjectile", false)
+                                if not (entry.mobModel and isZeroDamageMob(entry.mobModel)) then
+                                    triggerMobMicroBlink(pos, "MobProjectile", false)
+                                end
                             elseif Config.get("surv_ui_dodge") == true or Config.get("surv_auto_counter") == true then
                                 local attacker = resolveProjectileAttacker(pos, dir)
                                 tryCounterOrDodgePlayer(attacker, entry.part, "Projectile", sz.Magnitude)
@@ -771,7 +773,7 @@ local function hookEffectsFolder(effects)
                 return
             end
         end
-        local fromMob, mobPos = isNearLiveMob(part.Position, 18)
+        local fromMob, mobPos, mobModel = isNearLiveMob(part.Position, 18)
         local isBlastPart = (expInst ~= nil) or isBlastEffectName(obj.Name) or isBlastEffectName(part.Name)
         if isBlastPart
             and distToMe <= 48
@@ -792,6 +794,7 @@ local function hookEffectsFolder(effects)
             bornAt = now,
             fromMob = fromMob,
             mobPos = mobPos,
+            mobModel = mobModel,
             triggered = false,
         })
         ensureHeartbeat()
@@ -866,6 +869,13 @@ local function handleRemoteClientEvent(...)
                 })
             end
             if isMobAttacker then
+                local mobModel = attackerObj
+                while mobModel and mobModel.Parent ~= monsters do
+                    mobModel = mobModel.Parent
+                end
+                if mobModel and isZeroDamageMob(mobModel) then
+                    return
+                end
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
             elseif attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
