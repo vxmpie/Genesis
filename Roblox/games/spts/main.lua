@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.0.5",
-    commit = "a5ede69",
-    builtAt = "2026-12-20 00:37",
+    version = "v7.1.0",
+    commit = "482de08",
+    builtAt = "2026-12-20 00:47",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "482de08", date = "2026-12-20", message = "feat(spts): v7.1.0 Phase 5 predictive combat and glass-cannon sniper" },
+        { hash = "c3ca409", date = "2026-12-20", message = "build(spts): rebuild main.lua for phase 4 (a5ede69)" },
         { hash = "a5ede69", date = "2026-12-20", message = "feat(spts): phase 4 v1.35 power intel, f2p guard, and auto-buy x2 skill speed" },
         { hash = "a61a955", date = "2026-12-20", message = "chore(spts): rebuild main.lua for phase 3 v1.35 smart farming engine" },
         { hash = "f41dada", date = "2026-12-20", message = "feat(spts): phase 3 v1.35 cooldowns, 35% blitz yield floor, and breakpoint engine" },
         { hash = "3928726", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for phase 2 v1.35 (523c3eb)" },
         { hash = "523c3eb", date = "2026-12-20", message = "fix(spts): phase 2 v1.35 cpu kill-switches, fps cap restore, and dodge-safe gc" },
         { hash = "8373e3a", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for 4f0dc9f" },
-        { hash = "4f0dc9f", date = "2026-12-20", message = "fix(spts): harden v1.35 equip verification, boot guard, and dodge filtering" },
-        { hash = "ba7dbf7", date = "2026-12-19", message = "fix(spts): v7.0.5 fix parallel blitz pruning, CreateDamageBbGui false-hop guard, & KillLog defeat sort" },
     },
 }
 end
@@ -10740,6 +10740,8 @@ local DEFAULTS = {
     cb_protect_alive_time = true,
     cb_avoid_unsafe_neighbor = true,
     cb_hold_dumbbell = false,
+    cb_predictive_combat = true,
+    cb_glass_cannon_sniper = false,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,
@@ -11131,7 +11133,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.5 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.1.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13849,6 +13851,17 @@ local v3State = {
         unsupported = {},
     },
     lastBlitzSafeZones = {},
+    softDeadLockSec = 0.65,
+    softDeadUntil = {},
+    sniper = {
+        activeZoneId = nil,
+        phase = "Idle",
+        skillId = nil,
+        lastStrikeAt = 0,
+        lastInvisAt = 0,
+        strikes = 0,
+        retreats = 0,
+    },
 }
 local tracker = {
     initialized = false,
@@ -14093,6 +14106,10 @@ function CombatService.cleanupIfIdle()
     v3State.lastHpAt = 0
     v3State.burstShieldUntil = 0
     v3State.hazardStallSinceAt = 0
+    v3State.softDeadUntil = {}
+    v3State.sniper.activeZoneId = nil
+    v3State.sniper.phase = "Idle"
+    v3State.sniper.skillId = nil
     zoneArrivedAt = 0
     zoneClearedAt = {}
     blitzZoneClearedAt = {}
@@ -14229,12 +14246,71 @@ local function resolveMobZoneId(mob)
     return bestId
 end
 
+local function pruneSoftDead(now)
+    local map = v3State.softDeadUntil
+    if type(map) ~= "table" then
+        v3State.softDeadUntil = {}
+        return
+    end
+    for model, untilAt in pairs(map) do
+        if not model or not model.Parent or now >= untilAt then
+            map[model] = nil
+        end
+    end
+end
+
+local function isMobSoftDead(mobModel, now)
+    if Config.get("cb_predictive_combat") ~= true or not mobModel then
+        return false
+    end
+    local untilAt = v3State.softDeadUntil[mobModel]
+    return untilAt ~= nil and now < untilAt
+end
+
+local function markSoftDead(mobModel, now)
+    if Config.get("cb_predictive_combat") ~= true or not mobModel then
+        return
+    end
+    v3State.softDeadUntil[mobModel] = (now or os.clock()) + (v3State.softDeadLockSec or 0.65)
+end
+
+local function markAoeSoftDead(liveMobs, centerPos, radius, now)
+    if Config.get("cb_predictive_combat") ~= true or type(liveMobs) ~= "table" or not centerPos then
+        return
+    end
+    local r = tonumber(radius) or 20
+    local t = now or os.clock()
+    local lockSec = v3State.softDeadLockSec or 0.65
+    for _, m in ipairs(liveMobs) do
+        if m and m.model and m.hrp and m.hrp.Parent and (m.hrp.Position - centerPos).Magnitude <= r then
+            v3State.softDeadUntil[m.model] = t + lockSec
+        end
+    end
+end
+
+local function filterPreferNonSoftDead(mobs, now)
+    if Config.get("cb_predictive_combat") ~= true or type(mobs) ~= "table" or #mobs == 0 then
+        return mobs
+    end
+    local fresh = {}
+    for _, m in ipairs(mobs) do
+        if m and not isMobSoftDead(m.model, now) then
+            table.insert(fresh, m)
+        end
+    end
+    if #fresh > 0 then
+        return fresh
+    end
+    return mobs
+end
+
 local function pruneBlacklist(now)
     for model, untilAt in pairs(tracker.blacklistUntil) do
         if not model or not model.Parent or now >= untilAt then
             tracker.blacklistUntil[model] = nil
         end
     end
+    pruneSoftDead(now)
 end
 
 local function beginTickSnapshot()
@@ -14675,6 +14751,7 @@ local function hookTrackedMob(mob)
             tracker.mobConns[mob] = nil
             v3State.recentEngagedMobs[mob] = nil
             v3State.countedDeaths[mob] = nil
+            v3State.softDeadUntil[mob] = nil
         end
     end))
     tracker.mobConns[mob] = conns
@@ -14920,6 +14997,80 @@ function CombatService.isZoneSafe(zone)
     return isSafe
 end
 
+local function isLocalInvisible()
+    local char = State.getCharacter()
+    if char and char:GetAttribute("SPTS_Invisible") == true then
+        return true
+    end
+    local head = char and char:FindFirstChild("Head")
+    if head and head:IsA("BasePart") and head.Transparency >= 0.5 then
+        return true
+    end
+    return false
+end
+
+local function findBestSniperSkill(zone, unlocked, pp)
+    if Config.get("cb_glass_cannon_sniper") ~= true then
+        return nil, nil
+    end
+    if type(zone) ~= "table" or type(unlocked) ~= "table" or not isSkillAllowed("SpecialSkills", unlocked) then
+        return nil, nil
+    end
+    local zonePp = tonumber(zone.pp) or 0
+    if zonePp <= 0 then
+        return nil, nil
+    end
+    local bestSkillId = nil
+    local bestMeta = nil
+    local bestRange = -1
+    local bestOneShot = false
+    for _, skillId in ipairs(unlocked.SpecialSkills) do
+        local meta = Registry.getSpecialSkillMeta(skillId)
+        if type(meta) == "table" and meta.monsters ~= false then
+            local clickRange = tonumber(meta.clickRange) or 0
+            local monsterRatio = tonumber(meta.monsterRatio) or 100
+            if clickRange >= 200 and pp > (zonePp * monsterRatio) then
+                local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
+                if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
+                    bestSkillId = skillId
+                    bestMeta = meta
+                    bestRange = clickRange
+                    bestOneShot = isOneShot
+                end
+            end
+        end
+    end
+    return bestSkillId, bestMeta
+end
+
+function CombatService.isZoneSniperEligible(zone, readOnly)
+    if Config.get("cb_glass_cannon_sniper") ~= true or type(zone) ~= "table" then
+        return false
+    end
+    if CombatService.isZoneSafe(zone) then
+        return false
+    end
+    if not readOnly and (combatRetreating == true or State.getHpPercent() < 85) then
+        return false
+    end
+    local snap = v3State.tickSnapshot
+    local unlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+    local pp = (snap and snap.pp) or State.getStat("PP")
+    local hasInvis = (unlocked.Invisible == true) or (unlocked.Invisibility == true) or (pp >= 1e5)
+    if not hasInvis then
+        return false
+    end
+    local skillId = findBestSniperSkill(zone, unlocked, pp)
+    return skillId ~= nil
+end
+
+local function isZoneSelectable(zone, readOnly)
+    if CombatService.isZoneSafe(zone) then
+        return true
+    end
+    return CombatService.isZoneSniperEligible(zone, readOnly)
+end
+
 function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
@@ -15083,7 +15234,7 @@ local function resolveHuntIndexTarget(zones, readOnly)
             end
             activeHuntZoneId = nextEntry.id
             local nextZone = findZoneById(zones, nextEntry.id)
-            if nextZone and not CombatService.isZoneSafe(nextZone) then
+            if nextZone and not isZoneSelectable(nextZone, readOnly) then
                 updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Training for next index")
                 return nextZone, "index_train_wait"
             end
@@ -15134,7 +15285,7 @@ local function resolveHuntIndexTarget(zones, readOnly)
             return nil, "index_no_zone"
         end
     end
-    if zone and not CombatService.isZoneSafe(zone) then
+    if zone and not isZoneSelectable(zone, readOnly) then
         if afterMode == "Continue Next Index" then
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
             return zone, "index_train_wait"
@@ -15357,7 +15508,7 @@ function CombatService.selectTargetZone(readOnly)
         local safeZones = {}
         for i = #zones, 1, -1 do
             local z = zones[i]
-            if z.id >= minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
+            if z.id >= minZone and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, now) then
                 table.insert(safeZones, z)
             end
         end
@@ -15375,7 +15526,7 @@ function CombatService.selectTargetZone(readOnly)
         end
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
-        if currentZone and CombatService.isZoneSafe(currentZone) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
+        if currentZone and isZoneSelectable(currentZone, readOnly) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             if #getActiveZoneLiveMonsters(currentZone) > 0 then
                 if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true and canSwitchZone() then
                     local curYield = zoneYield[currentZone.id]
@@ -15531,7 +15682,7 @@ function CombatService.selectTargetZone(readOnly)
     local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
-        if CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, nowAuto) then
+        if isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, nowAuto) then
             best = z
             break
         end
@@ -15877,6 +16028,11 @@ local function tryFireSoulAttack(mob, unlocked, isManual, pp, zone, liveMobs)
     soulTargetModel = targetMob.model
     lastSoulRefreshAt = now
     markSkillUsed("SoulAttack")
+    local snapSoul = v3State.tickSnapshot
+    local dmgMultSoul = (snapSoul and snapSoul.dmgMult) or State.getDamageMultiplier()
+    if zone and (tonumber(zone.pp) or 0) > 0 and (pp * dmgMultSoul) >= ((tonumber(zone.pp) or 0) * 111) then
+        markSoftDead(targetMob.model, now)
+    end
     return true
 end
 
@@ -15922,6 +16078,10 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
         return 0, (sphereReady or bulletReady)
     end
     local fired = 0
+    local snapProj = v3State.tickSnapshot
+    local dmgMultProj = (snapProj and snapProj.dmgMult) or State.getDamageMultiplier()
+    local zoneHpProj = tonumber(zone and zone.hp) or 0
+    local canOneShotFsProj = (zoneHpProj > 0 and (fs * dmgMultProj) >= zoneHpProj)
     if canSphere and fired < limit then
         if fireFSProjectile("SpherePunch", spherePos) then
             fired = fired + 1
@@ -15929,6 +16089,9 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
     end
     if canBullet and fired < limit then
         if fireFSProjectile("BulletPunch", bulletPos) then
+            if canOneShotFsProj and mob and mob.model then
+                markSoftDead(mob.model, os.clock())
+            end
             fired = fired + 1
         end
     end
@@ -15939,15 +16102,16 @@ local function pickBestClusterPos(mobs, radius)
     if type(mobs) ~= "table" or #mobs == 0 then
         return nil
     end
+    local pool = filterPreferNonSoftDead(mobs, os.clock())
     local r = tonumber(radius) or 20
     local bestCount = 0
     local bestSum = nil
-    for _, m in ipairs(mobs) do
+    for _, m in ipairs(pool) do
         if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
             local p = m.hrp.Position
             local count = 0
             local sum = Vector3.zero
-            for _, other in ipairs(mobs) do
+            for _, other in ipairs(pool) do
                 if other.hrp and other.hrp.Parent and other.humanoid and other.humanoid.Health > 0 then
                     if (other.hrp.Position - p).Magnitude <= r then
                         count = count + 1
@@ -15963,7 +16127,7 @@ local function pickBestClusterPos(mobs, radius)
     end
     if bestCount >= 2 and bestSum then
         local centroid = bestSum / bestCount
-        for _, m in ipairs(mobs) do
+        for _, m in ipairs(pool) do
             if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
                 if (m.hrp.Position - centroid).Magnitude <= 6 then
                     return centroid
@@ -16036,14 +16200,15 @@ local function pickDensestClusterMob(mobs, radius)
     if type(mobs) ~= "table" or #mobs == 0 then
         return nil
     end
+    local pool = filterPreferNonSoftDead(mobs, os.clock())
     local r = tonumber(radius) or 30
     local bestMob = nil
     local bestCount = -1
-    for _, m in ipairs(mobs) do
+    for _, m in ipairs(pool) do
         if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0 then
             local p = m.hrp.Position
             local count = 0
-            for _, other in ipairs(mobs) do
+            for _, other in ipairs(pool) do
                 if other.hrp and other.hrp.Parent and other.humanoid and other.humanoid.Health > 0 then
                     if (other.hrp.Position - p).Magnitude <= r then
                         count = count + 1
@@ -16064,19 +16229,24 @@ local function pickSplitMob(liveMobs, primaryMob, castIndex)
         return primaryMob
     end
     local living = {}
+    local fresh = {}
     local now = os.clock()
     for _, m in ipairs(liveMobs) do
         if m.hrp and m.hrp.Parent and m.humanoid and m.humanoid.Health > 0
             and not (tracker.blacklistUntil[m.model] and now < tracker.blacklistUntil[m.model])
         then
             table.insert(living, m)
+            if not isMobSoftDead(m.model, now) then
+                table.insert(fresh, m)
+            end
         end
     end
-    if #living <= 1 then
-        return living[1] or primaryMob
+    local pool = (#fresh > 0) and fresh or living
+    if #pool <= 1 then
+        return pool[1] or primaryMob
     end
-    local idx = ((tonumber(castIndex) or 0) % #living) + 1
-    return living[idx] or primaryMob
+    local idx = ((tonumber(castIndex) or 0) % #pool) + 1
+    return pool[idx] or primaryMob
 end
 
 local function updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, canFireRemote)
@@ -16134,6 +16304,18 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         return 0, false
     end
     local engagedNow = os.clock()
+    if Config.get("cb_predictive_combat") == true and type(liveMobs) == "table" and #liveMobs > 0 then
+        local hasFresh = false
+        for _, m in ipairs(liveMobs) do
+            if m and m.model and not isMobSoftDead(m.model, engagedNow) then
+                hasFresh = true
+                break
+            end
+        end
+        if not hasFresh then
+            return 0, false
+        end
+    end
     if mob and mob.model then
         v3State.recentEngagedMobs[mob.model] = engagedNow
     end
@@ -16164,7 +16346,11 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local dmgMult = (v3State.tickSnapshot and v3State.tickSnapshot.dmgMult) or State.getDamageMultiplier()
     local zoneHp = tonumber(zone.hp) or 0
     local zonePp = tonumber(zone.pp) or 0
-    local highDpsSplit = (zoneHp > 0 and (fs * dmgMult) >= zoneHp)
+    local canOneShotSwordRain = (zonePp > 0 and pp > zonePp)
+    local canOneShotSoul = (zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
+    local canOneShotSlam = (zoneFs > 0 and fs > zoneFs and zoneHp > 0 and zoneHp <= fs * 0.8 * 4 * dmgMult)
+    local canOneShotFS = (zoneHp > 0 and (fs * dmgMult) >= zoneHp)
+    local highDpsSplit = canOneShotFS
         or (zoneBt > 0 and fs >= zoneBt * 2)
         or (zonePp > 0 and pp >= zonePp * 10)
     local splitCastIdx = 0
@@ -16200,6 +16386,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     then
         if isShotSafeFromHazards(myHrp and myHrp.Position, spherePos, 28, hazards) then
             if fireFSProjectile("SpherePunch", spherePos) then
+                if canOneShotFS then
+                    markAoeSoftDead(liveMobs, spherePos, 24, os.clock())
+                end
                 skillsFired = skillsFired + 1
                 if skillsFired >= MAX_SKILLS_PER_TICK then
                     return skillsFired, false
@@ -16223,6 +16412,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if fireCombatSkillRemote({ "Skill_SwordRain", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("SwordRain")
+            if canOneShotSwordRain then
+                markAoeSoftDead(liveMobs, aoEPart.Position, 20, os.clock())
+            end
             skillsFired = skillsFired + 1
         end
     end
@@ -16239,6 +16431,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if fireCombatSkillRemote({ "Skill_SlamHammer", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("SlamHammer")
+            if canOneShotSlam then
+                markAoeSoftDead(liveMobs, aoEPart.Position, 20, os.clock())
+            end
             skillsFired = skillsFired + 1
         end
     end
@@ -16250,6 +16445,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if fireCombatSkillRemote({ "Skill_DragonBreath", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("DragonBreath")
+            if canOneShotFS or canOneShotSwordRain then
+                markAoeSoftDead(liveMobs, aoEPart.Position, 16, os.clock())
+            end
             skillsFired = skillsFired + 1
         end
     end
@@ -16262,6 +16460,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             if fireCombatSkillRemote({ "Skill_QuickSlash", stMob.hrp }) then
                 State.lastSelfProjectileAt = os.clock()
                 markSkillUsed("QuickSlash")
+                if canOneShotFS then
+                    markSoftDead(stMob.model, os.clock())
+                end
                 skillsFired = skillsFired + 1
             end
         end
@@ -16274,6 +16475,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if fireCombatSkillRemote({ "Skill_PoisonBubble", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("PoisonBubble")
+            if canOneShotFS or canOneShotSwordRain then
+                markAoeSoftDead(liveMobs, aoEPart.Position, 18, os.clock())
+            end
             skillsFired = skillsFired + 1
         end
     end
@@ -16287,6 +16491,9 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if fireCombatSkillRemote({ "Skill_Hellfire", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("Hellfire")
+            if canOneShotSwordRain or canOneShotSoul then
+                markAoeSoftDead(liveMobs, aoEPart.Position, 22, os.clock())
+            end
             skillsFired = skillsFired + 1
         end
     end
@@ -16323,6 +16530,15 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
                         lastSkillAt[cdKey] = nowSp
                         v3State.lastSpecialCastAt = nowSp
                         v3State.lastSpecialKey = srvKey
+                        local canOneShotSpecial = (meta.mode == "Reap" or meta.mode == "Burn")
+                            or (zonePp > 0 and pp > zonePp * monsterRatio)
+                        if canOneShotSpecial then
+                            if isAoe then
+                                markAoeSoftDead(liveMobs, skillPart.Position, 20, nowSp)
+                            else
+                                markSoftDead(mob.model, nowSp)
+                            end
+                        end
                         skillsFired = skillsFired + 1
                     end
                 end
@@ -16616,9 +16832,17 @@ function CombatService.getStrategySummary()
         and string.format("Retreat: %d%% -&gt; %d%%", tonumber(Config.get("cb_hp_retreat_pct")) or 25, tonumber(Config.get("cb_hp_return_pct")) or 95)
         or "Retreat: OFF"
 
+    local tags = {}
+    if Config.get("cb_predictive_combat") == true then
+        table.insert(tags, "[Predictive]")
+    end
+    if Config.get("cb_glass_cannon_sniper") == true then
+        table.insert(tags, "[Sniper]")
+    end
+    local tagSuffix = (#tags > 0) and (" " .. table.concat(tags, " ")) or ""
     local blocks = {}
     local engineLines = {
-        '<font color="#94A3B8"><b>COMBAT ENGINE</b></font>',
+        '<font color="#94A3B8"><b>COMBAT ENGINE</b></font>' .. tagSuffix,
         string.format('<font color="#F5B82E"><b>%s | %s | %s</b></font>', mode, priority, stanceTag),
         string.format("Stealth: %s | %s", stealthState, retreatTag),
         string.format('<font color="#94A3B8">Skills: %s</font>', skillList),
@@ -16745,12 +16969,21 @@ local function pickBestSafeMob(mobs, hrp, nowPick, hazards, hasUnsafeNeighbor)
     local bestSafeDist = math.huge
     local bestFallback = nil
     local bestFallbackDist = math.huge
+    local bestSafeFresh = nil
+    local bestSafeFreshDist = math.huge
+    local bestFallbackFresh = nil
+    local bestFallbackFreshDist = math.huge
     for _, m in ipairs(mobs) do
         if not (tracker.blacklistUntil[m.model] and nowPick < tracker.blacklistUntil[m.model]) then
             local d = hrp and (m.hrp.Position - hrp.Position).Magnitude or m.distToZone
+            local isFresh = not isMobSoftDead(m.model, nowPick)
             if d < bestFallbackDist then
                 bestFallbackDist = d
                 bestFallback = m
+            end
+            if isFresh and d < bestFallbackFreshDist then
+                bestFallbackFreshDist = d
+                bestFallbackFresh = m
             end
             if hasUnsafeNeighbor and hazards and m.hrp then
                 local farFromHazard = true
@@ -16760,14 +16993,20 @@ local function pickBestSafeMob(mobs, hrp, nowPick, hazards, hasUnsafeNeighbor)
                         break
                     end
                 end
-                if farFromHazard and d < bestSafeDist then
-                    bestSafeDist = d
-                    bestSafe = m
+                if farFromHazard then
+                    if d < bestSafeDist then
+                        bestSafeDist = d
+                        bestSafe = m
+                    end
+                    if isFresh and d < bestSafeFreshDist then
+                        bestSafeFreshDist = d
+                        bestSafeFresh = m
+                    end
                 end
             end
         end
     end
-    return bestSafe or bestFallback
+    return bestSafeFresh or bestFallbackFresh or bestSafe or bestFallback
 end
 
 local function hasLongRangePerchSkill(zone, unlocked, isManual, fs, pp)
@@ -16835,6 +17074,178 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
         end
     end
     return best
+end
+
+local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazards)
+    endSoulAttack()
+    endKillingIntent()
+    Movement.setNoclip(false)
+    local now = os.clock()
+    local sniper = v3State.sniper
+    sniper.activeZoneId = zone and zone.id or nil
+    sniper.skillId = sniperSkillId
+    State.isCombatEngaged = true
+    State.combatStance = "Glass-Cannon Sniper"
+
+    local hpPct = State.getHpPercent()
+    if hpPct < 85 then
+        sniper.phase = "Bailout"
+        combatRetreating = true
+        State.isCombatRetreating = true
+        Movement.tpToSafeZone()
+        State.setCombatTarget("Sniper Bailout SafeZone")
+        State.setDoing(string.format("Sniper: Bailout HP %.0f%% < 85%%", hpPct), "Combat")
+        Watcher.recordAction("SNIPER", string.format("Safety bailout on Zone %s (HP %.0f%% < 85%%)", tostring(zone and zone.id), hpPct))
+        return true
+    end
+
+    if not isLocalInvisible() then
+        sniper.phase = "Cloaking"
+        if (now - (sniper.lastInvisAt or 0)) >= 2.0 then
+            sniper.lastInvisAt = now
+            State.fireRemote({ "Skill_Invisible" })
+        end
+        Movement.tpToSkyPerch()
+        State.setCurrentZone(zone.label)
+        State.setCombatTarget("Sniper Cloaking")
+        State.setDoing("Sniper: Cloaking for " .. zone.label, "Combat")
+        return true
+    end
+
+    if Config.get("cb_stealth_mode") == true
+        and zone and zone.position
+        and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
+    then
+        sniper.phase = "WitnessHold"
+        Movement.tpToSkyPerch()
+        State.setCurrentZone(zone.label)
+        State.setCombatTarget("Sniper Witness Hold")
+        State.setDoing("Sniper: Holding perch (witness in " .. zone.label .. ")", "Combat")
+        return true
+    end
+
+    local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
+    local cdKey = "Special_" .. tostring(sniperSkillId)
+    local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+    local lastCast = lastSkillAt[cdKey] or 0
+    local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
+    local srvUntil = v3State.specialCdUntil[srvKey] or 0
+    if (now - lastCast) < cdSec or now < srvUntil or (now - v3State.lastSpecialCastAt) < SPECIAL_GLOBAL_SPACING_SEC then
+        sniper.phase = "CooldownPerch"
+        Movement.tpToSkyPerch()
+        State.setCurrentZone(zone.label)
+        State.setCombatTarget("Sniper Cooldown Perch")
+        State.setDoing("Sniper: Cooldown perch (" .. zone.label .. ")", "Combat")
+        return true
+    end
+
+    local mobs = liveMobs or getActiveZoneLiveMonsters(zone)
+    if #mobs == 0 then
+        if isStreamingEnabled() and zone and zone.position then
+            sniper.phase = "Probing"
+            local probePos = zone.position + Vector3.new(0, 95, 0)
+            if type(Movement.clampPosition) == "function" then
+                probePos = Movement.clampPosition(probePos)
+            end
+            Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
+            State.setCurrentZone(zone.label)
+            State.setCombatTarget("Sniper Probing " .. tostring(zone.name))
+            State.setDoing("Sniper: Probing " .. zone.label, "Combat")
+            return true
+        end
+        sniper.phase = "WaitRespawn"
+        Movement.tpToSkyPerch()
+        State.setCurrentZone(zone.label)
+        State.setCombatTarget("Sniper Wait Respawn")
+        State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
+        return true
+    end
+
+    local freshMobs = filterPreferNonSoftDead(mobs, now)
+    local allSoftDead = true
+    for _, m in ipairs(mobs) do
+        if m and m.model and not isMobSoftDead(m.model, now) then
+            allSoftDead = false
+            break
+        end
+    end
+    if allSoftDead then
+        sniper.phase = "CooldownPerch"
+        Movement.tpToSkyPerch()
+        State.setCurrentZone(zone.label)
+        State.setCombatTarget("Sniper Confirming Kill")
+        State.setDoing("Sniper: Confirming kill (" .. zone.label .. ")", "Combat")
+        return true
+    end
+
+    local hasUnsafeNeighbor = hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
+    local targetMob = pickBestSafeMob(freshMobs, State.getHRP(), now, hazards, hasUnsafeNeighbor)
+    if not targetMob or not targetMob.hrp or not targetMob.hrp.Parent then
+        sniper.phase = "WaitRespawn"
+        Movement.tpToSkyPerch()
+        return true
+    end
+
+    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 200) - 25), 560)
+    local standOffset = Vector3.new(0, 85, 0)
+    local rawDir = (hazards and hazards.hasHazard and (getNearestHazardDir(targetMob.hrp.Position, hazards) or hazards.nearestVec)) or nil
+    local lateral = rawDir and Vector3.new(-rawDir.X, 0, -rawDir.Z) or Vector3.new(1, 0, 0)
+    if lateral.Magnitude < 0.05 then
+        lateral = Vector3.new(1, 0, 0)
+    else
+        lateral = lateral.Unit
+    end
+    local horizDist = math.min(math.max(40, maxHoriz * 0.45), 240)
+    local vantagePos = targetMob.hrp.Position + lateral * horizDist + standOffset
+    if (vantagePos - targetMob.hrp.Position).Magnitude > maxHoriz then
+        local dirVec = (vantagePos - targetMob.hrp.Position).Unit
+        vantagePos = targetMob.hrp.Position + dirVec * maxHoriz
+    end
+    if type(Movement.clampPosition) == "function" then
+        vantagePos = Movement.clampPosition(vantagePos)
+    end
+    local aimArg = (meta.aimPoint == true) and targetMob.hrp.Position or targetMob.hrp
+    Movement.tpTo(CFrame.new(vantagePos), { skyPlatform = true })
+    local fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
+    if fired then
+        State.lastSelfProjectileAt = now
+        lastSkillAt[cdKey] = now
+        v3State.lastSpecialCastAt = now
+        v3State.lastSpecialKey = srvKey
+        v3State.recentEngagedMobs[targetMob.model] = now
+        sniper.lastStrikeAt = now
+        sniper.strikes = (sniper.strikes or 0) + 1
+        markSoftDead(targetMob.model, now)
+    end
+    Movement.tpToSkyPerch()
+    sniper.retreats = (sniper.retreats or 0) + 1
+    sniper.phase = "Retreated"
+    State.setCurrentZone(zone.label)
+    State.setCombatTarget("Sniper: " .. tostring(targetMob.displayName))
+    State.setDoing("Sniper: " .. tostring(targetMob.displayName) .. " (" .. zone.label .. ")", "Combat")
+    return true
+end
+
+function CombatService.getSniperStats()
+    local now = os.clock()
+    local softDeadCount = 0
+    if type(v3State.softDeadUntil) == "table" then
+        for model, untilAt in pairs(v3State.softDeadUntil) do
+            if model and model.Parent and now < untilAt then
+                softDeadCount = softDeadCount + 1
+            end
+        end
+    end
+    local s = v3State.sniper or {}
+    return {
+        active = s.activeZoneId ~= nil and s.phase ~= "Idle",
+        phase = tostring(s.phase or "Idle"),
+        skillId = s.skillId,
+        activeZoneId = s.activeZoneId,
+        strikes = tonumber(s.strikes) or 0,
+        retreats = tonumber(s.retreats) or 0,
+        softDeadCount = softDeadCount,
+    }
 end
 
 function CombatService.step()
@@ -17163,6 +17574,20 @@ function CombatService.step()
     end
 
     local hazards = getUnsafeNeighborHazards(zone)
+    local isSniperZone = (not CombatService.isZoneSafe(zone)) and CombatService.isZoneSniperEligible(zone, false)
+    if isSniperZone then
+        local sUnlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+        local sPp = (snap and snap.pp) or State.getStat("PP")
+        local sniperSkillId, sniperMeta = findBestSniperSkill(zone, sUnlocked, sPp)
+        if sniperSkillId and sniperMeta then
+            local sLiveMobs = mobs or getActiveZoneLiveMonsters(zone)
+            return stepGlassCannonSniper(zone, sniperSkillId, sniperMeta, sLiveMobs, hazards)
+        end
+    else
+        v3State.sniper.activeZoneId = nil
+        v3State.sniper.phase = "Idle"
+        v3State.sniper.skillId = nil
+    end
     local hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
     local zoneBtGate = (zone.bt > 0) and zone.bt or zone.tp
     local allowCloseIn = (not hasUnsafeNeighbor) and (zoneBtGate <= 0 or State.getStat("BT") >= zoneBtGate * 5)
@@ -17607,6 +18032,16 @@ function CombatService.destroy()
     v3State.hazardStallSinceAt = 0
     v3State.tickSnapshot = nil
     v3State.lastBlitzSafeZones = {}
+    v3State.softDeadUntil = {}
+    v3State.sniper = {
+        activeZoneId = nil,
+        phase = "Idle",
+        skillId = nil,
+        lastStrikeAt = 0,
+        lastInvisAt = 0,
+        strikes = 0,
+        retreats = 0,
+    }
     v3State.dualPerch = {
         pairKey = nil,
         zoneA = nil,
@@ -32295,7 +32730,7 @@ local function buildMobBlitzSubTab(ctx, box)
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
     Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
-    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Marginal-Yield Cycle Optimizer: keep sampled Shard Blitz zones only if adding them boosts net cycle shards/s by over 5% (with 1.05s switch/confirm overhead)")
+    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)")
     Theme.addToggle(blitzDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
     Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
 
@@ -32467,6 +32902,7 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
     Theme.addToggle(box, "cb_auto_max_skill_lvl", "Auto Max Skill LVL", "When Skill_LVL_Selector_Pass is owned, step BulletPunch (6), SpherePunch (10), and SoulAttack (10) up automatically")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
+    Theme.addToggle(box, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
 
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
     if hub and type(hub.ensureIdentity) == "function" then
@@ -32485,6 +32921,7 @@ local function buildSafetySubTab(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "cb_mob_auto_dodge", "Mob Attack Auto-Dodge", "Auto Micro-Blink 0.35s to dodge mob punches, laser beams, projectiles, and skills")
     Theme.addToggle(box, "cb_protect_alive_time", "Protect Alive Time (Skip Fast-Kill Zones)", "Skip zones where mobs can kill you in <= 20 hits (Update 1.26 orange warning / Alive Time reset)")
+    Theme.addToggle(box, "cb_glass_cannon_sniper", "Glass-Cannon Sniper (High-Risk)", "Opt-in: snipe tank-locked zones (e.g., Tier 10 Overlord) using long-range Special Skills + Invis + instant Sky Perch retreat")
     Theme.addToggle(box, "cb_avoid_unsafe_neighbor", "Avoid Unsafe Neighbor Aggro", "Dynamically prevents targeting or splashing stronger unsafe neighboring zones; adapts automatically as your stats grow")
     local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Ring 1: Anti-Report)", "Hides loud VFX (KillingIntent/Void Ball), prefers ground-level FS Orbit, and sidesteps visual witnesses without hopping")
     local stealthDep = hub:addDependencyBox(box)
@@ -35257,7 +35694,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.5"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.1.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -37957,6 +38394,8 @@ function Watcher.dumpNow()
     end
     local blitzYield = nil
     local nextZoneReadiness = nil
+    local combatPhase5 = nil
+    local perfStats = nil
     local okCs, cs = pcall(require, "services/combat_service")
     if okCs and type(cs) == "table" then
         if type(cs.getBlitzYieldSummary) == "function" then
@@ -37971,6 +38410,19 @@ function Watcher.dumpNow()
                 nextZoneReadiness = nzRes
             end
         end
+        if type(cs.getSniperStats) == "function" then
+            local okP5, p5Res = pcall(cs.getSniperStats)
+            if okP5 then
+                combatPhase5 = p5Res
+            end
+        end
+    end
+    local okPs, ps = pcall(require, "services/perf_service")
+    if okPs and type(ps) == "table" and type(ps.getStats) == "function" then
+        local okPerf, perfRes = pcall(ps.getStats)
+        if okPerf then
+            perfStats = perfRes
+        end
     end
 
     local klSummary = KillLogService.getThreatSummary()
@@ -37978,7 +38430,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -38027,6 +38479,8 @@ function Watcher.dumpNow()
         tokenRoi = tokenRoi,
         blitzYield = blitzYield,
         nextZoneReadiness = nextZoneReadiness,
+        combatPhase5 = combatPhase5,
+        perfStats = perfStats,
         killLogSummary = {
             available = KillLogService.isAvailable(),
             revengeCount = klSummary.revengeCount or 0,
@@ -38377,7 +38831,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
