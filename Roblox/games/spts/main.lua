@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.0.5",
-    commit = "523c3eb",
-    builtAt = "2026-12-20 00:26",
+    commit = "f41dada",
+    builtAt = "2026-12-20 00:32",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f41dada", date = "2026-12-20", message = "feat(spts): phase 3 v1.35 cooldowns, 35% blitz yield floor, and breakpoint engine" },
+        { hash = "3928726", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for phase 2 v1.35 (523c3eb)" },
         { hash = "523c3eb", date = "2026-12-20", message = "fix(spts): phase 2 v1.35 cpu kill-switches, fps cap restore, and dodge-safe gc" },
         { hash = "8373e3a", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for 4f0dc9f" },
         { hash = "4f0dc9f", date = "2026-12-20", message = "fix(spts): harden v1.35 equip verification, boot guard, and dodge filtering" },
         { hash = "ba7dbf7", date = "2026-12-19", message = "fix(spts): v7.0.5 fix parallel blitz pruning, CreateDamageBbGui false-hop guard, & KillLog defeat sort" },
         { hash = "0321475", date = "2026-12-19", message = "fix(spts): v7.0.4 fix frozen ui_refresh, CreateDamageBbGui/SpecialVFX/SafeZone/reflect deaths, & death forensics" },
         { hash = "53940c0", date = "2026-12-19", message = "fix(watchdog): derive presence fallback from live watchdog state instead of Offline" },
-        { hash = "506fe2e", date = "2026-12-19", message = "fix(watchdog): enforce disconnect-only rejoin and add server join modes" },
-        { hash = "58941f0", date = "2026-12-19", message = "fix(spts): v7.0.3 0ms SafeZone escape, Hero/Innocent & UseSkill dodge fix, & Shard Blitz minKeep floor" },
     },
 }
 end
@@ -13033,9 +13033,9 @@ end
 local SKILL_BASE_COOLDOWNS = {
     SwordRain = 1.05,
     SlamHammer = 1.05,
-    DragonBreath = 1.6,
-    QuickSlash = 1.2,
-    PoisonBubble = 1.8,
+    DragonBreath = 1.02,
+    QuickSlash = 1.02,
+    PoisonBubble = 1.02,
     Hellfire = 1.05,
     SoulReap = 1.05,
     KillingIntent = 0.25,
@@ -13622,6 +13622,110 @@ function Registry.getLiveEventsSnapshot()
     cache.liveEvents = snap
     cache.liveEventsAt = now
     return snap
+end
+
+-- --- Step-Function Training Breakpoints ---
+function Registry.getNextTrainingBreakpoint(statCode)
+    local stat = tostring(statCode or "")
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local mq = tonumber(State.getStat("MainQuestNo")) or 0
+    local curGive = 1
+    local bestNext = nil
+
+    local function consider(req, give, reqMq, label)
+        local r = tonumber(req) or 0
+        local g = tonumber(give) or 0
+        local m = tonumber(reqMq) or 0
+        if g <= 0 then
+            return
+        end
+        if mq >= m and curVal >= r then
+            if g > curGive then
+                curGive = g
+            end
+        elseif mq >= m and r > curVal then
+            if (not bestNext) or r < bestNext.req or (r == bestNext.req and g > bestNext.give) then
+                bestNext = { req = r, give = g, label = tostring(label or stat) }
+            end
+        end
+    end
+
+    if stat == "FS" then
+        local areas = Registry.getTrainingAreas("FS")
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part then
+                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+            end
+        end
+        local dumbbells = Registry.getDumbbells()
+        for _, db in ipairs(dumbbells) do
+            consider(db.reqStat, db.give, db.reqMainQuest, db.label)
+        end
+    elseif stat == "BT" then
+        local areas = Registry.getTrainingAreas("BT")
+        local verifiedAreas = {}
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part then
+                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                if mq >= (tonumber(area.reqMainQuest) or 0) then
+                    table.insert(verifiedAreas, area)
+                end
+            end
+        end
+        local chains = Registry.getBodyChains()
+        for _, ch in ipairs(chains) do
+            local reqMulti = tonumber(ch.reqMulti) or 0
+            local areaStart = tonumber(ch.areaStartBT) or 0
+            local baseReq = (areaStart > 0) and areaStart or ((reqMulti > 0) and reqMulti or (tonumber(ch.reqStat) or 0))
+            local reqGrowth = tonumber(ch.reqGrowth) or 2.65
+            local chGive = math.max(1, tonumber(ch.give) or 1)
+            local giveGrowth = tonumber(ch.giveGrowth) or 2
+            local chReqMq = tonumber(ch.reqMainQuest) or 0
+            if #verifiedAreas > 0 then
+                for vIdx, area in ipairs(verifiedAreas) do
+                    local stepReq = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
+                    local stepGive = chGive * (giveGrowth ^ math.max(0, vIdx - 1))
+                    local stepLabel = string.format("%s + %s", tostring(area.name or ("BT #" .. tostring(vIdx))), tostring(ch.label or ("Chain #" .. tostring(ch.id))))
+                    consider(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
+                end
+            else
+                consider(baseReq, chGive, chReqMq, ch.label)
+            end
+        end
+    elseif stat == "PP" then
+        local areas = Registry.getTrainingAreas("PP")
+        for _, area in ipairs(areas) do
+            if area.verified == true and area.part then
+                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+            end
+        end
+    elseif stat == "MS" or stat == "JF" then
+        local weights = Registry.getLegWeights()
+        for _, w in ipairs(weights) do
+            local req = (stat == "MS") and (tonumber(w.reqMS) or tonumber(w.reqStat) or 0) or (tonumber(w.reqJF) or tonumber(w.reqStat) or 0)
+            local tierId = tonumber(w.id) or 0
+            local give = (tierId > 0) and (2 ^ tierId) or 1
+            consider(req, give, 0, w.label)
+        end
+    else
+        return nil
+    end
+
+    if not bestNext or bestNext.req <= curVal or bestNext.give <= curGive then
+        return nil
+    end
+
+    local safeCurGive = math.max(curGive, 1)
+    return {
+        stat = stat,
+        label = bestNext.label,
+        req = bestNext.req,
+        current = curVal,
+        progressPct = math.clamp((curVal / bestNext.req) * 100, 0, 100),
+        curGive = curGive,
+        nextGive = bestNext.give,
+        jumpMult = bestNext.give / safeCurGive,
+    }
 end
 
 function Registry.getDiscoveredCounts()
@@ -15126,7 +15230,7 @@ local function pruneBlitzSafeZones(safeZones)
             topZoneId = zid
         end
     end
-    local minKeep = math.min(3, #safeZones)
+    local RELATIVE_YIELD_FLOOR = 0.35
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -15148,6 +15252,9 @@ local function pruneBlitzSafeZones(safeZones)
         end
         return (tonumber(a.zone.id) or 0) > (tonumber(b.zone.id) or 0)
     end)
+
+    local topRate = sampled[1].entry.emaShardsPerSec or 0
+    local yieldFloor = topRate * RELATIVE_YIELD_FLOOR
 
     local function netRate(items)
         local sumWaveShards = 0
@@ -15176,20 +15283,28 @@ local function pruneBlitzSafeZones(safeZones)
     for i = 2, #sampled do
         local cand = sampled[i]
         local candId = tonumber(cand.zone.id) or 0
+        local candRate = cand.entry.emaShardsPerSec or 0
         local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
-        local forceKeep = (#pruned + #unsampled) < minKeep
-        local trial = {}
-        for _, s in ipairs(selected) do
-            table.insert(trial, s)
-        end
-        table.insert(trial, cand)
-        local trialRate = netRate(trial)
-        if forceKeep or dueForReprobe or trialRate > selectedRate * 1.02 then
-            selected = trial
-            selectedRate = trialRate
-            table.insert(pruned, cand.zone)
+        if candRate < yieldFloor then
+            if dueForReprobe then
+                table.insert(pruned, cand.zone)
+            else
+                prunedCount = prunedCount + 1
+            end
         else
-            prunedCount = prunedCount + 1
+            local trial = {}
+            for _, s in ipairs(selected) do
+                table.insert(trial, s)
+            end
+            table.insert(trial, cand)
+            local trialRate = netRate(trial)
+            if dueForReprobe or trialRate > selectedRate * 1.02 then
+                selected = trial
+                selectedRate = trialRate
+                table.insert(pruned, cand.zone)
+            else
+                prunedCount = prunedCount + 1
+            end
         end
     end
     for _, z in ipairs(unsampled) do
@@ -26593,12 +26708,12 @@ function TrainService.getActiveZonePushEta()
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") ~= true
         or Config.get("tr_auto_push_next_zone") ~= true
-        or (trMode ~= "Quest Priority Auto" and trMode ~= "Main Quest Only" and trMode ~= "Main Quest Auto")
+        or (trMode ~= "Quest Priority Auto" and trMode ~= "Main Quest Only" and trMode ~= "Main Quest Auto" and trMode ~= "Smart Balanced")
     then
         return nil
     end
     local zp = zonePushState.activeInfo
-    if type(zp) ~= "table" and State.activeTrainReason == "zone_push" then
+    if type(zp) ~= "table" and (State.activeTrainReason == "zone_push" or State.activeTrainReason == "breakpoint_push") then
         TrainService.resolveTargetStat()
         zp = zonePushState.activeInfo
     end
@@ -26618,6 +26733,19 @@ function TrainService.getActiveZonePushEta()
     end
     local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
     local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    if zp.kind == "breakpoint" then
+        return {
+            stat = stat,
+            questType = "BreakpointPush",
+            questLabel = string.format("%s (x%.1f)", tostring(zp.label or (stat .. " Breakpoint")), tonumber(zp.jumpMult) or 1),
+            current = cur,
+            req = req,
+            remaining = remaining,
+            ratePerSec = ratePerSec,
+            etaSec = etaSec,
+            etaText = etaText,
+        }
+    end
     return {
         stat = stat,
         questType = "ZonePush",
@@ -26661,6 +26789,43 @@ function TrainService.resolveTargetStat()
                 req = (info.needStat == "BT") and (tonumber(info.reqBT) or 0) or (tonumber(info.dpsReq) or 0),
             }
             return info.needStat, "zone_push"
+        end
+    end
+    if Config.get("tr_auto_push_next_zone") == true
+        and (mode == "Quest Priority Auto" or mode == "Main Quest Auto" or mode == "Main Quest Only" or mode == "Smart Balanced")
+        and type(Registry.getNextTrainingBreakpoint) == "function"
+    then
+        local minPct = tonumber(Config.get("tr_zone_push_min_pct")) or 80
+        local bestBp = nil
+        local bestScore = -1
+        for _, s in ipairs({ "FS", "BT", "PP" }) do
+            local bp = Registry.getNextTrainingBreakpoint(s)
+            if type(bp) == "table" then
+                local jm = tonumber(bp.jumpMult) or 0
+                local pct = tonumber(bp.progressPct) or 0
+                local qualified = (jm >= 5 and pct >= math.max(70, minPct)) or (jm >= 10 and pct >= 65)
+                if qualified then
+                    local score = jm * pct
+                    if score > bestScore then
+                        bestScore = score
+                        bestBp = bp
+                    end
+                end
+            end
+        end
+        if bestBp then
+            zonePushState.activeInfo = {
+                kind = "breakpoint",
+                stat = bestBp.stat,
+                label = bestBp.label,
+                jumpMult = bestBp.jumpMult,
+                pct = bestBp.progressPct,
+                current = bestBp.current,
+                req = bestBp.req,
+                curGive = bestBp.curGive,
+                nextGive = bestBp.nextGive,
+            }
+            return bestBp.stat, "breakpoint_push"
         end
     end
     zonePushState.activeInfo = nil
@@ -29443,6 +29608,7 @@ end
 __modules["services/upgrade_service"] = function(require)
 -- --- Modules ---
 local Config = require("config")
+local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
 
@@ -29584,12 +29750,12 @@ function UpgradeService.getAllowedStats()
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
         local syncLabel = "ROI"
-        if trainReason == "zone_push" and VALID_STAT_SET[primary] then
+        if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
             if pushPrice > 0 then
                 seen[primary] = true
                 table.insert(allowed, primary)
-                syncLabel = "ZonePush->" .. primary
+                syncLabel = (trainReason == "breakpoint_push" and "Breakpoint->" or "ZonePush->") .. primary
             end
         end
         local scored = {}
@@ -29609,9 +29775,16 @@ function UpgradeService.getAllowedStats()
                     elseif code == longTerm then
                         activeBoost = 2.5
                     end
+                    local bpBoost = 1.0
+                    local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
+                        and Registry.getNextTrainingBreakpoint(code)
+                        or nil
+                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 and (tonumber(bp.progressPct) or 0) >= 35 then
+                        bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
+                    end
                     local baseEtaSec = 3600
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
-                    local roiScore = (etaSavedSec * activeBoost) / math.max(price, 1)
+                    local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)
                     table.insert(scored, { code = code, score = roiScore, order = idx })
                 end
             end
