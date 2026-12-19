@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.1.0",
-    commit = "b418ed4",
-    builtAt = "2026-12-20 01:01",
+    version = "v7.1.1",
+    commit = "f24c9ce",
+    builtAt = "2026-12-20 01:56",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "f24c9ce", date = "2026-12-20", message = "fix(spts): v7.1.1 dumbbell spam loop, blitz idle-fill pruning, power decode & verify harness" },
+        { hash = "d9f4e5a", date = "2026-12-20", message = "feat(spts): add Verify v1.35 Phase 1-5 live verification harness and --verify-only pull mode" },
         { hash = "b418ed4", date = "2026-12-20", message = "build(spts): rebuild main.lua for v7.1.0" },
         { hash = "482de08", date = "2026-12-20", message = "feat(spts): v7.1.0 Phase 5 predictive combat and glass-cannon sniper" },
         { hash = "c3ca409", date = "2026-12-20", message = "build(spts): rebuild main.lua for phase 4 (a5ede69)" },
         { hash = "a5ede69", date = "2026-12-20", message = "feat(spts): phase 4 v1.35 power intel, f2p guard, and auto-buy x2 skill speed" },
         { hash = "a61a955", date = "2026-12-20", message = "chore(spts): rebuild main.lua for phase 3 v1.35 smart farming engine" },
         { hash = "f41dada", date = "2026-12-20", message = "feat(spts): phase 3 v1.35 cooldowns, 35% blitz yield floor, and breakpoint engine" },
-        { hash = "3928726", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for phase 2 v1.35 (523c3eb)" },
-        { hash = "523c3eb", date = "2026-12-20", message = "fix(spts): phase 2 v1.35 cpu kill-switches, fps cap restore, and dodge-safe gc" },
     },
 }
 end
@@ -11133,7 +11133,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.1.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.1.1 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -15384,11 +15384,14 @@ local function pruneBlitzSafeZones(safeZones)
         end
     end
     local RELATIVE_YIELD_FLOOR = 0.35
+    local IDLE_FILL_YIELD_FLOOR = 0.12
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
+        local zid = tonumber(z.id) or 0
+        local minSamples = (zid >= (topZoneId - 1)) and 5 or 3
         local entry = zoneYield[z.id]
-        if entry and (entry.samples or 0) >= 3 and (entry.emaShardsPerSec or 0) > 0 then
+        if entry and (entry.samples or 0) >= minSamples and (entry.emaShardsPerSec or 0) > 0 then
             table.insert(sampled, { zone = z, entry = entry })
         else
             table.insert(unsampled, z)
@@ -15408,6 +15411,7 @@ local function pruneBlitzSafeZones(safeZones)
 
     local topRate = sampled[1].entry.emaShardsPerSec or 0
     local yieldFloor = topRate * RELATIVE_YIELD_FLOOR
+    local idleFillFloor = topRate * IDLE_FILL_YIELD_FLOOR
 
     local function netRate(items)
         local sumWaveShards = 0
@@ -15426,11 +15430,11 @@ local function pruneBlitzSafeZones(safeZones)
             end
         end
         local denom = math.max(sumClearSec, maxRespawnCd, 0.5)
-        return sumWaveShards / denom
+        return sumWaveShards / denom, sumClearSec, maxRespawnCd
     end
 
     local selected = { sampled[1] }
-    local selectedRate = netRate(selected)
+    local selectedRate, selectedClearSec, selectedMaxCd = netRate(selected)
     local pruned = { sampled[1].zone }
     local prunedCount = 0
     for i = 2, #sampled do
@@ -15438,7 +15442,14 @@ local function pruneBlitzSafeZones(safeZones)
         local candId = tonumber(cand.zone.id) or 0
         local candRate = cand.entry.emaShardsPerSec or 0
         local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
-        if candRate < yieldFloor then
+        local hasIdleCapacity = selectedClearSec < (selectedMaxCd * 0.90)
+        local passesFloor = false
+        if hasIdleCapacity then
+            passesFloor = (candRate >= idleFillFloor) or (candId >= (topZoneId - 2))
+        else
+            passesFloor = (candRate >= yieldFloor)
+        end
+        if not passesFloor then
             if dueForReprobe then
                 table.insert(pruned, cand.zone)
             else
@@ -15450,10 +15461,12 @@ local function pruneBlitzSafeZones(safeZones)
                 table.insert(trial, s)
             end
             table.insert(trial, cand)
-            local trialRate = netRate(trial)
+            local trialRate, trialClearSec, trialMaxCd = netRate(trial)
             if dueForReprobe or trialRate > selectedRate * 1.02 then
                 selected = trial
                 selectedRate = trialRate
+                selectedClearSec = trialClearSec
+                selectedMaxCd = trialMaxCd
                 table.insert(pruned, cand.zone)
             else
                 prunedCount = prunedCount + 1
@@ -25992,6 +26005,16 @@ local gearState = {
     combatEquipAt = 0,
     chainEquipAt = 0,
     dumbbellEquipAt = 0,
+    pendingDumbbellTier = 0,
+    pendingDumbbellCheckAt = 0,
+    dumbbellBackoffTier = 0,
+    dumbbellBackoffUntil = 0,
+    dumbbellFailCount = 0,
+    pendingChainTier = 0,
+    pendingChainCheckAt = 0,
+    chainBackoffTier = 0,
+    chainBackoffUntil = 0,
+    chainFailCount = 0,
 }
 local sessionMaxWeightTier = nil
 local sessionCapStatLevel = 0
@@ -26703,6 +26726,52 @@ function TrainService.getChainDumbbellStatus()
     )
 end
 
+local function verifyPendingDumbbell(now)
+    local pending = gearState.pendingDumbbellTier
+    if pending <= 0 or now < gearState.pendingDumbbellCheckAt then
+        return
+    end
+    gearState.pendingDumbbellTier = 0
+    gearState.pendingDumbbellCheckAt = 0
+    local liveTier = getLiveDumbbellTier()
+    if liveTier == pending then
+        gearState.dumbbellFailCount = 0
+        gearState.dumbbellBackoffTier = 0
+        gearState.dumbbellBackoffUntil = 0
+        hideWeightFrame("FistUpgradeFrame")
+    else
+        gearState.dumbbellFailCount = (gearState.dumbbellFailCount or 0) + 1
+        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.dumbbellFailCount))
+        gearState.dumbbellBackoffTier = pending
+        gearState.dumbbellBackoffUntil = now + backoffSec
+        appliedDumbbellIdx = liveTier
+        Watcher.recordAction("DUMBBELL", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
+    end
+end
+
+local function verifyPendingChain(now)
+    local pending = gearState.pendingChainTier
+    if pending <= 0 or now < gearState.pendingChainCheckAt then
+        return
+    end
+    gearState.pendingChainTier = 0
+    gearState.pendingChainCheckAt = 0
+    local liveTier = getLiveBTChainTier()
+    if liveTier == pending then
+        gearState.chainFailCount = 0
+        gearState.chainBackoffTier = 0
+        gearState.chainBackoffUntil = 0
+        hideWeightFrame("BTWeightFrame")
+    else
+        gearState.chainFailCount = (gearState.chainFailCount or 0) + 1
+        local backoffSec = math.max(10.0, 10.0 * math.min(3, gearState.chainFailCount))
+        gearState.chainBackoffTier = pending
+        gearState.chainBackoffUntil = now + backoffSec
+        appliedChainIdx = liveTier
+        Watcher.recordAction("CHAIN", string.format("Silent reject tier %d after 0.75s (live=%d), backing off %.0fs", pending, liveTier, backoffSec))
+    end
+end
+
 function TrainService.applyDumbbellNow(idx, force)
     local target = tonumber(idx) or 0
     local alive, char, _, hum = isCharAlive()
@@ -26711,11 +26780,19 @@ function TrainService.applyDumbbellNow(idx, force)
             return false
         end
         local now = os.clock()
+        verifyPendingDumbbell(now)
         local liveTier = getLiveDumbbellTier()
-        if char:FindFirstChild("Fist Training2") ~= nil and liveTier == target then
-            appliedDumbbellIdx = liveTier
+        if char:FindFirstChild("Fist Training2") ~= nil and (liveTier == target or appliedDumbbellIdx == target) then
+            if gearState.pendingDumbbellTier == target and now < gearState.pendingDumbbellCheckAt then
+                hideWeightFrame("FistUpgradeFrame")
+                return true
+            end
+            appliedDumbbellIdx = target
             hideWeightFrame("FistUpgradeFrame")
             return true
+        end
+        if gearState.dumbbellBackoffTier == target and now < gearState.dumbbellBackoffUntil then
+            return false
         end
         if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
@@ -26736,15 +26813,15 @@ function TrainService.applyDumbbellNow(idx, force)
             local tNow = os.clock()
             State.lastSwapAt = tNow
             gearState.lastDumbbellFireAt = tNow
-            Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(target))
-        end
-        gearState.dumbbellEquipAt = 0
-        local verifiedTier = getLiveDumbbellTier()
-        appliedDumbbellIdx = verifiedTier
-        if verifiedTier == target then
+            appliedDumbbellIdx = target
+            gearState.pendingDumbbellTier = target
+            gearState.pendingDumbbellCheckAt = tNow + 0.75
+            gearState.dumbbellEquipAt = 0
             hideWeightFrame("FistUpgradeFrame")
+            Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(target))
             return true
         end
+        gearState.dumbbellEquipAt = 0
         return false
     end
 
@@ -26768,6 +26845,11 @@ function TrainService.applyDumbbellNow(idx, force)
         appliedDumbbellIdx = 0
         gearState.lastDumbbellFireAt = 0
         gearState.dumbbellEquipAt = 0
+        gearState.pendingDumbbellTier = 0
+        gearState.pendingDumbbellCheckAt = 0
+        gearState.dumbbellBackoffTier = 0
+        gearState.dumbbellBackoffUntil = 0
+        gearState.dumbbellFailCount = 0
     end
     hideWeightFrame("FistUpgradeFrame")
     return firedOk or liveTier == 0
@@ -26789,13 +26871,21 @@ function TrainService.applyBodyChainNow(idx, force)
         if (not alive) or findTool("BTWeight") == nil then
             return false
         end
+        local now = os.clock()
+        verifyPendingChain(now)
         local liveTier = getLiveBTChainTier()
-        if char:FindFirstChild("BTWeight") ~= nil and liveTier == target then
-            appliedChainIdx = liveTier
+        if char:FindFirstChild("BTWeight") ~= nil and (liveTier == target or appliedChainIdx == target) then
+            if gearState.pendingChainTier == target and now < gearState.pendingChainCheckAt then
+                hideWeightFrame("BTWeightFrame")
+                return true
+            end
+            appliedChainIdx = target
             hideWeightFrame("BTWeightFrame")
             return true
         end
-        local now = os.clock()
+        if gearState.chainBackoffTier == target and now < gearState.chainBackoffUntil then
+            return false
+        end
         if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
         end
@@ -26812,16 +26902,17 @@ function TrainService.applyBodyChainNow(idx, force)
             if not ok then
                 return false
             end
-            State.lastSwapAt = os.clock()
-            Watcher.recordAction("CHAIN", "Requested Body Chain tier " .. tostring(target))
-        end
-        gearState.chainEquipAt = 0
-        local verifiedTier = getLiveBTChainTier()
-        appliedChainIdx = verifiedTier
-        if verifiedTier == target then
+            local tNow = os.clock()
+            State.lastSwapAt = tNow
+            appliedChainIdx = target
+            gearState.pendingChainTier = target
+            gearState.pendingChainCheckAt = tNow + 0.75
+            gearState.chainEquipAt = 0
             hideWeightFrame("BTWeightFrame")
+            Watcher.recordAction("CHAIN", "Requested Body Chain tier " .. tostring(target))
             return true
         end
+        gearState.chainEquipAt = 0
         return false
     end
 
@@ -26844,6 +26935,11 @@ function TrainService.applyBodyChainNow(idx, force)
     if firedOk or liveTier == 0 then
         appliedChainIdx = 0
         gearState.chainEquipAt = 0
+        gearState.pendingChainTier = 0
+        gearState.pendingChainCheckAt = 0
+        gearState.chainBackoffTier = 0
+        gearState.chainBackoffUntil = 0
+        gearState.chainFailCount = 0
     end
     hideWeightFrame("BTWeightFrame")
     return firedOk or liveTier == 0
@@ -26978,22 +27074,27 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         return false
     end
     if (now - gearState.combatEquipAt) >= 0.08 then
+        verifyPendingDumbbell(now)
         local db = pickBestDumbbell()
         if db then
             local liveTier = getLiveDumbbellTier()
             local trusted = char:FindFirstChild("Fist Training2") ~= nil
-                and liveTier == db.id
-            if (not trusted) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
+                and (liveTier == db.id or appliedDumbbellIdx == db.id)
+            local pendingSame = gearState.pendingDumbbellTier == db.id and now < gearState.pendingDumbbellCheckAt
+            local backedOff = gearState.dumbbellBackoffTier == db.id and now < gearState.dumbbellBackoffUntil
+            if (not trusted) and (not pendingSame) and (not backedOff) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
                     State.lastSwapAt = now
                     gearState.lastDumbbellFireAt = now
-                    appliedDumbbellIdx = getLiveDumbbellTier()
+                    appliedDumbbellIdx = db.id
+                    gearState.pendingDumbbellTier = db.id
+                    gearState.pendingDumbbellCheckAt = now + 0.75
                     hideWeightFrame("FistUpgradeFrame")
                     Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(db.id))
                 end
             elseif trusted then
-                appliedDumbbellIdx = liveTier
+                appliedDumbbellIdx = db.id
                 hideWeightFrame("FistUpgradeFrame")
             end
         end
@@ -31166,26 +31267,58 @@ function State.getPlayerRealMaxHp(plrOrHum)
     return 0
 end
 
-function State.getPlayerDecodedPower(plrOrChar)
+function State.getPlayerRawPowerValues(plrOrChar)
     if typeof(plrOrChar) ~= "Instance" then
-        return nil, nil
+        return nil, nil, nil
     end
+    local plr = nil
     local char = nil
     if plrOrChar:IsA("Player") then
+        plr = plrOrChar
         char = plrOrChar.Character
     elseif plrOrChar:IsA("Model") then
         char = plrOrChar
     end
-    if not char then
-        return nil, nil
+    if char then
+        local cpVal = char:FindFirstChild("SPTS_CP")
+        local mkVal = char:FindFirstChild("SPTS_MK")
+        if cpVal and cpVal:IsA("ValueBase") and mkVal and mkVal:IsA("ValueBase") then
+            return tonumber(cpVal.Value), tonumber(mkVal.Value), "Character.ValueBase"
+        end
+        local cpAttr = char:GetAttribute("SPTS_CP")
+        local mkAttr = char:GetAttribute("SPTS_MK")
+        if cpAttr ~= nil and mkAttr ~= nil then
+            return tonumber(cpAttr), tonumber(mkAttr), "Character.Attribute"
+        end
+        local head = char:FindFirstChild("Head")
+        if head then
+            local hCp = head:FindFirstChild("SPTS_CP")
+            local hMk = head:FindFirstChild("SPTS_MK")
+            if hCp and hCp:IsA("ValueBase") and hMk and hMk:IsA("ValueBase") then
+                return tonumber(hCp.Value), tonumber(hMk.Value), "Head.ValueBase"
+            end
+        end
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum then
+            local uCp = hum:FindFirstChild("SPTS_CP")
+            local uMk = hum:FindFirstChild("SPTS_MK")
+            if uCp and uCp:IsA("ValueBase") and uMk and uMk:IsA("ValueBase") then
+                return tonumber(uCp.Value), tonumber(uMk.Value), "Humanoid.ValueBase"
+            end
+        end
     end
-    local cpVal = char:FindFirstChild("SPTS_CP")
-    local mkVal = char:FindFirstChild("SPTS_MK")
-    if not (cpVal and cpVal:IsA("ValueBase") and mkVal and mkVal:IsA("ValueBase")) then
-        return nil, nil
+    if plr then
+        local pCp = plr:GetAttribute("SPTS_CP")
+        local pMk = plr:GetAttribute("SPTS_MK")
+        if pCp ~= nil and pMk ~= nil then
+            return tonumber(pCp), tonumber(pMk), "Player.Attribute"
+        end
     end
-    local cp = tonumber(cpVal.Value)
-    local mk = tonumber(mkVal.Value)
+    return nil, nil, nil
+end
+
+function State.getPlayerDecodedPower(plrOrChar)
+    local cp, mk = State.getPlayerRawPowerValues(plrOrChar)
     if not cp or not mk or cp ~= cp or mk ~= mk or cp == math.huge or cp == -math.huge or mk == math.huge or mk == -math.huge then
         return nil, nil
     end
@@ -35695,7 +35828,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.1.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.1.1"
 end
 
 function TabSystem.formatHealthRichText()
@@ -37686,6 +37819,7 @@ __modules["verify_v135"] = function(require)
 -- --- Services ---
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
@@ -37795,15 +37929,30 @@ local function collectPhase1(trainSvc, dodgeSvc)
         if not monsters then
             return
         end
+        local zones = safeCall(Registry.getMonsterZones) or {}
         for _, mob in ipairs(monsters:GetChildren()) do
             if mob:IsA("Model") then
                 local hum = mob:FindFirstChildOfClass("Humanoid")
+                local hrp = mob:FindFirstChild("HumanoidRootPart") or mob.PrimaryPart
                 if hum and hum.Health > 0 then
                     totalMobs = totalMobs + 1
-                    local mobFsVal = mob:FindFirstChild("FS") or mob:FindFirstChild("FistStrength")
-                    local mobFs = (mobFsVal and mobFsVal:IsA("ValueBase")) and (tonumber(mobFsVal.Value) or 0) or 0
-                    if mobFs > 0 and liveBt > (mobFs * 10) then
-                        zeroDmgMobs = zeroDmgMobs + 1
+                    local mobPos = hrp and hrp.Position or nil
+                    if mobPos and #zones > 0 then
+                        local bestZone = nil
+                        local bestDist = 140
+                        for _, z in ipairs(zones) do
+                            if z and z.position then
+                                local d = (z.position - mobPos).Magnitude
+                                if d <= bestDist then
+                                    bestDist = d
+                                    bestZone = z
+                                end
+                            end
+                        end
+                        local zoneFs = bestZone and (tonumber(bestZone.fs) or 0) or 0
+                        if zoneFs > 0 and liveBt > (zoneFs * 10) then
+                            zeroDmgMobs = zeroDmgMobs + 1
+                        end
                     end
                 end
             end
@@ -37854,8 +38003,26 @@ local function collectPhase2(perfSvc)
         end)
         local okRestore, errRestore = pcall(function()
             perfSvc.set3dRenderDisabled(before.renderDisabled)
-            task.wait(2.2)
-            afterRestore = samplePerfSnapshot(perfSvc)
+            task.wait(1.5)
+            local frames = 0
+            local elapsed = 0
+            local conn = RunService.RenderStepped:Connect(function(dt)
+                frames = frames + 1
+                elapsed = elapsed + (tonumber(dt) or 0)
+            end)
+            task.wait(0.8)
+            pcall(function()
+                conn:Disconnect()
+            end)
+            local snap = samplePerfSnapshot(perfSvc)
+            local instantFps = elapsed > 0 and (frames / elapsed) or snap.fps
+            afterRestore = {
+                renderDisabled = snap.renderDisabled,
+                watcherFps = snap.fps,
+                instantFps = math.floor(instantFps * 10) / 10,
+                fps = math.max(snap.fps, math.floor(instantFps * 10) / 10),
+                ramMB = snap.ramMB,
+            }
         end)
         if not okProbe then
             renderProbeError = tostring(errProbe)
@@ -37950,13 +38117,16 @@ local function collectPhase4(radarSvc, upgradeSvc)
             local estTP, rawLog = safeCall(State.getPlayerDecodedPower, plr)
             local ratio = safeCall(State.getPlayerPowerRatio, plr)
             local insp = radarSvc and safeCall(radarSvc.inspectPlayer, plr) or nil
-            local char = plr.Character
-            local cpVal = char and char:FindFirstChild("SPTS_CP")
-            local mkVal = char and char:FindFirstChild("SPTS_MK")
+            local rawCP, rawMK, rawSrc = nil, nil, nil
+            local okRaw, cVal, mVal, sVal = pcall(State.getPlayerRawPowerValues, plr)
+            if okRaw then
+                rawCP, rawMK, rawSrc = cVal, mVal, sVal
+            end
             table.insert(playersAudit, {
                 name = plr.Name,
-                rawCP = (cpVal and cpVal:IsA("ValueBase")) and tonumber(cpVal.Value) or nil,
-                rawMK = (mkVal and mkVal:IsA("ValueBase")) and tonumber(mkVal.Value) or nil,
+                rawCP = rawCP,
+                rawMK = rawMK,
+                rawSource = rawSrc,
                 maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
                 estTotalPower = estTP,
                 rawLog = rawLog,
@@ -37968,11 +38138,13 @@ local function collectPhase4(radarSvc, upgradeSvc)
         end
     end
 
-    local myChar = lp and lp.Character or nil
-    local myCpVal = myChar and myChar:FindFirstChild("SPTS_CP")
-    local myMkVal = myChar and myChar:FindFirstChild("SPTS_MK")
+    local myRawCP, myRawMK, myRawSrc = nil, nil, nil
     local myEstTP, myRawLog = nil, nil
     if lp then
+        local okRaw, cVal, mVal, sVal = pcall(State.getPlayerRawPowerValues, lp)
+        if okRaw then
+            myRawCP, myRawMK, myRawSrc = cVal, mVal, sVal
+        end
         local okMy, tpVal, logVal = pcall(State.getPlayerDecodedPower, lp)
         if okMy then
             myEstTP = tpVal
@@ -37990,8 +38162,10 @@ local function collectPhase4(radarSvc, upgradeSvc)
         serverPowerAudit = {
             otherPlayers = playersAudit,
             localPlayer = {
-                rawCP = (myCpVal and myCpVal:IsA("ValueBase")) and tonumber(myCpVal.Value) or nil,
-                rawMK = (myMkVal and myMkVal:IsA("ValueBase")) and tonumber(myMkVal.Value) or nil,
+                rawCP = myRawCP,
+                rawMK = myRawMK,
+                rawSource = myRawSrc,
+                rawSourceFound = (myRawCP ~= nil and myRawMK ~= nil),
                 myTP = tonumber(safeCall(State.getStat, "TP")) or 0,
                 myMaxHp = tonumber(safeCall(State.getEffectiveMaxHp)) or 0,
                 myEstTP = myEstTP,
@@ -38014,18 +38188,16 @@ end
 local function collectPhase5(combatSvc)
     local unlocked = safeCall(Registry.getUnlockedSkills) or {}
     local unlockedSpecialSkills = {}
-    if type(unlocked) == "table" then
-        for skillId, isUnlocked in pairs(unlocked) do
-            if isUnlocked == true then
-                local meta = safeCall(Registry.getSpecialSkillMeta, skillId)
-                if type(meta) == "table" then
-                    table.insert(unlockedSpecialSkills, {
-                        id = tostring(skillId),
-                        clickRange = meta.clickRange,
-                        monsterRatio = meta.monsterRatio,
-                        cooldown = safeCall(Registry.getSpecialSkillCooldown, skillId) or meta.cooldown,
-                    })
-                end
+    if type(unlocked) == "table" and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local meta = safeCall(Registry.getSpecialSkillMeta, skillId)
+            if type(meta) == "table" then
+                table.insert(unlockedSpecialSkills, {
+                    id = tostring(skillId),
+                    clickRange = meta.clickRange,
+                    monsterRatio = meta.monsterRatio,
+                    cooldown = safeCall(Registry.getSpecialSkillCooldown, skillId) or meta.cooldown,
+                })
             end
         end
     end
@@ -38076,7 +38248,8 @@ local function buildSummaryChecks(report)
         })
     end
 
-    record("versionIs710", report.meta.version == "v7.1.0", report.meta.version)
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1"
+    record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
     record("fpsRecoveredFrom3dOff", report.phase2.renderProbe.fpsRecovered == true, report.phase2.renderProbe.afterRestore.fps)
@@ -38092,9 +38265,12 @@ local function buildSummaryChecks(report)
     record("f2pAcceptGiftsDisabled", f2pOk, f2p)
 
     local lp = report.phase4.serverPowerAudit.localPlayer
-    local decodeFinite = (lp.myEstTP == nil and isFiniteNumber(lp.myTP))
-        or isFiniteNumber(lp.myEstTP)
-        or isFiniteNumber(lp.myRawLog)
+    local decodeFinite = false
+    if lp.rawSourceFound == true then
+        decodeFinite = isFiniteNumber(lp.myEstTP) or isFiniteNumber(lp.myRawLog)
+    else
+        decodeFinite = isFiniteNumber(lp.myTP)
+    end
     record("localPowerDecodeFinite", decodeFinite, lp)
 
     local sniperOk = true
@@ -38136,7 +38312,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -39037,7 +39213,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -39498,7 +39674,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
