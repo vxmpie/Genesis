@@ -100,6 +100,8 @@ local tsState = {
     lastWeightFireAt = 0,
     proxLastThreatPlr = nil,
     cachedAuraVisible = false,
+    lastF2pGuardAt = 0,
+    lastF2pGuardApplied = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -2923,7 +2925,7 @@ local function checkProximityThreat()
                         theirMaxHp = State.getPlayerRealMaxHp(char)
                     end
                     if distExact > prof.radius and (not isVillain) then
-                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5))
+                        isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                     elseif prof.smartOnly then
                         if not isHostile then
                             if isFarming and (not hasSafeShield) and distExact <= 100 then
@@ -2931,7 +2933,7 @@ local function checkProximityThreat()
                             elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                 isThreat = true
                             else
-                                isThreat = theirMaxHp >= (myMaxHp * 0.5)
+                                isThreat = (theirMaxHp >= (myMaxHp * 0.5)) or ((State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                             end
                         end
                     end
@@ -3604,11 +3606,48 @@ local function stepFlingRecovery()
     return false
 end
 
+function TrainService.applyF2pGiftGuard(enabled)
+    local blockGifts = enabled == true
+    local acceptVal = not blockGifts
+    local ok = State.fireRemote({ "Setting", "AcceptGifts", acceptVal })
+    if ok then
+        tsState.lastF2pGuardAt = os.clock()
+        tsState.lastF2pGuardApplied = blockGifts
+        Watcher.recordAction("SAFETY", blockGifts and "F2P Guard ON: AcceptGifts = false" or "F2P Guard OFF: AcceptGifts = true")
+    end
+    return ok
+end
+
+function TrainService.syncF2pGiftGuard()
+    if Config.get("surv_f2p_guard") ~= true or not State.isSaveLoaded() then
+        return false
+    end
+    local data = State.getClientData()
+    local settings = (type(data) == "table" and type(data.Settings) == "table") and data.Settings or nil
+    local acceptGifts = settings and settings.AcceptGifts or nil
+    if acceptGifts == false then
+        tsState.lastF2pGuardApplied = true
+        return false
+    end
+    local now = os.clock()
+    if (now - (tsState.lastF2pGuardAt or 0)) < 15.0 then
+        return false
+    end
+    tsState.lastF2pGuardAt = now
+    local ok = State.fireRemote({ "Setting", "AcceptGifts", false })
+    if ok then
+        tsState.lastF2pGuardApplied = true
+        Watcher.recordAction("SAFETY", "F2P Guard enforced: AcceptGifts = false")
+    end
+    return ok
+end
+
 function TrainService.stepSurvival()
     _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
     ensureRejoinBlocker()
     stepSptsTimerReset()
     verifyPendingLegWeight()
+    TrainService.syncF2pGiftGuard()
     if checkAdminGuard() then
         return true
     end

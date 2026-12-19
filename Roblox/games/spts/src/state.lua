@@ -415,6 +415,78 @@ function State.getPlayerRealMaxHp(plrOrHum)
     return 0
 end
 
+function State.getPlayerDecodedPower(plrOrChar)
+    if typeof(plrOrChar) ~= "Instance" then
+        return nil, nil
+    end
+    local char = nil
+    if plrOrChar:IsA("Player") then
+        char = plrOrChar.Character
+    elseif plrOrChar:IsA("Model") then
+        char = plrOrChar
+    end
+    if not char then
+        return nil, nil
+    end
+    local cpVal = char:FindFirstChild("SPTS_CP")
+    local mkVal = char:FindFirstChild("SPTS_MK")
+    if not (cpVal and cpVal:IsA("ValueBase") and mkVal and mkVal:IsA("ValueBase")) then
+        return nil, nil
+    end
+    local cp = tonumber(cpVal.Value)
+    local mk = tonumber(mkVal.Value)
+    if not cp or not mk or cp ~= cp or mk ~= mk or cp == math.huge or cp == -math.huge or mk == math.huge or mk == -math.huge then
+        return nil, nil
+    end
+    local rawLog = cp - (math.sqrt(math.max(mk, 0)) / 24)
+    if rawLog ~= rawLog or rawLog == math.huge or rawLog == -math.huge then
+        return nil, nil
+    end
+    local clampedLog = math.clamp(rawLog, -308, 308)
+    local estTotalPower = 10 ^ clampedLog
+    if estTotalPower ~= estTotalPower or estTotalPower == math.huge or estTotalPower == -math.huge then
+        return nil, rawLog
+    end
+    return estTotalPower, rawLog
+end
+
+function State.getPlayerPowerRatio(plr)
+    if not plr then
+        return nil
+    end
+    local theirTP, theirLog = State.getPlayerDecodedPower(plr)
+    if theirLog == nil and theirTP == nil then
+        return nil
+    end
+    local myTP, myLog = nil, nil
+    if LocalPlayer and LocalPlayer.Character then
+        myTP, myLog = State.getPlayerDecodedPower(LocalPlayer)
+    end
+    if theirLog ~= nil then
+        if myLog == nil then
+            local statTP = tonumber(State.getStat("TP")) or 0
+            if statTP > 0 and statTP == statTP and statTP ~= math.huge then
+                myLog = math.log10(math.max(statTP, 1))
+            end
+        end
+        if myLog ~= nil then
+            local diff = math.clamp(theirLog - myLog, -30, 30)
+            local ratio = 10 ^ diff
+            if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
+                return ratio
+            end
+        end
+    end
+    if theirTP ~= nil and theirTP == theirTP and theirTP ~= math.huge then
+        local denom = math.max((myTP and myTP > 0 and myTP) or (tonumber(State.getStat("TP")) or 0), 1)
+        local ratio = theirTP / denom
+        if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
+            return ratio
+        end
+    end
+    return nil
+end
+
 function State.getPlayerReputation(plr)
     if not plr then
         return 0

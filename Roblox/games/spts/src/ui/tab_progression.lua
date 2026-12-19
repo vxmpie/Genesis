@@ -443,6 +443,21 @@ local function buildMultipliersSubTab(ctx, box)
             hub:notify("Multiplier", "Purchased " .. tostring(n) .. " multiplier upgrade(s)", 2, "coins")
         end,
     }))
+
+    hub:addSectionHeader(box, "TIME COINS PASS")
+    ctx.timeCoinStatusLabel = box:AddLabel({
+        Text = UpgradeService.getTimeCoinStatusText(),
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "up_auto_buy_x2_skill_speed", "Auto-Buy x2 Skill Speed (799 TC)", "Automatically buy x2SkillSpeed via TimeCoinRemote once Time Coins reach price")
+    box:AddButton({
+        Text = "Buy x2 Skill Speed",
+        Tooltip = "Purchase x2SkillSpeed pass now using Time Coins",
+        Func = function()
+            local ok, msg = UpgradeService.buyX2SkillSpeedNow()
+            hub:notify("Time Coins", ok and "Purchased x2 Skill Speed!" or tostring(msg), 3, ok and "check" or "alert-triangle")
+        end,
+    })
 end
 
 local function buildGearSkinsSubTab(ctx, box)
@@ -829,6 +844,12 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(UpgradeService.getAutoStatusText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("upgradeStatus", ctx.upgradeStatusLabel, txt)
+            end
+        end
+        if ctx.timeCoinStatusLabel and Theme.isLabelVisible(ctx.timeCoinStatusLabel) then
+            local ok, txt = pcall(UpgradeService.getTimeCoinStatusText)
+            if ok and type(txt) == "string" then
+                ctx.setLabelIfChanged("timeCoinStatus", ctx.timeCoinStatusLabel, txt)
             end
         end
     end

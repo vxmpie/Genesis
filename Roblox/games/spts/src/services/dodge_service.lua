@@ -195,6 +195,10 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     if theirMaxHp >= baselineHp * (effPct / 100) then
         return false
     end
+    local pRatio = State.getPlayerPowerRatio(attackerPlr)
+    if pRatio ~= nil and pRatio >= (effPct / 100) then
+        return false
+    end
     return true
 end
 

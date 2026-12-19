@@ -45,6 +45,9 @@ local function buildStealthBootSubTab(ctx, box)
     Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
     Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
+    Theme.addToggle(box, "surv_f2p_guard", "F2P Leaderboard Guard (Block Gifts)", "Keep server setting AcceptGifts = false to protect F2P Leaderboard eligibility", function(val)
+        TrainService.applyF2pGiftGuard(val)
+    end)
 end
 
 local function buildEvadeCounterSubTab(ctx, box)
@@ -109,7 +112,7 @@ local function buildProximitySubTab(ctx, box)
         })
         Theme.addToggle(pDep, proxProf.prefix .. "allow_friends", "Allow Friends Nearby", "Ignore Roblox friends inside radius")
         Theme.addToggle(pDep, proxProf.prefix .. "allow_squad", "Allow Squad Nearby", "Ignore ally squad members inside radius")
-        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP Threat)", "Ignore players under 50% of your MaxHP; always react to BlackList/Enemy/Revenge")
+        Theme.addToggle(pDep, proxProf.prefix .. "smart_only", "Smart Only (>=50% MaxHP or TP)", "Ignore players under 50% of your MaxHP or Total Power; always react to BlackList/Enemy/Revenge")
         if proxProf.prefix == "surv_prox_farm_" then
             Theme.addToggle(pDep, "surv_prox_farm_zone_sidestep", "Sidestep Occupied Zone (45s)", "Skip to another safe mob zone for 45s before hopping when non-hostile player enters radius")
         end
@@ -226,14 +229,18 @@ local function resolveRadarHeroState(plr)
     end
     local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local hpPct = tonumber(info.hpPct) or 0
+    local estTpStr = info.estTotalPower ~= nil and State.formatNumber(info.estTotalPower) or "?"
+    local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     local metrics = string.format(
-        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s",
+        "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s",
         Theme.escapeRichText(info.status),
         Theme.escapeRichText(repStr),
         info.inSafeZone and "Yes" or "No",
         info.isInvisible and "Yes" or "No",
         hpPct,
         State.formatNumber(info.maxHp),
+        estTpStr,
+        gcTag,
         Theme.escapeRichText(gearStr)
     )
     return {

@@ -1,3 +1,6 @@
+-- --- Services ---
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
 -- --- Modules ---
 local Config = require("config")
 local Registry = require("registry")
@@ -15,6 +18,11 @@ local UpgradeService = {}
 local lastUpgradeAt = 0
 local isUpgrading = false
 local upgradeBackoffUntil = {}
+local tcBuyState = {
+    lastBuyAttemptAt = 0,
+    lastStateRefreshAt = 0,
+    buyInFlight = false,
+}
 
 -- --- Helpers ---
 local function parseNumeric(val)
@@ -481,11 +489,100 @@ function UpgradeService.upgradeAllAffordable()
     return bought
 end
 
+-- --- Time Coins Pass ---
+function UpgradeService.getTimeCoinStatusText()
+    local tc = State.getTimeCoinInfo()
+    local x2 = type(tc) == "table" and tc.x2SkillSpeed or nil
+    if State.hasFastSkillSpeed() or (x2 and x2.owned == true) then
+        return "x2 Skill Speed: OWNED"
+    end
+    if type(tc) ~= "table" or tc.loaded ~= true then
+        return "Time Coins: Loading..."
+    end
+    local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
+    local coins = math.max(0, tonumber(tc.coins) or 0)
+    local shortfall = math.max(0, price - coins)
+    local nextMin = math.max(0, tonumber(tc.nextCoinMin) or 0)
+    return string.format("Time Coins: %d/%d (Need %d | Next %dm)", coins, price, shortfall, nextMin)
+end
+
+function UpgradeService.buyX2SkillSpeedNow()
+    if tcBuyState.buyInFlight or State.hasFastSkillSpeed() then
+        return false, "Already owned or buy in flight"
+    end
+    local tc = State.getTimeCoinInfo()
+    if type(tc) ~= "table" or tc.loaded ~= true then
+        return false, "Time Coin state not loaded"
+    end
+    local x2 = tc.x2SkillSpeed
+    if x2 and x2.owned == true then
+        return false, "x2 Skill Speed already owned"
+    end
+    local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
+    if (tonumber(tc.coins) or 0) < price then
+        return false, string.format("Need %d TC (%d/%d)", price - (tonumber(tc.coins) or 0), tonumber(tc.coins) or 0, price)
+    end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    tcBuyState.buyInFlight = true
+    tcBuyState.lastBuyAttemptAt = os.clock()
+    local okFire, err = pcall(function()
+        tcRemote:FireServer("BuyPass", "x2SkillSpeed")
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("UPGRADE", string.format("Fired TimeCoinRemote BuyPass x2SkillSpeed (%d/%d TC)", tonumber(tc.coins) or 0, price))
+        task.delay(1.5, function()
+            pcall(function()
+                if tcRemote.Parent then
+                    tcRemote:FireServer("State")
+                end
+            end)
+            tcBuyState.buyInFlight = false
+        end)
+        return true, "BuyPass sent"
+    end
+    tcBuyState.buyInFlight = false
+    return false, tostring(err)
+end
+
+local function stepAutoTimeCoinPass(now)
+    if Config.get("up_auto_buy_x2_skill_speed") ~= true or State.hasFastSkillSpeed() then
+        return
+    end
+    local tc = State.getTimeCoinInfo()
+    local x2 = type(tc) == "table" and tc.x2SkillSpeed or nil
+    if x2 and x2.owned == true then
+        return
+    end
+    local refreshInterval = (type(tc) == "table" and tc.loaded == true) and 60.0 or 15.0
+    if (now - tcBuyState.lastStateRefreshAt) >= refreshInterval then
+        tcBuyState.lastStateRefreshAt = now
+        local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+        if tcRemote and tcRemote:IsA("RemoteEvent") then
+            pcall(function()
+                tcRemote:FireServer("State")
+            end)
+        end
+    end
+    if type(tc) == "table" and tc.loaded == true and (not (x2 and x2.owned)) then
+        local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
+        if (tonumber(tc.coins) or 0) >= price and (now - tcBuyState.lastBuyAttemptAt) >= 30.0 and (not tcBuyState.buyInFlight) then
+            task.spawn(function()
+                pcall(UpgradeService.buyX2SkillSpeedNow)
+            end)
+        end
+    end
+end
+
 function UpgradeService.stepAuto()
+    local now = os.clock()
+    stepAutoTimeCoinPass(now)
     if Config.get("up_auto_multi") ~= true or isUpgrading then
         return
     end
-    local now = os.clock()
     if (now - lastUpgradeAt) < 1.2 then
         return
     end
@@ -531,6 +628,7 @@ end
 function UpgradeService.destroy()
     isUpgrading = false
     upgradeBackoffUntil = {}
+    tcBuyState.buyInFlight = false
 end
 
 return UpgradeService

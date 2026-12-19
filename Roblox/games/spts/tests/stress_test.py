@@ -464,7 +464,7 @@ def test_spts_contracts() -> None:
         and "SoulAttack" in radar_src
         and "YOU CAN MELT (PP)" in radar_src
         and "YOU CAN 1-SHOT (FS)" in radar_src
-        and "Ignores spoofable Rank Badge" in radar_src,
+        and "no spoofable Rank Badge" in radar_src,
     )
     check(
         "Contract v4.3: CombatService locks activeHuntZoneId, enforces isZoneSafe on all modes, & syncs toggles",
@@ -2259,7 +2259,7 @@ def test_spts_v5_2_contracts() -> None:
         and 'elseif type(v) == "number" then' in cmd_ui_src
         and "Config.flushIfDirty(true)" in cmd_ui_src
         and "UpgradeService.getTokenRoiInfo" in cmd_ui_src
-        and '"Smart Only (>=50% MaxHP Threat)"' in surv_ui_src
+        and '"Smart Only (>=50% MaxHP or TP)"' in surv_ui_src
         and '"surv_prox_farm_zone_sidestep"' in surv_ui_src
         and '"surv_prox_hop_grace_sec"' in surv_ui_src
         and '"best_afk_farm"' in ui_src,
@@ -5251,6 +5251,59 @@ def test_phase3_v1_35_smart_farming_engine() -> None:
     )
 
 
+def test_phase4_v1_35_power_f2p_timecoin() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    surv_ui_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    prog_ui_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 4 Config: surv_f2p_guard (true) and up_auto_buy_x2_skill_speed (false) defined",
+        "surv_f2p_guard = true," in cfg_src
+        and "up_auto_buy_x2_skill_speed = false," in cfg_src,
+    )
+    check(
+        "Phase 4 State: getPlayerDecodedPower and getPlayerPowerRatio decode SPTS_CP / SPTS_MK",
+        "function State.getPlayerDecodedPower(plrOrChar)" in state_src
+        and "function State.getPlayerPowerRatio(plr)" in state_src
+        and '"SPTS_CP"' in state_src
+        and '"SPTS_MK"' in state_src
+        and "math.sqrt(math.max(mk, 0)) / 24" in state_src,
+    )
+    check(
+        "Phase 4 Threat Intel: radar, smart prox, and dodge consume decoded power intelligence",
+        "State.getPlayerDecodedPower(plr)" in radar_src
+        and "State.getPlayerPowerRatio(plr)" in radar_src
+        and "isGlassCannon" in radar_src
+        and "State.getPlayerPowerRatio(plr) or 0) >= 0.5" in train_src
+        and "State.getPlayerPowerRatio(attackerPlr)" in dodge_src,
+    )
+    check(
+        "Phase 4 F2P Guard: train_service enforces { \"Setting\", \"AcceptGifts\", false } for surv_f2p_guard",
+        "function TrainService.applyF2pGiftGuard(enabled)" in train_src
+        and "function TrainService.syncF2pGiftGuard()" in train_src
+        and '{ "Setting", "AcceptGifts", false }' in train_src
+        and "TrainService.syncF2pGiftGuard()" in train_src
+        and "surv_f2p_guard" in surv_ui_src,
+    )
+    step_auto_src = upgrade_src.split("function UpgradeService.stepAuto()")[1].split("function UpgradeService.destroy()")[0]
+    check(
+        "Phase 4 Time Coins: upgrade_service buys x2SkillSpeed and runs stepAutoTimeCoinPass before up_auto_multi return",
+        "TimeCoinRemote" in upgrade_src
+        and 'tcRemote:FireServer("BuyPass", "x2SkillSpeed")' in upgrade_src
+        and "function UpgradeService.getTimeCoinStatusText()" in upgrade_src
+        and "function UpgradeService.buyX2SkillSpeedNow()" in upgrade_src
+        and "stepAutoTimeCoinPass(now)" in step_auto_src
+        and step_auto_src.index("stepAutoTimeCoinPass(now)") < step_auto_src.index('Config.get("up_auto_multi") ~= true')
+        and "up_auto_buy_x2_skill_speed" in prog_ui_src
+        and "timeCoinStatusLabel" in prog_ui_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.0.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5319,6 +5372,7 @@ def main() -> int:
     test_phase1_v1_35_core_compatibility()
     test_phase2_v1_35_runtime_hygiene()
     test_phase3_v1_35_smart_farming_engine()
+    test_phase4_v1_35_power_f2p_timecoin()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

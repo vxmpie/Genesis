@@ -12,7 +12,7 @@ local Watcher = require("watcher")
 -- --- Module ---
 local RadarService = {}
 
-RadarService.INSPECT_TOOLTIP = "Ignores spoofable Rank Badge; enemy FS/PP is server-private."
+RadarService.INSPECT_TOOLTIP = "Uses real replicated MaxHP and decoded SPTS_CP / SPTS_MK Total Power (no spoofable Rank Badge)."
 
 local LocalPlayer = Players.LocalPlayer
 local spectatingPlayer = nil
@@ -126,6 +126,9 @@ function RadarService.inspectPlayer(plr)
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
+    local estTotalPower, rawLog = State.getPlayerDecodedPower(plr)
+    local powerRatio = State.getPlayerPowerRatio(plr)
+    local isGlassCannon = (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
@@ -177,6 +180,20 @@ function RadarService.inspectPlayer(plr)
             verdict = "HIGH REFLECT / DANGER"
             verdictColor = "#F87171"
         end
+        if powerRatio ~= nil then
+            if powerRatio >= 1.5 and (not fsOneShot) and (not ppMelt) then
+                verdict = "HIGH REFLECT / DANGER"
+                verdictColor = "#F87171"
+            elseif powerRatio >= 0.5 and isGlassCannon then
+                if powerRatio >= 2.0 then
+                    verdict = "HIGH REFLECT / DANGER"
+                    verdictColor = "#F87171"
+                elseif (localFS < maxHp * 2) or ((not fsOneShot) and (not ppMelt)) then
+                    verdict = "EVEN FIGHT"
+                    verdictColor = "#F5B82E"
+                end
+            end
+        end
     end
 
     return {
@@ -187,6 +204,10 @@ function RadarService.inspectPlayer(plr)
         hp = hp,
         hpPct = hpPct,
         maxHp = maxHp,
+        estTotalPower = estTotalPower,
+        rawLog = rawLog,
+        powerRatio = powerRatio,
+        isGlassCannon = isGlassCannon,
         effectiveOffense = effectiveOffense,
         dist = dist,
         inSafeZone = inSafeZone,
@@ -210,8 +231,10 @@ function RadarService.formatInspectText(plr)
     local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     local hpPct = tonumber(info.hpPct) or 0
+    local estTpStr = info.estTotalPower ~= nil and State.formatNumber(info.estTotalPower) or "?"
+    local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     return string.format(
-        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Gear: %s',
+        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
         info.verdictColor,
         State.escapeRichText(info.name),
         State.escapeRichText(info.displayName),
@@ -224,6 +247,8 @@ function RadarService.formatInspectText(plr)
         info.isInvisible and "Yes" or "No",
         hpPct,
         State.formatNumber(info.maxHp),
+        estTpStr,
+        gcTag,
         State.escapeRichText(gearStr)
     )
 end
