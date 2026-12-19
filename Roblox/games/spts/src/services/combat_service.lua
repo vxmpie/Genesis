@@ -1449,7 +1449,7 @@ local function pruneBlitzSafeZones(safeZones)
             local clearSec = math.max(0.5, tonumber(it.entry.emaClearSec) or 2.0)
             local waveShards = tonumber(it.entry.emaWaveShards) or ((it.entry.emaShardsPerSec or 0) * clearSec)
             sumWaveShards = sumWaveShards + waveShards
-            sumClearSec = sumClearSec + clearSec + 0.45
+            sumClearSec = sumClearSec + clearSec + 1.05
             local cd = tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN
             if cd > maxRespawnCd then
                 maxRespawnCd = cd
@@ -1471,7 +1471,7 @@ local function pruneBlitzSafeZones(safeZones)
         end
         table.insert(trial, cand)
         local trialRate = netRate(trial)
-        if trialRate > selectedRate * 1.02 then
+        if trialRate > selectedRate * 1.05 then
             selected = trial
             selectedRate = trialRate
             table.insert(pruned, cand.zone)
@@ -3619,8 +3619,12 @@ function CombatService.step()
         end
     elseif activeDualPair and not useMidpointPerch and primaryZone and primaryZone.position then
         local primaryMob = pickBestSafeMob(getActiveZoneLiveMonsters(primaryZone), State.getHRP(), os.clock(), hazards, hasUnsafeNeighbor)
-        local anchorTargetPos = (primaryMob and primaryMob.hrp and primaryMob.hrp.Position) or primaryZone.position
-        _, anchorCf = positionNearTarget(anchorTargetPos, primaryMob or activeMob, primaryStance, getUnsafeNeighborHazards(primaryZone))
+        if primaryMob ~= nil then
+            local anchorTargetPos = (primaryMob.hrp and primaryMob.hrp.Position) or primaryZone.position
+            _, anchorCf = positionNearTarget(anchorTargetPos, primaryMob, primaryStance, getUnsafeNeighborHazards(primaryZone))
+        else
+            _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
+        end
     else
         _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
     end

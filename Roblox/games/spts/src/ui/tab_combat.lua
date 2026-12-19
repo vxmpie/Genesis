@@ -83,7 +83,7 @@ local function buildMobBlitzSubTab(ctx, box)
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
     Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
-    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Marginal-Yield Cycle Optimizer: keep sampled Shard Blitz zones only if adding them boosts net cycle shards/s by over 5% (with 1.05s switch/confirm overhead)")
     Theme.addToggle(blitzDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
     Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
 

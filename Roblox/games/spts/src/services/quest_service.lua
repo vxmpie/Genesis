@@ -1224,6 +1224,13 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             task.wait(0.12)
         end
 
+        local data = State.getClientData()
+        local liveBtWeight = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+        if liveBtWeight > 0 then
+            State.fireRemote({ "EquipBTWeight_Request", 0 })
+            task.wait(0.12)
+        end
+
         local curHrp = State.getHRP()
         if not curHrp or (curHrp.Position - part.Position).Magnitude > safeDist then
             Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, math.min(4, safeDist))), { skyPlatform = false })
@@ -1231,21 +1238,31 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         end
         lastSpecialNpcTalkAt = os.clock()
 
-        local talkBtn = getSpecialNpcTalkButton(npcModel)
+        local sg = getQuestScreenGui()
+        local talkBtn = nil
+        local btnWaitDeadline = os.clock() + 0.8
+        local targetKeyStr = tostring(npcKey)
+        while os.clock() < btnWaitDeadline and (not isSurvivalBusy()) do
+            local candidate = sg and sg:FindFirstChild("QuestTalkBtn") or nil
+            if candidate and candidate:IsA("GuiButton") and candidate.Visible == true then
+                local npcVal = candidate:FindFirstChild("Npc")
+                if npcVal and tostring(npcVal.Value) == targetKeyStr then
+                    talkBtn = candidate
+                    break
+                end
+            end
+            task.wait(0.10)
+        end
         local triggeredBtn = false
         if talkBtn then
-            if talkBtn.Visible then
-                triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
-                if not triggeredBtn then
-                    clickGuiButton(talkBtn)
-                    triggeredBtn = true
-                end
-            else
-                triggeredBtn = fireSignalConnections(talkBtn.Activated)
+            triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
+            if not triggeredBtn then
+                clickGuiButton(talkBtn)
+                triggeredBtn = true
             end
         end
         if not triggeredBtn then
-            rem:FireServer({ "Talk", tostring(npcKey) })
+            rem:FireServer({ "Talk", targetKeyStr })
             State.remoteCount = State.remoteCount + 1
         end
 
@@ -1434,25 +1451,29 @@ function QuestService.claimCollectionsNow()
         for itemKey, qty in pairs(owned) do
             if (tonumber(qty) or 0) > 0 then
                 local meta = cfgItems[itemKey]
-                if type(meta) == "table" and (meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor") and meta.NotCollectable ~= true then
+                if type(meta) == "table" and (meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor") then
                     local hasGroup = (meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
                     local groupKey = hasGroup and tostring(meta.ItemGroup) or tostring(itemKey)
-                    local isTierVariant = hasGroup and (tostring(meta.ItemGroup) ~= tostring(itemKey))
-                    local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
-                    if not alreadyUnlocked and not sentGroup[groupKey] and (collectionClaimBackoffUntil[groupKey] or 0) <= now then
-                        if claimed > 0 then
-                            task.wait(0.15)
-                        end
-                        sentGroup[groupKey] = true
-                        collectionClaimBackoffUntil[groupKey] = os.clock() + 30.0
-                        if isTierVariant then
-                            State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
-                        else
-                            State.fireRemote({ "Claim_Collection_Reward", groupKey })
-                        end
-                        claimed = claimed + 1
-                        if claimed >= 8 then
-                            break
+                    local isWingTierVariant = (meta.Type == "Wing" and hasGroup and tostring(meta.ItemGroup) ~= tostring(itemKey))
+                    if isWingTierVariant or meta.NotCollectable ~= true then
+                        local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
+                        if not alreadyUnlocked and not sentGroup[groupKey] and (collectionClaimBackoffUntil[groupKey] or 0) <= now then
+                            if claimed > 0 then
+                                task.wait(0.15)
+                            end
+                            sentGroup[groupKey] = true
+                            collectionClaimBackoffUntil[groupKey] = os.clock() + 30.0
+                            if (tonumber(owned[groupKey]) or 0) > 0 then
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey })
+                            elseif isWingTierVariant then
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
+                            else
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey })
+                            end
+                            claimed = claimed + 1
+                            if claimed >= 8 then
+                                break
+                            end
                         end
                     end
                 end

@@ -3169,7 +3169,7 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
         "v7.0 W3 Marginal-Yield Blitz Auto-Prune & UI/Command Preset Wiring",
         "local function pruneBlitzSafeZones(" in combat_src
         and "(entry.samples or 0) >= 3" in combat_src
-        and "trialRate > selectedRate * 1.02" in combat_src
+        and "trialRate > selectedRate * 1.05" in combat_src
         and "pruneBlitzSafeZones(safeZones)" in select_block
         and "lastBlitzPrunedCount" in summary_block
         and '"cb_blitz_prune_low_yield"' in tab_combat_src
@@ -3196,7 +3196,7 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
         "cb_blitz_prune_low_yield = true" in config_src
         and "if #safeZones <= 2 then" in prune_block
         and "local function netRate(items)" in prune_block
-        and "trialRate > selectedRate * 1.02" in prune_block,
+        and "trialRate > selectedRate * 1.05" in prune_block,
     )
     check(
         "v5.9.1 DPS-Aware SpherePunch & Witness-Gated KillingIntent",
@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.0.0"' in build_src
-        and "Genesis Hub SPTS v7.0.0 initialized" in init_src
-        and 'or "v7.0.0"' in watcher_src,
+        and '"version": "v7.0.1"' in build_src
+        and "Genesis Hub SPTS v7.0.1 initialized" in init_src
+        and 'or "v7.0.1"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3863,7 +3863,7 @@ def test_v6_4_apex_edition() -> None:
         and "hasNonAllyPlayerInServer()" in switch_block
         and "entry.emaClearSec" in combat_src
         and "entry.emaWaveShards" in combat_src
-        and "trialRate > selectedRate * 1.02" in prune_block
+        and "trialRate > selectedRate * 1.05" in prune_block
         and "cb_blitz_prune_low_yield = true" in cfg_src,
     )
 
@@ -4190,10 +4190,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.0.0"' in build_src
-        and "v7.0.0" in init_src
-        and '"v7.0.0"' in watcher_src
-        and "v7.0.0" in tab_sys_src,
+        and '"v7.0.1"' in build_src
+        and "v7.0.1" in init_src
+        and '"v7.0.1"' in watcher_src
+        and "v7.0.1" in tab_sys_src,
     )
 
 
@@ -4574,7 +4574,7 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
     )
 
     check(
-        "v7.0 Wave 4 UI Shell & Controls: shared snapshot, presets, TimeCoins x2SkillSpeed read-only, escapeLuaPattern, fail-closed modal, Wave 1-3 toggles, & v7.0.0 bump",
+        "v7.0 Wave 4 UI Shell & Controls: shared snapshot, presets, TimeCoins x2SkillSpeed read-only, escapeLuaPattern, fail-closed modal, Wave 1-3 toggles, & v7.0.1 bump",
         "State.remoteCount = 0" in cmd_src
         and "x2SkillSpeed" in cmd_src
         and "cb_blitz_adaptive_yield = true" in cmd_src
@@ -4602,15 +4602,88 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.0.0"' in build_src
-        and "Genesis Hub SPTS v7.0.0 initialized" in init_src
-        and 'or "v7.0.0"' in watcher_src
-        and 'or "v7.0.0"' in sy_ui_src,
+        and '"version": "v7.0.1"' in build_src
+        and "Genesis Hub SPTS v7.0.1 initialized" in init_src
+        and 'or "v7.0.1"' in watcher_src
+        and 'or "v7.0.1"' in sy_ui_src,
+    )
+
+
+def test_v7_0_1_audit_hotfixes() -> None:
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    cb_ui_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    hub_src = (UTILS_DIR / "ui_hub.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+
+    inv_hook_block = gear_src.split("local function ensureInvRemoteHook()", 1)[1].split("local FULL_STAT_NAMES", 1)[0]
+    col_block = quest_src.split("function QuestService.claimCollectionsNow()", 1)[1].split("function QuestService.claimIndexSetsNow()", 1)[0]
+    sn_block = quest_src.split("local function runSpecialNpcTalkSequence(", 1)[1].split("function QuestService.acceptSpecialQuestNow()", 1)[0]
+    panic_block = hub_src.split("function hub:setPanicHidden(hidden)", 1)[1].split("function hub:addLeftTabbox(", 1)[0]
+    prune_block = combat_src.split("local function pruneBlitzSafeZones(", 1)[1].split("function CombatService.selectTargetZone(", 1)[0]
+    step_block = combat_src.split("function CombatService.step(", 1)[1]
+
+    check(
+        "v7.0.1 Hotfix #1: GearService table-packed OnClientEvent unwrap + Full Inv_Handler delta",
+        "local args = { ... }" in inv_hook_block
+        and 'if type(args[1]) == "table" then' in inv_hook_block
+        and "args = args[1]" in inv_hook_block
+        and 'action == "ItemAdded" or action == "ItemUpdated" or action == "Full"' in inv_hook_block,
+    )
+
+    check(
+        "v7.0.1 Hotfix #2: QuestService Wing tier-variant collection claims (Collection_Module 1:1)",
+        'meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor"' in col_block
+        and "local isWingTierVariant =" in col_block
+        and "if isWingTierVariant or meta.NotCollectable ~= true then" in col_block
+        and "if (tonumber(owned[groupKey]) or 0) > 0 then" in col_block
+        and '{ "Claim_Collection_Reward", groupKey, tostring(itemKey) }' in col_block,
+    )
+
+    check(
+        "v7.0.1 Hotfix #3: UIHub setPanicHidden preserves pre-panic float Enabled state",
+        "fl._prePanicEnabled == nil" in panic_block
+        and "fl._prePanicEnabled = fl.screenGui.Enabled" in panic_block
+        and "fl.screenGui.Enabled = (fl._prePanicEnabled == true)" in panic_block
+        and "fl._prePanicEnabled = nil" in panic_block
+        and "fl.screenGui.Enabled = not self.panicHidden" not in panic_block,
+    )
+
+    check(
+        "v7.0.1 Hotfix #4: QuestService SpecialNpc unequip BTWeight + safe QuestTalkBtn Npc match poll",
+        '{ "EquipBTWeight_Request", 0 }' in sn_block
+        and "local btnWaitDeadline = os.clock() + 0.8" in sn_block
+        and 'sg:FindFirstChild("QuestTalkBtn")' in sn_block
+        and "candidate.Visible == true" in sn_block
+        and "tostring(npcVal.Value) == targetKeyStr" in sn_block
+        and '{ "Talk", targetKeyStr }' in sn_block,
+    )
+
+    check(
+        "v7.0.1 Hotfix #5: CombatService empty-primary dual-perch fallback, 1.05s/1.05x Blitz prune, & tooltip",
+        "if primaryMob ~= nil then" in step_block
+        and "_, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)" in step_block
+        and "sumClearSec = sumClearSec + clearSec + 1.05" in prune_block
+        and "trialRate > selectedRate * 1.05" in prune_block
+        and "under 25%" not in cb_ui_src
+        and "Marginal-Yield Cycle Optimizer" in cb_ui_src,
+    )
+
+    check(
+        "v7.0.1 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
+        '"version": "v7.0.1"' in build_src
+        and "Genesis Hub SPTS v7.0.1 initialized" in init_src
+        and 'or "v7.0.1"' in watcher_src
+        and 'or "v7.0.1"' in sy_ui_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.0.0 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.0.1 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4669,6 +4742,7 @@ def main() -> int:
     test_v7_0_wave2_ram_fps_and_w1_fixes()
     test_v7_0_wave3_combat_v4_and_blitz()
     test_v7_0_wave4_protocols_economy_and_ui()
+    test_v7_0_1_audit_hotfixes()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

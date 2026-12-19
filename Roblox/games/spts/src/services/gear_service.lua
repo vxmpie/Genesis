@@ -40,12 +40,16 @@ local function ensureInvRemoteHook()
         return
     end
     invHandlerConn = rem.OnClientEvent:Connect(function(...)
-        local ev = select(1, ...)
+        local args = { ... }
+        if type(args[1]) == "table" then
+            args = args[1]
+        end
+        local ev = args[1]
         if ev == "RNG_Result_Handler" then
             lastRngResultSeq = lastRngResultSeq + 1
         elseif ev == "Inv_Handler" then
-            local action = select(2, ...)
-            if action == "ItemAdded" or action == "ItemUpdated" then
+            local action = args[2]
+            if action == "ItemAdded" or action == "ItemUpdated" or action == "Full" then
                 lastInvDeltaSeq = lastInvDeltaSeq + 1
             end
         end

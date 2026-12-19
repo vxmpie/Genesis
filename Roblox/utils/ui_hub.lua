@@ -4126,7 +4126,15 @@ function UIHub.create(opts)
             if type(self._floats) == "table" then
                 for _, fl in ipairs(self._floats) do
                     if fl and fl.screenGui and typeof(fl.screenGui) == "Instance" then
-                        fl.screenGui.Enabled = not self.panicHidden
+                        if self.panicHidden then
+                            if fl._prePanicEnabled == nil then
+                                fl._prePanicEnabled = fl.screenGui.Enabled
+                            end
+                            fl.screenGui.Enabled = false
+                        else
+                            fl.screenGui.Enabled = (fl._prePanicEnabled == true)
+                            fl._prePanicEnabled = nil
+                        end
                     end
                 end
             end

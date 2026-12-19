@@ -24,13 +24,14 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.0.0",
-    commit = "caf3834",
-    builtAt = "2026-12-19 14:57",
+    version = "v7.0.1",
+    commit = "fb3f6ef",
+    builtAt = "2026-12-19 15:11",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "fb3f6ef", date = "2026-12-19", message = "feat(spts): release v7.0.0 apex sovereign (wave 4 protocols, economy, ui polish, & w3 fixes)" },
         { hash = "caf3834", date = "2026-12-19", message = "feat(spts): v7.0 wave 3 combat v4, dual perch, piercing bulletpunch, & w2 fixes" },
         { hash = "dc71fe1", date = "2026-12-19", message = "feat(spts): v7.0 wave 2 ram leak eradication, 60fps unlock, modern_nightgrade kill switch, & w1 fixes" },
         { hash = "6ce5353", date = "2026-12-19", message = "feat(spts): v7.0 wave 1 anti-ban hardening, native skill tp, & private fortress core" },
@@ -38,7 +39,6 @@ return {
         { hash = "83c8329", date = "2026-12-19", message = "fix(spts): ship v6.4.5 markZoneSwitched crash fix, in-zone blitz wait, and runtime error observability" },
         { hash = "72e40fb", date = "2026-12-19", message = "build(spts): bundle v6.4.4 (commit 96445d3)" },
         { hash = "96445d3", date = "2026-12-19", message = "feat(spts): v6.4.4 zero-stream blitz, hover melee filter, and root-clean fixes" },
-        { hash = "a32a1e4", date = "2026-12-19", message = "build(spts): rebuild main.lua for v6.4.3 (a8c7d82)" },
     },
 }
 end
@@ -4173,7 +4173,15 @@ function UIHub.create(opts)
             if type(self._floats) == "table" then
                 for _, fl in ipairs(self._floats) do
                     if fl and fl.screenGui and typeof(fl.screenGui) == "Instance" then
-                        fl.screenGui.Enabled = not self.panicHidden
+                        if self.panicHidden then
+                            if fl._prePanicEnabled == nil then
+                                fl._prePanicEnabled = fl.screenGui.Enabled
+                            end
+                            fl.screenGui.Enabled = false
+                        else
+                            fl.screenGui.Enabled = (fl._prePanicEnabled == true)
+                            fl._prePanicEnabled = nil
+                        end
                     end
                 end
             end
@@ -11103,7 +11111,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.0.1 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -15060,7 +15068,7 @@ local function pruneBlitzSafeZones(safeZones)
             local clearSec = math.max(0.5, tonumber(it.entry.emaClearSec) or 2.0)
             local waveShards = tonumber(it.entry.emaWaveShards) or ((it.entry.emaShardsPerSec or 0) * clearSec)
             sumWaveShards = sumWaveShards + waveShards
-            sumClearSec = sumClearSec + clearSec + 0.45
+            sumClearSec = sumClearSec + clearSec + 1.05
             local cd = tonumber(tracker.respawnIntervals[it.zone.id]) or BLITZ_RESPAWN_COOLDOWN
             if cd > maxRespawnCd then
                 maxRespawnCd = cd
@@ -15082,7 +15090,7 @@ local function pruneBlitzSafeZones(safeZones)
         end
         table.insert(trial, cand)
         local trialRate = netRate(trial)
-        if trialRate > selectedRate * 1.02 then
+        if trialRate > selectedRate * 1.05 then
             selected = trial
             selectedRate = trialRate
             table.insert(pruned, cand.zone)
@@ -17230,8 +17238,12 @@ function CombatService.step()
         end
     elseif activeDualPair and not useMidpointPerch and primaryZone and primaryZone.position then
         local primaryMob = pickBestSafeMob(getActiveZoneLiveMonsters(primaryZone), State.getHRP(), os.clock(), hazards, hasUnsafeNeighbor)
-        local anchorTargetPos = (primaryMob and primaryMob.hrp and primaryMob.hrp.Position) or primaryZone.position
-        _, anchorCf = positionNearTarget(anchorTargetPos, primaryMob or activeMob, primaryStance, getUnsafeNeighborHazards(primaryZone))
+        if primaryMob ~= nil then
+            local anchorTargetPos = (primaryMob.hrp and primaryMob.hrp.Position) or primaryZone.position
+            _, anchorCf = positionNearTarget(anchorTargetPos, primaryMob, primaryStance, getUnsafeNeighborHazards(primaryZone))
+        else
+            _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
+        end
     else
         _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
     end
@@ -18492,12 +18504,16 @@ local function ensureInvRemoteHook()
         return
     end
     invHandlerConn = rem.OnClientEvent:Connect(function(...)
-        local ev = select(1, ...)
+        local args = { ... }
+        if type(args[1]) == "table" then
+            args = args[1]
+        end
+        local ev = args[1]
         if ev == "RNG_Result_Handler" then
             lastRngResultSeq = lastRngResultSeq + 1
         elseif ev == "Inv_Handler" then
-            local action = select(2, ...)
-            if action == "ItemAdded" or action == "ItemUpdated" then
+            local action = args[2]
+            if action == "ItemAdded" or action == "ItemUpdated" or action == "Full" then
                 lastInvDeltaSeq = lastInvDeltaSeq + 1
             end
         end
@@ -22778,6 +22794,13 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             task.wait(0.12)
         end
 
+        local data = State.getClientData()
+        local liveBtWeight = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+        if liveBtWeight > 0 then
+            State.fireRemote({ "EquipBTWeight_Request", 0 })
+            task.wait(0.12)
+        end
+
         local curHrp = State.getHRP()
         if not curHrp or (curHrp.Position - part.Position).Magnitude > safeDist then
             Movement.tpTo(CFrame.new(part.Position + Vector3.new(0, 3, math.min(4, safeDist))), { skyPlatform = false })
@@ -22785,21 +22808,31 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         end
         lastSpecialNpcTalkAt = os.clock()
 
-        local talkBtn = getSpecialNpcTalkButton(npcModel)
+        local sg = getQuestScreenGui()
+        local talkBtn = nil
+        local btnWaitDeadline = os.clock() + 0.8
+        local targetKeyStr = tostring(npcKey)
+        while os.clock() < btnWaitDeadline and (not isSurvivalBusy()) do
+            local candidate = sg and sg:FindFirstChild("QuestTalkBtn") or nil
+            if candidate and candidate:IsA("GuiButton") and candidate.Visible == true then
+                local npcVal = candidate:FindFirstChild("Npc")
+                if npcVal and tostring(npcVal.Value) == targetKeyStr then
+                    talkBtn = candidate
+                    break
+                end
+            end
+            task.wait(0.10)
+        end
         local triggeredBtn = false
         if talkBtn then
-            if talkBtn.Visible then
-                triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
-                if not triggeredBtn then
-                    clickGuiButton(talkBtn)
-                    triggeredBtn = true
-                end
-            else
-                triggeredBtn = fireSignalConnections(talkBtn.Activated)
+            triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
+            if not triggeredBtn then
+                clickGuiButton(talkBtn)
+                triggeredBtn = true
             end
         end
         if not triggeredBtn then
-            rem:FireServer({ "Talk", tostring(npcKey) })
+            rem:FireServer({ "Talk", targetKeyStr })
             State.remoteCount = State.remoteCount + 1
         end
 
@@ -22988,25 +23021,29 @@ function QuestService.claimCollectionsNow()
         for itemKey, qty in pairs(owned) do
             if (tonumber(qty) or 0) > 0 then
                 local meta = cfgItems[itemKey]
-                if type(meta) == "table" and (meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor") and meta.NotCollectable ~= true then
+                if type(meta) == "table" and (meta.Type == "Wing" or meta.Type == "Aura" or meta.Type == "Armor") then
                     local hasGroup = (meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= "")
                     local groupKey = hasGroup and tostring(meta.ItemGroup) or tostring(itemKey)
-                    local isTierVariant = hasGroup and (tostring(meta.ItemGroup) ~= tostring(itemKey))
-                    local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
-                    if not alreadyUnlocked and not sentGroup[groupKey] and (collectionClaimBackoffUntil[groupKey] or 0) <= now then
-                        if claimed > 0 then
-                            task.wait(0.15)
-                        end
-                        sentGroup[groupKey] = true
-                        collectionClaimBackoffUntil[groupKey] = os.clock() + 30.0
-                        if isTierVariant then
-                            State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
-                        else
-                            State.fireRemote({ "Claim_Collection_Reward", groupKey })
-                        end
-                        claimed = claimed + 1
-                        if claimed >= 8 then
-                            break
+                    local isWingTierVariant = (meta.Type == "Wing" and hasGroup and tostring(meta.ItemGroup) ~= tostring(itemKey))
+                    if isWingTierVariant or meta.NotCollectable ~= true then
+                        local alreadyUnlocked = type(unlocks) == "table" and (unlocks[groupKey] == true or unlocks[itemKey] == true)
+                        if not alreadyUnlocked and not sentGroup[groupKey] and (collectionClaimBackoffUntil[groupKey] or 0) <= now then
+                            if claimed > 0 then
+                                task.wait(0.15)
+                            end
+                            sentGroup[groupKey] = true
+                            collectionClaimBackoffUntil[groupKey] = os.clock() + 30.0
+                            if (tonumber(owned[groupKey]) or 0) > 0 then
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey })
+                            elseif isWingTierVariant then
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey, tostring(itemKey) })
+                            else
+                                State.fireRemote({ "Claim_Collection_Reward", groupKey })
+                            end
+                            claimed = claimed + 1
+                            if claimed >= 8 then
+                                break
+                            end
                         end
                     end
                 end
@@ -30830,7 +30867,7 @@ local function buildMobBlitzSubTab(ctx, box)
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
     Theme.addToggle(blitzDep, "cb_blitz_autofill_lower", "Blitz Auto-Fill Lower Zones", "Farm lower safe zones when all primary Shard Blitz zones are on respawn cooldown")
-    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Skip sampled Shard Blitz zones yielding under 25% of your top zone")
+    Theme.addToggle(blitzDep, "cb_blitz_prune_low_yield", "Prune Low-Yield Zones", "Marginal-Yield Cycle Optimizer: keep sampled Shard Blitz zones only if adding them boosts net cycle shards/s by over 5% (with 1.05s switch/confirm overhead)")
     Theme.addToggle(blitzDep, "cb_blitz_dual_perch", "Dual-Zone Sniper Perch", "Anchor on higher-yield primary zone or midpoint perch to snipe paired zones <= 260 studs without warping")
     Theme.bindDependency(hub, blitzDep, { { zModeDd or "cb_zone_mode", "Shard Blitz (All Safe)" } })
 
@@ -33764,7 +33801,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.0.1"
 end
 
 function TabSystem.formatHealthRichText()
@@ -36325,7 +36362,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -36698,7 +36735,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.0.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
