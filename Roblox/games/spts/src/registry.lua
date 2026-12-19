@@ -822,6 +822,24 @@ function Registry.getMonsterZones()
                 elseif bt > 0 or pp > 0 then
                     statTag = string.format(" (BT:%s / PP:%s)", State.formatNumber(bt), State.formatNumber(pp))
                 end
+                local maxSpawnDist = 0
+                for _, spawnChild in ipairs(zoneFolder:GetChildren()) do
+                    if spawnChild ~= center and spawnChild:IsA("BasePart") then
+                        local d = (spawnChild.Position - center.Position).Magnitude
+                        if d > maxSpawnDist then
+                            maxSpawnDist = d
+                        end
+                    elseif spawnChild ~= center and spawnChild:IsA("Model") then
+                        local sp = spawnChild.PrimaryPart or spawnChild:FindFirstChildWhichIsA("BasePart", true)
+                        if sp then
+                            local d = (sp.Position - center.Position).Magnitude
+                            if d > maxSpawnDist then
+                                maxSpawnDist = d
+                            end
+                        end
+                    end
+                end
+                local spawnRadius = math.max(110, maxSpawnDist + 45)
                 table.insert(list, {
                     id = id,
                     name = tostring(monsterName),
@@ -830,6 +848,7 @@ function Registry.getMonsterZones()
                     label = string.format("Zone %d: %s%s", id, displayName, statTag),
                     centerPart = center,
                     position = center.Position,
+                    spawnRadius = spawnRadius,
                     bt = bt,
                     pp = pp,
                     tp = tp,
@@ -961,7 +980,7 @@ function Registry.getLiveMonstersInZoneOrRadius(zone, zoneRadius, playerPos, pla
         return {}
     end
     local zones = Registry.getMonsterZones()
-    local zRadius = tonumber(zoneRadius) or 110
+    local zRadius = tonumber(zoneRadius) or (type(zone) == "table" and tonumber(zone.spawnRadius)) or 110
     local pRadius = tonumber(playerRadius) or 85
     local targetId = type(zone) == "table" and zone.id or nil
     local targetPos = type(zone) == "table" and zone.position or nil
@@ -1711,7 +1730,7 @@ function Registry.findSpecialNpcModel(npcKey)
     return nil, nil
 end
 
-local function detectWeekendStatsStatus()
+function Registry.detectWeekendStatsStatus()
     local now = os.clock()
     if cache.weekendStatus ~= nil and (now - (cache.weekendStatusAt or 0)) < 300.0 then
         return cache.weekendStatus
@@ -1938,7 +1957,7 @@ function Registry.getLiveEventsSnapshot()
         activeSets = activeSets,
         npcs = npcs,
         quests = quests,
-        weekendStatus = detectWeekendStatsStatus(),
+        weekendStatus = Registry.detectWeekendStatsStatus(),
     }
     cache.liveEvents = snap
     cache.liveEventsAt = now

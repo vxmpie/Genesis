@@ -104,6 +104,7 @@ local timeCoinState = {
     seconds = 0,
     updatedAt = 0,
     loaded = false,
+    passes = {},
 }
 
 local function getVisitedCachePath()
@@ -1356,12 +1357,65 @@ function State.getTimeCoinInfo()
         local remSec = perCoin - (tonumber(timeCoinState.seconds) or 0) - elapsed
         nextCoinMin = math.clamp(math.ceil(remSec / 60), 1, 60)
     end
+    local passesCopy = {}
+    local nextAffordablePass = nil
+    local x2SkillEntry = nil
+    local rawPasses = type(timeCoinState.passes) == "table" and timeCoinState.passes or {}
+    for k, v in pairs(rawPasses) do
+        local keyStr = tostring(k)
+        if type(v) == "table" then
+            local pPrice = tonumber(v.Price or v.Cost or v.Coins) or 0
+            local pOwned = (v.Owned == true) or (v.Bought == true) or (v.Unlocked == true)
+            local pAff = (not pOwned) and pPrice > 0 and coins >= pPrice
+            local norm = {
+                id = keyStr,
+                name = tostring(v.Name or v.Label or keyStr),
+                price = pPrice,
+                owned = pOwned,
+                affordable = pAff,
+                shortfall = pOwned and 0 or math.max(0, pPrice - coins),
+            }
+            passesCopy[keyStr] = norm
+            if pAff and (not nextAffordablePass or pPrice < nextAffordablePass.price) then
+                nextAffordablePass = norm
+            end
+            if string.lower(keyStr) == "x2skillspeed" then
+                x2SkillEntry = norm
+            end
+        elseif type(v) == "boolean" then
+            passesCopy[keyStr] = { id = keyStr, name = keyStr, price = 0, owned = v, affordable = false, shortfall = 0 }
+            if string.lower(keyStr) == "x2skillspeed" then
+                x2SkillEntry = passesCopy[keyStr]
+            end
+        elseif type(v) == "number" then
+            local pAff = v > 0 and coins >= v
+            local norm = { id = keyStr, name = keyStr, price = v, owned = false, affordable = pAff, shortfall = math.max(0, v - coins) }
+            passesCopy[keyStr] = norm
+            if pAff and (not nextAffordablePass or v < nextAffordablePass.price) then
+                nextAffordablePass = norm
+            end
+            if string.lower(keyStr) == "x2skillspeed" then
+                x2SkillEntry = norm
+            end
+        end
+    end
+    local x2Owned = State.hasFastSkillSpeed() or (x2SkillEntry ~= nil and x2SkillEntry.owned == true)
+    local x2Price = x2SkillEntry and x2SkillEntry.price or 0
+    local x2Info = {
+        owned = x2Owned,
+        price = x2Price,
+        affordable = (not x2Owned) and x2Price > 0 and coins >= x2Price,
+        shortfall = x2Owned and 0 or math.max(0, x2Price - coins),
+    }
     return {
         loaded = timeCoinState.loaded == true,
         coins = coins,
         perCoin = perCoin,
         coinsPerHour = coinsPerHour,
         nextCoinMin = nextCoinMin,
+        passes = passesCopy,
+        x2SkillSpeed = x2Info,
+        nextAffordablePass = nextAffordablePass,
     }
 end
 
@@ -1565,10 +1619,34 @@ local function onTimeCoinClientEvent(ev, payload)
         timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
         timeCoinState.perCoin = math.max(1, tonumber(payload.PerCoin) or timeCoinState.perCoin or 3600)
         timeCoinState.seconds = tonumber(payload.Seconds) or 0
+        if type(payload.Passes) == "table" then
+            local copied = {}
+            for k, v in pairs(payload.Passes) do
+                if type(v) == "table" then
+                    copied[k] = shallowCopyTable(v)
+                else
+                    copied[k] = v
+                end
+            end
+            timeCoinState.passes = copied
+        end
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
-    elseif ev == "Bought" and type(payload) == "table" and payload.Coins ~= nil then
-        timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
+    elseif ev == "Result" and type(payload) == "table" and payload.Result == "Done" then
+        if payload.Coins ~= nil then
+            timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
+        end
+        if type(payload.Passes) == "table" then
+            local copied = {}
+            for k, v in pairs(payload.Passes) do
+                if type(v) == "table" then
+                    copied[k] = shallowCopyTable(v)
+                else
+                    copied[k] = v
+                end
+            end
+            timeCoinState.passes = copied
+        end
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
     end
@@ -1624,6 +1702,7 @@ function State.init()
         seconds = 0,
         updatedAt = 0,
         loaded = false,
+        passes = {},
     }
     State.captureBaseline()
 

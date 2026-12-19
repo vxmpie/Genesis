@@ -29,6 +29,13 @@ local IGNORED_SPECIAL_VFX = {
     GateKill = true,
 }
 
+local IGNORED_COSMETIC_VFX = {
+    LaserBeam = true,
+    DashAfterimage = true,
+    SwordModel = true,
+    EffectEmit = true,
+}
+
 -- --- State ---
 local DodgeService = {}
 local initialized = false
@@ -163,16 +170,16 @@ end
 local function isNearLiveMob(pos, maxDist)
     local monsters = Workspace:FindFirstChild("Monsters")
     if not monsters then
-        return false, nil
+        return false, nil, nil
     end
     for _, mob in ipairs(monsters:GetChildren()) do
         local hum = mob:FindFirstChildOfClass("Humanoid")
         local hrp = mob:FindFirstChild("HumanoidRootPart")
         if hum and hum.Health > 0 and hrp and (hrp.Position - pos).Magnitude <= maxDist then
-            return true, hrp.Position
+            return true, hrp.Position, mob
         end
     end
-    return false, nil
+    return false, nil, nil
 end
 
 local function isZeroDamageMob(mob)
@@ -202,21 +209,40 @@ local function isZeroDamageMob(mob)
     if zoneFs <= 0 then
         return false
     end
-    return State.getStat("BT") > (zoneFs * 10)
+    local rh = tonumber(bestZone.rh)
+    if not rh or rh < 1 then
+        rh = 5
+    end
+    local safeMult = math.max(10, rh * 2.0)
+    return State.getStat("BT") > (zoneFs * safeMult)
 end
 
-local function readPartVelocity(obj, part, prevPos, dt)
+local function readPartVelocity(obj, part, prevPos, dt, cachedBv, cachedLv)
     local vel = part.AssemblyLinearVelocity
     if vel and vel.Magnitude >= 1 then
         return vel
     end
-    local bv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity")
-    if bv then
-        return bv.Velocity
+    local bv = cachedBv
+    if bv ~= nil then
+        if bv.Parent then
+            return bv.Velocity
+        end
+    elseif obj then
+        local foundBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity")
+        if foundBv then
+            return foundBv.Velocity
+        end
     end
-    local lv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity")
-    if lv then
-        return lv.VectorVelocity
+    local lv = cachedLv
+    if lv ~= nil then
+        if lv.Parent then
+            return lv.VectorVelocity
+        end
+    elseif obj then
+        local foundLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity")
+        if foundLv then
+            return foundLv.VectorVelocity
+        end
     end
     if prevPos and dt > 0.001 then
         return (part.Position - prevPos) / dt
@@ -265,7 +291,13 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
 
     local evadePos
     if threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
-        evadePos = myHrp.Position + Vector3.new(0, 22, 0)
+        local maxHoverY = threatPos.Y + math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48) + 28
+        local nextY = math.min(myHrp.Position.Y + 22, maxHoverY)
+        if nextY <= myHrp.Position.Y + 2 then
+            evadePos = myHrp.Position + Vector3.new(14, 0, 0)
+        else
+            evadePos = Vector3.new(myHrp.Position.X, nextY, myHrp.Position.Z)
+        end
     else
         local toThreat = threatPos and Vector3.new(threatPos.X - myHrp.Position.X, 0, threatPos.Z - myHrp.Position.Z) or Vector3.new(1, 0, 0)
         if toThreat.Magnitude < 0.05 then
@@ -274,7 +306,11 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
             toThreat = toThreat.Unit
         end
         local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
+        local maxHoverY = threatPos and (threatPos.Y + math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48) + 28) or (myHrp.Position.Y + 28)
         evadePos = myHrp.Position + perp * 14 + Vector3.new(0, 16, 0)
+        if evadePos.Y > maxHoverY then
+            evadePos = Vector3.new(evadePos.X, maxHoverY, evadePos.Z)
+        end
     end
     local lookTarget = threatPos and Vector3.new(threatPos.X, evadePos.Y, threatPos.Z) or (evadePos + myHrp.CFrame.LookVector)
     local evadeCf = (evadePos - lookTarget).Magnitude > 0.05
@@ -453,7 +489,7 @@ local function stepProjectiles(dt)
                 table.remove(trackedProjectiles, i)
             elseif myHrp then
                 local pos = entry.part.Position
-                local vel = readPartVelocity(entry.obj, entry.part, entry.prevPos, dt)
+                local vel = readPartVelocity(entry.obj, entry.part, entry.prevPos, dt, entry.bv, entry.lv)
                 entry.prevPos = pos
                 local speed = vel.Magnitude
                 local toMe = myHrp.Position - pos
@@ -517,9 +553,11 @@ local function hookMob(mob)
         if not (mobHum and mobHum.Health > 0 and mobHrp and myHrp) then
             return
         end
+        if isZeroDamageMob(mob) then
+            return
+        end
         if isPunchAction then
-            if isZeroDamageMob(mob)
-                or (myHrp.Position.Y - mobHrp.Position.Y) >= 16
+            if (myHrp.Position.Y - mobHrp.Position.Y) >= 16
                 or (mobHrp.Position - myHrp.Position).Magnitude > 22
             then
                 return
@@ -560,6 +598,9 @@ local function hookEffectsFolder(effects)
             handleSoulAttackBeam(obj)
             return
         end
+        if IGNORED_COSMETIC_VFX[obj.Name] then
+            return
+        end
         local myHrp = State.getHRP()
         if not myHrp then
             return
@@ -570,7 +611,9 @@ local function hookEffectsFolder(effects)
         end
         local distToMe = (part.Position - myHrp.Position).Magnitude
         local now = os.clock()
-        local vel = readPartVelocity(obj, part, nil, 0)
+        local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
+        local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
+        local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
         local toMe = myHrp.Position - part.Position
         if distToMe <= 18 and (now - (State.lastSelfProjectileAt or 0)) <= 0.85 then
             if vel.Magnitude < 8 or toMe.Magnitude <= 0.01 or vel.Unit:Dot(toMe.Unit) <= 0.25 then
@@ -586,6 +629,8 @@ local function hookEffectsFolder(effects)
         table.insert(trackedProjectiles, {
             obj = obj,
             part = part,
+            bv = cachedBv,
+            lv = cachedLv,
             prevPos = part.Position,
             bornAt = now,
             fromMob = fromMob,
@@ -621,6 +666,10 @@ local function handleRemoteClientEvent(...)
             local t = lenSq > 0 and math.clamp((myHrp.Position - startPos):Dot(seg) / lenSq, 0, 1) or 0
             local closest = startPos + seg * t
             if (myHrp.Position - closest).Magnitude <= 16 then
+                local nearMob, _, mobModel = isNearLiveMob(startPos, 24)
+                if nearMob and mobModel and isZeroDamageMob(mobModel) then
+                    return
+                end
                 triggerMobMicroBlink(startPos, "MobBeam", true)
             end
         end

@@ -517,8 +517,11 @@ local function attachSettingsTab(hub, ctx, onUnload)
         end
         if Config.get("perf_3d_disabled") ~= true and UI.universalCtrl and type(UI.universalCtrl.setFpsCap) == "function" then
             local meta = type(UI.universalCtrl.getPerfMeta) == "function" and UI.universalCtrl.getPerfMeta() or nil
-            if type(meta) == "table" and tostring(meta.fpsCap) == "15" then
-                pcall(UI.universalCtrl.setFpsCap, "60")
+            local targetCap = (type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15") and tostring(meta.fpsCap) or "60"
+            pcall(UI.universalCtrl.setFpsCap, targetCap)
+            if type(setfpscap) == "function" then
+                local capNum = (targetCap == "Unlimited") and 0 or (tonumber(targetCap) or 60)
+                pcall(setfpscap, capNum <= 0 and 0 or capNum)
             end
         end
         PerfService.setUniversalController(UI.universalCtrl)

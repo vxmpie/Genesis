@@ -52,6 +52,15 @@ local rateWatchdog = {
     ratioPct = 100,
     stalledSec = 0,
     reason = "Healthy",
+    dualKills = {
+        peakRatePerSec = 0,
+        peakWindow = {},
+        lastSampleAt = 0,
+        degradedSinceAt = 0,
+        currentRatePerSec = 0,
+        ratioPct = 100,
+        stalledSec = 0,
+    },
 }
 
 -- --- Helpers ---
@@ -216,6 +225,12 @@ function Watcher.getRateHealth()
         ratioPct = rateWatchdog.ratioPct,
         stalledSec = rateWatchdog.stalledSec,
         reason = rateWatchdog.reason,
+        dualKills = {
+            currentRatePerSec = rateWatchdog.dualKills.currentRatePerSec,
+            peakRatePerSec = rateWatchdog.dualKills.peakRatePerSec,
+            ratioPct = rateWatchdog.dualKills.ratioPct,
+            stalledSec = rateWatchdog.dualKills.stalledSec,
+        },
     }
 end
 
@@ -364,20 +379,101 @@ function Watcher.stepRateWatchdog()
     local ratioPct = (peakRate > 0) and ((curRate / peakRate) * 100) or (curRate > 0 and 100 or 0)
     rateWatchdog.ratioPct = math.floor(ratioPct * 10) / 10
 
+    local monitorDualKills = (State.isDumbbellMobSync == true)
     local dropThresholdPct = tonumber(Config.get("wh_stall_drop_pct")) or 60
     local minStallSec = tonumber(Config.get("wh_stall_min_sec")) or 300
     local zeroAfterWarmup = (curRate == 0) and ((now - sessStart) >= 45 or peakRate > 0)
     local rateDropped = (peakRate > 0) and (ratioPct < dropThresholdPct)
 
-    if zeroAfterWarmup or rateDropped then
-        if rateWatchdog.degradedSinceAt == 0 then
-            rateWatchdog.degradedSinceAt = now
+    local dk = rateWatchdog.dualKills
+    local dualStalled = false
+    local dualDegraded = false
+    local dualReason = nil
+    if monitorDualKills then
+        local curKillRate = tonumber(State.getRollingRatePerSec("Kills", true)) or 0
+        if curKillRate ~= curKillRate or curKillRate == math.huge or curKillRate < 0 then
+            curKillRate = 0
         end
-        local stalledSec = now - rateWatchdog.degradedSinceAt
-        rateWatchdog.stalledSec = math.floor(stalledSec)
-        if stalledSec >= minStallSec then
-            rateWatchdog.status = (curRate <= 0) and "STALLED" or "DEGRADED"
-            rateWatchdog.reason = string.format("%s rate %.1f%% of 10m peak for %ds", tostring(activeStat), rateWatchdog.ratioPct, rateWatchdog.stalledSec)
+        if (now - dk.lastSampleAt) >= 1.0 then
+            dk.lastSampleAt = now
+            table.insert(dk.peakWindow, { t = now, rate = curKillRate })
+        end
+        local kPruned = {}
+        local kPeak = 0
+        for _, entry in ipairs(dk.peakWindow) do
+            if (now - entry.t) <= 600 then
+                table.insert(kPruned, entry)
+                if entry.rate > kPeak then
+                    kPeak = entry.rate
+                end
+            end
+        end
+        dk.peakWindow = kPruned
+        if curKillRate > kPeak then
+            kPeak = curKillRate
+        end
+        dk.currentRatePerSec = curKillRate
+        dk.peakRatePerSec = kPeak
+        local kRatio = (kPeak > 0) and ((curKillRate / kPeak) * 100) or (curKillRate > 0 and 100 or 0)
+        dk.ratioPct = math.floor(kRatio * 10) / 10
+        local kZero = (curKillRate == 0) and ((now - sessStart) >= 45 or kPeak > 0)
+        local kDrop = (kPeak > 0) and (dk.ratioPct < dropThresholdPct)
+        if kZero or kDrop then
+            if dk.degradedSinceAt == 0 then
+                dk.degradedSinceAt = now
+            end
+            dk.stalledSec = math.floor(now - dk.degradedSinceAt)
+            if dk.stalledSec >= minStallSec then
+                dualStalled = (curKillRate <= 0)
+                dualDegraded = not dualStalled
+                dualReason = string.format("Kills rate %.1f%% of 10m peak for %ds", dk.ratioPct, dk.stalledSec)
+            end
+        else
+            dk.degradedSinceAt = 0
+            dk.stalledSec = 0
+        end
+    else
+        dk.peakRatePerSec = 0
+        dk.peakWindow = {}
+        dk.lastSampleAt = 0
+        dk.degradedSinceAt = 0
+        dk.currentRatePerSec = 0
+        dk.ratioPct = 100
+        dk.stalledSec = 0
+    end
+
+    if zeroAfterWarmup or rateDropped or dualStalled or dualDegraded then
+        if zeroAfterWarmup or rateDropped then
+            if rateWatchdog.degradedSinceAt == 0 then
+                rateWatchdog.degradedSinceAt = now
+            end
+            rateWatchdog.stalledSec = math.floor(now - rateWatchdog.degradedSinceAt)
+        else
+            rateWatchdog.degradedSinceAt = 0
+            rateWatchdog.stalledSec = dk.stalledSec
+        end
+        local primaryStallReady = (zeroAfterWarmup or rateDropped) and (rateWatchdog.stalledSec >= minStallSec)
+        if primaryStallReady or dualStalled or dualDegraded then
+            local primaryStatus = primaryStallReady and ((curRate <= 0) and "STALLED" or "DEGRADED") or "OK"
+            local dualStatus = dualStalled and "STALLED" or (dualDegraded and "DEGRADED" or "OK")
+            if primaryStatus == "STALLED" or dualStatus == "STALLED" then
+                rateWatchdog.status = "STALLED"
+            else
+                rateWatchdog.status = "DEGRADED"
+            end
+            local effectiveRatioPct = rateWatchdog.ratioPct
+            if dualStalled or dualDegraded then
+                if (not primaryStallReady) or dk.ratioPct < effectiveRatioPct then
+                    effectiveRatioPct = dk.ratioPct
+                end
+            end
+            if primaryStallReady and (dualStalled or dualDegraded) then
+                rateWatchdog.reason = string.format("%s rate %.1f%% | %s", tostring(activeStat), rateWatchdog.ratioPct, tostring(dualReason))
+            elseif dualStalled or dualDegraded then
+                rateWatchdog.reason = tostring(dualReason)
+            else
+                rateWatchdog.reason = string.format("%s rate %.1f%% of 10m peak for %ds", tostring(activeStat), rateWatchdog.ratioPct, rateWatchdog.stalledSec)
+            end
             if (now - rateWatchdog.lastAlertAt) >= 900 then
                 rateWatchdog.lastAlertAt = now
                 Watcher.recordAction(
@@ -385,8 +481,9 @@ function Watcher.stepRateWatchdog()
                     string.format("%s: %s (cur=%s/s, peak=%s/s)", rateWatchdog.status, rateWatchdog.reason, State.formatNumber(curRate), State.formatNumber(peakRate))
                 )
             end
+            local severeDegraded = (rateWatchdog.status == "DEGRADED" and effectiveRatioPct < 15)
             if Config.get("wh_auto_recover") == true
-                and (rateWatchdog.status == "STALLED" or (rateWatchdog.status == "DEGRADED" and curRate <= 0))
+                and (rateWatchdog.status == "STALLED" or severeDegraded)
                 and now >= (rateWatchdog.hopRecoveryGraceUntil or 0)
             then
                 if rateWatchdog.softHealAttemptedAt == 0 or (now - rateWatchdog.softHealAttemptedAt) >= 300 then

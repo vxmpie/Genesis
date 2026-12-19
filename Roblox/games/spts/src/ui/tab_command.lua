@@ -717,6 +717,7 @@ local PRESET_PATCHES = {
             pause_all = false,
             tr_enabled = true,
             cb_enabled = false,
+            cb_zone_mode = "Shard Blitz (All Safe)",
             cb_hunt_index_enabled = false,
             tr_mode = "Quest Priority Auto",
             tr_bt_mode = "Death-Train",

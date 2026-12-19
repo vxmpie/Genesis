@@ -3821,6 +3821,7 @@ function UniversalTab.attach(hub, opts)
         local opt = hub.Options and hub.Options.u_fps_cap
         if opt and type(opt.SetValue) == "function" then
             pcall(opt.SetValue, opt, val)
+            applyFpsCap()
             return
         end
         local num = (val == "Unlimited") and 0 or (tonumber(val) or FPS_CAP_MAP[val] or 60)
@@ -3828,11 +3829,7 @@ function UniversalTab.attach(hub, opts)
         if num > 0 and sld and type(sld.SetValue) == "function" then
             pcall(sld.SetValue, sld, math.clamp(math.floor(num), 10, 240))
         end
-        if type(setfpscap) == "function" then
-            pcall(setfpscap, num <= 0 and 0 or num)
-        else
-            applyFpsCap()
-        end
+        applyFpsCap()
     end
 
     function controller.getPerfMeta()
@@ -3924,6 +3921,10 @@ function UniversalTab.attach(hub, opts)
 
         restoreWalkSpeed()
         restoreJumpPower()
+    end
+
+    if not state.render3dOff then
+        applyFpsCap()
     end
 
     return controller

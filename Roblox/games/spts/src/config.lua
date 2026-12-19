@@ -43,6 +43,7 @@ local DEFAULTS = {
     tr_target_jf = "1M",
     tr_auto_push_next_zone = false,
     tr_zone_push_min_pct = 80,
+    tr_weekend_x2_pivot = false,
 
     -- --- Respawn & Anti-PvP ---
     surv_auto_skip_intro = true,
@@ -113,6 +114,8 @@ local DEFAULTS = {
     cb_blitz_autofill_lower = false,
     cb_blitz_adaptive_yield = true,
     cb_blitz_prune_low_yield = true,
+    cb_blitz_dual_perch = true,
+    cb_auto_max_skill_lvl = true,
     cb_stealth_mode = true,
     cb_stealth_witness_radius = 450,
     cb_stealth_witness_sidestep = true,
@@ -203,6 +206,8 @@ local DEFAULTS = {
     pack_smart_collection = false,
     _v4_multi_migrated = true,
     _v125_world_edge_migrated = true,
+    _prox_profiles_migrated = false,
+    _v7_blitz_prune_migrated = false,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -337,6 +342,12 @@ function Config.load()
             end
         end
         values._prox_profiles_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v7_blitz_prune_migrated ~= true then
+        values.cb_blitz_prune_low_yield = true
+        values._v7_blitz_prune_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

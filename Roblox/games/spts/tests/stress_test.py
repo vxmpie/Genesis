@@ -671,7 +671,7 @@ def test_spts_contracts() -> None:
         and "function DodgeService.setCounterHandler(" in dodge_src
         and "tryCounterOrDodgePlayer" in dodge_src
         and "SoulAttackBeam" in dodge_src
-        and ("Vector3.new(0, 22, 0)" in dodge_src and "Vector3.new(0, 16, 0)" in dodge_src),
+        and ("maxHoverY" in dodge_src and "Vector3.new(0, 16, 0)" in dodge_src),
     )
     check(
         "Contract v4.14: Combat PvE Engine v2.5 + Tier S (Respawn Tracker, Adaptive Ping, Direct Cast, Watchdog, 0.08s)",
@@ -683,7 +683,7 @@ def test_spts_contracts() -> None:
         and '"cb_blitz_autofill_lower"' in ui_src
         and "STALL_WATCHDOG_SEC" in combat_src
         and "zone.pp * 10" in combat_src
-        and ("zone.bt * 1" in combat_src or "zoneBt * 1" in combat_src)
+        and ("zone.bt * 1" in combat_src or "zoneBt * 1" in combat_src or "fs > zoneFs" in combat_src)
         and "function Registry.getSpecialSkillCooldown(" in reg_src
         and "function Registry.invalidateSkillCache()" in reg_src
         and "Enum.HumanoidStateType.Dead" in reg_src
@@ -1762,9 +1762,9 @@ def test_phase3_sovereign_command_layer() -> None:
 
     combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
     check(
-        "v1524 SlamHammer one-hit formula synced in canOneHitFS (no stale fs > zoneFs)",
-        "unlocked.SlamHammer and zoneBt > 0 and zoneHp > 0 and fs > zoneBt and zoneHp <= fs * 0.8 * 4 * dmgMult" in combat_src
-        and "unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs" not in combat_src,
+        "v7.0 W3 SlamHammer one-hit formula synced to v1573 fs > zoneFs",
+        "unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs" in combat_src
+        and "canSlam and zoneHp > 0 and zoneHp <= fs * 0.8 * 4 * dmgMult" in combat_src,
     )
 
     surv_radar_src = (SPTS_SRC / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
@@ -2427,9 +2427,8 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
         and 'trMode == "Main Quest Auto" or trMode == "Quest Priority Auto"' in select_zone_block,
     )
     check(
-        "v5.5 CombatService: SwordRain canOneHitPP requires 25x & Shard Blitz prioritizes highest safe z.id",
-        "(pp * dmgMult) >= (zonePp * 25)" in is_safe_block
-        and "unlocked.SwordRain and zonePp > 0 and pp > zonePp" not in is_safe_block
+        "v7.0 W3 CombatService: SwordRain v1573 pp > zonePp & Shard Blitz prioritizes highest safe z.id",
+        "local canSwordRain = unlocked.SwordRain and zonePp > 0 and pp > zonePp" in is_safe_block
         and "isBetterBlitzZone(z, bestLive" in select_zone_block
         and "isBetterBlitzZone(z, bestReady" in select_zone_block
         and "z.id > bestZ.id" in combat_src,
@@ -3118,10 +3117,10 @@ def test_v5_9_stealth_combat_and_blitz_prune_contracts() -> None:
     )
 
     check(
-        "v5.9 Adaptive Yield Auto-Prune & UI/Command Preset Wiring",
+        "v7.0 W3 Marginal-Yield Blitz Auto-Prune & UI/Command Preset Wiring",
         "local function pruneBlitzSafeZones(" in combat_src
         and "(entry.samples or 0) >= 3" in combat_src
-        and "local threshold = topZoneEma * 0.25" in combat_src
+        and "trialRate > selectedRate * 1.02" in combat_src
         and "pruneBlitzSafeZones(safeZones)" in select_block
         and "lastBlitzPrunedCount" in summary_block
         and '"cb_blitz_prune_low_yield"' in tab_combat_src
@@ -3144,11 +3143,11 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
     hook_mob_block = dodge_src.split("local function hookMob(", 1)[1].split("local function hookMonstersFolder(", 1)[0]
 
     check(
-        "v5.9.1 Blitz Dynamic Cycle-Aware Prune Floor",
+        "v7.0 W3 Blitz Marginal-Yield Prune Floor",
         "cb_blitz_prune_low_yield = true" in config_src
         and "if #safeZones <= 2 then" in prune_block
-        and "if #pruned < minKeep" in prune_block
-        and "if #pruned >= minKeep then" in prune_block,
+        and "local function netRate(items)" in prune_block
+        and "trialRate > selectedRate * 1.02" in prune_block,
     )
     check(
         "v5.9.1 DPS-Aware SpherePunch & Witness-Gated KillingIntent",
@@ -3159,14 +3158,13 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
         and 'hasVisualWitness(myHrp.Position, Config.get("cb_stealth_witness_radius"))' in ki_block,
     )
     check(
-        "v5.9.1 Zero-Damage Mob Punch Micro-Blink Skip (No Circular Require)",
+        "v7.0 W3 Zero-Damage Mob Action/Beam Micro-Blink Skip (RH Safety Margin, No Circular Require)",
         'require("registry")' in dodge_src
         and "dodge_service" not in registry_src
         and "local function isZeroDamageMob(mob)" in dodge_src
-        and "tonumber(zoneFs)" not in dodge_src
-        and 'State.getStat("BT") > (zoneFs * 10)' in dodge_src
-        and 'isPunchAction' in hook_mob_block
-        and 'isZeroDamageMob(mob)' in hook_mob_block,
+        and "local safeMult = math.max(10, rh * 2.0)" in dodge_src
+        and 'State.getStat("BT") > (zoneFs * safeMult)' in dodge_src
+        and "isZeroDamageMob(mob)" in hook_mob_block,
     )
 
 
@@ -3815,7 +3813,8 @@ def test_v6_4_apex_edition() -> None:
         and "local function hasNonAllyPlayerInServer()" in combat_src
         and "hasNonAllyPlayerInServer()" in switch_block
         and "entry.emaClearSec" in combat_src
-        and "local minKeep = math.clamp(neededCount, 2, 3)" in prune_block
+        and "entry.emaWaveShards" in combat_src
+        and "trialRate > selectedRate * 1.02" in prune_block
         and "cb_blitz_prune_low_yield = true" in cfg_src,
     )
 
@@ -4375,6 +4374,86 @@ def test_v7_0_wave2_ram_fps_and_w1_fixes() -> None:
     )
 
 
+def test_v7_0_wave3_combat_v4_and_blitz() -> None:
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    utab_src = (UTILS_DIR / "universal_tab.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+
+    check(
+        "v7.0 Wave 3: Wave 2 audit fixes (perf_fast spike, potatoGen, setfpscap sync, single-claim RestartNotice)",
+        "if suppressedEffects[inst] then\n        return\n    end" in perf_src
+        and "potatoGen" in perf_src
+        and "if not state.render3dOff then\n        applyFpsCap()\n    end" in utab_src
+        and "pcall(setfpscap, capNum <= 0 and 0 or capNum)" in ui_src
+        and "if not clickRestartBtn(postBtn) then\n                            fireRestartClaim()\n                        end" in train_src,
+    )
+
+    is_safe_block = combat_src.split("function CombatService.isZoneSafe(", 1)[1].split("function CombatService.hasActiveWork(", 1)[0]
+    readiness_block = combat_src.split("function CombatService.getNextLockedZoneInfo()", 1)[1].split("function CombatService.getNextLockedZoneReadiness()", 1)[0]
+    pos_block = combat_src.split("local function positionNearTarget(", 1)[1].split("local function getSkillLevel(", 1)[0]
+    proj_block = combat_src.split("local function tryFireFSProjectiles(", 1)[1].split("local function pickBestClusterPos(", 1)[0]
+    soul_block = combat_src.split("local function tryFireSoulAttack(", 1)[1].split("local function fireFSProjectile(", 1)[0]
+    check(
+        "v7.0 Wave 3: Combat v4 v1573 formulas, dynamic spawnRadius, hover offset, & SoulAttack split cycling",
+        "local canSwordRain = unlocked.SwordRain and zonePp > 0 and pp > zonePp" in is_safe_block
+        and "local canSlam = unlocked.SlamHammer and zoneFs > 0 and fs > zoneFs" in is_safe_block
+        and "local hasSwordRain = (unlocked.SwordRain == true and zonePp > 0)" in readiness_block
+        and "fs > zoneBt" in proj_block
+        and "fs >= zoneBt * 0.5" not in combat_src
+        and "local spawnRadius = math.max(110, maxSpawnDist + 45)" in reg_src
+        and "tonumber(zone.spawnRadius)" in reg_src
+        and "away.Unit * 20" in pos_block
+        and "local altMob = nil" in soul_block,
+    )
+
+    best_preset_block = cmd_src.split("best_afk_farm = {", 1)[1].split("quest_pilot = {", 1)[0]
+    check(
+        "v7.0 Wave 3: Apex #2 Dual Perch, #3 Piercing BulletPunch + Auto Skill LVL 10, #6 Weekend x2 Pivot, & Marginal-Yield Blitz",
+        "_prox_profiles_migrated = false" in cfg_src
+        and "_v7_blitz_prune_migrated = false" in cfg_src
+        and "cb_blitz_dual_perch = true" in cfg_src
+        and "cb_auto_max_skill_lvl = true" in cfg_src
+        and "tr_weekend_x2_pivot = false" in cfg_src
+        and "values._v7_blitz_prune_migrated = true" in cfg_src
+        and "local function resolveDualPerchCandidate(" in combat_src
+        and "(nowDp - dp.emptySinceA) > (cdA + 1.2)" in combat_src
+        and "local function getPiercingBulletAimPos(" in combat_src
+        and "ChangeSkillLVL_Request" in train_src
+        and "function TrainService.stepAutoMaxSkillLevel()" in train_src
+        and "function TrainService.isWeekendX2PivotActive()" in train_src
+        and "function Registry.detectWeekendStatsStatus()" in reg_src
+        and "cb_zone_mode = \"Shard Blitz (All Safe)\"" in best_preset_block,
+    )
+
+    tc_block = state_src.split("local function onTimeCoinClientEvent(", 1)[1].split("-- --- Lifecycle ---", 1)[0]
+    tc_info_block = state_src.split("function State.getTimeCoinInfo()", 1)[1].split("function State.captureBaseline()", 1)[0]
+    wd_block = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
+    check(
+        "v7.0 Wave 3: tickSnapshot 5x CPU cut, Dodge cleanup, Dual Watchdog, & Read-Only TimeCoin Passes",
+        "local function beginTickSnapshot()" in combat_src
+        and "local function endTickSnapshot()" in combat_src
+        and "v3State.tickSnapshot" in combat_src
+        and "IGNORED_COSMETIC_VFX" in dodge_src
+        and "bv = cachedBv" in dodge_src
+        and "isZeroDamageMob(mobModel)" in dodge_src
+        and "local monitorDualKills = (State.isDumbbellMobSync == true)" in wd_block
+        and "rateWatchdog.status == \"DEGRADED\" and curRate <= 0" not in wd_block
+        and "effectiveRatioPct < 15" in wd_block
+        and 'elseif ev == "Result" and type(payload) == "table" and payload.Result == "Done"' in tc_block
+        and "timeCoinState.passes" in tc_block
+        and "x2SkillSpeed = x2Info" in tc_info_block
+        and "FireServer(\"Buy" not in state_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v6.4.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -4433,6 +4512,7 @@ def main() -> int:
     test_v6_4_5_crash_guard_and_observability()
     test_v7_0_wave1_safety_and_stealth()
     test_v7_0_wave2_ram_fps_and_w1_fixes()
+    test_v7_0_wave3_combat_v4_and_blitz()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -53,6 +53,7 @@ local savedLighting = nil
 local savedMapFx = setmetatable({}, { __mode = "k" })
 local savedFpsCapBefore3d = "60"
 local potatoApplied = false
+local potatoGen = 0
 local renderDisabled = false
 local privacyApplied = false
 local vfxNukeApplied = false
@@ -95,10 +96,18 @@ function PerfService.setUniversalController(ctrl)
     universalCtrl = ctrl
     if renderDisabled == true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
         pcall(universalCtrl.setFpsCap, "15")
-    elseif renderDisabled == false and universalCtrl and type(universalCtrl.setFpsCap) == "function" and type(universalCtrl.getPerfMeta) == "function" then
-        local okMeta, meta = pcall(universalCtrl.getPerfMeta)
-        if okMeta and type(meta) == "table" and tostring(meta.fpsCap) == "15" then
-            pcall(universalCtrl.setFpsCap, (savedFpsCapBefore3d and tostring(savedFpsCapBefore3d) ~= "15") and tostring(savedFpsCapBefore3d) or "60")
+    elseif renderDisabled == false and Config.get("perf_3d_disabled") ~= true and universalCtrl and type(universalCtrl.setFpsCap) == "function" then
+        local targetCap = (savedFpsCapBefore3d and tostring(savedFpsCapBefore3d) ~= "15") and tostring(savedFpsCapBefore3d) or "60"
+        if type(universalCtrl.getPerfMeta) == "function" then
+            local okMeta, meta = pcall(universalCtrl.getPerfMeta)
+            if okMeta and type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15" then
+                targetCap = tostring(meta.fpsCap)
+            end
+        end
+        pcall(universalCtrl.setFpsCap, targetCap)
+        if type(setfpscap) == "function" then
+            local capNum = (targetCap == "Unlimited") and 0 or (tonumber(targetCap) or 60)
+            pcall(setfpscap, capNum <= 0 and 0 or capNum)
         end
     end
     if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
@@ -162,10 +171,11 @@ local function suppressEffectVisuals(inst)
     if not inst or not inst.Parent then
         return
     end
-    if not suppressedEffects[inst] then
-        suppressedEffects[inst] = true
-        nukedCount = nukedCount + 1
+    if suppressedEffects[inst] then
+        return
     end
+    suppressedEffects[inst] = true
+    nukedCount = nukedCount + 1
     pcall(suppressSingleVisual, inst)
     for _, desc in ipairs(inst:GetDescendants()) do
         pcall(suppressSingleVisual, desc)
@@ -939,7 +949,7 @@ local function disableFxTree(root)
     end
 end
 
-local function applyModernNightAndMapKillSwitch()
+local function applyModernNightAndMapKillSwitch(gen)
     pcall(RunService.UnbindFromRenderStep, RunService, "Modern_NightGrade")
     for _, tag in ipairs({ "Modern_StreetLight", "Modern_Lantern" }) do
         pcall(function()
@@ -950,10 +960,11 @@ local function applyModernNightAndMapKillSwitch()
     end
     local map = Workspace:FindFirstChild("Map")
     if map then
+        local myGen = gen or potatoGen
         task.spawn(function()
             local descendants = map:GetDescendants()
             for i = 1, #descendants do
-                if not potatoApplied then
+                if (not potatoApplied) or myGen ~= potatoGen then
                     return
                 end
                 local inst = descendants[i]
@@ -997,6 +1008,7 @@ function PerfService.applyExtremeAfk(enabled)
         return
     end
     potatoApplied = target
+    potatoGen = potatoGen + 1
     if potatoApplied then
         captureLighting()
         pcall(function()
@@ -1020,7 +1032,7 @@ function PerfService.applyExtremeAfk(enabled)
                 terrain.WaterTransparency = 1
             end
         end)
-        applyModernNightAndMapKillSwitch()
+        applyModernNightAndMapKillSwitch(potatoGen)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
         suppressLowHealthGui(true)
@@ -1073,7 +1085,9 @@ function PerfService.purgeRuntimeGarbage()
         local dodgeActive = isDodgeTrackingActive()
         for _, child in ipairs(effects:GetChildren()) do
             if dodgeActive then
-                suppressEffectVisuals(child)
+                if not suppressedEffects[child] then
+                    suppressEffectVisuals(child)
+                end
             else
                 pcall(function()
                     child:Destroy()
@@ -1207,6 +1221,7 @@ function PerfService.destroy()
     vfxNukeApplied = false
     hideDropVfxApplied = false
     potatoApplied = false
+    potatoGen = potatoGen + 1
     lastGcStepAt = 0
     lastChainPurgeAt = 0
 end

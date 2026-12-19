@@ -128,6 +128,13 @@ local zonePushState = {
     activeInfo = nil,
 }
 local farmZoneSidestepHandler = nil
+local v7State = {
+    weekendPivotActive = false,
+    skillLvl = {
+        lastFireAt = 0,
+        attempts = {},
+    },
+}
 
 local function resetBtRetreatState()
     btRetreatActive = false
@@ -1111,8 +1118,69 @@ function TrainService.hasUnlockedDumbbell()
     return pickBestDumbbell() ~= nil
 end
 
+function TrainService.isWeekendX2PivotActive()
+    if Config.get("tr_weekend_x2_pivot") ~= true or Config.get("tr_enabled") ~= true then
+        if v7State.weekendPivotActive then
+            v7State.weekendPivotActive = false
+            Watcher.recordAction("WEEKEND", "Weekend x2 Auto-Pivot disabled (resumed normal farm)")
+        end
+        return false
+    end
+    local status = type(Registry.detectWeekendStatsStatus) == "function" and Registry.detectWeekendStatsStatus() or "Unknown"
+    local active = (status == "Active (x2)")
+    if active and not v7State.weekendPivotActive then
+        v7State.weekendPivotActive = true
+        Watcher.recordAction("WEEKEND", "Weekend x2 active: pausing Blitz/Dumbbell-Mob-Sync for pure stat training")
+    elseif (not active) and v7State.weekendPivotActive then
+        v7State.weekendPivotActive = false
+        Watcher.recordAction("WEEKEND", "Weekend x2 ended: restoring Blitz/Dumbbell-Mob-Sync")
+    end
+    return active
+end
+
+function TrainService.stepAutoMaxSkillLevel()
+    if Config.get("cb_auto_max_skill_lvl") ~= true then
+        return false
+    end
+    if State.paused or not State.isSaveLoaded() then
+        return false
+    end
+    local data = State.getClientData()
+    if type(data) ~= "table" or data.Skill_LVL_Selector_Pass ~= true then
+        return false
+    end
+    local now = os.clock()
+    local sl = v7State.skillLvl
+    if (now - sl.lastFireAt) < 1.5 then
+        return false
+    end
+    local lvlTbl = data.Skill_LVL or data.SkillLVL or data.Skill_LVLs
+    if type(lvlTbl) ~= "table" then
+        return false
+    end
+    for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
+        local curLv = tonumber(lvlTbl[skillName]) or 1
+        local attempts = sl.attempts[skillName] or 0
+        if curLv >= 10 then
+            sl.attempts[skillName] = 0
+        elseif attempts < 12 then
+            sl.lastFireAt = now
+            sl.attempts[skillName] = attempts + 1
+            local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+            if ok then
+                Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d", skillName, curLv, curLv + 1))
+            end
+            return true
+        end
+    end
+    return false
+end
+
 function TrainService.shouldDumbbellFarmMobs()
     if Config.get("tr_enabled") ~= true or Config.get("tr_dumbbell_farm_mobs") ~= true then
+        return false
+    end
+    if TrainService.isWeekendX2PivotActive() then
         return false
     end
     local stat = select(1, TrainService.resolveTargetStat())
@@ -2799,23 +2867,29 @@ function TrainService.stepBootAndNotices()
             local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
             local function clickRestartBtn(btn)
                 if not btn or not btn:IsA("GuiButton") then
-                    return
+                    return false
                 end
                 local fired = false
                 if type(getconnections) == "function" then
                     local okC, conns = pcall(getconnections, btn.Activated)
                     if okC and type(conns) == "table" and #conns > 0 then
                         for _, conn in ipairs(conns) do
-                            pcall(function()
+                            local okF = pcall(function()
                                 conn:Fire()
                             end)
+                            if okF then
+                                fired = true
+                            end
                         end
-                        fired = true
                     end
                 end
                 if not fired and type(firesignal) == "function" then
-                    pcall(firesignal, btn.Activated)
+                    local okS = pcall(firesignal, btn.Activated)
+                    if okS then
+                        fired = true
+                    end
                 end
+                return fired
             end
             local function fireRestartClaim()
                 pcall(function()
@@ -2827,7 +2901,9 @@ function TrainService.stepBootAndNotices()
                 Watcher.recordAction("BOOT", "Claimed RestartNoticeEvent reward")
             end
             if okBtn and okBtn:IsA("TextButton") and string.lower(tostring(okBtn.Text or "")) == "claim" then
-                fireRestartClaim()
+                if not clickRestartBtn(okBtn) then
+                    fireRestartClaim()
+                end
                 pcall(function()
                     restartGui.Enabled = false
                 end)
@@ -2840,8 +2916,9 @@ function TrainService.stepBootAndNotices()
                     end
                     local postBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
                     if postBtn and postBtn:IsA("TextButton") and string.lower(tostring(postBtn.Text or "")) == "claim" then
-                        fireRestartClaim()
-                        clickRestartBtn(postBtn)
+                        if not clickRestartBtn(postBtn) then
+                            fireRestartClaim()
+                        end
                     end
                     if restartGui.Enabled then
                         pcall(function()
@@ -3596,6 +3673,7 @@ function TrainService.stepSurvival()
     end
 
     enforceBloxyStealthGuard()
+    TrainService.stepAutoMaxSkillLevel()
 
     local skills = Registry.getUnlockedSkills()
     if Config.get("surv_auto_invis") == true
@@ -3906,6 +3984,8 @@ function TrainService.destroy()
     lastFlyAttemptAt = 0
     lastFlyExitAt = 0
     lastInvisRefreshAt = 0
+    v7State.weekendPivotActive = false
+    v7State.skillLvl = { lastFireAt = 0, attempts = {} }
     State.setActiveTrainStats(nil, nil, nil, nil)
 end
 
