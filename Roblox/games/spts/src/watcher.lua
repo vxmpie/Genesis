@@ -280,10 +280,9 @@ function Watcher.stepRateWatchdog()
         return
     end
 
+    local monitorKills = pureCombat or (trEnabled and State.activeMode == "Combat" and State.isDumbbellMobSync ~= true)
     local nonTrainReason = nil
-    if trEnabled and State.activeMode == "Combat" and State.isDumbbellMobSync ~= true then
-        nonTrainReason = "Paused (Combat)"
-    elseif State.isEvading == true then
+    if State.isEvading == true then
         nonTrainReason = "Paused (Evading)"
     elseif State.isCombatRetreating == true then
         nonTrainReason = "Paused (Combat Retreat)"
@@ -300,7 +299,7 @@ function Watcher.stepRateWatchdog()
         return
     end
 
-    local activeStat = pureCombat and "Kills" or (State.activeTrainStat or Config.get("tr_stat") or "FS")
+    local activeStat = monitorKills and "Kills" or (State.activeTrainStat or Config.get("tr_stat") or "FS")
     local sessStart = tonumber(State.startedAt) or now
     if activeStat ~= rateWatchdog.stat or sessStart ~= rateWatchdog.sessionStartedAt then
         rateWatchdog.stat = activeStat
@@ -380,7 +379,7 @@ function Watcher.stepRateWatchdog()
                     end
                 elseif rateWatchdog.softHealAttemptedAt > 0
                     and (now - rateWatchdog.softHealAttemptedAt) >= 180
-                    and (now - rateWatchdog.lastHopRecoveryAt) >= 900
+                    and (rateWatchdog.lastHopRecoveryAt == 0 or (now - rateWatchdog.lastHopRecoveryAt) >= 900)
                 then
                     rateWatchdog.lastHopRecoveryAt = now
                     rateWatchdog.softHealAttemptedAt = now
@@ -506,7 +505,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -869,7 +868,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v6.4.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,

@@ -481,14 +481,23 @@ local function hookMob(mob)
             return
         end
         local animNameLower = string.lower(action)
-        if string.find(animNameLower, "punch", 1, true) and isZeroDamageMob(mob) then
-            return
-        end
+        local isPunchAction = string.find(animNameLower, "punch", 1, true) ~= nil
         local mobHum = mob:FindFirstChildOfClass("Humanoid")
         local mobHrp = mob:FindFirstChild("HumanoidRootPart")
         local myHrp = State.getHRP()
+        if not (mobHum and mobHum.Health > 0 and mobHrp and myHrp) then
+            return
+        end
+        if isPunchAction then
+            if isZeroDamageMob(mob)
+                or (myHrp.Position.Y - mobHrp.Position.Y) >= 16
+                or (mobHrp.Position - myHrp.Position).Magnitude > 22
+            then
+                return
+            end
+        end
         local maxRange = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
-        if mobHum and mobHum.Health > 0 and mobHrp and myHrp and (mobHrp.Position - myHrp.Position).Magnitude <= maxRange then
+        if (mobHrp.Position - myHrp.Position).Magnitude <= maxRange then
             triggerMobMicroBlink(mobHrp.Position, "MobAction:" .. action, false)
         end
     end)

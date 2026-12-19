@@ -1185,7 +1185,7 @@ def test_phase2_combat_v3_contracts() -> None:
         and "if Workspace.StreamingEnabled" not in combat_src
         and "distToZone > 140" in combat_src
         and 'reason == "shard_blitz_idle"' in combat_src
-        and "currentZoneId = nil" in combat_src.split('if reason == "shard_blitz_idle"')[1].split("return true")[0],
+        and "currentZoneId = zone.id" in combat_src.split('if reason == "shard_blitz_idle"')[1].split("return true")[0],
     )
     check(
         "Phase 2 Cadence & Watcher: init.lua 0.05s active-combat tick & watcher.lua 640/480 RemoteRate",
@@ -3164,7 +3164,8 @@ def test_v5_9_1_dps_aware_stealth_and_zero_dmg_dodge_contracts() -> None:
         and "local function isZeroDamageMob(mob)" in dodge_src
         and "tonumber(zoneFs)" not in dodge_src
         and 'State.getStat("BT") > (zoneFs * 10)' in dodge_src
-        and 'string.find(animNameLower, "punch", 1, true) and isZeroDamageMob(mob)' in hook_mob_block,
+        and 'isPunchAction' in hook_mob_block
+        and 'isZeroDamageMob(mob)' in hook_mob_block,
     )
 
 
@@ -3478,7 +3479,7 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and '"Auto: SPTS"' not in sys_ui_src
         and '"Auto: All"' not in sys_ui_src
         and '"Force GC"' in sys_ui_src
-        and '"SPTS v6.4.3' in sys_ui_src,
+        and '"SPTS v6.4.4' in sys_ui_src,
     )
 
     check(
@@ -3498,9 +3499,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v6.4.3"' in build_src
-        and "Genesis Hub SPTS v6.4.3 initialized" in init_src
-        and 'or "v6.4.3"' in watcher_src,
+        and '"version": "v6.4.4"' in build_src
+        and "Genesis Hub SPTS v6.4.4 initialized" in init_src
+        and 'or "v6.4.4"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -3939,7 +3940,7 @@ def test_v6_4_2_final_masterpiece() -> None:
         and "rateWatchdog.softHealAttemptedAt = now" in wd_block
         and "rateWatchdog.hopRecoveryGraceUntil = now + 60" in wd_block
         and "now >= (rateWatchdog.hopRecoveryGraceUntil or 0)" in wd_block
-        and 'pureCombat and "Kills"' in wd_block
+        and 'monitorKills and "Kills"' in wd_block
         and "collectgarbage" in perf_fast_block
         and 'Config.get("perf_extreme_afk")' not in perf_fast_block,
     )
@@ -3979,7 +3980,7 @@ def test_v6_4_3_root_clean() -> None:
     wd_block = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
     check(
         "v6.4.3 Critical #1: Watchdog monitors Kills in pure-combat mode with strictRolling=true",
-        'pureCombat and "Kills"' in wd_block
+        'monitorKills and "Kills"' in wd_block
         and "State.getRollingRatePerSec(activeStat, true)" in wd_block,
     )
 
@@ -4029,8 +4030,63 @@ def test_v6_4_3_root_clean() -> None:
     )
 
 
+def test_v6_4_4_overtier_blitz_and_roots() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+
+    grace_block = combat_src.split("local function getAdaptiveStreamGrace()", 1)[1].split("local function getEffectiveEmptyConfirmSec(", 1)[0]
+    select_block = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
+    step_block = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    check(
+        "v6.4.4 Over-Tier #1: Zero-Stream Blitz, Preemptive High-Yield Interrupt, & Zero-Deadair Dumbbell Wait",
+        "local function isStreamingEnabled()" in combat_src
+        and "if not isStreamingEnabled() then" in grace_block
+        and "return 0" in grace_block
+        and "curYield.emaShardsPerSec * 2.0" in select_block
+        and "if isStreamingEnabled() then" in select_block
+        and 'State.setCombatTarget("Blitz Wait (Dumbbell FS)")' in step_block
+        and "local waitStance = resolveEffectiveStance(" in step_block
+        and 'if (isStreamingEnabled() or not isBlitzMode) and distToZone > 140 then' in step_block,
+    )
+
+    hook_mob_block = dodge_src.split("local function hookMob(mob)", 1)[1].split("local function hookMonstersFolder(", 1)[0]
+    check(
+        "v6.4.4 Over-Tier #2: DodgeService melee punch hover filter",
+        'local isPunchAction = string.find(animNameLower, "punch", 1, true) ~= nil' in hook_mob_block
+        and "(myHrp.Position.Y - mobHrp.Position.Y) >= 16" in hook_mob_block
+        and "(mobHrp.Position - myHrp.Position).Magnitude > 22" in hook_mob_block,
+    )
+
+    check(
+        "v6.4.4 Root-Fix #3: No newZoneId nil bug in CombatService.step & full zoneVisitState resets",
+        "newZoneId" not in step_block
+        and "zoneVisitState.zoneId = zone.id" in step_block
+        and "resetZoneVisitState()" in select_block
+        and step_block.count("resetZoneVisitState()") >= 5,
+    )
+
+    wd_block = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
+    check(
+        "v6.4.4 Root-Fix #4: Watchdog Stage-2 first-15m unlock & dual-mode combat Kills monitoring",
+        "(rateWatchdog.lastHopRecoveryAt == 0 or (now - rateWatchdog.lastHopRecoveryAt) >= 900)" in wd_block
+        and 'local monitorKills = pureCombat or (trEnabled and State.activeMode == "Combat" and State.isDumbbellMobSync ~= true)' in wd_block
+        and "Paused (Combat)" not in wd_block
+        and 'local activeStat = monitorKills and "Kills"' in wd_block,
+    )
+
+    rolling_block = state_src.split("function State.getRollingRatePerSec(statCode, strictRolling)", 1)[1].split("function State.getSteadyTokenRatePerSec()", 1)[0]
+    strict_idx = rolling_block.rfind("if strictRolling == true then")
+    fallback_idx = rolling_block.find("State.getSessionRates()")
+    check(
+        "v6.4.4 Root-Fix #5: strictRolling warmup guard returns 0 before session fallback",
+        strict_idx != -1 and fallback_idx != -1 and strict_idx < fallback_idx,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v6.4.3 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v6.4.4 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -4083,6 +4139,7 @@ def main() -> int:
     test_v6_4_apex_edition()
     test_v6_4_2_final_masterpiece()
     test_v6_4_3_root_clean()
+    test_v6_4_4_overtier_blitz_and_roots()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

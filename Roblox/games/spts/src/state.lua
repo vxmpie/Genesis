@@ -1311,6 +1311,9 @@ function State.getRollingRatePerSec(statCode, strictRolling)
             end
         end
     end
+    if strictRolling == true then
+        return 0
+    end
     local sessionRates = State.getSessionRates()
     local perHour = tonumber(sessionRates and sessionRates[statCode]) or 0
     if perHour > 0 and perHour == perHour and perHour ~= math.huge then

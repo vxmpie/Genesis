@@ -110,7 +110,14 @@ local huntIndexState = {
 }
 
 -- --- Helpers ---
+local function isStreamingEnabled()
+    return Workspace.StreamingEnabled == true
+end
+
 local function getAdaptiveStreamGrace()
+    if not isStreamingEnabled() then
+        return 0
+    end
     local ok, pingMs = pcall(function()
         return Stats.Network.ServerStatsItem["Data Ping"]:GetValue()
     end)
@@ -411,7 +418,7 @@ local function markZoneSwitched(newZoneId)
             zoneClearedAt[newZoneId] = nil
         end
         resetBlitzYieldSnapshot()
-        zoneVisitState.zoneId = newZoneId
+        zoneVisitState.zoneId = zone.id
         zoneVisitState.startKills = tonumber(State.mobKills) or 0
     end
     zoneArrivedAt = 0
@@ -1366,17 +1373,45 @@ function CombatService.selectTargetZone(readOnly)
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
         if currentZone and CombatService.isZoneSafe(currentZone) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             if #getActiveZoneLiveMonsters(currentZone) > 0 then
+                if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true then
+                    local curYield = zoneYield[currentZone.id]
+                    if curYield and (curYield.samples or 0) >= 2 and (curYield.emaShardsPerSec or 0) > 0 then
+                        local bestInterrupt = nil
+                        local bestInterruptEma = curYield.emaShardsPerSec * 2.0
+                        for _, z in ipairs(safeZones) do
+                            if z.id ~= currentZone.id then
+                                local zYield = zoneYield[z.id]
+                                if zYield and (zYield.samples or 0) >= 2 and (zYield.emaShardsPerSec or 0) >= bestInterruptEma then
+                                    if #getZoneLiveMonstersByRadius(z) > 0 then
+                                        bestInterrupt = z
+                                        bestInterruptEma = zYield.emaShardsPerSec
+                                    end
+                                end
+                            end
+                        end
+                        if bestInterrupt then
+                            if not readOnly then
+                                v3State.emptyConfirmSinceAt = 0
+                                resetBlitzYieldSnapshot()
+                                resetZoneVisitState()
+                            end
+                            return bestInterrupt, "shard_blitz"
+                        end
+                    end
+                end
                 if not readOnly then
                     v3State.emptyConfirmSinceAt = 0
                 end
                 return currentZone, "shard_blitz"
             end
-            local distToCurrent = (hrp and hrp.Parent) and (hrp.Position - currentZone.position).Magnitude or math.huge
-            if distToCurrent > 140 and (now - blitzZoneEnteredAt) < 3.0 then
-                return currentZone, "shard_blitz"
-            end
-            if zoneArrivedAt == 0 or (now - zoneArrivedAt) < getAdaptiveStreamGrace() then
-                return currentZone, "shard_blitz"
+            if isStreamingEnabled() then
+                local distToCurrent = (hrp and hrp.Parent) and (hrp.Position - currentZone.position).Magnitude or math.huge
+                if distToCurrent > 140 and (now - blitzZoneEnteredAt) < 3.0 then
+                    return currentZone, "shard_blitz"
+                end
+                if zoneArrivedAt == 0 or (now - zoneArrivedAt) < getAdaptiveStreamGrace() then
+                    return currentZone, "shard_blitz"
+                end
             end
             if v3State.emptyConfirmSinceAt == 0 then
                 if not readOnly then
@@ -1390,6 +1425,7 @@ function CombatService.selectTargetZone(readOnly)
             if not readOnly then
                 v3State.emptyConfirmSinceAt = 0
                 recordBlitzZoneYield(currentZoneId, now)
+                resetZoneVisitState()
                 blitzZoneClearedAt[currentZoneId] = now
                 blitzLastVisitedAt[currentZoneId] = now
             end
@@ -1411,24 +1447,26 @@ function CombatService.selectTargetZone(readOnly)
             return bestLive, "shard_blitz"
         end
 
-        local bestReady = nil
-        local bestClearedAt = math.huge
-        for _, z in ipairs(safeZones) do
-            local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
-            local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
-            local clearedAt = blitzZoneClearedAt[z.id]
-            if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
-                and (clearedAt == nil or (now - clearedAt) >= zoneCd)
-            then
-                local better, ts = isBetterBlitzZone(z, bestReady, bestClearedAt, adaptiveYield)
-                if better then
-                    bestClearedAt = ts
-                    bestReady = z
+        if isStreamingEnabled() then
+            local bestReady = nil
+            local bestClearedAt = math.huge
+            for _, z in ipairs(safeZones) do
+                local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
+                local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+                local clearedAt = blitzZoneClearedAt[z.id]
+                if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
+                    and (clearedAt == nil or (now - clearedAt) >= zoneCd)
+                then
+                    local better, ts = isBetterBlitzZone(z, bestReady, bestClearedAt, adaptiveYield)
+                    if better then
+                        bestClearedAt = ts
+                        bestReady = z
+                    end
                 end
             end
-        end
-        if bestReady then
-            return bestReady, "shard_blitz"
+            if bestReady then
+                return bestReady, "shard_blitz"
+            end
         end
 
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
@@ -1438,29 +1476,31 @@ function CombatService.selectTargetZone(readOnly)
                     return z, "shard_blitz_fill"
                 end
             end
-            local bestLower = nil
-            local bestLowerId = -1
-            local bestLowerVisitedAt = math.huge
-            for i = #zones, 1, -1 do
-                local z = zones[i]
-                if z.id < minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
-                    local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
-                    local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
-                    local clearedAt = blitzZoneClearedAt[z.id]
-                    if (z.id ~= currentZoneId or awayFromZone)
-                        and (clearedAt == nil or (now - clearedAt) >= zoneCd)
-                    then
-                        local ts = blitzLastVisitedAt[z.id] or 0
-                        if z.id > bestLowerId or (z.id == bestLowerId and ts < bestLowerVisitedAt) then
-                            bestLowerId = z.id
-                            bestLowerVisitedAt = ts
-                            bestLower = z
+            if isStreamingEnabled() then
+                local bestLower = nil
+                local bestLowerId = -1
+                local bestLowerVisitedAt = math.huge
+                for i = #zones, 1, -1 do
+                    local z = zones[i]
+                    if z.id < minZone and CombatService.isZoneSafe(z) and not isZoneSidestepped(z.id, now) then
+                        local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
+                        local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
+                        local clearedAt = blitzZoneClearedAt[z.id]
+                        if (z.id ~= currentZoneId or awayFromZone)
+                            and (clearedAt == nil or (now - clearedAt) >= zoneCd)
+                        then
+                            local ts = blitzLastVisitedAt[z.id] or 0
+                            if z.id > bestLowerId or (z.id == bestLowerId and ts < bestLowerVisitedAt) then
+                                bestLowerId = z.id
+                                bestLowerVisitedAt = ts
+                                bestLower = z
+                            end
                         end
                     end
                 end
-            end
-            if bestLower then
-                return bestLower, "shard_blitz_fill"
+                if bestLower then
+                    return bestLower, "shard_blitz_fill"
+                end
             end
         end
 
@@ -1510,6 +1550,7 @@ function CombatService.sidestepCurrentZone(durationSec)
             currentZoneId = nil
         end
         resetBlitzYieldSnapshot()
+        resetZoneVisitState()
         v3State.emptyConfirmSinceAt = 0
         Watcher.recordAction("COMBAT", string.format("Sidestepped Zone %s (%ds) -> Zone %s", tostring(zId), dur, tostring(nextZone.id)))
         return true
@@ -2669,6 +2710,7 @@ function CombatService.step()
             tracker.stallModel = nil
             zoneArrivedAt = 0
             resetBlitzYieldSnapshot()
+            resetZoneVisitState()
             local retreatMode = tostring(Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)")
             local emergencyPct = (retreatPct >= 25)
                 and math.clamp(math.min(retreatPct - 5, math.max(30, retreatPct - 15)), 20, 45)
@@ -2716,6 +2758,7 @@ function CombatService.step()
         sweepZoneId = nil
         blitzZoneEnteredAt = 0
         resetBlitzYieldSnapshot()
+        resetZoneVisitState()
         local zName = tostring(zone.monsterName or zone.name or ("Zone " .. tostring(zone.id)))
         State.setCombatTarget("Training for " .. zName)
         State.setDoing("Hunt Index: Training for " .. zName .. " (Zone " .. tostring(zone.id) .. ")", "Train")
@@ -2746,6 +2789,7 @@ function CombatService.step()
         zoneArrivedAt = 0
         zoneClearedAt = {}
         resetBlitzYieldSnapshot()
+        resetZoneVisitState()
         State.setCombatTarget("None")
         if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
             TrainService.stepDumbbellFallback(false)
@@ -2777,15 +2821,17 @@ function CombatService.step()
         State.combatStance = "Idle"
         activeMob = nil
         tracker.stallModel = nil
-        if currentZoneId ~= nil then
-            tracker.lastDeathAt[currentZoneId] = nil
-        end
-        currentZoneId = nil
         v3State.emptyConfirmSinceAt = 0
         zoneArrivedAt = 0
         resetBlitzYieldSnapshot()
-        State.setCombatTarget("Blitz Cooldown (Dumbbell FS)")
-        TrainService.stepDumbbellFallback(false)
+        resetZoneVisitState()
+        currentZoneId = zone.id
+        maintainCombatDumbbell()
+        local waitStance = resolveEffectiveStance(zone, Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", State.getStat("FS"), State.getStat("PP"))
+        positionNearTarget(zone.position, nil, waitStance)
+        State.setCurrentZone(zone.label)
+        State.setCombatTarget("Blitz Wait (Dumbbell FS)")
+        State.setDoing("Combat: Blitz Wait in " .. zone.label, "Combat")
         return true
     end
 
@@ -2874,7 +2920,7 @@ function CombatService.step()
         v3State.emptyConfirmSinceAt = 0
         zoneArrivedAt = 0
         resetBlitzYieldSnapshot()
-        zoneVisitState.zoneId = newZoneId
+        zoneVisitState.zoneId = zone.id
         zoneVisitState.startKills = tonumber(State.mobKills) or 0
     end
     currentZoneId = zone.id
@@ -2982,7 +3028,7 @@ function CombatService.step()
         local isZoneConfirmedCooling = (zoneClearedAt[zone.id] ~= nil) and ((now - zoneClearedAt[zone.id]) < respawnCd)
         if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
             maintainCombatDumbbell()
-            if distToZone > 140 then
+            if (isStreamingEnabled() or not isBlitzMode) and distToZone > 140 then
                 positionNearTarget(zone.position, nil, stance)
                 v3State.emptyConfirmSinceAt = 0
                 zoneArrivedAt = 0
@@ -3025,6 +3071,7 @@ function CombatService.step()
                 blitzZoneClearedAt[zone.id] = now
                 blitzLastVisitedAt[zone.id] = now
             end
+            resetZoneVisitState()
             v3State.emptyConfirmSinceAt = 0
             zoneArrivedAt = 0
             if isBlitzMode then
@@ -3144,6 +3191,7 @@ function CombatService.resetBlitzYield()
     zoneYield = {}
     lastBlitzPrunedCount = 0
     resetBlitzYieldSnapshot()
+    resetZoneVisitState()
 end
 
 function CombatService.destroy()
