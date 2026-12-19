@@ -3700,8 +3700,8 @@ def test_v6_3_final_lock_dynamic_and_endgame_audit() -> None:
 
     check(
         "v6.3 Block D 24/7 MuMu & Endgame Power-Ups: Auto-15 FPS 3D Off, syncUiToConfig, Universal compact fixes, & single-pass x9 Pack Planner",
-        'setFpsCap, "15"' in perf_src
-        and '"15" or "60"' in perf_src
+        "pcall(setfpscap, 15)" in perf_src
+        and 'setFpsCap, "15"' not in perf_src
         and "local function syncUiToConfig(" in ui_src
         and "tr_manual_weight_dd" in ui_src
         and "pack_select_dd" in ui_src
@@ -5107,6 +5107,86 @@ def test_phase1_v1_35_core_compatibility() -> None:
     )
 
 
+def test_phase2_v1_35_runtime_hygiene() -> None:
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+
+    check(
+        "Phase 2 v1.35: cpuKillState groups state & confirmed debris names present",
+        "local cpuKillState = {" in perf_src
+        and "Afterimage = true" in perf_src
+        and "SpecialSkillVFX_Point = true" in perf_src
+        and "MAX_EFFECT_QUEUE" in perf_src
+        and "MAX_DROP_CONN_QUEUE" in perf_src,
+    )
+
+    check(
+        "Phase 2 v1.35: Volcano.Lava & LavaPart2 Texture kill-switch with reversible restore",
+        "Training_Decorations" in perf_src
+        and "BodyToughness" in perf_src
+        and '"Volcano"' in perf_src
+        and '"LavaPart2"' in perf_src
+        and '"LavaPart"' in perf_src
+        and "parkedTextures" in perf_src
+        and "tex.Parent = origParent" in perf_src
+        and "restoreCpuKillSwitches()" in perf_src,
+    )
+
+    check(
+        "Phase 2 v1.35: RankFx_Shine & Squad/Rank UIGradient suppression + player listeners & restore",
+        '"RankFx_Shine"' in perf_src
+        and "disabledRankFx" in perf_src
+        and "disabledGradients" in perf_src
+        and "Players.PlayerAdded:Connect" in perf_src
+        and "Players.PlayerRemoving:Connect" in perf_src
+        and "CharacterAdded:Connect" in perf_src
+        and "disconnectCpuKillListeners()" in perf_src
+        and "sweepAllPlayersOverheadFx" in perf_src
+        and "fx.Visible = wasVisible" in perf_src
+        and "grad.Enabled = wasEnabled" in perf_src,
+    )
+
+    init_block = perf_src.split("function PerfService.init()", 1)[1].split(
+        "function PerfService.stepFast()", 1
+    )[0]
+    set_univ_block = perf_src.split("function PerfService.setUniversalController(ctrl)", 1)[1].split(
+        "function PerfService.setToggleSync(fn)", 1
+    )[0]
+    destroy_block = perf_src.split("function PerfService.destroy()", 1)[1]
+    check(
+        "Phase 2 v1.35: Stuck 15 FPS cap regression prevented without poisoning Universal Tab",
+        'setFpsCap, "15"' not in perf_src
+        and "local function resolveNon15FpsCap()" in perf_src
+        and "pcall(setfpscap, 15)" in perf_src
+        and "applyFpsCapFor3d(false)" in init_block
+        and "applyFpsCapFor3d(false)" in set_univ_block
+        and "applyFpsCapFor3d(false)" in destroy_block,
+    )
+
+    ttl_match = re.search(r"STALE_EFFECT_TTL_SEC\s*=\s*([0-9.]+)", perf_src)
+    ttl_val = float(ttl_match.group(1)) if ttl_match else 0.0
+    sweep_block = perf_src.split("local function sweepEffectExpiryQueue(now)", 1)[1].split(
+        "local function sweepDropConnQueue(now, forceAll)", 1
+    )[0]
+    stats_block = perf_src.split("function PerfService.getStats()", 1)[1].split(
+        "function PerfService.destroy()", 1
+    )[0]
+    check(
+        "Phase 2 v1.35: Dodge-safe Workspace.Effects TTL expiry (>=6.0s), bounded queues & stats",
+        ttl_val >= 6.0
+        and "effectFirstSeenAt" in sweep_block
+        and "isDodgeTrackingActive()" in sweep_block
+        and "PHASE2_LIMITS.STALE_EFFECT_TTL_SEC" in sweep_block
+        and "pushBoundedQueue(" in perf_src
+        and "nukedCount = nukedCount" in stats_block
+        and "potatoApplied = potatoApplied" in stats_block
+        and "renderDisabled = renderDisabled" in stats_block
+        and "privacyApplied = privacyApplied" in stats_block
+        and "cpuFxSuppressedCount =" in stats_block
+        and "staleEffectsPurged =" in stats_block,
+        f"STALE_EFFECT_TTL_SEC={ttl_val}",
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.0.5 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5173,6 +5253,7 @@ def main() -> int:
     test_v7_0_4_ui_refresh_survival_and_forensics()
     test_v7_0_5_parallel_blitz_and_bbgui_fix()
     test_phase1_v1_35_core_compatibility()
+    test_phase2_v1_35_runtime_hygiene()
     test_bundle_builds()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
