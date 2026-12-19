@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.0.5",
-    commit = "0321475",
-    builtAt = "2026-12-19 18:06",
+    commit = "4f0dc9f",
+    builtAt = "2026-12-20 00:17",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "4f0dc9f", date = "2026-12-20", message = "fix(spts): harden v1.35 equip verification, boot guard, and dodge filtering" },
+        { hash = "ba7dbf7", date = "2026-12-19", message = "fix(spts): v7.0.5 fix parallel blitz pruning, CreateDamageBbGui false-hop guard, & KillLog defeat sort" },
         { hash = "0321475", date = "2026-12-19", message = "fix(spts): v7.0.4 fix frozen ui_refresh, CreateDamageBbGui/SpecialVFX/SafeZone/reflect deaths, & death forensics" },
         { hash = "53940c0", date = "2026-12-19", message = "fix(watchdog): derive presence fallback from live watchdog state instead of Offline" },
         { hash = "506fe2e", date = "2026-12-19", message = "fix(watchdog): enforce disconnect-only rejoin and add server join modes" },
         { hash = "58941f0", date = "2026-12-19", message = "fix(spts): v7.0.3 0ms SafeZone escape, Hero/Innocent & UseSkill dodge fix, & Shard Blitz minKeep floor" },
         { hash = "3c5cfa1", date = "2026-12-19", message = "fix(spts): v7.0.2 harden anti-explosion dodge, villain/glass-cannon prox guard, SpecialVFX cast dodge, & blitz wait height" },
         { hash = "ca2e7f4", date = "2026-12-19", message = "fix(spts): v7.0.1 hotfix table-packed Inv_Handler, Wing collections, Panic Hide float restore, SpecialNpc talk guard, & Blitz prune" },
-        { hash = "fb3f6ef", date = "2026-12-19", message = "feat(spts): release v7.0.0 apex sovereign (wave 4 protocols, economy, ui polish, & w3 fixes)" },
-        { hash = "caf3834", date = "2026-12-19", message = "feat(spts): v7.0 wave 3 combat v4, dual perch, piercing bulletpunch, & w2 fixes" },
     },
 }
 end
@@ -18135,7 +18135,9 @@ local function stepProjectiles(dt)
                         if eta >= 0 and eta <= 1.2 and cpa <= (radius + cpaMargin) then
                             entry.triggered = true
                             if entry.fromMob then
-                                triggerMobMicroBlink(pos, "MobProjectile", false)
+                                if not (entry.mobModel and isZeroDamageMob(entry.mobModel)) then
+                                    triggerMobMicroBlink(pos, "MobProjectile", false)
+                                end
                             elseif Config.get("surv_ui_dodge") == true or Config.get("surv_auto_counter") == true then
                                 local attacker = resolveProjectileAttacker(pos, dir)
                                 tryCounterOrDodgePlayer(attacker, entry.part, "Projectile", sz.Magnitude)
@@ -18282,7 +18284,7 @@ local function hookEffectsFolder(effects)
                 return
             end
         end
-        local fromMob, mobPos = isNearLiveMob(part.Position, 18)
+        local fromMob, mobPos, mobModel = isNearLiveMob(part.Position, 18)
         local isBlastPart = (expInst ~= nil) or isBlastEffectName(obj.Name) or isBlastEffectName(part.Name)
         if isBlastPart
             and distToMe <= 48
@@ -18303,6 +18305,7 @@ local function hookEffectsFolder(effects)
             bornAt = now,
             fromMob = fromMob,
             mobPos = mobPos,
+            mobModel = mobModel,
             triggered = false,
         })
         ensureHeartbeat()
@@ -18377,6 +18380,13 @@ local function handleRemoteClientEvent(...)
                 })
             end
             if isMobAttacker then
+                local mobModel = attackerObj
+                while mobModel and mobModel.Parent ~= monsters do
+                    mobModel = mobModel.Parent
+                end
+                if mobModel and isZeroDamageMob(mobModel) then
+                    return
+                end
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
             elseif attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
@@ -23249,7 +23259,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         local data = State.getClientData()
         local liveBtWeight = type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
         if liveBtWeight > 0 then
-            State.fireRemote({ "EquipBTWeight_Request", 0 })
+            State.fireRemote({ "BTWeight_Request", 0 })
             task.wait(0.12)
         end
 
@@ -25531,6 +25541,11 @@ local function verifyPendingLegWeight()
     if tooHeavyMS or tooHeavyJF then
         local activeTier = liveWeight > 0 and liveWeight or pending.tier
         stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)))
+    elseif pending.tier > 0 and liveWeight ~= pending.tier then
+        stepDownWeight(
+            pending.tier,
+            string.format("Server rejected Leg Weight Tier %d (live=%d)", pending.tier, math.floor(tonumber(liveWeight) or 0))
+        )
     end
 end
 
@@ -25542,8 +25557,18 @@ local function handleWarnText(txt)
         return
     end
     if string.find(string.lower(txt), "too heavy", 1, true) then
+        local now = os.clock()
+        local isLegWeightWindow = (weightVerifyPending ~= nil)
+            or (tsState.lastWeightFireAt > 0 and (now - tsState.lastWeightFireAt) <= 1.5)
+        local isEquippingOtherGear = (gearState.dumbbellEquipAt > 0 and (now - gearState.dumbbellEquipAt) <= 1.5)
+            or (gearState.chainEquipAt > 0 and (now - gearState.chainEquipAt) <= 1.5)
+            or (gearState.lastDumbbellFireAt > 0 and (now - gearState.lastDumbbellFireAt) <= 1.5)
+        if (not isLegWeightWindow) or isEquippingOtherGear then
+            return
+        end
         local liveWeight = select(1, State.getServerMovementStats())
-        local activeTier = liveWeight > 0 and liveWeight or appliedWeightIdx
+        local activeTier = (weightVerifyPending and weightVerifyPending.tier)
+            or (liveWeight > 0 and liveWeight or appliedWeightIdx)
         if activeTier > 0 then
             stepDownWeight(activeTier, "WarnTxt 'too heavy'")
         end
@@ -25582,19 +25607,20 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
     end
     local ok = State.fireRemote({ "EquipWeight_Request", target })
     if ok then
-        appliedWeightIdx = target
         tsState.lastWeightFireAt = now
-        if target > 0 and type(verifyOpts) == "table" then
+        if target > 0 then
+            local opts = type(verifyOpts) == "table" and verifyOpts or {}
             weightVerifyPending = {
                 tier = target,
                 checkAt = os.clock() + WEIGHT_VERIFY_DELAY,
-                needMS = verifyOpts.needMS == true,
-                needJF = verifyOpts.needJF == true,
+                needMS = opts.needMS == true,
+                needJF = opts.needJF == true,
             }
         else
+            appliedWeightIdx = 0
             weightVerifyPending = nil
         end
-        Watcher.recordAction("WEIGHT", "Equipped Leg Weight tier " .. tostring(target))
+        Watcher.recordAction("WEIGHT", "Requested Leg Weight tier " .. tostring(target))
     end
     return ok
 end
@@ -25732,12 +25758,8 @@ function TrainService.applyDumbbellNow(idx, force)
         end
         local now = os.clock()
         local liveTier = getLiveDumbbellTier()
-        local hasWeightChild = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
-            or detectCharacterWeightChild(char, "SPTS_Dumbbell_Weight")
-        if appliedDumbbellIdx == target
-            and char:FindFirstChild("Fist Training2") ~= nil
-            and (liveTier == target or hasWeightChild or (now - gearState.lastDumbbellFireAt) < 5.0)
-        then
+        if char:FindFirstChild("Fist Training2") ~= nil and liveTier == target then
+            appliedDumbbellIdx = liveTier
             hideWeightFrame("FistUpgradeFrame")
             return true
         end
@@ -25760,12 +25782,16 @@ function TrainService.applyDumbbellNow(idx, force)
             local tNow = os.clock()
             State.lastSwapAt = tNow
             gearState.lastDumbbellFireAt = tNow
-            Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(target))
+            Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(target))
         end
         gearState.dumbbellEquipAt = 0
-        appliedDumbbellIdx = target
-        hideWeightFrame("FistUpgradeFrame")
-        return true
+        local verifiedTier = getLiveDumbbellTier()
+        appliedDumbbellIdx = verifiedTier
+        if verifiedTier == target then
+            hideWeightFrame("FistUpgradeFrame")
+            return true
+        end
+        return false
     end
 
     local minWait = force and 0.50 or SWAP_COOLDOWN
@@ -25810,8 +25836,8 @@ function TrainService.applyBodyChainNow(idx, force)
             return false
         end
         local liveTier = getLiveBTChainTier()
-        if char:FindFirstChild("BTWeight") ~= nil and (liveTier == target or (appliedChainIdx == target and liveTier == 0)) then
-            appliedChainIdx = target
+        if char:FindFirstChild("BTWeight") ~= nil and liveTier == target then
+            appliedChainIdx = liveTier
             hideWeightFrame("BTWeightFrame")
             return true
         end
@@ -25833,12 +25859,16 @@ function TrainService.applyBodyChainNow(idx, force)
                 return false
             end
             State.lastSwapAt = os.clock()
-            Watcher.recordAction("CHAIN", "Equipped Body Chain tier " .. tostring(target))
+            Watcher.recordAction("CHAIN", "Requested Body Chain tier " .. tostring(target))
         end
         gearState.chainEquipAt = 0
-        appliedChainIdx = target
-        hideWeightFrame("BTWeightFrame")
-        return true
+        local verifiedTier = getLiveBTChainTier()
+        appliedChainIdx = verifiedTier
+        if verifiedTier == target then
+            hideWeightFrame("BTWeightFrame")
+            return true
+        end
+        return false
     end
 
     local minWait = force and 0.50 or SWAP_COOLDOWN
@@ -25997,21 +26027,19 @@ function TrainService.ensureCombatDumbbellNonBlocking()
         local db = pickBestDumbbell()
         if db then
             local liveTier = getLiveDumbbellTier()
-            local hasWeightChild = detectCharacterWeightChild(char, "SPTS_Dumbell_Weight")
-                or detectCharacterWeightChild(char, "SPTS_Dumbbell_Weight")
-            local trusted = appliedDumbbellIdx == db.id
-                and char:FindFirstChild("Fist Training2") ~= nil
-                and (liveTier == db.id or hasWeightChild or (now - gearState.lastDumbbellFireAt) < 5.0)
+            local trusted = char:FindFirstChild("Fist Training2") ~= nil
+                and liveTier == db.id
             if (not trusted) and liveTier ~= db.id and (now - State.lastSwapAt) >= SWAP_COOLDOWN then
                 local ok = State.fireRemote({ "FistWeight_Request", db.id })
                 if ok then
                     State.lastSwapAt = now
                     gearState.lastDumbbellFireAt = now
-                    appliedDumbbellIdx = db.id
+                    appliedDumbbellIdx = getLiveDumbbellTier()
                     hideWeightFrame("FistUpgradeFrame")
-                    Watcher.recordAction("DUMBBELL", "Equipped Dumbbell tier " .. tostring(db.id))
+                    Watcher.recordAction("DUMBBELL", "Requested Dumbbell tier " .. tostring(db.id))
                 end
             elseif trusted then
+                appliedDumbbellIdx = liveTier
                 hideWeightFrame("FistUpgradeFrame")
             end
         end
@@ -27856,10 +27884,32 @@ function TrainService.stepBootAndNotices()
 
     local restartGui = pg:FindFirstChild("RestartNoticeGui")
     if restartGui and restartGui:IsA("ScreenGui") and restartGui.Enabled and Config.get("surv_auto_dismiss_restart") == true then
+        local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
+        local btnTxtLower = (okBtn and okBtn:IsA("TextButton")) and string.lower(tostring(okBtn.Text or "")) or ""
+        local isWaitText = string.find(btnTxtLower, "wait", 1, true) ~= nil
+            or string.find(btnTxtLower, "loading", 1, true) ~= nil
+        if not isWaitText then
+            for _, desc in ipairs(restartGui:GetDescendants()) do
+                if desc:IsA("TextLabel") then
+                    local t = string.lower(tostring(desc.Text or ""))
+                    if string.find(t, "wait", 1, true) ~= nil
+                        and (string.find(t, "load", 1, true) ~= nil
+                            or string.find(t, "save", 1, true) ~= nil
+                            or string.find(t, "data", 1, true) ~= nil)
+                    then
+                        isWaitText = true
+                        break
+                    end
+                end
+            end
+        end
+        if (not State.isSaveLoaded()) or okBtn == nil or okBtn.Visible ~= true or isWaitText then
+            State.setDoing("Waiting for Save Data...", "Boot")
+            return true
+        end
         local now = os.clock()
         if (now - tsState.lastRestartClaimAt) >= 2.0 then
             tsState.lastRestartClaimAt = now
-            local okBtn = restartGui:FindFirstChild("Ok_TxtBtn", true)
             local function clickRestartBtn(btn)
                 if not btn or not btn:IsA("GuiButton") then
                     return false
@@ -28020,7 +28070,6 @@ local SILENCE_POPUP_SERVER_SETTINGS = {
     { "MSXpTxt", false },
     { "JFXpTxt", false },
     { "Show_TAR_BbGui", false },
-    { "HideRankFx", true },
 }
 
 function TrainService.applySilencePopupSettings(silenceEnabled)
