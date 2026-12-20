@@ -461,7 +461,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.3.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.4.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -671,17 +671,16 @@ local function collectV730Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
     end
     local okQ, questSvc = pcall(require, "services/quest_service")
     local activeGoal = (okQ and type(questSvc) == "table" and type(questSvc.getActiveTrainingEta) == "function")
-        and safeCall(questSvc.getActiveTrainingEta)
+        and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat)
         or nil
-    local activeTokenRoi = (type(upgradeSvc) == "table" and type(upgradeSvc.getTokenRoiInfo) == "function")
-        and safeCall(upgradeSvc.getTokenRoiInfo)
+    local okU, upgradeSvc = pcall(require, "services/upgrade_service")
+    local roiSvc = (type(upgradeSvc) == "table" and upgradeSvc) or (okU and type(upgradeSvc) == "table" and upgradeSvc) or nil
+    local activeTokenRoi = (roiSvc and type(roiSvc.getTokenRoiInfo) == "function")
+        and safeCall(roiSvc.getTokenRoiInfo, State.activeTrainStat, activeGoal)
         or nil
     local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
     local rates = safeCall(State.getSessionRates) or {}
-    local fsRateHealth = nil
-    if type(Watcher.getRateWatchdogStatus) == "function" then
-        fsRateHealth = safeCall(Watcher.getRateWatchdogStatus)
-    end
+    local fsRateHealth = safeCall(Watcher.getRateHealth)
     return {
         powerIntel = {
             leaderboardCacheCount = tonumber(spa.leaderboardCacheCount) or 0,
@@ -711,10 +710,66 @@ local function collectV730Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
     }
 end
 
+local function collectV740Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
+    local spa = type(phase4) == "table" and type(phase4.serverPowerAudit) == "table" and phase4.serverPowerAudit or {}
+    local lpAudit = type(spa.localPlayer) == "table" and spa.localPlayer or {}
+    local otherPlayers = {}
+    if type(spa.otherPlayers) == "table" then
+        for _, op in ipairs(spa.otherPlayers) do
+            table.insert(otherPlayers, {
+                name = op.name,
+                maxHp = op.maxHp,
+                estBT = op.estBT,
+                estTotalPower = op.estTotalPower,
+                powerRatio = op.powerRatio,
+                powerSource = op.powerSource,
+                verdict = op.verdict,
+            })
+        end
+    end
+    local okQ, questSvc = pcall(require, "services/quest_service")
+    local activeGoal = (okQ and type(questSvc) == "table" and type(questSvc.getActiveTrainingEta) == "function")
+        and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat)
+        or nil
+    local activeTokenRoi = (type(upgradeSvc) == "table" and type(upgradeSvc.getTokenRoiInfo) == "function")
+        and safeCall(upgradeSvc.getTokenRoiInfo, State.activeTrainStat, activeGoal)
+        or nil
+    local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
+    local rates = safeCall(State.getSessionRates) or {}
+    local fsRateHealth = safeCall(Watcher.getRateHealth)
+    return {
+        hyperCycle = {
+            preWarpCount = sniperStats and tonumber(sniperStats.preWarpCount) or 0,
+            spawnAnticipationCount = sniperStats and tonumber(sniperStats.spawnAnticipationCount) or 0,
+            dualPerchPair = sniperStats and sniperStats.dualPerchPair or nil,
+            dualPerchMidpoint = sniperStats and sniperStats.dualPerchMidpoint == true or false,
+            dualPerchBench = sniperStats and sniperStats.dualPerchBench or nil,
+            sphereSuppressed = sniperStats and sniperStats.sphereSuppressed == true or false,
+            blitzYield = type(phase3) == "table" and phase3.blitzYield or nil,
+            fsRateHealth = fsRateHealth,
+            sessionRates = {
+                FS = tonumber(rates.FS) or 0,
+                Shards = tonumber(rates.Shards) or 0,
+                Kills = tonumber(rates.Kills) or 0,
+            },
+            remotesPerMin = meta and tonumber(meta.remotesPerMin) or 0,
+        },
+        powerIntel = {
+            leaderboardCacheCount = tonumber(spa.leaderboardCacheCount) or 0,
+            localTP = tonumber(lpAudit.myTP) or tonumber(safeCall(State.getStat, "TP")) or 0,
+            otherPlayers = otherPlayers,
+        },
+        eta = {
+            activeGoal = activeGoal,
+            activeTokenRoi = activeTokenRoi,
+        },
+    }
+end
+
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.3.0 already running", nil
+        return false, "Verify v7.4.0 already running", nil
     end
     verifyState.running = true
 
@@ -733,7 +788,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.3.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.4.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -802,6 +857,7 @@ function VerifyV135.run(services)
             phase5 = phase5,
             v720 = collectV720Audit(phase1, phase3, phase4, combatSvc, meta),
             v730 = collectV730Audit(phase3, phase4, combatSvc, upgradeSvc, meta),
+            v740 = collectV740Audit(phase3, phase4, combatSvc, upgradeSvc, meta),
             health = health,
         }
 
@@ -825,20 +881,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.3.0: %d/%d passed (%d failed)%s",
+            "Verify v7.4.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V730", summary)
+        Watcher.recordAction("VERIFY_V740", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.3.0 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V730_ERR", errMsg)
+        local errMsg = "Verify v7.4.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V740_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

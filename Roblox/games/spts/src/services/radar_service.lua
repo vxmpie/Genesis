@@ -244,7 +244,14 @@ function RadarService.formatInspectText(plr)
     local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local repStr = info.realRep ~= nil and State.formatNumber(info.realRep) or "Unknown"
     local hpPct = tonumber(info.hpPct) or 0
-    local estTpStr = info.estTotalPower ~= nil and State.formatNumber(info.estTotalPower) or "?"
+    local estTpStr = "?"
+    if info.estTotalPower ~= nil then
+        if info.powerSource == "SPTS_Invisible" then
+            estTpStr = ">=" .. State.formatNumber(info.estTotalPower) .. " (BT+PP)"
+        else
+            estTpStr = State.formatNumber(info.estTotalPower)
+        end
+    end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     return string.format(
         '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',

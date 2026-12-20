@@ -229,7 +229,14 @@ local function resolveRadarHeroState(plr)
     end
     local gearStr = (#readableGear > 0) and table.concat(readableGear, ", ") or "None"
     local hpPct = tonumber(info.hpPct) or 0
-    local estTpStr = info.estTotalPower ~= nil and State.formatNumber(info.estTotalPower) or "?"
+    local estTpStr = "?"
+    if info.estTotalPower ~= nil then
+        if info.powerSource == "SPTS_Invisible" then
+            estTpStr = ">=" .. State.formatNumber(info.estTotalPower) .. " (BT+PP)"
+        else
+            estTpStr = State.formatNumber(info.estTotalPower)
+        end
+    end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     local metrics = string.format(
         "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s",

@@ -788,27 +788,17 @@ function State.getPlayerPowerRatio(plr)
     if theirLog == nil and theirTP == nil then
         return nil
     end
-    local myTP, myLog = nil, nil
-    if LocalPlayer and LocalPlayer.Character then
-        myTP, myLog = State.getPlayerDecodedPower(LocalPlayer)
-    end
-    if theirLog ~= nil then
-        if myLog == nil then
-            local statTP = tonumber(State.getStat("TP")) or 0
-            if statTP > 0 and statTP == statTP and statTP ~= math.huge then
-                myLog = math.log10(math.max(statTP, 1))
-            end
-        end
-        if myLog ~= nil then
-            local diff = math.clamp(theirLog - myLog, -30, 30)
-            local ratio = 10 ^ diff
-            if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
-                return ratio
-            end
+    local myTP = tonumber(State.getStat("TP")) or 0
+    local myLog = (myTP > 0 and myTP == myTP and myTP ~= math.huge) and math.log10(myTP) or nil
+    if theirLog ~= nil and myLog ~= nil then
+        local diff = math.clamp(theirLog - myLog, -30, 30)
+        local ratio = 10 ^ diff
+        if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
+            return ratio
         end
     end
     if theirTP ~= nil and theirTP == theirTP and theirTP ~= math.huge then
-        local denom = math.max((myTP and myTP > 0 and myTP) or (tonumber(State.getStat("TP")) or 0), 1)
+        local denom = math.max(myTP, 1)
         local ratio = theirTP / denom
         if ratio == ratio and ratio ~= math.huge and ratio ~= -math.huge then
             return ratio
