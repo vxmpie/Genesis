@@ -585,7 +585,7 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     passed = int(verify_data.get("passed") or 0)
     failed = int(verify_data.get("failed") or 0)
     checks = verify_data.get("summaryChecks") or []
-    print(f"=== Genesis SPTS Verify v7.5.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
+    print(f"=== Genesis SPTS Verify v7.6.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
     print(f"Overall: {passed} passed, {failed} failed")
     for ch in checks:
         if isinstance(ch, dict):
@@ -623,6 +623,17 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
         print(f"v7.2.0 P3: sniperZones={len(sc_zones)} eligible={sc_eligible} swordRain={sc.get('swordRainUnlocked')} specials={sc.get('specialCount')} clampOk={v3.get('clampToWorldBoundsAvailable')}")
         if pw_summary:
             print(f"v7.2.0 ETA: {pw_summary}")
+    v760 = verify_data.get("v760") or {}
+    if v760:
+        sh = v760.get("immortalShield") or {}
+        tb = v760.get("tightBlitz") or {}
+        sr = tb.get("sessionRates") or {}
+        ac = v760.get("armorCalibration") or {}
+        bc = ac.get("leaderboardBoardCounts") or {}
+        unsup = tb.get("dualPerchUnsupported") or {}
+        print(f"v7.6.0 Shield: skySiege={sh.get('skySiegeActive')}/{sh.get('skySiegeZoneId')} slamBlocked={sh.get('slamReflectBlockedCount')} deaths={sh.get('deaths')} grief={sh.get('griefDeaths')} lastKiller={sh.get('lastDeathKiller')}")
+        print(f"v7.6.0 TightBlitz: visited={tb.get('visitedZoneCount')} {tb.get('visitedZoneIds')} wakeProbes={tb.get('wakeProbeCount')} preWarp={tb.get('preWarpCount')} spawnAnt={tb.get('spawnAnticipationCount')} unsup={list(unsup.keys()) if isinstance(unsup, dict) else []} FS={sr.get('FS')} Shards={sr.get('Shards')} Kills={sr.get('Kills')} rpm={tb.get('remotesPerMin')}")
+        print(f"v7.6.0 ArmorCal: boards(tp/fs/bt)={bc.get('tp')}/{bc.get('fs')}/{bc.get('bt')} others={len(ac.get('otherPlayers') or [])}")
     v750 = verify_data.get("v750") or {}
     if v750:
         pw = v750.get("proximityWake") or {}
@@ -660,7 +671,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.5.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.6.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")

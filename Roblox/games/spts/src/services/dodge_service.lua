@@ -1166,6 +1166,20 @@ local function bindCharacterHealth(char)
                 end
             end
         end
+        local recentPreWarp = (tonumber(State.lastPreWarpAt) or 0) > 0
+            and (os.clock() - (tonumber(State.lastPreWarpAt) or 0)) <= 2.5
+        if recentPreWarp and (not nearestThreat) then
+            local preWarpReason = "MobPreWarp:" .. tostring(State.lastPreWarpFromZone or "Combat")
+            if type(Watcher.recordAction) == "function" then
+                Watcher.recordAction("DODGE", preWarpReason)
+            end
+            if hpPctNow <= 35 then
+                Movement.tpToSafeZone()
+            else
+                triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
+            end
+            return
+        end
         if nearestThreat or (dropPct >= 20 and not State.isBtDamaging) then
             tryCounterOrDodgePlayer(nearestThreat, nil, "AmbushBurst", 0)
         end

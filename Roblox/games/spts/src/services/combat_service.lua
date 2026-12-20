@@ -108,6 +108,11 @@ local v3State = {
     wakeProbeStartedAt = 0,
     wakeProbeCount = 0,
     lastWakeProbedAt = {},
+    lastGlobalWakeAt = 0,
+    slamReflectBlockedCount = 0,
+    skySiegeActive = false,
+    skySiegeZoneId = nil,
+    SKY_SIEGE_ALT = 44,
     lastSphereSuppressed = false,
     lastIdleAnticipateZoneId = nil,
     lastIdleAnticipateAt = 0,
@@ -433,6 +438,9 @@ function CombatService.cleanupIfIdle()
     v3State.lastIdleAnticipateAt = 0
     v3State.wakeProbeZoneId = nil
     v3State.wakeProbeStartedAt = 0
+    v3State.lastGlobalWakeAt = 0
+    v3State.skySiegeActive = false
+    v3State.skySiegeZoneId = nil
     v3State.dualWaveStartAt = 0
     v3State.dualWavePairKey = nil
     v3State.dualWaveWasMidpoint = false
@@ -1768,7 +1776,7 @@ local function pruneBlitzSafeZones(safeZones)
         end
     end
     local RELATIVE_YIELD_FLOOR = 0.35
-    local NEGLIGIBLE_YIELD_FLOOR = 0.02
+    local NEGLIGIBLE_YIELD_FLOOR = 0.10
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -2128,18 +2136,21 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
 
+        local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 2.0
         local bestDiscovery = nil
         local bestDiscoveryId = -1
-        for _, z in ipairs(safeZones) do
-            if z and CombatService.isZoneSafe(z) then
-                local yEntry = zoneYield[z.id]
-                local samples = (yEntry and tonumber(yEntry.samples)) or 0
-                local respawnSec = math.max(tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or 10.0, 8.0)
-                local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
-                if samples < 3 and (lastProbed == 0 or (now - lastProbed) >= respawnSec) then
-                    if (tonumber(z.id) or 0) > bestDiscoveryId then
-                        bestDiscoveryId = tonumber(z.id) or 0
-                        bestDiscovery = z
+        if globalWakeReady then
+            for _, z in ipairs(safeZones) do
+                if z and CombatService.isZoneSafe(z) then
+                    local yEntry = zoneYield[z.id]
+                    local samples = (yEntry and tonumber(yEntry.samples)) or 0
+                    local respawnSec = math.max(tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or 10.0, 8.0)
+                    local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
+                    if samples < 3 and (lastProbed == 0 or (now - lastProbed) >= respawnSec) then
+                        if (tonumber(z.id) or 0) > bestDiscoveryId then
+                            bestDiscoveryId = tonumber(z.id) or 0
+                            bestDiscovery = z
+                        end
                     end
                 end
             end
@@ -2148,15 +2159,15 @@ function CombatService.selectTargetZone(readOnly)
         local bestReady = nil
         local bestReadyEma = -1
         local bestReadyId = -1
-        if not bestDiscovery then
+        if globalWakeReady and (not bestDiscovery) then
             for _, z in ipairs(safeZones) do
                 if z and CombatService.isZoneSafe(z) then
                     local clearedAt = tonumber(blitzZoneClearedAt[z.id]) or 0
                     local respawnSec = tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or BLITZ_RESPAWN_COOLDOWN
                     local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
-                    local notTooSoon = (lastProbed == 0 or (now - lastProbed) >= 2.0)
-                    local readyByClear = (clearedAt > 0 and (now - clearedAt) >= (respawnSec - 0.5))
-                    local readyByProbe = (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= respawnSec))
+                    local notTooSoon = (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec * 0.75, 6.0))
+                    local readyByClear = (clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0))
+                    local readyByProbe = (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 8.0)))
                     if notTooSoon and (readyByClear or readyByProbe) then
                         local yEntry = zoneYield[z.id]
                         local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
@@ -2177,6 +2188,7 @@ function CombatService.selectTargetZone(readOnly)
                 v3State.wakeProbeZoneId = wakePick.id
                 v3State.wakeProbeStartedAt = now
                 v3State.lastWakeProbedAt[wakePick.id] = now
+                v3State.lastGlobalWakeAt = now
                 v3State.wakeProbeCount = (tonumber(v3State.wakeProbeCount) or 0) + 1
                 v3State.clearDualPerchEmpty()
             end
@@ -2396,7 +2408,19 @@ local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     return hasQuieterSkill == true
 end
 
+function v3State.isSkySiegeZone(zone, bt)
+    if not zone then
+        return false
+    end
+    local zoneFs = tonumber(zone.fs) or 0
+    local curBt = tonumber(bt) or tonumber(State.getStat("BT")) or 0
+    return zoneFs > 0 and curBt <= (zoneFs * 10)
+end
+
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
+    if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
+        return "Hover Above"
+    end
     local configured = tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
     if configured == "Auto Smart (PP Hide / FS Orbit)" then
         configured = "Auto Smart (Hover / FS Orbit)"
@@ -2443,8 +2467,9 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     return configured
 end
 
-local function positionNearTarget(pos, mob, stance, hazards)
-    local mode = stance or tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)")
+local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege)
+    local skySiege = (forceSkySiege == true) or (v3State.skySiegeActive == true)
+    local mode = skySiege and "Hover Above" or (stance or tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)"))
     if mode == "Auto Smart (PP Hide / FS Orbit)" then
         mode = "Auto Smart (Hover / FS Orbit)"
     elseif mode == "Underground Hide" then
@@ -2453,11 +2478,11 @@ local function positionNearTarget(pos, mob, stance, hazards)
     if DodgeService.isMobBlinking() then
         return true, nil
     end
-    if v3State.closeInActive and mob and not (hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true) then
+    if (not skySiege) and v3State.closeInActive and mob and not (hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true) then
         mode = "FS Orbit (Close)"
     end
     local mobPos = (mob and mob.hrp and mob.hrp.Parent and mob.hrp.Position) or pos
-    if mode == "FS Orbit (Close)" then
+    if (not skySiege) and mode == "FS Orbit (Close)" then
         local now = os.clock()
         local dt = math.min(0.5, math.max(0.01, now - lastOrbitAt))
         lastOrbitAt = now
@@ -2481,7 +2506,7 @@ local function positionNearTarget(pos, mob, stance, hazards)
         local cf = (lookAt - standPos).Magnitude > 0.05 and CFrame.lookAt(standPos, lookAt) or CFrame.new(standPos)
         Movement.setNoclip(false)
         return Movement.tpTo(cf, { skyPlatform = true }), cf
-    elseif mode == "Melee Dip" then
+    elseif (not skySiege) and mode == "Melee Dip" then
         Movement.setNoclip(false)
         local standPos = mobPos + Vector3.new(0, 3, 4)
         local lookAt = Vector3.new(mobPos.X, standPos.Y, mobPos.Z)
@@ -2489,6 +2514,9 @@ local function positionNearTarget(pos, mob, stance, hazards)
         return Movement.tpTo(cf, { skyPlatform = true }), cf
     end
     local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+    if skySiege then
+        height = math.max(height, tonumber(v3State.SKY_SIEGE_ALT) or 44)
+    end
     Movement.setNoclip(false)
     local standPos = pos + Vector3.new(0, height, 0)
     if hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
@@ -2497,13 +2525,13 @@ local function positionNearTarget(pos, mob, stance, hazards)
             local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
             if away.Magnitude > 0.05 then
                 standPos = standPos + (away.Unit * 20)
-                if type(Movement.clampToWorldBounds) == "function" then
-                    standPos = Movement.clampToWorldBounds(CFrame.new(standPos)).Position
-                end
             end
         end
     end
     local cf = CFrame.new(standPos)
+    if type(Movement.clampToWorldBounds) == "function" then
+        cf = Movement.clampToWorldBounds(cf)
+    end
     return Movement.tpTo(cf, { skyPlatform = true }), cf
 end
 
@@ -2963,6 +2991,10 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local dmgMult = (v3State.tickSnapshot and v3State.tickSnapshot.dmgMult) or State.getDamageMultiplier()
     local zoneHp = tonumber(zone.hp) or 0
     local zonePp = tonumber(zone.pp) or 0
+    local skySiege = v3State.isSkySiegeZone(zone, bt)
+    if skySiege then
+        posMode = "Hover Above"
+    end
     local canOneShotSwordRain = (zonePp > 0 and pp > zonePp)
     local canOneShotSoul = (zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
     local canOneShotSlam = (zoneFs > 0 and fs > zoneFs and zoneHp > 0 and zoneHp <= fs * 0.8 * 4 * dmgMult)
@@ -2989,8 +3021,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local hazardVetoed = false
     local myHrp = State.getHRP()
     local mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 0
-    skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
-    local kiMeltingClose = (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
+    if skySiege then
+        endKillingIntent()
+    else
+        skillsFired = skillsFired + updateKillingIntent(unlocked, pp, zonePp, myHrp, liveMobs, hazards, skillsFired < MAX_SKILLS_PER_TICK)
+    end
+    local kiMeltingClose = (not skySiege) and (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     v3State.lastSphereSuppressed = (suppressSphere == true)
@@ -3039,14 +3075,19 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     local slamUnsafeLeap = hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
         and (not isPointSafeFromHazards(aoEPart.Position, 32, hazards))
-    local slamReflectRisk = (zoneBt > 0 and fs <= zoneBt and bt > 0 and zoneBt > bt * 10)
+    local slamReflectRisk = (zoneBt > 0 and fs <= zoneBt)
     local slamSuppressedForPerch = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true)
+    if slamReflectRisk and isSkillAllowed("SlamHammer", unlocked) and (not slamSuppressedForPerch) and (not slamUnsafeLeap) then
+        v3State.slamReflectBlockedCount = (tonumber(v3State.slamReflectBlockedCount) or 0) + 1
+    end
     if aoESafe
+        and (not skySiege)
         and (not slamUnsafeLeap)
         and (not slamSuppressedForPerch)
+        and (not slamReflectRisk)
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
-        and (isManual or ((zoneFs > 0 and fs > zoneFs) and not slamReflectRisk))
+        and (isManual or (zoneFs > 0 and fs > zoneFs))
     then
         if fireCombatSkillRemote({ "Skill_SlamHammer", aoEPart }) then
             State.lastSelfProjectileAt = os.clock()
@@ -3198,7 +3239,8 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         end
     end
 
-    if (not kiMeltingClose)
+    if (not skySiege)
+        and (not kiMeltingClose)
         and skillsFired < MAX_SKILLS_PER_TICK
         and (posMode == "FS Orbit (Close)" or posMode == "Melee Dip")
         and (not soulAttacking)
@@ -3785,7 +3827,7 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
     if not nextZone then
         nextZone = nextUnsampled
     end
-    if not nextZone then
+    if (not nextZone) and (now - (v3State.lastGlobalWakeAt or 0)) >= 2.0 then
         local wakeDisc = nil
         local wakeDiscId = -1
         local wakeReady = nil
@@ -3806,8 +3848,8 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
                         wakeDiscId = cid
                         wakeDisc = cand
                     end
-                elseif (lastProbed == 0 or (now - lastProbed) >= 2.0)
-                    and ((clearedAt > 0 and (now - clearedAt) >= (respawnSec - 0.5)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= respawnSec)))
+                elseif (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec * 0.75, 6.0))
+                    and ((clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 8.0))))
                 then
                     local ema = (yEntry and samples > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
                     if ema > wakeReadyEma or (math.abs(ema - wakeReadyEma) <= 1e-9 and cid > wakeReadyId) then
@@ -3866,6 +3908,7 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
         v3State.wakeProbeZoneId = nextZone.id
         v3State.wakeProbeStartedAt = now
         v3State.lastWakeProbedAt[nextZone.id] = now
+        v3State.lastGlobalWakeAt = now
         v3State.wakeProbeCount = (tonumber(v3State.wakeProbeCount) or 0) + 1
     else
         v3State.wakeProbeZoneId = nil
@@ -3874,7 +3917,12 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
     currentZoneId = nextZone.id
     zoneArrivedAt = 0
     State.setCurrentZone(nextZone.label)
+    State.lastPreWarpAt = now
+    State.lastPreWarpFromZone = zone and zone.label or nil
     local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+    if v3State.isSkySiegeZone(nextZone, State.getStat("BT")) then
+        hoverH = math.max(hoverH, tonumber(v3State.SKY_SIEGE_ALT) or 44)
+    end
     local targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
     if type(Movement.clampToWorldBounds) == "function" then
         targetCf = Movement.clampToWorldBounds(targetCf)
@@ -4163,6 +4211,9 @@ function CombatService.getSniperStats()
         dualPerchBench = v3State.dualPerchBench,
         dualPerchUnsupported = v3State.dualPerch and v3State.dualPerch.unsupported or {},
         sphereSuppressed = v3State.lastSphereSuppressed == true,
+        skySiegeActive = v3State.skySiegeActive == true,
+        skySiegeZoneId = v3State.skySiegeZoneId,
+        slamReflectBlockedCount = tonumber(v3State.slamReflectBlockedCount) or 0,
     }
 end
 
@@ -4412,9 +4463,13 @@ function CombatService.step()
         resetZoneVisitState()
         maintainCombatDumbbell()
         local waitStance = resolveEffectiveStance(zone, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", (snap and snap.fs) or State.getStat("FS"), (snap and snap.pp) or State.getStat("PP"))
-        if State.getStat("BT") <= (tonumber(zone.fs) or 0) * 10 then
-            Movement.hoverAbove(zone.position, math.max(tonumber(Config.get("cb_hover_height")) or 26, 42))
+        if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
+            v3State.skySiegeActive = true
+            v3State.skySiegeZoneId = zone.id
+            Movement.hoverAbove(zone.position, math.max(tonumber(Config.get("cb_hover_height")) or 26, tonumber(v3State.SKY_SIEGE_ALT) or 44))
         else
+            v3State.skySiegeActive = false
+            v3State.skySiegeZoneId = nil
             positionNearTarget(zone.position, nil, waitStance)
         end
         State.setCurrentZone(zone.label)
@@ -4550,7 +4605,9 @@ function CombatService.step()
     end
     local hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
     local zoneBtGate = (zone.bt > 0) and zone.bt or zone.tp
-    local allowCloseIn = (not hasUnsafeNeighbor) and (zoneBtGate <= 0 or State.getStat("BT") >= zoneBtGate * 5)
+    v3State.skySiegeActive = v3State.isSkySiegeZone(zone, State.getStat("BT"))
+    v3State.skySiegeZoneId = v3State.skySiegeActive and zone.id or nil
+    local allowCloseIn = (not hasUnsafeNeighbor) and (not v3State.skySiegeActive) and (zoneBtGate <= 0 or State.getStat("BT") >= zoneBtGate * 5)
 
     if activeMob then
         local nowStall = os.clock()
@@ -4625,8 +4682,8 @@ function CombatService.step()
             zoneArrivedAt = 0
             maintainCombatDumbbell()
             local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
-            if State.getStat("BT") <= (tonumber(zone.fs) or 0) * 10 then
-                wakeHover = math.max(wakeHover, 42)
+            if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
+                wakeHover = math.max(wakeHover, tonumber(v3State.SKY_SIEGE_ALT) or 44)
             end
             local wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
             if type(Movement.clampToWorldBounds) == "function" then
@@ -4901,8 +4958,8 @@ function CombatService.step()
                 and v3State.canRangedOneShotZone(activeDualPair.zoneB, unlocked, isManual, fs, pp, dmgMultDual)
             local kiA = shouldSnapKiCluster(pickKiClusterPos(mobsA, 26), resolveEffectiveStance(activeDualPair.zoneA, unlocked, isManual, fs, pp), activeDualPair.zoneA, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneA))
             local kiB = shouldSnapKiCluster(pickKiClusterPos(mobsB, 26), resolveEffectiveStance(activeDualPair.zoneB, unlocked, isManual, fs, pp), activeDualPair.zoneB, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneB))
-            local slamA = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneA.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneA.fs) or 0)
-            local slamB = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneB.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneB.fs) or 0)
+            local slamA = (not v3State.isSkySiegeZone(activeDualPair.zoneA, State.getStat("BT"))) and isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneA.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneA.fs) or 0)
+            local slamB = (not v3State.isSkySiegeZone(activeDualPair.zoneB, State.getStat("BT"))) and isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneB.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneB.fs) or 0)
             local midpointAllowed = v3State.isDualMidpointAllowed(activeDualPair.pairKey, activeDualPair.zoneA, activeDualPair.zoneB, unlocked, nowDp)
             useMidpointPerch = midpointAllowed and (not kiA) and (not kiB) and (rangedOneShotPair or ((not slamA) and (not slamB)))
             v3State.dualPerch.activeMidpoint = (activeDualPair ~= nil and useMidpointPerch == true)
@@ -5089,6 +5146,10 @@ function CombatService.destroy()
     v3State.wakeProbeStartedAt = 0
     v3State.wakeProbeCount = 0
     v3State.lastWakeProbedAt = {}
+    v3State.lastGlobalWakeAt = 0
+    v3State.slamReflectBlockedCount = 0
+    v3State.skySiegeActive = false
+    v3State.skySiegeZoneId = nil
     v3State.lastSphereSuppressed = false
     v3State.lastIdleAnticipateZoneId = nil
     v3State.lastIdleAnticipateAt = 0

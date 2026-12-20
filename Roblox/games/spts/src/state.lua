@@ -58,6 +58,8 @@ local State = {
     isRollingPack = false,
     uiDodgeHopRequested = false,
     uiDodgeHopReason = nil,
+    lastPreWarpAt = 0,
+    lastPreWarpFromZone = nil,
     lastFarmAnchor = nil,
     lastSwapAt = 0,
     lastSelfProjectileAt = 0,
@@ -773,29 +775,16 @@ function State.estimatePlayerBTFromMaxHp(plrOrChar, realMaxHp)
 
     if hasExactBonus and sumHpBonusPct > 0 then
         hpPerBt = 10.0 * (1.0 + (sumHpBonusPct / 100.0))
-    elseif armorSlotCount > 0 then
-        local localBt = tonumber(State.getStat("BT")) or 0
-        local localMaxHp = State.getPlayerRealMaxHp(LocalPlayer and LocalPlayer.Character)
-        local localRatio = (localBt > 0 and localMaxHp > 0) and math.clamp(localMaxHp / localBt, 10.0, 110.0) or nil
-        if maxHp >= 1e21 then
-            hpPerBt = (localRatio and localRatio >= 40.0) and math.max(73.0, localRatio) or 73.0
-        elseif localRatio then
-            hpPerBt = localRatio
-        elseif maxHp >= 1e15 then
-            hpPerBt = 45.0
-        else
-            hpPerBt = 25.0
-        end
-    elseif hasAnyInvAcc and maxHp >= 1e21 then
+    elseif maxHp >= 1e21 then
         hpPerBt = 73.0
-    elseif maxHp >= 1e23 then
-        hpPerBt = 73.0
-    elseif maxHp >= 1e20 then
+    elseif maxHp >= 1e18 then
         hpPerBt = 55.0
-    elseif maxHp >= 1e16 then
+    elseif maxHp >= 1e15 then
         hpPerBt = 35.0
     elseif maxHp >= 1e12 then
-        hpPerBt = 20.0
+        hpPerBt = 22.0
+    else
+        hpPerBt = (armorSlotCount > 0 or hasAnyInvAcc) and 14.0 or 10.0
     end
 
     hpPerBt = math.max(hpPerBt, 10.0)
@@ -2282,6 +2271,8 @@ function State.destroy()
     State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
+    State.lastPreWarpAt = 0
+    State.lastPreWarpFromZone = nil
     if activeDiedConn then
         pcall(function()
             activeDiedConn:Disconnect()
