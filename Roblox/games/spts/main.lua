@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.2.0",
-    commit = "1a64284",
-    builtAt = "2026-12-20 09:29",
+    commit = "2d3e38c",
+    builtAt = "2026-12-20 10:04",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2d3e38c", date = "2026-12-20", message = "fix(spts): armor-aware BT estimator, v1582 leaderboard parser, and compounding piecewise ETA" },
+        { hash = "2857a13", date = "2026-12-20", message = "chore(spts): rebuild main.lua for v7.2.0 (1a64284)" },
         { hash = "1a64284", date = "2026-12-20", message = "feat(spts): v7.2.0 Phase 3 sniper, auto-weave, piecewise ETA, and Verify v7.2.0" },
         { hash = "1bb0dd1", date = "2026-12-20", message = "chore(spts): rebuild main.lua for v7.2.0 Phase 2 (d25362d)" },
         { hash = "d25362d", date = "2026-12-20", message = "feat(spts): v7.2.0 Phase 2 hyper-blitz pre-warp, ranged dual-perch, and dumbbell heartbeat" },
         { hash = "c0d2b06", date = "2026-12-20", message = "chore(spts): rebuild main.lua for v7.2.0 Phase 1 (c7a4f78)" },
         { hash = "c7a4f78", date = "2026-12-20", message = "fix(spts): v7.2.0 Phase 1 safety, Head9/10-proof stealth, power intel, and ChromeSanity" },
         { hash = "b34f5ce", date = "2026-12-20", message = "build(spts): rebuild main.lua bundle for v7.1.1 (f24c9ce)" },
-        { hash = "f24c9ce", date = "2026-12-20", message = "fix(spts): v7.1.1 dumbbell spam loop, blitz idle-fill pruning, power decode & verify harness" },
-        { hash = "d9f4e5a", date = "2026-12-20", message = "feat(spts): add Verify v1.35 Phase 1-5 live verification harness and --verify-only pull mode" },
     },
 }
 end
@@ -13839,6 +13839,134 @@ function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
     }
 end
 
+function Registry.estimatePiecewiseEtaWithBoost(statCode, targetVal, currentRatePerSec, boostDelaySec, boostFactor)
+    local stat = tostring(statCode or "")
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local target = tonumber(targetVal) or 0
+    local rate = tonumber(currentRatePerSec) or 0
+    local factor = tonumber(boostFactor) or 1
+
+    if target <= curVal then
+        return 0, {
+            linearEtaSec = 0,
+            baselineEtaSec = 0,
+            compoundedEtaSec = 0,
+            savedSec = 0,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+    if rate <= 0 then
+        return nil, nil
+    end
+    if factor <= 1.001 or boostDelaySec == nil then
+        return Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+    end
+
+    local basePwSec, baseInfo = Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+    if basePwSec == nil or type(baseInfo) ~= "table" then
+        return nil, nil
+    end
+
+    local linearEtaSec = baseInfo.linearEtaSec or ((target - curVal) / rate)
+    local tiers = collectTrainingTiers(stat)
+    local delayLeft = math.max(0, tonumber(boostDelaySec) or 0)
+    if not tiers or #tiers == 0 then
+        local compSec = 0
+        if delayLeft <= 0 then
+            compSec = linearEtaSec / factor
+        elseif delayLeft < linearEtaSec then
+            compSec = delayLeft + ((linearEtaSec - delayLeft) / factor)
+        else
+            compSec = linearEtaSec
+        end
+        return compSec, {
+            baselineEtaSec = basePwSec,
+            compoundedEtaSec = compSec,
+            savedSec = math.max(0, basePwSec - compSec),
+            linearEtaSec = linearEtaSec,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+
+    local curGive = 1
+    for _, t in ipairs(tiers) do
+        if curVal >= t.req and t.give > curGive then
+            curGive = t.give
+        end
+    end
+
+    local baseRatePerGive = rate / math.max(curGive, 1)
+    local simVal = curVal
+    local simGive = curGive
+    local elapsed = 0
+    local boostActive = (delayLeft <= 0)
+    local speedMult = boostActive and factor or 1.0
+    local jumps = {}
+
+    for _, t in ipairs(tiers) do
+        if t.req > simVal and t.req < target and t.give > simGive then
+            if not boostActive then
+                local segRate = baseRatePerGive * simGive
+                local segTime = (t.req - simVal) / segRate
+                if segTime <= delayLeft then
+                    elapsed += segTime
+                    delayLeft -= segTime
+                    if delayLeft <= 0 then
+                        boostActive = true
+                        speedMult = factor
+                    end
+                else
+                    simVal += segRate * delayLeft
+                    elapsed += delayLeft
+                    delayLeft = 0
+                    boostActive = true
+                    speedMult = factor
+                    elapsed += (t.req - simVal) / (segRate * speedMult)
+                end
+            else
+                elapsed += (t.req - simVal) / (baseRatePerGive * simGive * speedMult)
+            end
+            table.insert(jumps, {
+                label = t.label,
+                req = t.req,
+                fromGive = simGive,
+                toGive = t.give,
+                jumpMult = t.give / math.max(simGive, 1),
+            })
+            simVal = t.req
+            simGive = t.give
+        end
+    end
+
+    if target > simVal then
+        local segRate = baseRatePerGive * simGive
+        if not boostActive then
+            local segTime = (target - simVal) / segRate
+            if segTime <= delayLeft then
+                elapsed += segTime
+            else
+                simVal += segRate * delayLeft
+                elapsed += delayLeft + ((target - simVal) / (segRate * factor))
+            end
+        else
+            elapsed += (target - simVal) / (segRate * speedMult)
+        end
+    end
+
+    return elapsed, {
+        baselineEtaSec = basePwSec,
+        compoundedEtaSec = elapsed,
+        savedSec = math.max(0, basePwSec - elapsed),
+        linearEtaSec = linearEtaSec,
+        jumpCount = #jumps,
+        jumps = jumps,
+        nextJumpLabel = jumps[1] and jumps[1].label or nil,
+        nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
+    }
+end
+
 function Registry.getDiscoveredCounts()
     return {
         fsAreas = #Registry.getTrainingAreas("FS"),
@@ -24288,6 +24416,7 @@ function QuestService.getSpecialQuestTargets()
                         req = g.req,
                         remaining = math.max(0, (g.req or 0) - (g.current or 0)),
                         met = false,
+                        fromStart = (g.fromStart == true),
                         eligible = (not isUnacceptedFromStart) and (not isPvpKills),
                         readinessPct = q.readinessPct or 0,
                     })
@@ -24388,8 +24517,34 @@ function QuestService.getActiveTrainingEta(activeStat)
     end
     local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
     local ratePerSec = State.getRollingRatePerSec(statCode)
-    local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local curStatVal = tonumber(State.getStat(statCode)) or 0
+    local isAbsoluteGoal = (target.questType == "Main")
+        or (target.questType == "Special" and target.fromStart ~= true)
+    local absTargetVal = isAbsoluteGoal and (tonumber(target.req) or 0) or (curStatVal + remaining)
+    local linearEtaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local etaSec = linearEtaSec
+    local jumpCount = 0
+    local nextJumpLabel = nil
+    local nextJumpMult = nil
+    local pwSavedSec = 0
+
+    if ratePerSec > 0 and absTargetVal > curStatVal and type(Registry.estimatePiecewiseEta) == "function" then
+        local okPw, pwSec, pwInfo = pcall(Registry.estimatePiecewiseEta, statCode, absTargetVal, ratePerSec)
+        if okPw and type(pwSec) == "number" and pwSec >= 0 and pwSec == pwSec and pwSec ~= math.huge then
+            etaSec = pwSec
+            if type(pwInfo) == "table" then
+                jumpCount = tonumber(pwInfo.jumpCount) or 0
+                nextJumpLabel = pwInfo.nextJumpLabel
+                nextJumpMult = pwInfo.nextJumpMult
+                pwSavedSec = tonumber(pwInfo.savedSec) or 0
+            end
+        end
+    end
+
     local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    if etaSec and jumpCount > 0 and pwSavedSec >= 300 and type(nextJumpLabel) == "string" and #nextJumpLabel > 0 then
+        etaText = string.format("%s (via %s x%s)", etaText, nextJumpLabel, State.formatNumber(tonumber(nextJumpMult) or 1))
+    end
     return {
         stat = statCode,
         questType = target.questType,
@@ -24397,8 +24552,13 @@ function QuestService.getActiveTrainingEta(activeStat)
         current = target.current or 0,
         req = target.req or 0,
         remaining = remaining,
+        absTargetVal = absTargetVal,
         ratePerSec = ratePerSec,
         etaSec = etaSec,
+        linearEtaSec = linearEtaSec,
+        jumpCount = jumpCount,
+        nextJumpLabel = nextJumpLabel,
+        nextJumpMult = nextJumpMult,
         etaText = etaText,
     }
 end
@@ -25202,9 +25362,9 @@ function RadarService.inspectPlayer(plr)
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
+    local estBT = State.estimatePlayerBTFromMaxHp(plr, maxHp)
     local estTotalPower, rawLog, powerSource = State.getPlayerDecodedPower(plr)
     local powerRatio = State.getPlayerPowerRatio(plr)
-    local isGlassCannon = (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
@@ -25234,6 +25394,8 @@ function RadarService.inspectPlayer(plr)
     local hasSoul = unlocked and unlocked.SoulAttack == true
     local effectiveOffense = hasSoul and math.max(localFS, rawLocalPP * 0.5) or localFS
     local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
+    local isGlassCannon = (enemyInvisPP ~= nil and estBT > 0 and enemyInvisPP >= estBT * 5)
+        or (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
     local verdict = "UNKNOWN"
@@ -25285,6 +25447,7 @@ function RadarService.inspectPlayer(plr)
         hp = hp,
         hpPct = hpPct,
         maxHp = maxHp,
+        estBT = estBT,
         estTotalPower = estTotalPower,
         rawLog = rawLog,
         powerSource = powerSource,
@@ -31023,14 +31186,36 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
             factor = nextMulti
         end
         if factor > 1 and tokensEtaSec ~= nil then
-            if tokensEtaSec <= 0 then
+            local compSec = nil
+            local activeRate = (type(activeEta) == "table" and tonumber(activeEta.ratePerSec)) or 0
+            if activeRate > 0 and type(Registry.estimatePiecewiseEtaWithBoost) == "function" then
+                local absTarget = tonumber(activeEta.absTargetVal)
+                    or ((tonumber(State.getStat(stat)) or 0) + (tonumber(activeEta.remaining) or 0))
+                local okComp, resComp = pcall(
+                    Registry.estimatePiecewiseEtaWithBoost,
+                    stat,
+                    absTarget,
+                    activeRate,
+                    math.max(0, tokensEtaSec),
+                    factor
+                )
+                if okComp and type(resComp) == "number" and resComp >= 0 and resComp == resComp and resComp ~= math.huge then
+                    compSec = resComp
+                end
+            end
+            if compSec ~= nil then
+                effectiveEtaSec = compSec
+                etaSavedSec = math.max(0, etaSec - compSec)
+            elseif tokensEtaSec <= 0 then
                 effectiveEtaSec = etaSec / factor
+                etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
             elseif tokensEtaSec < etaSec then
                 effectiveEtaSec = tokensEtaSec + ((etaSec - tokensEtaSec) / factor)
+                etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
             else
                 effectiveEtaSec = etaSec
+                etaSavedSec = 0
             end
-            etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
         end
     end
 
@@ -31813,6 +31998,15 @@ function State.getPlayerRawPowerValues(plrOrChar)
     return nil, nil, nil
 end
 
+local function normalizeLeaderboardName(raw)
+    local clean = string.lower(string.match(tostring(raw or ""), "^%s*(.-)%s*$") or "")
+    clean = string.gsub(clean, "^#%d+%s*", "")
+    clean = string.gsub(clean, "^%d+[%.%)]%s*", "")
+    clean = string.gsub(clean, "^@", "")
+    clean = string.match(clean, "^%s*(.-)%s*$") or ""
+    return clean
+end
+
 local function refreshTotalPowerLeaderboard(now)
     local curNow = tonumber(now) or os.clock()
     if powerIntelCache.lbRefreshedAt > 0 and (curNow - powerIntelCache.lbRefreshedAt) < powerIntelCache.lbIntervalSec then
@@ -31842,34 +32036,89 @@ local function refreshTotalPowerLeaderboard(now)
         if not tpPart then
             return
         end
+
+        local indexedNames = {}
+        local indexedPowers = {}
         local rowNames = {}
         local rowPowers = {}
-        for _, desc in ipairs(tpPart:GetDescendants()) do
+
+        local function storeEntry(rawName, pVal)
+            if pVal == nil or pVal <= 0 or pVal ~= pVal or pVal == math.huge then
+                return
+            end
+            local cleanName = normalizeLeaderboardName(rawName)
+            if #cleanName > 0 and newMap[cleanName] == nil then
+                newMap[cleanName] = pVal
+                count = count + 1
+            end
+        end
+
+        local function parseScoreLabel(lbl)
+            local okRaw, numRaw = pcall(function()
+                return lbl:GetAttribute("NumRaw")
+            end)
+            if okRaw and type(numRaw) == "number" and numRaw > 0 and numRaw == numRaw and numRaw ~= math.huge then
+                return numRaw
+            end
+            local txt = tostring(lbl.Text or "")
+            if #txt > 0 then
+                local parsed = State.parseShorthand(txt)
+                if parsed and parsed > 0 and parsed == parsed and parsed ~= math.huge then
+                    return parsed
+                end
+            end
+            return nil
+        end
+
+        local sf = tpPart:FindFirstChild("ScrollingFrame", true)
+        local root = sf or tpPart
+        for _, desc in ipairs(root:GetDescendants()) do
             if desc:IsA("TextLabel") then
+                local nm = string.lower(tostring(desc.Name or ""))
                 local txt = tostring(desc.Text or "")
-                if #txt > 0 then
+                local nameIdx = string.match(nm, "^name(%d+)$")
+                local scoreIdx = string.match(nm, "^score(%d+)$")
+                if nameIdx then
+                    if #txt > 0 then
+                        indexedNames[nameIdx] = txt
+                    end
+                elseif scoreIdx then
+                    local pVal = parseScoreLabel(desc)
+                    if pVal then
+                        indexedPowers[scoreIdx] = pVal
+                    end
+                elseif #txt > 0 then
                     local parentKey = desc.Parent
-                    local nm = string.lower(tostring(desc.Name or ""))
                     if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
                         rowNames[parentKey] = txt
                     elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
-                        local parsed = State.parseShorthand(txt)
-                        if parsed and parsed > 0 and parsed == parsed and parsed ~= math.huge then
-                            rowPowers[parentKey] = parsed
+                        local pVal = parseScoreLabel(desc)
+                        if pVal then
+                            rowPowers[parentKey] = pVal
+                        end
+                    else
+                        local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
+                        if rawName and rawScore then
+                            local pVal = State.parseShorthand(rawScore)
+                            if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
+                                storeEntry(rawName, pVal)
+                            end
                         end
                     end
                 end
             end
         end
+
+        for idx, rawName in pairs(indexedNames) do
+            local pVal = indexedPowers[idx]
+            if pVal then
+                storeEntry(rawName, pVal)
+            end
+        end
         for parentKey, rawName in pairs(rowNames) do
             local pVal = rowPowers[parentKey]
-            if pVal and pVal > 0 then
-                local cleanName = string.lower(string.match(rawName, "^%s*(.-)%s*$") or rawName)
-                cleanName = string.gsub(cleanName, "^@", "")
-                if #cleanName > 0 and newMap[cleanName] == nil then
-                    newMap[cleanName] = pVal
-                    count = count + 1
-                end
+            if pVal then
+                storeEntry(rawName, pVal)
             end
         end
     end)
@@ -31881,6 +32130,94 @@ end
 
 function State.getLeaderboardPowerCount()
     return powerIntelCache.lbCount or 0
+end
+
+function State.estimatePlayerBTFromMaxHp(plrOrChar, realMaxHp)
+    local plr = nil
+    local char = nil
+    if typeof(plrOrChar) == "Instance" then
+        if plrOrChar:IsA("Player") then
+            plr = plrOrChar
+            char = plrOrChar.Character
+        elseif plrOrChar:IsA("Model") then
+            char = plrOrChar
+            pcall(function()
+                plr = Players:GetPlayerFromCharacter(char)
+            end)
+        end
+    end
+    local maxHp = tonumber(realMaxHp)
+    if maxHp == nil then
+        maxHp = State.getPlayerRealMaxHp(char or plr)
+    end
+    if maxHp == nil or maxHp <= 0 or maxHp ~= maxHp or maxHp == math.huge then
+        return 0, 10.0
+    end
+
+    if (plr ~= nil and plr == LocalPlayer) or (char ~= nil and LocalPlayer ~= nil and char == LocalPlayer.Character) then
+        local myBt = tonumber(State.getStat("BT")) or 0
+        if myBt > 0 then
+            local exactRatio = math.max(10.0, maxHp / myBt)
+            return maxHp / exactRatio, exactRatio
+        end
+    end
+
+    local hpPerBt = 10.0
+    local armorSlotCount = 0
+    local hasAnyInvAcc = false
+    local sumHpBonusPct = 0
+    local hasExactBonus = false
+
+    if char then
+        local seenSlots = {}
+        for _, child in ipairs(char:GetChildren()) do
+            local n = child.Name
+            if n == "SPTS_InvAcc_Armor"
+                or n == "SPTS_InvAcc_Helmet"
+                or n == "SPTS_InvAcc_Body"
+                or n == "SPTS_InvAcc_Shoulder"
+                or n == "SPTS_InvAcc_Leg"
+                or n == "SPTS_InvAcc_Hand"
+            then
+                hasAnyInvAcc = true
+                if not seenSlots[n] then
+                    seenSlots[n] = true
+                    armorSlotCount = armorSlotCount + 1
+                end
+                local okB, bVal = pcall(function()
+                    return child:GetAttribute("HpBonusPct") or child:GetAttribute("MaxHealth")
+                end)
+                if okB and type(bVal) == "number" and bVal > 0 then
+                    sumHpBonusPct = sumHpBonusPct + bVal
+                    hasExactBonus = true
+                end
+            elseif string.sub(n, 1, 12) == "SPTS_InvAcc_" then
+                hasAnyInvAcc = true
+            end
+        end
+    end
+
+    if hasExactBonus and sumHpBonusPct > 0 then
+        hpPerBt = 10.0 * (1.0 + (sumHpBonusPct / 100.0))
+    elseif armorSlotCount > 0 then
+        local localBt = tonumber(State.getStat("BT")) or 0
+        local localMaxHp = State.getPlayerRealMaxHp(LocalPlayer and LocalPlayer.Character)
+        local localRatio = (localBt > 0 and localMaxHp > 0) and math.clamp(localMaxHp / localBt, 10.0, 110.0) or nil
+        if maxHp >= 1e21 then
+            hpPerBt = (localRatio and localRatio >= 40.0) and math.max(73.0, localRatio) or 73.0
+        elseif localRatio then
+            hpPerBt = localRatio
+        elseif maxHp >= 1e15 then
+            hpPerBt = 45.0
+        else
+            hpPerBt = 25.0
+        end
+    elseif hasAnyInvAcc and maxHp >= 1e21 then
+        hpPerBt = 73.0
+    end
+
+    hpPerBt = math.max(hpPerBt, 10.0)
+    return maxHp / hpPerBt, hpPerBt
 end
 
 function State.getPlayerDecodedPower(plrOrChar)
@@ -31910,20 +32247,10 @@ function State.getPlayerDecodedPower(plrOrChar)
         end
     end
     if plr then
-        local okInv, invisAttr = pcall(function()
-            return plr:GetAttribute("SPTS_Invisible")
-        end)
-        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
-            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
-            local estTP = math.max(invisAttr, realMaxHp > 0 and (realMaxHp / 10) or 0)
-            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
-                return estTP, math.log10(math.max(estTP, 1)), "SPTS_Invisible"
-            end
-        end
         refreshTotalPowerLeaderboard(os.clock())
         local lbTp = nil
-        local lowerName = string.lower(tostring(plr.Name or ""))
-        local lowerDisplay = string.lower(tostring(plr.DisplayName or ""))
+        local lowerName = normalizeLeaderboardName(plr.Name)
+        local lowerDisplay = normalizeLeaderboardName(plr.DisplayName)
         if #lowerName > 0 then
             lbTp = powerIntelCache.lbMap[lowerName]
         end
@@ -31932,6 +32259,17 @@ function State.getPlayerDecodedPower(plrOrChar)
         end
         if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
             return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
+        end
+        local okInv, invisAttr = pcall(function()
+            return plr:GetAttribute("SPTS_Invisible")
+        end)
+        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
+            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
+            local estBT = State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)
+            local estTP = invisAttr + (estBT or 0)
+            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
+                return estTP, math.log10(math.max(estTP, 1)), "SPTS_Invisible"
+            end
         end
     end
     return nil, nil, nil
@@ -38747,6 +39085,11 @@ local function collectPhase4(radarSvc, upgradeSvc)
             if okRaw then
                 rawCP, rawMK, rawSrc = cVal, mVal, sVal
             end
+            local estBT, hpPerBt = nil, nil
+            local okBt, btVal, ratioVal = pcall(State.estimatePlayerBTFromMaxHp, plr, insp and insp.maxHp or nil)
+            if okBt then
+                estBT, hpPerBt = btVal, ratioVal
+            end
             table.insert(playersAudit, {
                 name = plr.Name,
                 rawCP = rawCP,
@@ -38754,6 +39097,8 @@ local function collectPhase4(radarSvc, upgradeSvc)
                 rawSource = rawSrc,
                 powerSource = pwrSrc or (insp and insp.powerSource) or "none",
                 maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
+                estBT = estBT,
+                hpPerBt = hpPerBt,
                 estTotalPower = estTP,
                 rawLog = rawLog,
                 powerRatio = ratio,
@@ -38992,6 +39337,34 @@ local function collectV720Audit(phase1, phase3, phase4, combatSvc, meta)
         else
             piecewiseEtaAudit[stat] = { error = tostring(pwSec) }
         end
+    end
+
+    local okQ, questSvc = pcall(require, "services/quest_service")
+    local activeGoalEta = (okQ and type(questSvc) == "table" and type(questSvc.getActiveTrainingEta) == "function")
+        and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat)
+        or nil
+    local okU, upgradeSvc = pcall(require, "services/upgrade_service")
+    local activeTokenRoi = (okU and type(upgradeSvc) == "table" and type(upgradeSvc.getTokenRoiInfo) == "function")
+        and safeCall(upgradeSvc.getTokenRoiInfo, State.activeTrainStat, activeGoalEta)
+        or nil
+    if activeGoalEta then
+        piecewiseEtaAudit.activeGoal = {
+            stat = activeGoalEta.stat,
+            questType = activeGoalEta.questType,
+            etaText = activeGoalEta.etaText,
+            etaSec = activeGoalEta.etaSec,
+            linearEtaSec = activeGoalEta.linearEtaSec,
+            jumpCount = activeGoalEta.jumpCount,
+            nextJumpLabel = activeGoalEta.nextJumpLabel,
+        }
+    end
+    if activeTokenRoi then
+        piecewiseEtaAudit.activeTokenRoi = {
+            stat = activeTokenRoi.stat,
+            effectiveEtaSec = activeTokenRoi.effectiveEtaSec,
+            etaSavedSec = activeTokenRoi.etaSavedSec,
+            summaryText = activeTokenRoi.summaryText,
+        }
     end
 
     return {
