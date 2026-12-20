@@ -1347,6 +1347,10 @@ function TrainService.pulseDumbbellLift()
 end
 
 function TrainService.stepPrecisionDumbbellHeartbeat()
+    local now = os.clock()
+    if (now - lastDumbbellLiftAt) < 0.95 then
+        return false
+    end
     if State.paused == true
         or State.isDead == true
         or State.isQuestTalking == true
@@ -1374,13 +1378,9 @@ function TrainService.stepPrecisionDumbbellHeartbeat()
     if tool == nil then
         return false
     end
-    local now = os.clock()
-    if (now - lastDumbbellLiftAt) >= 0.95 then
-        lastDumbbellLiftAt = now
-        pcall(tool.Activate, tool)
-        return true
-    end
-    return false
+    lastDumbbellLiftAt = now
+    pcall(tool.Activate, tool)
+    return true
 end
 
 -- --- Target Stat Resolver ---

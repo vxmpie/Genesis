@@ -585,7 +585,7 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     passed = int(verify_data.get("passed") or 0)
     failed = int(verify_data.get("failed") or 0)
     checks = verify_data.get("summaryChecks") or []
-    print(f"=== Genesis SPTS Verify v7.2.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
+    print(f"=== Genesis SPTS Verify v7.3.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
     print(f"Overall: {passed} passed, {failed} failed")
     for ch in checks:
         if isinstance(ch, dict):
@@ -623,6 +623,13 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
         print(f"v7.2.0 P3: sniperZones={len(sc_zones)} eligible={sc_eligible} swordRain={sc.get('swordRainUnlocked')} specials={sc.get('specialCount')} clampOk={v3.get('clampToWorldBoundsAvailable')}")
         if pw_summary:
             print(f"v7.2.0 ETA: {pw_summary}")
+    v730 = verify_data.get("v730") or {}
+    if v730:
+        pi = v730.get("powerIntel") or {}
+        od = v730.get("overdrive") or {}
+        sr = od.get("sessionRates") or {}
+        print(f"v7.3.0 Power: src={pi.get('localPlayerSource')} lbCache={pi.get('leaderboardCacheCount')} others={len(pi.get('otherPlayers') or [])}")
+        print(f"v7.3.0 Overdrive: preWarp={od.get('preWarpCount')} spawnAnt={od.get('spawnAnticipationCount')} sphereSuppressed={od.get('sphereSuppressed')} dualPerch={od.get('dualPerchPair')}/{od.get('dualPerchMidpoint')} FS={sr.get('FS')} Shards={sr.get('Shards')} Kills={sr.get('Kills')}")
     print(f"Health: selfTest={health.get('passed')}/{int(health.get('passed') or 0) + int(health.get('failed') or 0)} runtimeErrors={health.get('runtimeErrors')} deaths={health.get('deaths')}")
     print(f"Bundle written: {bundle_path}")
     return 0 if failed == 0 else 1
@@ -636,7 +643,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.2.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.3.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")

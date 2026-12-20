@@ -113,7 +113,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.2.0 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.3.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -161,13 +161,13 @@ task.spawn(function()
     end
 end)
 
--- --- Precision Dumbbell Heartbeat Loop (0.15s) ---
+-- --- Precision Dumbbell Heartbeat Loop (0.04s) ---
 task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
             pcall(TrainService.stepPrecisionDumbbellHeartbeat)
         end
-        task.wait(0.15)
+        task.wait(0.04)
     end
 end)
 

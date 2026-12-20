@@ -95,8 +95,15 @@ local v3State = {
         emptySinceA = 0,
         emptySinceB = 0,
         activeMidpoint = false,
+        waveStartAt = 0,
+        waveWasMidpoint = false,
         unsupported = {},
     },
+    dualPerchBench = {},
+    zoneRespawnSec = {},
+    zoneWasEmptyAt = {},
+    spawnAnticipationCount = 0,
+    lastSphereSuppressed = false,
     lastBlitzSafeZones = {},
     preWarpHoldUntil = {},
     preWarpCount = 0,
@@ -359,7 +366,11 @@ function CombatService.cleanupIfIdle()
     v3State.hazardStallSinceAt = 0
     v3State.softDeadUntil = {}
     v3State.preWarpHoldUntil = {}
+    v3State.zoneWasEmptyAt = {}
+    v3State.lastSphereSuppressed = false
     v3State.dualPerch.activeMidpoint = false
+    v3State.dualPerch.waveStartAt = 0
+    v3State.dualPerch.waveWasMidpoint = false
     v3State.sniper.activeZoneId = nil
     v3State.sniper.phase = "Idle"
     v3State.sniper.skillId = nil
@@ -1750,9 +1761,11 @@ local function pruneBlitzSafeZones(safeZones)
         local candId = tonumber(cand.zone.id) or 0
         local candRate = cand.entry.emaShardsPerSec or 0
         local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
-        local hasIdleCapacity = selectedClearSec < (selectedMaxCd * 0.90)
+        local hasIdleCapacity = selectedClearSec < (selectedMaxCd * 0.75)
         local passesFloor = false
-        if hasIdleCapacity then
+        if candId <= (topZoneId - 3) then
+            passesFloor = (candRate >= (topRate * 0.28)) and (hasIdleCapacity or candRate >= yieldFloor)
+        elseif hasIdleCapacity then
             passesFloor = (candRate >= idleFillFloor) or ((candId >= (topZoneId - 2)) and (candRate >= (topRate * 0.18)))
         else
             passesFloor = (candRate >= yieldFloor)
@@ -2056,17 +2069,34 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
 
-        local oldestZone = safeZones[1]
-        local oldestCleared = blitzZoneClearedAt[oldestZone.id] or 0
-        for i = 2, #safeZones do
+        local bestAnticipated = nil
+        local bestAntScore = -1
+        local bestTop = nil
+        local bestTopScore = -1
+        for i = 1, #safeZones do
             local z = safeZones[i]
-            local clearedAt = blitzZoneClearedAt[z.id] or 0
-            if clearedAt < oldestCleared then
-                oldestCleared = clearedAt
-                oldestZone = z
+            if z and CombatService.isZoneSafe(z) then
+                local yEntry = zoneYield[z.id]
+                local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
+                local score = (ema > 0) and (ema + z.id * 0.001) or z.id
+                if score > bestTopScore then
+                    bestTopScore = score
+                    bestTop = z
+                end
+                local clearedAt = blitzZoneClearedAt[z.id] or 0
+                local respawnSec = v3State.zoneRespawnSec[z.id] or 10.0
+                local timeUntilSpawn = (clearedAt + respawnSec) - now
+                if timeUntilSpawn <= 2.5 and score > bestAntScore then
+                    bestAntScore = score
+                    bestAnticipated = z
+                end
             end
         end
-        return oldestZone, "shard_blitz_idle"
+        local idlePick = bestAnticipated or bestTop or safeZones[#safeZones]
+        if (not readOnly) and idlePick and idlePick.id ~= currentZoneId then
+            v3State.spawnAnticipationCount = (tonumber(v3State.spawnAnticipationCount) or 0) + 1
+        end
+        return idlePick, "shard_blitz_idle"
     end
 
     local nowAuto = os.clock()
@@ -2146,28 +2176,19 @@ local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     if Config.get("cb_stealth_mode") ~= true then
         return false
     end
-    if #Players:GetPlayers() <= 1 then
+    local nearWitness = zone and zone.position and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
+    if nearWitness ~= true then
         return false
     end
-    local nearWitness = zone and zone.position and hasVisualWitness(zone.position, Config.get("cb_stealth_witness_radius"))
-    local dmgMult = State.getDamageMultiplier()
     local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
     local zoneFs = tonumber(zone and zone.fs) or 0
-    local zonePp = tonumber(zone and zone.pp) or 0
-    local zoneHp = tonumber(zone and zone.hp) or 0
-    local _, canSpecialMelt = hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
-    local canQuietOneHit =
-        (isSkillAllowed("SoulAttack", unlocked) and zonePp > 0 and (pp * dmgMult) >= (zonePp * 111))
-        or (isSkillAllowed("SwordRain", unlocked) and zonePp > 0 and pp > zonePp)
-        or (isSkillAllowed("SlamHammer", unlocked) and zoneFs > 0 and zoneHp > 0 and fs > zoneFs and zoneHp <= fs * 0.8 * 4 * dmgMult)
-        or canSpecialMelt
     local hasQuieterSkill =
-        (isSkillAllowed("SwordRain", unlocked) and (isManual or (zonePp > 0 and pp > zonePp)))
+        (isSkillAllowed("SwordRain", unlocked) and (isManual or (zone and zone.pp > 0 and pp > zone.pp)))
         or canUseSoulAttackInZone(zone, unlocked, isManual, pp)
         or (isSkillAllowed("SlamHammer", unlocked) and (isManual or (zoneFs > 0 and fs > zoneFs)))
         or (isSkillAllowed("BulletPunch", unlocked) and (isManual or (zoneBt > 0 and fs > zoneBt)))
         or hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
-    return hasQuieterSkill and (nearWitness or canQuietOneHit)
+    return hasQuieterSkill == true
 end
 
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
@@ -2767,6 +2788,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local kiMeltingClose = (killingIntentActive == true) and (mobDist > 0) and (mobDist <= 28)
     local allowSphereRange = (posMode ~= "Bullet Kite (Far)") or (mobDist <= 14)
     local suppressSphere = shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
+    v3State.lastSphereSuppressed = (suppressSphere == true)
 
     if (not suppressSphere)
         and (clusterPos ~= nil)
@@ -2778,7 +2800,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         if isShotSafeFromHazards(myHrp and myHrp.Position, spherePos, 28, hazards) then
             if fireFSProjectile("SpherePunch", spherePos) then
                 if canOneShotFS then
-                    markAoeSoftDead(liveMobs, spherePos, 24, os.clock())
+                    markAoeSoftDead(liveMobs, spherePos, 28, os.clock())
                 end
                 skillsFired = skillsFired + 1
                 if skillsFired >= MAX_SKILLS_PER_TICK then
@@ -3437,6 +3459,119 @@ function v3State.hasFreshLiveMobsInZone(zone, now)
     return false
 end
 
+function v3State.isDualMidpointAllowed(pairKey, zoneA, zoneB, unlocked, now)
+    local bench = v3State.dualPerchBench[pairKey]
+    if bench and bench.midpointDisabledUntil and now < bench.midpointDisabledUntil then
+        return false
+    end
+    if State.hasFastSkillSpeed() == true then
+        return true
+    end
+    local curPp = tonumber(State.getStat("PP")) or 0
+    local _, metaA = findBestSniperSkill(zoneA, unlocked, curPp)
+    local _, metaB = findBestSniperSkill(zoneB, unlocked, curPp)
+    local longA = type(metaA) == "table" and (tonumber(metaA.clickRange) or 0) >= 200
+    local longB = type(metaB) == "table" and (tonumber(metaB.clickRange) or 0) >= 200
+    if longA and longB then
+        return true
+    end
+    if (not isSkillAllowed("SlamHammer", unlocked)) and (not isSkillAllowed("KillingIntent", unlocked)) then
+        return true
+    end
+    return false
+end
+
+function v3State.recordDualPerchWave(pairKey, wasMidpoint, elapsedSec, now)
+    if not pairKey or type(elapsedSec) ~= "number" or elapsedSec <= 0.1 or elapsedSec > 30 then
+        return
+    end
+    local bench = v3State.dualPerchBench[pairKey]
+    if not bench then
+        bench = {
+            midpointSecSum = 0,
+            midpointCount = 0,
+            seqSecSum = 0,
+            seqCount = 0,
+            midpointDisabledUntil = 0,
+        }
+        v3State.dualPerchBench[pairKey] = bench
+    end
+    if wasMidpoint then
+        bench.midpointSecSum = bench.midpointSecSum + elapsedSec
+        bench.midpointCount = bench.midpointCount + 1
+    else
+        bench.seqSecSum = bench.seqSecSum + elapsedSec
+        bench.seqCount = bench.seqCount + 1
+    end
+    if bench.midpointCount >= 3 then
+        local midAvg = bench.midpointSecSum / bench.midpointCount
+        local seqAvg = (bench.seqCount >= 3) and (bench.seqSecSum / bench.seqCount) or nil
+        if midAvg > 2.2 or (seqAvg ~= nil and midAvg > (seqAvg * 1.05)) then
+            bench.midpointDisabledUntil = now + 300
+        end
+    end
+end
+
+function v3State.trySameTickPreWarp(zone, liveMobs, now)
+    if Config.get("cb_zone_mode") ~= "Shard Blitz (All Safe)"
+        or Config.get("cb_predictive_combat") ~= true
+        or isStreamingEnabled()
+        or (v3State.sniper and v3State.sniper.activeZoneId == (zone and zone.id))
+        or (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true)
+    then
+        return false
+    end
+    if not zone or not v3State.areAllMobsSoftDead(liveMobs, now) then
+        return false
+    end
+    local candidates = v3State.lastBlitzSafeZones
+    if type(candidates) ~= "table" or #candidates == 0 then
+        return false
+    end
+    local nextZone = nil
+    local nextScore = -1
+    for _, cand in ipairs(candidates) do
+        if cand and cand.id ~= zone.id and CombatService.isZoneSafe(cand) and not isZoneSidestepped(cand.id, now) then
+            if v3State.hasFreshLiveMobsInZone(cand, now) then
+                local yEntry = zoneYield[cand.id]
+                local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
+                local score = (ema > 0) and (ema + cand.id * 0.001) or cand.id
+                if score > nextScore then
+                    nextScore = score
+                    nextZone = cand
+                end
+            end
+        end
+    end
+    if not nextZone or not nextZone.position then
+        return false
+    end
+    v3State.preWarpHoldUntil[zone.id] = now + 0.85
+    blitzZoneClearedAt[zone.id] = now
+    blitzLastVisitedAt[zone.id] = now
+    v3State.zoneWasEmptyAt[zone.id] = now
+    v3State.emptyConfirmSinceAt = 0
+    local curKills = tonumber(State.mobKills) or 0
+    local killsHere = (zoneVisitState.zoneId == zone.id) and math.max(0, curKills - (zoneVisitState.startKills or curKills)) or 0
+    if blitzYieldState.zoneId == zone.id and killsHere > 0 and (tonumber(State.getStat("Shards")) or 0) > (tonumber(blitzYieldState.startShards) or 0) then
+        recordBlitzZoneYield(zone.id, now)
+    else
+        resetBlitzYieldSnapshot()
+    end
+    resetZoneVisitState()
+    v3State.preWarpCount = (tonumber(v3State.preWarpCount) or 0) + 1
+    currentZoneId = nextZone.id
+    zoneArrivedAt = 0
+    State.setCurrentZone(nextZone.label)
+    local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+    local targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
+    if type(Movement.clampToWorldBounds) == "function" then
+        targetCf = Movement.clampToWorldBounds(targetCf)
+    end
+    Movement.tpTo(targetCf, { skyPlatform = true })
+    return true
+end
+
 function v3State.canRangedOneShotZone(zone, unlocked, isManual, fs, pp, dmgMult)
     if not zone then
         return false
@@ -3710,8 +3845,11 @@ function CombatService.getSniperStats()
         retreats = tonumber(s.retreats) or 0,
         softDeadCount = softDeadCount,
         preWarpCount = tonumber(v3State.preWarpCount) or 0,
+        spawnAnticipationCount = tonumber(v3State.spawnAnticipationCount) or 0,
         dualPerchPair = v3State.dualPerch and v3State.dualPerch.pairKey or nil,
         dualPerchMidpoint = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true) or false,
+        dualPerchBench = v3State.dualPerchBench,
+        sphereSuppressed = v3State.lastSphereSuppressed == true,
     }
 end
 
@@ -4222,6 +4360,11 @@ function CombatService.step()
                 recordBlitzZoneYield(zone.id, now)
                 blitzZoneClearedAt[zone.id] = now
                 blitzLastVisitedAt[zone.id] = now
+                v3State.zoneWasEmptyAt[zone.id] = now
+                if v3State.dualPerch and v3State.dualPerch.pairKey and (v3State.dualPerch.waveStartAt or 0) > 0 then
+                    v3State.recordDualPerchWave(v3State.dualPerch.pairKey, v3State.dualPerch.waveWasMidpoint == true, now - v3State.dualPerch.waveStartAt, now)
+                    v3State.dualPerch.waveStartAt = 0
+                end
             end
             resetZoneVisitState()
             v3State.emptyConfirmSinceAt = 0
@@ -4259,17 +4402,21 @@ function CombatService.step()
         positionNearTarget(zone.position, nil, stance)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Waiting for respawn")
-        State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
+        State.setDoing((reason == "shard_blitz_idle" and "Blitz Pre-Pos: " or "Combat: Waiting in ") .. zone.label, "Combat")
         return true
     end
 
     zoneClearedAt[zone.id] = nil
-    if blitzZoneClearedAt[zone.id] then
-        local elapsed = os.clock() - blitzZoneClearedAt[zone.id]
+    if blitzZoneClearedAt[zone.id] or v3State.zoneWasEmptyAt[zone.id] then
+        local emptyAt = v3State.zoneWasEmptyAt[zone.id] or blitzZoneClearedAt[zone.id]
+        local elapsed = os.clock() - emptyAt
         if elapsed >= 3.0 and elapsed <= 25.0 then
             local prev = tracker.waveRespawnIntervals[zone.id]
             tracker.waveRespawnIntervals[zone.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
+            local prevResp = v3State.zoneRespawnSec[zone.id] or 10.0
+            v3State.zoneRespawnSec[zone.id] = math.clamp(prevResp * 0.75 + elapsed * 0.25, 6.0, 20.0)
         end
+        v3State.zoneWasEmptyAt[zone.id] = nil
     end
     blitzZoneClearedAt[zone.id] = nil
     if zoneVisitState.zoneId ~= zone.id then
@@ -4376,8 +4523,13 @@ function CombatService.step()
             local kiB = shouldSnapKiCluster(pickKiClusterPos(mobsB, 26), resolveEffectiveStance(activeDualPair.zoneB, unlocked, isManual, fs, pp), activeDualPair.zoneB, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneB))
             local slamA = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneA.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneA.fs) or 0)
             local slamB = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneB.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneB.fs) or 0)
-            useMidpointPerch = (not kiA) and (not kiB) and (rangedOneShotPair or ((not slamA) and (not slamB)))
+            local midpointAllowed = v3State.isDualMidpointAllowed(activeDualPair.pairKey, activeDualPair.zoneA, activeDualPair.zoneB, unlocked, nowDp)
+            useMidpointPerch = midpointAllowed and (not kiA) and (not kiB) and (rangedOneShotPair or ((not slamA) and (not slamB)))
             v3State.dualPerch.activeMidpoint = (activeDualPair ~= nil and useMidpointPerch == true)
+            if (v3State.dualPerch.waveStartAt or 0) == 0 then
+                v3State.dualPerch.waveStartAt = nowDp
+                v3State.dualPerch.waveWasMidpoint = v3State.dualPerch.activeMidpoint
+            end
         else
             v3State.dualPerch.activeMidpoint = false
         end
@@ -4427,6 +4579,9 @@ function CombatService.step()
     end
 
     local skillsFired, hazardVetoed = attackMob(activeMob, zone, clusterPos, stance, liveMobs, hazards)
+    if skillsFired > 0 and v3State.trySameTickPreWarp(zone, liveMobs, os.clock()) then
+        return true
+    end
     if skillsFired == 0 and hazardVetoed == true then
         local nowHaz = os.clock()
         if v3State.hazardStallSinceAt == 0 then
@@ -4544,6 +4699,11 @@ function CombatService.destroy()
     v3State.lastBlitzSafeZones = {}
     v3State.preWarpHoldUntil = {}
     v3State.preWarpCount = 0
+    v3State.spawnAnticipationCount = 0
+    v3State.lastSphereSuppressed = false
+    v3State.dualPerchBench = {}
+    v3State.zoneRespawnSec = {}
+    v3State.zoneWasEmptyAt = {}
     v3State.softDeadUntil = {}
     v3State.sniper = {
         activeZoneId = nil,
@@ -4562,6 +4722,8 @@ function CombatService.destroy()
         emptySinceA = 0,
         emptySinceB = 0,
         activeMidpoint = false,
+        waveStartAt = 0,
+        waveWasMidpoint = false,
         unsupported = {},
     }
     sidesteppedZones = {}
