@@ -1346,6 +1346,43 @@ function TrainService.pulseDumbbellLift()
     return tool ~= nil
 end
 
+function TrainService.stepPrecisionDumbbellHeartbeat()
+    if State.paused == true
+        or State.isDead == true
+        or State.isQuestTalking == true
+        or State.isRollingPack == true
+        or State.isBtDamaging == true
+        or isBodyChainActive() == true
+    then
+        return false
+    end
+    local wantDumbbell = TrainService.shouldCombatDumbbellFallback() == true
+        or (Config.get("tr_enabled") == true
+            and State.activeTrainStat == "FS"
+            and TrainService.hasUnlockedDumbbell() == true)
+    if not wantDumbbell then
+        return false
+    end
+    local alive, char = isCharAlive()
+    if (not alive)
+        or char:FindFirstChild("Meditate") ~= nil
+        or char:FindFirstChild("Push Up") ~= nil
+    then
+        return false
+    end
+    local tool = char:FindFirstChild("Fist Training2")
+    if tool == nil then
+        return false
+    end
+    local now = os.clock()
+    if (now - lastDumbbellLiftAt) >= 0.95 then
+        lastDumbbellLiftAt = now
+        pcall(tool.Activate, tool)
+        return true
+    end
+    return false
+end
+
 -- --- Target Stat Resolver ---
 local function resolveMainQuestStat()
     local curNo = State.getStat("MainQuestNo")

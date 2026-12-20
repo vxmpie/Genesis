@@ -94,9 +94,12 @@ local v3State = {
         midpoint = nil,
         emptySinceA = 0,
         emptySinceB = 0,
+        activeMidpoint = false,
         unsupported = {},
     },
     lastBlitzSafeZones = {},
+    preWarpHoldUntil = {},
+    preWarpCount = 0,
     softDeadLockSec = 0.65,
     softDeadUntil = {},
     sniper = {
@@ -322,9 +325,11 @@ local function recordBlitzZoneYield(zoneId, now)
         entry.emaClearSec = dt
         entry.emaWaveShards = dShards
     else
-        entry.emaShardsPerSec = (0.35 * instRate) + (0.65 * entry.emaShardsPerSec)
-        entry.emaClearSec = (0.35 * dt) + (0.65 * (entry.emaClearSec or dt))
-        entry.emaWaveShards = (0.35 * dShards) + (0.65 * (entry.emaWaveShards or dShards))
+        local emaAlpha = (entry.samples < 3) and 0.30 or 0.15
+        local emaKeep = 1.0 - emaAlpha
+        entry.emaShardsPerSec = (emaAlpha * instRate) + (emaKeep * entry.emaShardsPerSec)
+        entry.emaClearSec = (emaAlpha * dt) + (emaKeep * (entry.emaClearSec or dt))
+        entry.emaWaveShards = (emaAlpha * dShards) + (emaKeep * (entry.emaWaveShards or dShards))
     end
     entry.samples = entry.samples + 1
     entry.totalShards = entry.totalShards + dShards
@@ -353,6 +358,8 @@ function CombatService.cleanupIfIdle()
     v3State.burstShieldUntil = 0
     v3State.hazardStallSinceAt = 0
     v3State.softDeadUntil = {}
+    v3State.preWarpHoldUntil = {}
+    v3State.dualPerch.activeMidpoint = false
     v3State.sniper.activeZoneId = nil
     v3State.sniper.phase = "Idle"
     v3State.sniper.skillId = nil
@@ -1622,7 +1629,7 @@ local function pruneBlitzSafeZones(safeZones)
         end
     end
     local RELATIVE_YIELD_FLOOR = 0.35
-    local IDLE_FILL_YIELD_FLOOR = 0.12
+    local IDLE_FILL_YIELD_FLOOR = 0.22
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -1683,7 +1690,7 @@ local function pruneBlitzSafeZones(safeZones)
         local hasIdleCapacity = selectedClearSec < (selectedMaxCd * 0.90)
         local passesFloor = false
         if hasIdleCapacity then
-            passesFloor = (candRate >= idleFillFloor) or (candId >= (topZoneId - 2))
+            passesFloor = (candRate >= idleFillFloor) or ((candId >= (topZoneId - 2)) and (candRate >= (topRate * 0.18)))
         else
             passesFloor = (candRate >= yieldFloor)
         end
@@ -1778,60 +1785,100 @@ function CombatService.selectTargetZone(readOnly)
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
         if currentZone and isZoneSelectable(currentZone, readOnly) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
-            if #getActiveZoneLiveMonsters(currentZone) > 0 then
-                if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true and canSwitchZone() then
-                    local curYield = zoneYield[currentZone.id]
-                    if curYield and (curYield.samples or 0) >= 2 and (curYield.emaShardsPerSec or 0) > 0 then
-                        local bestInterrupt = nil
-                        local bestInterruptEma = curYield.emaShardsPerSec * 2.0
-                        for _, z in ipairs(safeZones) do
-                            if z.id ~= currentZone.id then
-                                local zYield = zoneYield[z.id]
-                                if zYield and (zYield.samples or 0) >= 2 and (zYield.emaShardsPerSec or 0) >= bestInterruptEma then
-                                    if #getZoneLiveMonstersByRadius(z) > 0 then
-                                        bestInterrupt = z
-                                        bestInterruptEma = zYield.emaShardsPerSec
-                                    end
-                                end
-                            end
-                        end
-                        if bestInterrupt then
-                            if not readOnly then
-                                v3State.emptyConfirmSinceAt = 0
-                            end
-                            return bestInterrupt, "shard_blitz"
+            local curMobs = getActiveZoneLiveMonsters(currentZone)
+            if #curMobs > 0 then
+                local dp = v3State.dualPerch
+                local neighborStillFresh = false
+                if dp and dp.activeMidpoint and dp.pairKey and dp.zoneA and dp.zoneB then
+                    local neighbor = (currentZone.id == dp.zoneA.id) and dp.zoneB
+                        or ((currentZone.id == dp.zoneB.id) and dp.zoneA or nil)
+                    if neighbor and v3State.hasFreshLiveMobsInZone(neighbor, now) then
+                        neighborStillFresh = true
+                    end
+                end
+                local preWarpTargetFound = false
+                if (not neighborStillFresh) and v3State.areAllMobsSoftDead(curMobs, now) then
+                    for _, z in ipairs(safeZones) do
+                        if z.id ~= currentZone.id and v3State.hasFreshLiveMobsInZone(z, now) then
+                            preWarpTargetFound = true
+                            break
                         end
                     end
                 end
+                if preWarpTargetFound then
+                    if not readOnly then
+                        v3State.preWarpHoldUntil[currentZone.id] = now + 0.85
+                        v3State.emptyConfirmSinceAt = 0
+                        blitzZoneClearedAt[currentZone.id] = now
+                        blitzLastVisitedAt[currentZone.id] = now
+                        local killsHere = (tonumber(State.mobKills) or 0) - blitzYieldState.startKills
+                        if blitzYieldState.zoneId == currentZone.id
+                            and killsHere > 0
+                            and State.getStat("Shards") > blitzYieldState.startShards
+                        then
+                            recordBlitzZoneYield(currentZone.id, now)
+                        else
+                            resetBlitzYieldSnapshot()
+                        end
+                        resetZoneVisitState()
+                        v3State.preWarpCount = (tonumber(v3State.preWarpCount) or 0) + 1
+                    end
+                else
+                    if not isStreamingEnabled() and Config.get("cb_blitz_adaptive_yield") == true and canSwitchZone() then
+                        local curYield = zoneYield[currentZone.id]
+                        if curYield and (curYield.samples or 0) >= 2 and (curYield.emaShardsPerSec or 0) > 0 then
+                            local bestInterrupt = nil
+                            local bestInterruptEma = curYield.emaShardsPerSec * 1.75
+                            for _, z in ipairs(safeZones) do
+                                if z.id ~= currentZone.id then
+                                    local zYield = zoneYield[z.id]
+                                    if zYield and (zYield.samples or 0) >= 2 and (zYield.emaShardsPerSec or 0) >= bestInterruptEma then
+                                        if v3State.hasFreshLiveMobsInZone(z, now) then
+                                            bestInterrupt = z
+                                            bestInterruptEma = zYield.emaShardsPerSec
+                                        end
+                                    end
+                                end
+                            end
+                            if bestInterrupt then
+                                if not readOnly then
+                                    v3State.emptyConfirmSinceAt = 0
+                                end
+                                return bestInterrupt, "shard_blitz"
+                            end
+                        end
+                    end
+                    if not readOnly then
+                        v3State.emptyConfirmSinceAt = 0
+                    end
+                    return currentZone, "shard_blitz"
+                end
+            else
+                if isStreamingEnabled() then
+                    local distToCurrent = (hrp and hrp.Parent) and (hrp.Position - currentZone.position).Magnitude or math.huge
+                    if distToCurrent > 140 and (now - blitzZoneEnteredAt) < 3.0 then
+                        return currentZone, "shard_blitz"
+                    end
+                    if zoneArrivedAt == 0 or (now - zoneArrivedAt) < getAdaptiveStreamGrace() then
+                        return currentZone, "shard_blitz"
+                    end
+                end
+                if v3State.emptyConfirmSinceAt == 0 then
+                    if not readOnly then
+                        v3State.emptyConfirmSinceAt = now
+                    end
+                    return currentZone, "shard_blitz"
+                end
+                if (now - v3State.emptyConfirmSinceAt) < getEffectiveEmptyConfirmSec(currentZone.id) then
+                    return currentZone, "shard_blitz"
+                end
                 if not readOnly then
                     v3State.emptyConfirmSinceAt = 0
+                    recordBlitzZoneYield(currentZoneId, now)
+                    resetZoneVisitState()
+                    blitzZoneClearedAt[currentZoneId] = now
+                    blitzLastVisitedAt[currentZoneId] = now
                 end
-                return currentZone, "shard_blitz"
-            end
-            if isStreamingEnabled() then
-                local distToCurrent = (hrp and hrp.Parent) and (hrp.Position - currentZone.position).Magnitude or math.huge
-                if distToCurrent > 140 and (now - blitzZoneEnteredAt) < 3.0 then
-                    return currentZone, "shard_blitz"
-                end
-                if zoneArrivedAt == 0 or (now - zoneArrivedAt) < getAdaptiveStreamGrace() then
-                    return currentZone, "shard_blitz"
-                end
-            end
-            if v3State.emptyConfirmSinceAt == 0 then
-                if not readOnly then
-                    v3State.emptyConfirmSinceAt = now
-                end
-                return currentZone, "shard_blitz"
-            end
-            if (now - v3State.emptyConfirmSinceAt) < getEffectiveEmptyConfirmSec(currentZone.id) then
-                return currentZone, "shard_blitz"
-            end
-            if not readOnly then
-                v3State.emptyConfirmSinceAt = 0
-                recordBlitzZoneYield(currentZoneId, now)
-                resetZoneVisitState()
-                blitzZoneClearedAt[currentZoneId] = now
-                blitzLastVisitedAt[currentZoneId] = now
             end
         end
 
@@ -1839,7 +1886,7 @@ function CombatService.selectTargetZone(readOnly)
         local bestLive = nil
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
-            if (z.id ~= currentZoneId or #safeZones == 1) and #getZoneLiveMonstersByRadius(z) > 0 then
+            if (z.id ~= currentZoneId or #safeZones == 1) and v3State.hasFreshLiveMobsInZone(z, now) then
                 if not readOnly and blitzZoneClearedAt[z.id] then
                     local elapsed = now - blitzZoneClearedAt[z.id]
                     if elapsed >= 3.0 and elapsed <= 25.0 then
@@ -2673,8 +2720,10 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     local slamUnsafeLeap = hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
         and (not isPointSafeFromHazards(aoEPart.Position, 32, hazards))
     local slamReflectRisk = (zoneBt > 0 and fs <= zoneBt and bt > 0 and zoneBt > bt * 10)
+    local slamSuppressedForPerch = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true)
     if aoESafe
         and (not slamUnsafeLeap)
+        and (not slamSuppressedForPerch)
         and skillsFired < MAX_SKILLS_PER_TICK
         and isSkillAllowed("SlamHammer", unlocked) and isSkillReady("SlamHammer")
         and (isManual or ((zoneFs > 0 and fs > zoneFs) and not slamReflectRisk))
@@ -3260,6 +3309,67 @@ local function pickBestSafeMob(mobs, hrp, nowPick, hazards, hasUnsafeNeighbor)
     return bestSafeFresh or bestFallbackFresh or bestSafe or bestFallback
 end
 
+function v3State.areAllMobsSoftDead(mobs, now)
+    if Config.get("cb_predictive_combat") ~= true or isStreamingEnabled() then
+        return false
+    end
+    if type(mobs) ~= "table" or #mobs == 0 then
+        return false
+    end
+    for _, m in ipairs(mobs) do
+        if not m or not isMobSoftDead(m.model, now) then
+            return false
+        end
+    end
+    return true
+end
+
+function v3State.hasFreshLiveMobsInZone(zone, now)
+    if not zone then
+        return false
+    end
+    local holdUntil = v3State.preWarpHoldUntil[zone.id]
+    if holdUntil ~= nil and now < holdUntil then
+        return false
+    end
+    local mobs = getZoneLiveMonstersByRadius(zone)
+    if #mobs == 0 then
+        return false
+    end
+    for _, m in ipairs(mobs) do
+        if m and not isMobSoftDead(m.model, now) then
+            return true
+        end
+    end
+    return false
+end
+
+function v3State.canRangedOneShotZone(zone, unlocked, isManual, fs, pp, dmgMult)
+    if not zone then
+        return false
+    end
+    local zonePp = tonumber(zone.pp) or 0
+    local zoneHp = tonumber(zone.hp) or 0
+    local mult = tonumber(dmgMult) or 1
+    if isSkillAllowed("SwordRain", unlocked) and (isManual or (zonePp > 0 and pp > zonePp)) then
+        return true
+    end
+    if isSkillAllowed("SoulAttack", unlocked)
+        and zonePp > 0
+        and (pp * mult) >= (zonePp * 111)
+        and math.min(500, pp / 10000) >= 150
+    then
+        return true
+    end
+    if isSkillAllowed("BulletPunch", unlocked) and zoneHp > 0 and (fs * mult) >= zoneHp then
+        return true
+    end
+    if select(2, hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)) == true then
+        return true
+    end
+    return false
+end
+
 local function hasLongRangePerchSkill(zone, unlocked, isManual, fs, pp)
     local zoneFs = tonumber(zone and zone.fs) or 0
     local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
@@ -3298,8 +3408,8 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
                         then
                             local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
                             local mid = (zA.position + zB.position) * 0.5 + Vector3.new(0, height, 0)
-                            if type(Movement.clampPosition) == "function" then
-                                mid = Movement.clampPosition(mid)
+                            if type(Movement.clampToWorldBounds) == "function" then
+                                mid = Movement.clampToWorldBounds(CFrame.new(mid)).Position
                             end
                             local hazA = getUnsafeNeighborHazards(zA)
                             local hazB = getUnsafeNeighborHazards(zB)
@@ -3496,6 +3606,9 @@ function CombatService.getSniperStats()
         strikes = tonumber(s.strikes) or 0,
         retreats = tonumber(s.retreats) or 0,
         softDeadCount = softDeadCount,
+        preWarpCount = tonumber(v3State.preWarpCount) or 0,
+        dualPerchPair = v3State.dualPerch and v3State.dualPerch.pairKey or nil,
+        dualPerchMidpoint = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true) or false,
     }
 end
 
@@ -4117,16 +4230,23 @@ function CombatService.step()
             if activeMob and activeMob.zoneId == neighborZone.id then
                 zone = neighborZone
             end
+            local dmgMultDual = (v3State.tickSnapshot and v3State.tickSnapshot.dmgMult) or State.getDamageMultiplier()
+            local rangedOneShotPair = v3State.canRangedOneShotZone(activeDualPair.zoneA, unlocked, isManual, fs, pp, dmgMultDual)
+                and v3State.canRangedOneShotZone(activeDualPair.zoneB, unlocked, isManual, fs, pp, dmgMultDual)
             local kiA = shouldSnapKiCluster(pickKiClusterPos(mobsA, 26), resolveEffectiveStance(activeDualPair.zoneA, unlocked, isManual, fs, pp), activeDualPair.zoneA, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneA))
             local kiB = shouldSnapKiCluster(pickKiClusterPos(mobsB, 26), resolveEffectiveStance(activeDualPair.zoneB, unlocked, isManual, fs, pp), activeDualPair.zoneB, unlocked, pp, getUnsafeNeighborHazards(activeDualPair.zoneB))
             local slamA = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneA.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneA.fs) or 0)
             local slamB = isSkillAllowed("SlamHammer", unlocked) and (tonumber(activeDualPair.zoneB.fs) or 0) > 0 and fs > (tonumber(activeDualPair.zoneB.fs) or 0)
-            useMidpointPerch = (not kiA) and (not kiB) and (not slamA) and (not slamB)
+            useMidpointPerch = (not kiA) and (not kiB) and (rangedOneShotPair or ((not slamA) and (not slamB)))
+            v3State.dualPerch.activeMidpoint = (activeDualPair ~= nil and useMidpointPerch == true)
+        else
+            v3State.dualPerch.activeMidpoint = false
         end
     else
         v3State.dualPerch.pairKey = nil
         v3State.dualPerch.emptySinceA = 0
         v3State.dualPerch.emptySinceB = 0
+        v3State.dualPerch.activeMidpoint = false
     end
     local clusterPos = pickBestClusterPos(liveMobs, 30)
     local kiClusterPos = pickKiClusterPos(getActiveZoneLiveMonsters(primaryZone), 26)
@@ -4283,6 +4403,8 @@ function CombatService.destroy()
     v3State.hazardStallSinceAt = 0
     v3State.tickSnapshot = nil
     v3State.lastBlitzSafeZones = {}
+    v3State.preWarpHoldUntil = {}
+    v3State.preWarpCount = 0
     v3State.softDeadUntil = {}
     v3State.sniper = {
         activeZoneId = nil,
@@ -4300,6 +4422,7 @@ function CombatService.destroy()
         midpoint = nil,
         emptySinceA = 0,
         emptySinceB = 0,
+        activeMidpoint = false,
         unsupported = {},
     }
     sidesteppedZones = {}

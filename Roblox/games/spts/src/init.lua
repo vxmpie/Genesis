@@ -161,6 +161,16 @@ task.spawn(function()
     end
 end)
 
+-- --- Precision Dumbbell Heartbeat Loop (0.15s) ---
+task.spawn(function()
+    while State.running and _G.GenesisSessionToken == sessionToken do
+        if not State.paused then
+            pcall(TrainService.stepPrecisionDumbbellHeartbeat)
+        end
+        task.wait(0.15)
+    end
+end)
+
 -- --- Action & World Loop (0.12s combat / 0.35s idle) ---
 task.spawn(function()
     local wasHandlingRep = false

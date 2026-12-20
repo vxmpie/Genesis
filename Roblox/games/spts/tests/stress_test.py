@@ -2325,7 +2325,7 @@ def test_spts_v5_4_contracts() -> None:
     )
     check(
         "v5.4 TrainService: 0.95s Dumbbell lift cadence & isConcurrentMsJfBlocked helper",
-        train_src.count("(now - lastDumbbellLiftAt) >= 0.95") == 2
+        train_src.count("(now - lastDumbbellLiftAt) >= 0.95") >= 2
         and "(now - lastDumbbellLiftAt) >= 1.05" not in train_src
         and "function TrainService.isConcurrentMsJfBlocked()" in train_src,
     )
@@ -2818,7 +2818,7 @@ def test_v5_7_adaptive_blitz_and_rep_contracts() -> None:
         "v5.7 Adaptive Blitz: EWMA zoneYield tracking, getBlitzYieldSummary, and destroy reset",
         "local zoneYield = {}" in combat_src
         and "emaShardsPerSec" in combat_src
-        and "0.35 * instRate" in combat_src
+        and "(emaAlpha * instRate)" in combat_src
         and "State.isRollingPack" in combat_src
         and "function CombatService.getBlitzYieldSummary()" in combat_src
         and "zoneYield = {}" in destroy_block
@@ -4094,7 +4094,7 @@ def test_v6_4_4_overtier_blitz_and_roots() -> None:
         "local function isStreamingEnabled()" in combat_src
         and "if not isStreamingEnabled() then" in grace_block
         and "return 0" in grace_block
-        and "curYield.emaShardsPerSec * 2.0" in select_block
+        and "curYield.emaShardsPerSec * 1.75" in select_block
         and "if isStreamingEnabled() then" in select_block
         and 'State.setCombatTarget("Blitz Wait (Dumbbell FS)")' in step_block
         and "local waitStance = resolveEffectiveStance(" in step_block
@@ -5461,7 +5461,7 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: combat_service pruneBlitzSafeZones fills idle window before 35% floor & protects high zones",
-        "IDLE_FILL_YIELD_FLOOR = 0.12" in combat_src
+        "IDLE_FILL_YIELD_FLOOR = 0.22" in combat_src
         and "selectedClearSec < (selectedMaxCd * 0.90)" in combat_src
         and "minSamples = (zid >= (topZoneId - 1)) and 5 or 3" in combat_src
         and "hasIdleCapacity" in combat_src,
@@ -5552,6 +5552,50 @@ def test_v7_2_0_phase1_safety_stealth_power_intel() -> None:
     )
 
 
+def test_v7_2_0_phase2_hyper_blitz_and_heartbeat() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+
+    check(
+        "v7.2.0 Phase 2: combat_service Zero-Latency Soft-Dead Pre-Warp (StreamingEnabled == false)",
+        "function v3State.areAllMobsSoftDead(mobs, now)" in combat_src
+        and "function v3State.hasFreshLiveMobsInZone(zone, now)" in combat_src
+        and "v3State.preWarpHoldUntil" in combat_src
+        and "v3State.preWarpCount" in combat_src
+        and "now + 0.85" in combat_src
+        and "curYield.emaShardsPerSec * 1.75" in combat_src
+        and "v3State.hasFreshLiveMobsInZone(z, now)" in combat_src,
+    )
+
+    check(
+        "v7.2.0 Phase 2: combat_service Ranged Midpoint Dual-Perch suppresses SlamHammer & uses clampToWorldBounds",
+        "function v3State.canRangedOneShotZone(zone, unlocked, isManual, fs, pp, dmgMult)" in combat_src
+        and "local rangedOneShotPair = v3State.canRangedOneShotZone(" in combat_src
+        and "useMidpointPerch = (not kiA) and (not kiB) and (rangedOneShotPair or ((not slamA) and (not slamB)))" in combat_src
+        and "v3State.dualPerch.activeMidpoint" in combat_src
+        and "local slamSuppressedForPerch = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true)" in combat_src
+        and "Movement.clampToWorldBounds(CFrame.new(mid)).Position" in combat_src
+        and "preWarpCount = tonumber(v3State.preWarpCount) or 0" in combat_src
+        and "dualPerchMidpoint = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true) or false" in combat_src,
+    )
+
+    check(
+        "v7.2.0 Phase 2: combat_service stabilized EMA (0.15) & tightened pruner (0.22 / 0.18)",
+        "local emaAlpha = (entry.samples < 3) and 0.30 or 0.15" in combat_src
+        and "local IDLE_FILL_YIELD_FLOOR = 0.22" in combat_src
+        and "((candId >= (topZoneId - 2)) and (candRate >= (topRate * 0.18)))" in combat_src,
+    )
+
+    check(
+        "v7.2.0 Phase 2: train_service Precision Dumbbell Heartbeat & init.lua 0.15s decoupled loop",
+        "function TrainService.stepPrecisionDumbbellHeartbeat()" in train_src
+        and "(now - lastDumbbellLiftAt) >= 0.95" in train_src
+        and "pcall(TrainService.stepPrecisionDumbbellHeartbeat)" in init_src
+        and "task.wait(0.15)" in init_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.1.1 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5626,6 +5670,7 @@ def main() -> int:
     test_verify_v135_harness()
     test_v7_1_1_hotfix_regressions()
     test_v7_2_0_phase1_safety_stealth_power_intel()
+    test_v7_2_0_phase2_hyper_blitz_and_heartbeat()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:
