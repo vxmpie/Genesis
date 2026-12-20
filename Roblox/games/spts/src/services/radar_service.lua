@@ -251,6 +251,8 @@ function RadarService.formatInspectText(plr)
         else
             estTpStr = State.formatNumber(info.estTotalPower)
         end
+    elseif info.estBT ~= nil and info.estBT > 0 then
+        estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
     return string.format(

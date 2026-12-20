@@ -108,6 +108,9 @@ local timeCoinState = {
 }
 local powerIntelCache = {
     lbMap = {},
+    fsMap = {},
+    btMap = {},
+    boardCounts = { tp = 0, fs = 0, bt = 0 },
     lbRefreshedAt = 0,
     lbCount = 0,
     lbIntervalSec = 45,
@@ -518,44 +521,14 @@ local function refreshTotalPowerLeaderboard(now)
         return
     end
     powerIntelCache.lbRefreshedAt = curNow
-    local newMap = {}
-    local count = 0
+    local tpMap, tpCount = {}, 0
+    local fsMap, fsCount = {}, 0
+    local btMap, btCount = {}, 0
     pcall(function()
         local ws = game:GetService("Workspace")
         local lbFolder = ws and ws:FindFirstChild("Leaderboards")
         if not lbFolder then
             return
-        end
-        local tpPart = lbFolder:FindFirstChild("TotalPowerLeaderBoardPart")
-            or lbFolder:FindFirstChild("TotalPowerLeaderboardPart")
-            or lbFolder:FindFirstChild("TotalPower")
-        if not tpPart then
-            for _, child in ipairs(lbFolder:GetChildren()) do
-                local n = string.lower(tostring(child.Name or ""))
-                if string.find(n, "totalpower", 1, true) or string.find(n, "total_power", 1, true) then
-                    tpPart = child
-                    break
-                end
-            end
-        end
-        if not tpPart then
-            return
-        end
-
-        local indexedNames = {}
-        local indexedPowers = {}
-        local rowNames = {}
-        local rowPowers = {}
-
-        local function storeEntry(rawName, pVal)
-            if pVal == nil or pVal <= 0 or pVal ~= pVal or pVal == math.huge then
-                return
-            end
-            local cleanName = normalizeLeaderboardName(rawName)
-            if #cleanName > 0 and newMap[cleanName] == nil then
-                newMap[cleanName] = pVal
-                count = count + 1
-            end
         end
 
         local function parseScoreLabel(lbl)
@@ -575,62 +548,158 @@ local function refreshTotalPowerLeaderboard(now)
             return nil
         end
 
-        local sf = tpPart:FindFirstChild("ScrollingFrame", true)
-        local root = sf or tpPart
-        for _, desc in ipairs(root:GetDescendants()) do
-            if desc:IsA("TextLabel") then
-                local nm = string.lower(tostring(desc.Name or ""))
-                local txt = tostring(desc.Text or "")
-                local nameIdx = string.match(nm, "^name(%d+)$")
-                local scoreIdx = string.match(nm, "^score(%d+)$")
-                if nameIdx then
-                    if #txt > 0 then
-                        indexedNames[nameIdx] = txt
+        local function parseBoardPart(exactNames, kwA, kwB)
+            local outMap = {}
+            local outCount = 0
+            local part = nil
+            for _, ename in ipairs(exactNames) do
+                part = lbFolder:FindFirstChild(ename)
+                if part then
+                    break
+                end
+            end
+            if not part then
+                for _, child in ipairs(lbFolder:GetChildren()) do
+                    local n = string.lower(tostring(child.Name or ""))
+                    if (kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true)) then
+                        part = child
+                        break
                     end
-                elseif scoreIdx then
-                    local pVal = parseScoreLabel(desc)
-                    if pVal then
-                        indexedPowers[scoreIdx] = pVal
-                    end
-                elseif #txt > 0 then
-                    local parentKey = desc.Parent
-                    if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
-                        rowNames[parentKey] = txt
-                    elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                end
+            end
+            if not part then
+                return outMap, 0
+            end
+
+            local indexedNames = {}
+            local indexedPowers = {}
+            local rowNames = {}
+            local rowPowers = {}
+
+            local function storeEntry(rawName, pVal)
+                if pVal == nil or pVal <= 0 or pVal ~= pVal or pVal == math.huge then
+                    return
+                end
+                local cleanName = normalizeLeaderboardName(rawName)
+                if #cleanName > 0 and outMap[cleanName] == nil then
+                    outMap[cleanName] = pVal
+                    outCount = outCount + 1
+                end
+            end
+
+            local sf = part:FindFirstChild("ScrollingFrame", true)
+            local root = sf or part
+            for _, desc in ipairs(root:GetDescendants()) do
+                if desc:IsA("TextLabel") then
+                    local nm = string.lower(tostring(desc.Name or ""))
+                    local txt = tostring(desc.Text or "")
+                    local nameIdx = string.match(nm, "^name(%d+)$")
+                    local scoreIdx = string.match(nm, "^score(%d+)$")
+                    if nameIdx then
+                        if #txt > 0 then
+                            indexedNames[nameIdx] = txt
+                        end
+                    elseif scoreIdx then
                         local pVal = parseScoreLabel(desc)
                         if pVal then
-                            rowPowers[parentKey] = pVal
+                            indexedPowers[scoreIdx] = pVal
                         end
-                    else
-                        local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
-                        if rawName and rawScore then
-                            local pVal = State.parseShorthand(rawScore)
-                            if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
-                                storeEntry(rawName, pVal)
+                    elseif #txt > 0 then
+                        local parentKey = desc.Parent
+                        if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
+                            rowNames[parentKey] = txt
+                        elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                            local pVal = parseScoreLabel(desc)
+                            if pVal then
+                                rowPowers[parentKey] = pVal
+                            end
+                        else
+                            local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
+                            if rawName and rawScore then
+                                local pVal = State.parseShorthand(rawScore)
+                                if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
+                                    storeEntry(rawName, pVal)
+                                end
                             end
                         end
                     end
                 end
             end
+
+            for idx, rawName in pairs(indexedNames) do
+                local pVal = indexedPowers[idx]
+                if pVal then
+                    storeEntry(rawName, pVal)
+                end
+            end
+            for parentKey, rawName in pairs(rowNames) do
+                local pVal = rowPowers[parentKey]
+                if pVal then
+                    storeEntry(rawName, pVal)
+                end
+            end
+            return outMap, outCount
         end
 
-        for idx, rawName in pairs(indexedNames) do
-            local pVal = indexedPowers[idx]
-            if pVal then
-                storeEntry(rawName, pVal)
-            end
-        end
-        for parentKey, rawName in pairs(rowNames) do
-            local pVal = rowPowers[parentKey]
-            if pVal then
-                storeEntry(rawName, pVal)
-            end
-        end
+        tpMap, tpCount = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
+        fsMap, fsCount = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
+        btMap, btCount = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
     end)
-    if count > 0 or powerIntelCache.lbCount == 0 then
-        powerIntelCache.lbMap = newMap
-        powerIntelCache.lbCount = count
+    local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0 }
+    if tpCount > 0 or (powerIntelCache.lbCount or 0) == 0 then
+        powerIntelCache.lbMap = tpMap
+        powerIntelCache.lbCount = tpCount
     end
+    if fsCount > 0 or (prevCounts.fs or 0) == 0 then
+        powerIntelCache.fsMap = fsMap
+    end
+    if btCount > 0 or (prevCounts.bt or 0) == 0 then
+        powerIntelCache.btMap = btMap
+    end
+    powerIntelCache.boardCounts = {
+        tp = powerIntelCache.lbCount or 0,
+        fs = (fsCount > 0) and fsCount or (prevCounts.fs or 0),
+        bt = (btCount > 0) and btCount or (prevCounts.bt or 0),
+    }
+end
+
+function State.getLeaderboardBoardCounts()
+    local bc = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or {}
+    return {
+        tp = tonumber(bc.tp) or tonumber(powerIntelCache.lbCount) or 0,
+        fs = tonumber(bc.fs) or 0,
+        bt = tonumber(bc.bt) or 0,
+    }
+end
+
+function State.getLeaderboardStats(plr)
+    if not plr then
+        return nil
+    end
+    refreshTotalPowerLeaderboard(os.clock())
+    local lowerName = normalizeLeaderboardName(plr.Name)
+    local lowerDisplay = normalizeLeaderboardName(plr.DisplayName)
+    local function lookup(map)
+        if type(map) ~= "table" then
+            return nil
+        end
+        local v = (#lowerName > 0) and map[lowerName] or nil
+        if v == nil and #lowerDisplay > 0 then
+            v = map[lowerDisplay]
+        end
+        return v
+    end
+    local tp = lookup(powerIntelCache.lbMap)
+    local fs = lookup(powerIntelCache.fsMap)
+    local bt = lookup(powerIntelCache.btMap)
+    if tp == nil and fs == nil and bt == nil then
+        return nil
+    end
+    return {
+        tp = tp,
+        fs = fs,
+        bt = bt,
+    }
 end
 
 function State.getLeaderboardPowerCount()
@@ -719,6 +788,14 @@ function State.estimatePlayerBTFromMaxHp(plrOrChar, realMaxHp)
         end
     elseif hasAnyInvAcc and maxHp >= 1e21 then
         hpPerBt = 73.0
+    elseif maxHp >= 1e23 then
+        hpPerBt = 73.0
+    elseif maxHp >= 1e20 then
+        hpPerBt = 55.0
+    elseif maxHp >= 1e16 then
+        hpPerBt = 35.0
+    elseif maxHp >= 1e12 then
+        hpPerBt = 20.0
     end
 
     hpPerBt = math.max(hpPerBt, 10.0)
@@ -753,14 +830,22 @@ function State.getPlayerDecodedPower(plrOrChar)
     end
     if plr then
         refreshTotalPowerLeaderboard(os.clock())
-        local lbTp = nil
+        local lbTp, lbFs, lbBt = nil, nil, nil
         local lowerName = normalizeLeaderboardName(plr.Name)
         local lowerDisplay = normalizeLeaderboardName(plr.DisplayName)
         if #lowerName > 0 then
             lbTp = powerIntelCache.lbMap[lowerName]
+            lbFs = powerIntelCache.fsMap and powerIntelCache.fsMap[lowerName] or nil
+            lbBt = powerIntelCache.btMap and powerIntelCache.btMap[lowerName] or nil
         end
         if lbTp == nil and #lowerDisplay > 0 then
             lbTp = powerIntelCache.lbMap[lowerDisplay]
+        end
+        if lbFs == nil and #lowerDisplay > 0 and powerIntelCache.fsMap then
+            lbFs = powerIntelCache.fsMap[lowerDisplay]
+        end
+        if lbBt == nil and #lowerDisplay > 0 and powerIntelCache.btMap then
+            lbBt = powerIntelCache.btMap[lowerDisplay]
         end
         if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
             return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
@@ -768,7 +853,16 @@ function State.getPlayerDecodedPower(plrOrChar)
         local okInv, invisAttr = pcall(function()
             return plr:GetAttribute("SPTS_Invisible")
         end)
-        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
+        local invisPP = (okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge) and invisAttr or nil
+        if lbFs ~= nil or lbBt ~= nil then
+            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
+            local estBT = (lbBt ~= nil and lbBt > 0) and lbBt or State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)
+            local estTP = (lbFs or 0) + (estBT or 0) + (invisPP or 0)
+            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
+                return estTP, math.log10(math.max(estTP, 1)), "Leaderboard(Partial)"
+            end
+        end
+        if invisPP ~= nil then
             local realMaxHp = State.getPlayerRealMaxHp(char or plr)
             local estBT = State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)
             local estTP = invisAttr + (estBT or 0)
@@ -2207,6 +2301,9 @@ function State.destroy()
     friendPending = {}
     friendRetryAt = {}
     powerIntelCache.lbMap = {}
+    powerIntelCache.fsMap = {}
+    powerIntelCache.btMap = {}
+    powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0
     State.resetRollingSamples()

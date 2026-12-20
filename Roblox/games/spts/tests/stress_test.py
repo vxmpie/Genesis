@@ -859,7 +859,7 @@ def test_spts_contracts() -> None:
         and "local zoneClearedAt = {}" in combat_src
         and "distToZone > 140" in combat_src
         and "isZoneConfirmedCooling" in combat_src
-        and "bestClearedAt" in combat_src
+        and "bestReady" in combat_src
         and "isBodyChainActive" in train_src
         and "function TrainService.resetWeightSessionCap()" in train_src
         and "gearState.chainEquipAt" in train_src
@@ -2478,7 +2478,8 @@ def test_v5_5_runtime_bugfix_and_blitz_contracts() -> None:
         "v7.0 W3 CombatService: SwordRain v1573 pp > zonePp & Shard Blitz prioritizes highest safe z.id",
         "local canSwordRain = unlocked.SwordRain and zonePp > 0 and pp > zonePp" in is_safe_block
         and "isBetterBlitzZone(z, bestLive" in select_zone_block
-        and "isBetterBlitzZone(z, bestReady" in select_zone_block
+        and "local bestReady = nil" in select_zone_block
+        and "bestReadyEma" in select_zone_block
         and "z.id > bestZ.id" in combat_src,
     )
 
@@ -3547,9 +3548,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src,
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4191,10 +4192,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.4.0"' in build_src
-        and "v7.4.0" in init_src
-        and '"v7.4.0"' in watcher_src
-        and "v7.4.0" in tab_sys_src,
+        and '"v7.5.0"' in build_src
+        and "v7.5.0" in init_src
+        and '"v7.5.0"' in watcher_src
+        and "v7.5.0" in tab_sys_src,
     )
 
 
@@ -4474,7 +4475,7 @@ def test_v7_0_wave3_combat_v4_and_blitz() -> None:
         and "tr_weekend_x2_pivot = false" in cfg_src
         and "values._v7_blitz_prune_migrated = true" in cfg_src
         and "local function resolveDualPerchCandidate(" in combat_src
-        and "(nowDp - dp.emptySinceA) > (cdA + 1.2)" in combat_src
+        and "(nowDp - dp.emptySinceA) > timeoutA" in combat_src
         and "local function getPiercingBulletAimPos(" in combat_src
         and "ChangeSkillLVL_Request" in train_src
         and "function TrainService.stepAutoMaxSkillLevel()" in train_src
@@ -4603,10 +4604,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -4676,10 +4677,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -4758,10 +4759,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -4832,10 +4833,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -4946,10 +4947,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -5037,10 +5038,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -5374,10 +5375,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -5417,7 +5418,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v7.4.0"' in sy_ui_src
+        and 'Text = "Verify v7.5.0"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5485,10 +5486,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in sy_ui_src,
+        '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in sy_ui_src,
     )
 
 
@@ -5636,19 +5637,20 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
     )
 
     check(
-        "v7.2.0 Phase 3: Verify v7.4.0 button, v720/v730/v740 audit buckets & v7.4.0 version parity",
-        'Text = "Verify v7.4.0"' in tab_sys_src
+        "v7.2.0 Phase 3: Verify v7.5.0 button, v720/v730/v740/v750 audit buckets & v7.5.0 version parity",
+        'Text = "Verify v7.5.0"' in tab_sys_src
         and "v720 = collectV720Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
+        and "v750 = collectV750Audit(" in verify_src
         and "head9StealthNoFalsePositive" in verify_src
         and "piecewiseEtaValid" in verify_src
         and "clampToWorldBoundsAvailable" in verify_src
-        and '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in tab_sys_src
-        and 'or "v7.4.0"' in verify_src,
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in tab_sys_src
+        and 'or "v7.5.0"' in verify_src,
     )
 
 
@@ -5773,18 +5775,20 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
     )
 
     check(
-        "v7.4.0: Verify v7.4.0, v730/v740 buckets, powerIntelSource fix & version parity",
-        'Text = "Verify v7.4.0"' in tab_sys_src
+        "v7.5.0: Verify v7.5.0, v730/v740/v750 buckets, powerIntelSource fix & version parity",
+        'Text = "Verify v7.5.0"' in tab_sys_src
         and "local function collectV730Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "local function collectV740Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
+        and "local function collectV750Audit(" in verify_src
+        and "v750 = collectV750Audit(" in verify_src
         and "local pwrIntelOk = (pwrSource ~= \"none\") or (lbCacheCount > 0) or (anyOtherPlayerDecoded == true)" in verify_src
-        and '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in tab_sys_src
-        and 'or "v7.4.0"' in verify_src,
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in tab_sys_src
+        and 'or "v7.5.0"' in verify_src,
     )
 
 
@@ -5820,11 +5824,11 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
 
     # Fix C: Spawn anticipation clearedAt > 0 + hysteresis
     check(
-        "v7.4.0 Fix C: Spawn anticipation requires clearedAt > 0 and 1.5s hysteresis",
-        "if clearedAt > 0 and timeUntilSpawn >= -1.0 and timeUntilSpawn <= 2.5" in combat_src
+        "v7.4.0 Fix C: Spawn anticipation requires clearedAt > 0 and 2.0s hysteresis",
+        "if clearedAt > 0 and timeUntilSpawn >= -0.5 and timeUntilSpawn <= 2.5" in combat_src
         and "lastIdleAnticipateZoneId = nil" in combat_src
         and "lastIdleAnticipateAt = 0" in combat_src
-        and "(now - (v3State.lastIdleAnticipateAt or 0)) < 1.5" in combat_src,
+        and "(now - (v3State.lastIdleAnticipateAt or 0)) < 2.0" in combat_src,
     )
 
     # Fix D & E: Dual-Perch Same-Tick Pre-Warp + SwordRain 28-stud soft-dead + dualPerchBench wiring
@@ -5853,26 +5857,125 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and 'info.powerSource == "SPTS_Invisible"' in tab_surv_src,
     )
 
-    # Fix 6: verify_v135.lua telemetry fixes & v7.4.0 parity
+    # Fix 6: verify_v135.lua telemetry fixes & v7.5.0 parity
     check(
-        "v7.4.0 Fix 6: Verify v7.4.0 telemetry (activeTrainStat/activeGoal/getRateHealth/v740)",
+        "v7.5.0 Fix 6: Verify v7.5.0 telemetry (activeTrainStat/activeGoal/getRateHealth/v740/v750)",
         "getRateWatchdogStatus" not in verify_src
         and "Watcher.getRateHealth" in verify_src
         and "safeCall(roiSvc.getTokenRoiInfo, State.activeTrainStat, activeGoal)" in verify_src
         and "safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat)" in verify_src
         and "local function collectV740Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
-        and 'Text = "Verify v7.4.0"' in tab_sys_src
-        and '"version": "v7.4.0"' in build_src
-        and "Genesis Hub SPTS v7.4.0 initialized" in init_src
-        and 'or "v7.4.0"' in watcher_src
-        and 'or "v7.4.0"' in tab_sys_src
-        and 'or "v7.4.0"' in verify_src,
+        and "local function collectV750Audit(" in verify_src
+        and "v750 = collectV750Audit(" in verify_src
+        and 'Text = "Verify v7.5.0"' in tab_sys_src
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in tab_sys_src
+        and 'or "v7.5.0"' in verify_src,
+    )
+
+
+def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
+    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_DIR / "src" / "state.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_DIR / "src" / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    tab_surv_src = (SPTS_DIR / "src" / "ui" / "tab_survival.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_DIR / "src" / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_DIR / "src" / "watcher.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+
+    # 1. Proximity-Wake rotation without isStreamingEnabled() gate
+    select_idx = combat_src.find("function CombatService.selectTargetZone(")
+    select_block = combat_src[select_idx : combat_src.find("function CombatService.sidestepCurrentZone(", select_idx)] if select_idx != -1 else ""
+    pw_idx = combat_src.find("function v3State.trySameTickPreWarp(")
+    pw_block = combat_src[pw_idx : combat_src.find("function v3State.canRangedOneShotZone(", pw_idx)] if pw_idx != -1 else ""
+    check(
+        "v7.5.0 Combat: proximity-wake rotation unblocked (0.45s grace, unsampled discovery, wake pre-warp)",
+        "if isStreamingEnabled() then\n            local bestReady" not in select_block
+        and "wakeProbeZoneId = nil" in combat_src
+        and "wakeProbeStartedAt = 0" in combat_src
+        and "wakeProbeCount = 0" in combat_src
+        and "lastWakeProbedAt = {}" in combat_src
+        and '"shard_blitz_wake"' in select_block
+        and "< 0.45" in select_block
+        and "samples < 3" in select_block
+        and "Blitz Wake: " in combat_src
+        and "preWarpIsWake" in pw_block
+        and "wakeProbeCount = (tonumber(v3State.wakeProbeCount) or 0) + 1" in pw_block
+        and "wakeProbeCount = tonumber(v3State.wakeProbeCount) or 0" in combat_src,
+    )
+
+    # 2. Dual-Perch Wave-2 self-ban fix
+    check(
+        "v7.5.0 Dual-Perch: clears emptySinceA/B on idle/leave & requires >=3 strikes with >=16s timeout",
+        "function v3State.clearDualPerchEmpty()" in combat_src
+        and "unsupportedStrikes = {}" in combat_src
+        and "math.max(tonumber(v3State.zoneRespawnSec[activeDualPair.zoneA.id]) or 10.5, 12.0) + 4.0" in combat_src
+        and "if strikes >= 3 then" in combat_src
+        and "dualPerchUnsupported = v3State.dualPerch and v3State.dualPerch.unsupported or {}" in combat_src
+        and "v3State.clearDualPerchEmpty()" in combat_src,
+    )
+
+    # 3. HideArmor-proof BT estimate & 3-board leaderboard cache
+    bt_idx = state_src.find("function State.estimatePlayerBTFromMaxHp(")
+    bt_block = state_src[bt_idx : state_src.find("function State.getPlayerDecodedPower(", bt_idx)] if bt_idx != -1 else ""
+    lb_idx = state_src.find("local function refreshTotalPowerLeaderboard(")
+    lb_block = state_src[lb_idx : state_src.find("function State.getLeaderboardBoardCounts(", lb_idx)] if lb_idx != -1 else ""
+    destroy_idx = state_src.find("function State.destroy()")
+    destroy_block = state_src[destroy_idx:] if destroy_idx != -1 else ""
+    check(
+        "v7.5.0 State: HideArmor-proof BT tier floors & 3-board Leaderboard cache (TP/FS/BT)",
+        "elseif maxHp >= 1e23 then" in bt_block
+        and "hpPerBt = 73.0" in bt_block
+        and "elseif maxHp >= 1e20 then" in bt_block
+        and "hpPerBt = 55.0" in bt_block
+        and "elseif maxHp >= 1e16 then" in bt_block
+        and "hpPerBt = 35.0" in bt_block
+        and "elseif maxHp >= 1e12 then" in bt_block
+        and "hpPerBt = 20.0" in bt_block
+        and '"TotalPowerLeaderBoardPart"' in lb_block
+        and '"FistStrengthLeaderBoardPart"' in lb_block
+        and '"BodyToughnessLeaderBoardPart"' in lb_block
+        and "function State.getLeaderboardBoardCounts()" in state_src
+        and "function State.getLeaderboardStats(plr)" in state_src
+        and '"Leaderboard(Partial)"' in state_src
+        and "powerIntelCache.fsMap = {}" in destroy_block
+        and "powerIntelCache.btMap = {}" in destroy_block
+        and "powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0 }" in destroy_block,
+    )
+
+    # 4. Radar & Survival Est. BT fallback
+    check(
+        "v7.5.0 Radar/UI: Est. BT fallback when estTotalPower is nil",
+        'estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)' in radar_src
+        and 'estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)' in tab_surv_src,
+    )
+
+    # 5. Verify v7.5.0 & version parity
+    check(
+        "v7.5.0 Release: Verify v7.5.0 button, v750 bucket & version parity",
+        'Text = "Verify v7.5.0"' in tab_sys_src
+        and "local function collectV750Audit(" in verify_src
+        and "v750 = collectV750Audit(" in verify_src
+        and "visitedZoneCount" in verify_src
+        and "wakeProbeCount" in verify_src
+        and "dualPerchUnsupported" in verify_src
+        and "leaderboardBoardCounts" in verify_src
+        and "VERIFY_V750" in verify_src
+        and '"version": "v7.5.0"' in build_src
+        and "Genesis Hub SPTS v7.5.0 initialized" in init_src
+        and 'or "v7.5.0"' in watcher_src
+        and 'or "v7.5.0"' in tab_sys_src
+        and 'or "v7.5.0"' in verify_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.4.0 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.5.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -5950,6 +6053,7 @@ def main() -> int:
     test_v7_3_0_phase1_power_leaderboard_and_compounding_eta()
     test_v7_3_0_phase2_overdrive_combat_and_release()
     test_v7_4_0_hyper_cycle_and_ratio_fixes()
+    test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

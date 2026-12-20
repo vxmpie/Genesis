@@ -461,7 +461,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.4.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.5.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -766,10 +766,76 @@ local function collectV740Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
     }
 end
 
+local function collectV750Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
+    local spa = type(phase4) == "table" and type(phase4.serverPowerAudit) == "table" and phase4.serverPowerAudit or {}
+    local lpAudit = type(spa.localPlayer) == "table" and spa.localPlayer or {}
+    local otherPlayers = {}
+    if type(spa.otherPlayers) == "table" then
+        for _, op in ipairs(spa.otherPlayers) do
+            table.insert(otherPlayers, {
+                name = op.name,
+                maxHp = op.maxHp,
+                estBT = op.estBT,
+                hpPerBt = op.hpPerBt,
+                estTotalPower = op.estTotalPower,
+                powerRatio = op.powerRatio,
+                powerSource = op.powerSource,
+                verdict = op.verdict,
+            })
+        end
+    end
+    local okQ, questSvc = pcall(require, "services/quest_service")
+    local activeGoal = (okQ and type(questSvc) == "table" and type(questSvc.getActiveTrainingEta) == "function")
+        and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat)
+        or nil
+    local activeTokenRoi = (type(upgradeSvc) == "table" and type(upgradeSvc.getTokenRoiInfo) == "function")
+        and safeCall(upgradeSvc.getTokenRoiInfo, State.activeTrainStat, activeGoal)
+        or nil
+    local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
+    local rates = safeCall(State.getSessionRates) or {}
+    local blitzYield = type(phase3) == "table" and type(phase3.blitzYield) == "table" and phase3.blitzYield or {}
+    local visitedZoneIds = {}
+    for _, row in ipairs(blitzYield) do
+        if type(row) == "table" and (tonumber(row.samples) or 0) > 0 and row.zoneId ~= nil then
+            table.insert(visitedZoneIds, row.zoneId)
+        end
+    end
+    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0 }
+    return {
+        proximityWake = {
+            visitedZoneCount = #visitedZoneIds,
+            visitedZoneIds = visitedZoneIds,
+            wakeProbeCount = sniperStats and tonumber(sniperStats.wakeProbeCount) or 0,
+            preWarpCount = sniperStats and tonumber(sniperStats.preWarpCount) or 0,
+            spawnAnticipationCount = sniperStats and tonumber(sniperStats.spawnAnticipationCount) or 0,
+            dualPerchPair = sniperStats and sniperStats.dualPerchPair or nil,
+            dualPerchMidpoint = sniperStats and sniperStats.dualPerchMidpoint == true or false,
+            dualPerchBench = sniperStats and sniperStats.dualPerchBench or nil,
+            dualPerchUnsupported = sniperStats and sniperStats.dualPerchUnsupported or {},
+            blitzYield = blitzYield,
+            sessionRates = {
+                FS = tonumber(rates.FS) or 0,
+                Shards = tonumber(rates.Shards) or 0,
+                Kills = tonumber(rates.Kills) or 0,
+            },
+            remotesPerMin = meta and tonumber(meta.remotesPerMin) or 0,
+        },
+        powerIntel = {
+            leaderboardBoardCounts = boardCounts,
+            localTP = tonumber(lpAudit.myTP) or tonumber(safeCall(State.getStat, "TP")) or 0,
+            otherPlayers = otherPlayers,
+        },
+        eta = {
+            activeGoal = activeGoal,
+            activeTokenRoi = activeTokenRoi,
+        },
+    }
+end
+
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.4.0 already running", nil
+        return false, "Verify v7.5.0 already running", nil
     end
     verifyState.running = true
 
@@ -788,7 +854,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.4.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.5.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -858,6 +924,7 @@ function VerifyV135.run(services)
             v720 = collectV720Audit(phase1, phase3, phase4, combatSvc, meta),
             v730 = collectV730Audit(phase3, phase4, combatSvc, upgradeSvc, meta),
             v740 = collectV740Audit(phase3, phase4, combatSvc, upgradeSvc, meta),
+            v750 = collectV750Audit(phase3, phase4, combatSvc, upgradeSvc, meta),
             health = health,
         }
 
@@ -881,20 +948,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.4.0: %d/%d passed (%d failed)%s",
+            "Verify v7.5.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V740", summary)
+        Watcher.recordAction("VERIFY_V750", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.4.0 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V740_ERR", errMsg)
+        local errMsg = "Verify v7.5.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V750_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

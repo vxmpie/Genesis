@@ -98,11 +98,16 @@ local v3State = {
         waveStartAt = 0,
         waveWasMidpoint = false,
         unsupported = {},
+        unsupportedStrikes = {},
     },
     dualPerchBench = {},
     zoneRespawnSec = {},
     zoneWasEmptyAt = {},
     spawnAnticipationCount = 0,
+    wakeProbeZoneId = nil,
+    wakeProbeStartedAt = 0,
+    wakeProbeCount = 0,
+    lastWakeProbedAt = {},
     lastSphereSuppressed = false,
     lastIdleAnticipateZoneId = nil,
     lastIdleAnticipateAt = 0,
@@ -394,6 +399,13 @@ local function recordBlitzZoneYield(zoneId, now)
     resetBlitzYieldSnapshot()
 end
 
+function v3State.clearDualPerchEmpty()
+    if v3State.dualPerch then
+        v3State.dualPerch.emptySinceA = 0
+        v3State.dualPerch.emptySinceB = 0
+    end
+end
+
 function CombatService.cleanupIfIdle()
     endSoulAttack()
     endKillingIntent()
@@ -419,12 +431,15 @@ function CombatService.cleanupIfIdle()
     v3State.lastSphereSuppressed = false
     v3State.lastIdleAnticipateZoneId = nil
     v3State.lastIdleAnticipateAt = 0
+    v3State.wakeProbeZoneId = nil
+    v3State.wakeProbeStartedAt = 0
     v3State.dualWaveStartAt = 0
     v3State.dualWavePairKey = nil
     v3State.dualWaveWasMidpoint = false
     v3State.dualPerch.activeMidpoint = false
     v3State.dualPerch.waveStartAt = 0
     v3State.dualPerch.waveWasMidpoint = false
+    v3State.clearDualPerchEmpty()
     v3State.sniper.activeZoneId = nil
     v3State.sniper.phase = "Idle"
     v3State.sniper.skillId = nil
@@ -2089,32 +2104,83 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
         if bestHuntWeave then
+            if not readOnly then
+                v3State.wakeProbeZoneId = nil
+                v3State.wakeProbeStartedAt = 0
+            end
             return bestHuntWeave, "shard_blitz"
         end
         if bestLive then
+            if not readOnly then
+                v3State.wakeProbeZoneId = nil
+                v3State.wakeProbeStartedAt = 0
+            end
             return bestLive, "shard_blitz"
         end
 
-        if isStreamingEnabled() then
-            local bestReady = nil
-            local bestClearedAt = math.huge
-            for _, z in ipairs(safeZones) do
-                local zoneCd = tracker.respawnIntervals[z.id] or BLITZ_RESPAWN_COOLDOWN
-                local awayFromZone = hrp ~= nil and (hrp.Position - z.position).Magnitude > 140
-                local clearedAt = blitzZoneClearedAt[z.id]
-                if (z.id ~= currentZoneId or #safeZones == 1 or awayFromZone)
-                    and (clearedAt == nil or (now - clearedAt) >= zoneCd)
-                then
-                    local better, ts = isBetterBlitzZone(z, bestReady, bestClearedAt, adaptiveYield)
-                    if better then
-                        bestClearedAt = ts
-                        bestReady = z
+        if v3State.wakeProbeZoneId ~= nil and (now - (v3State.wakeProbeStartedAt or 0)) < 0.45 then
+            local heldWake = findZoneById(safeZones, v3State.wakeProbeZoneId)
+            if heldWake and CombatService.isZoneSafe(heldWake) then
+                if not readOnly then
+                    v3State.clearDualPerchEmpty()
+                end
+                return heldWake, "shard_blitz_wake"
+            end
+        end
+
+        local bestDiscovery = nil
+        local bestDiscoveryId = -1
+        for _, z in ipairs(safeZones) do
+            if z and CombatService.isZoneSafe(z) then
+                local yEntry = zoneYield[z.id]
+                local samples = (yEntry and tonumber(yEntry.samples)) or 0
+                local respawnSec = math.max(tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or 10.0, 8.0)
+                local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
+                if samples < 3 and (lastProbed == 0 or (now - lastProbed) >= respawnSec) then
+                    if (tonumber(z.id) or 0) > bestDiscoveryId then
+                        bestDiscoveryId = tonumber(z.id) or 0
+                        bestDiscovery = z
                     end
                 end
             end
-            if bestReady then
-                return bestReady, "shard_blitz"
+        end
+
+        local bestReady = nil
+        local bestReadyEma = -1
+        local bestReadyId = -1
+        if not bestDiscovery then
+            for _, z in ipairs(safeZones) do
+                if z and CombatService.isZoneSafe(z) then
+                    local clearedAt = tonumber(blitzZoneClearedAt[z.id]) or 0
+                    local respawnSec = tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or BLITZ_RESPAWN_COOLDOWN
+                    local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
+                    local notTooSoon = (lastProbed == 0 or (now - lastProbed) >= 2.0)
+                    local readyByClear = (clearedAt > 0 and (now - clearedAt) >= (respawnSec - 0.5))
+                    local readyByProbe = (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= respawnSec))
+                    if notTooSoon and (readyByClear or readyByProbe) then
+                        local yEntry = zoneYield[z.id]
+                        local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
+                        local zid = tonumber(z.id) or 0
+                        if ema > bestReadyEma or (math.abs(ema - bestReadyEma) <= 1e-9 and zid > bestReadyId) then
+                            bestReadyEma = ema
+                            bestReadyId = zid
+                            bestReady = z
+                        end
+                    end
+                end
             end
+        end
+
+        local wakePick = bestDiscovery or bestReady
+        if wakePick then
+            if not readOnly then
+                v3State.wakeProbeZoneId = wakePick.id
+                v3State.wakeProbeStartedAt = now
+                v3State.lastWakeProbedAt[wakePick.id] = now
+                v3State.wakeProbeCount = (tonumber(v3State.wakeProbeCount) or 0) + 1
+                v3State.clearDualPerchEmpty()
+            end
+            return wakePick, "shard_blitz_wake"
         end
 
         if Config.get("cb_blitz_autofill_lower") == true and minZone > 1 then
@@ -2152,52 +2218,88 @@ function CombatService.selectTargetZone(readOnly)
             end
         end
 
-        local bestAnticipated = nil
-        local bestAntScore = -1
-        local bestAntTime = math.huge
-        local bestTop = nil
-        local bestTopScore = -1
+        local bestAntSampled = nil
+        local bestAntEma = -1
+        local bestAntEmaId = -1
+        local bestAntEmaTime = math.huge
+        local bestAntUnsampled = nil
+        local bestAntUnsampledId = -1
+        local bestAntUnsampledTime = math.huge
+        local bestTopSampled = nil
+        local bestTopEma = -1
+        local bestTopEmaId = -1
+        local bestTopUnsampled = nil
+        local bestTopUnsampledId = -1
         for i = 1, #safeZones do
             local z = safeZones[i]
             if z and CombatService.isZoneSafe(z) then
                 local yEntry = zoneYield[z.id]
                 local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
-                local score = (ema > 0) and (ema + z.id * 0.001) or z.id
-                if score > bestTopScore then
-                    bestTopScore = score
-                    bestTop = z
+                local zid = tonumber(z.id) or 0
+                if ema > 0 then
+                    if ema > bestTopEma or (math.abs(ema - bestTopEma) <= 1e-9 and zid > bestTopEmaId) then
+                        bestTopEma = ema
+                        bestTopEmaId = zid
+                        bestTopSampled = z
+                    end
+                elseif zid > bestTopUnsampledId then
+                    bestTopUnsampledId = zid
+                    bestTopUnsampled = z
                 end
                 local clearedAt = tonumber(blitzZoneClearedAt[z.id]) or 0
                 local respawnSec = v3State.zoneRespawnSec[z.id] or 10.0
                 local timeUntilSpawn = (clearedAt + respawnSec) - now
-                if clearedAt > 0 and timeUntilSpawn >= -1.0 and timeUntilSpawn <= 2.5 and score > bestAntScore then
-                    bestAntScore = score
-                    bestAnticipated = z
-                    bestAntTime = timeUntilSpawn
+                if clearedAt > 0 and timeUntilSpawn >= -0.5 and timeUntilSpawn <= 2.5 then
+                    if ema > 0 then
+                        if ema > bestAntEma or (math.abs(ema - bestAntEma) <= 1e-9 and zid > bestAntEmaId) then
+                            bestAntEma = ema
+                            bestAntEmaId = zid
+                            bestAntSampled = z
+                            bestAntEmaTime = timeUntilSpawn
+                        end
+                    elseif zid > bestAntUnsampledId then
+                        bestAntUnsampledId = zid
+                        bestAntUnsampled = z
+                        bestAntUnsampledTime = timeUntilSpawn
+                    end
                 end
             end
         end
+        local bestAnticipated = bestAntSampled or bestAntUnsampled
+        local bestAntTime = bestAntSampled and bestAntEmaTime or bestAntUnsampledTime
+        local bestTop = bestTopSampled or bestTopUnsampled
         local idlePick = bestAnticipated or bestTop or safeZones[#safeZones]
         if idlePick
             and v3State.lastIdleAnticipateZoneId ~= nil
             and v3State.lastIdleAnticipateZoneId ~= idlePick.id
-            and (now - (v3State.lastIdleAnticipateAt or 0)) < 1.5
+            and (now - (v3State.lastIdleAnticipateAt or 0)) < 2.0
         then
             local heldZone = findZoneById(safeZones, v3State.lastIdleAnticipateZoneId)
             if heldZone then
                 local heldEntry = zoneYield[heldZone.id]
                 local heldEma = (heldEntry and (heldEntry.samples or 0) > 0 and (heldEntry.emaShardsPerSec or 0) > 0) and heldEntry.emaShardsPerSec or 0
-                local heldScore = (heldEma > 0) and (heldEma + heldZone.id * 0.001) or heldZone.id
-                local newStrictlyBetter = (bestAnticipated ~= nil and bestAntTime <= 1.0 and bestAntScore > heldScore)
+                local newStrictlyBetter = false
+                if bestAnticipated ~= nil and bestAntTime <= 1.0 then
+                    if bestAntSampled ~= nil and heldEma > 0 then
+                        newStrictlyBetter = (bestAntEma > heldEma)
+                    elseif bestAntSampled ~= nil and heldEma == 0 then
+                        newStrictlyBetter = true
+                    elseif bestAntSampled == nil and heldEma == 0 then
+                        newStrictlyBetter = (bestAntUnsampledId > (tonumber(heldZone.id) or 0))
+                    end
+                end
                 if not newStrictlyBetter then
                     idlePick = heldZone
                 end
             end
         end
-        if (not readOnly) and idlePick and idlePick.id ~= v3State.lastIdleAnticipateZoneId then
-            v3State.spawnAnticipationCount = (tonumber(v3State.spawnAnticipationCount) or 0) + 1
-            v3State.lastIdleAnticipateZoneId = idlePick.id
-            v3State.lastIdleAnticipateAt = now
+        if not readOnly then
+            v3State.clearDualPerchEmpty()
+            if idlePick and idlePick.id ~= v3State.lastIdleAnticipateZoneId then
+                v3State.spawnAnticipationCount = (tonumber(v3State.spawnAnticipationCount) or 0) + 1
+                v3State.lastIdleAnticipateZoneId = idlePick.id
+                v3State.lastIdleAnticipateAt = now
+            end
         end
         return idlePick, "shard_blitz_idle"
     end
@@ -3654,7 +3756,10 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
         return false
     end
     local nextZone = nil
-    local nextScore = -1
+    local nextLiveEma = -1
+    local nextLiveId = -1
+    local nextUnsampledId = -1
+    local nextUnsampled = nil
     for _, cand in ipairs(candidates) do
         local excluded = (cand and cand.id == zone.id)
             or (isDualActive and cand and (cand.id == dp.zoneA.id or cand.id == dp.zoneB.id))
@@ -3662,12 +3767,61 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
             if v3State.hasFreshLiveMobsInZone(cand, now) then
                 local yEntry = zoneYield[cand.id]
                 local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
-                local score = (ema > 0) and (ema + cand.id * 0.001) or cand.id
-                if score > nextScore then
-                    nextScore = score
-                    nextZone = cand
+                local cid = tonumber(cand.id) or 0
+                if ema > 0 then
+                    if ema > nextLiveEma or (math.abs(ema - nextLiveEma) <= 1e-9 and cid > nextLiveId) then
+                        nextLiveEma = ema
+                        nextLiveId = cid
+                        nextZone = cand
+                    end
+                elseif cid > nextUnsampledId then
+                    nextUnsampledId = cid
+                    nextUnsampled = cand
                 end
             end
+        end
+    end
+    local preWarpIsWake = false
+    if not nextZone then
+        nextZone = nextUnsampled
+    end
+    if not nextZone then
+        local wakeDisc = nil
+        local wakeDiscId = -1
+        local wakeReady = nil
+        local wakeReadyEma = -1
+        local wakeReadyId = -1
+        for _, cand in ipairs(candidates) do
+            local excluded = (cand and cand.id == zone.id)
+                or (isDualActive and cand and (cand.id == dp.zoneA.id or cand.id == dp.zoneB.id))
+            if cand and (not excluded) and CombatService.isZoneSafe(cand) and not isZoneSidestepped(cand.id, now) then
+                local yEntry = zoneYield[cand.id]
+                local samples = (yEntry and tonumber(yEntry.samples)) or 0
+                local lastProbed = tonumber(v3State.lastWakeProbedAt[cand.id]) or 0
+                local clearedAt = tonumber(blitzZoneClearedAt[cand.id]) or 0
+                local respawnSec = tonumber(v3State.zoneRespawnSec[cand.id]) or tonumber(tracker.respawnIntervals[cand.id]) or BLITZ_RESPAWN_COOLDOWN
+                local cid = tonumber(cand.id) or 0
+                if samples < 3 and (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 8.0)) then
+                    if cid > wakeDiscId then
+                        wakeDiscId = cid
+                        wakeDisc = cand
+                    end
+                elseif (lastProbed == 0 or (now - lastProbed) >= 2.0)
+                    and ((clearedAt > 0 and (now - clearedAt) >= (respawnSec - 0.5)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= respawnSec)))
+                then
+                    local ema = (yEntry and samples > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
+                    if ema > wakeReadyEma or (math.abs(ema - wakeReadyEma) <= 1e-9 and cid > wakeReadyId) then
+                        wakeReadyEma = ema
+                        wakeReadyId = cid
+                        wakeReady = cand
+                    end
+                end
+            end
+        end
+        local wakeTarget = wakeDisc or wakeReady
+        if wakeTarget then
+            nextZone = wakeTarget
+            preWarpIsWake = true
         end
     end
     if not nextZone or not nextZone.position then
@@ -3689,6 +3843,7 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
         v3State.zoneWasEmptyAt[zone.id] = now
     end
     v3State.emptyConfirmSinceAt = 0
+    v3State.clearDualPerchEmpty()
     local curKills = tonumber(State.mobKills) or 0
     local killsHere = (zoneVisitState.zoneId == zone.id) and math.max(0, curKills - (zoneVisitState.startKills or curKills)) or 0
     if blitzYieldState.zoneId == zone.id and killsHere > 0 and (tonumber(State.getStat("Shards")) or 0) > (tonumber(blitzYieldState.startShards) or 0) then
@@ -3707,6 +3862,15 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
     end
     resetZoneVisitState()
     v3State.preWarpCount = (tonumber(v3State.preWarpCount) or 0) + 1
+    if preWarpIsWake then
+        v3State.wakeProbeZoneId = nextZone.id
+        v3State.wakeProbeStartedAt = now
+        v3State.lastWakeProbedAt[nextZone.id] = now
+        v3State.wakeProbeCount = (tonumber(v3State.wakeProbeCount) or 0) + 1
+    else
+        v3State.wakeProbeZoneId = nil
+        v3State.wakeProbeStartedAt = 0
+    end
     currentZoneId = nextZone.id
     zoneArrivedAt = 0
     State.setCurrentZone(nextZone.label)
@@ -3992,10 +4156,12 @@ function CombatService.getSniperStats()
         retreats = tonumber(s.retreats) or 0,
         softDeadCount = softDeadCount,
         preWarpCount = tonumber(v3State.preWarpCount) or 0,
+        wakeProbeCount = tonumber(v3State.wakeProbeCount) or 0,
         spawnAnticipationCount = tonumber(v3State.spawnAnticipationCount) or 0,
         dualPerchPair = v3State.dualPerch and v3State.dualPerch.pairKey or nil,
         dualPerchMidpoint = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true) or false,
         dualPerchBench = v3State.dualPerchBench,
+        dualPerchUnsupported = v3State.dualPerch and v3State.dualPerch.unsupported or {},
         sphereSuppressed = v3State.lastSphereSuppressed == true,
     }
 end
@@ -4219,6 +4385,7 @@ function CombatService.step()
 
     if reason == "shard_blitz_idle" and (State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback())) then
         currentZoneId = zone.id
+        v3State.clearDualPerchEmpty()
         if Config.get("cb_stealth_mode") == true
             and Config.get("cb_stealth_witness_sidestep") == true
             and zone and zone.position
@@ -4258,7 +4425,7 @@ function CombatService.step()
 
     local mobs = nil
     local primaryMobs = nil
-    local isBlitzMode = (reason == "shard_blitz" or reason == "shard_blitz_fill" or reason == "shard_blitz_idle")
+    local isBlitzMode = (reason == "shard_blitz" or reason == "shard_blitz_fill" or reason == "shard_blitz_idle" or reason == "shard_blitz_wake")
     if isBlitzMode then
         sweepZoneId = nil
         if currentZoneId ~= nil and currentZoneId ~= zone.id then
@@ -4335,6 +4502,11 @@ function CombatService.step()
         endKillingIntent()
         activeMob = nil
         v3State.closeInActive = false
+        local dpCur = v3State.dualPerch
+        if dpCur and dpCur.zoneA and dpCur.zoneB and zone.id ~= dpCur.zoneA.id and zone.id ~= dpCur.zoneB.id then
+            v3State.clearDualPerchEmpty()
+            dpCur.activeMidpoint = false
+        end
     end
     if currentZoneId ~= zone.id then
         blitzZoneEnteredAt = os.clock()
@@ -4447,6 +4619,25 @@ function CombatService.step()
         endKillingIntent()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
+        if reason == "shard_blitz_wake" then
+            v3State.clearDualPerchEmpty()
+            v3State.emptyConfirmSinceAt = 0
+            zoneArrivedAt = 0
+            maintainCombatDumbbell()
+            local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+            if State.getStat("BT") <= (tonumber(zone.fs) or 0) * 10 then
+                wakeHover = math.max(wakeHover, 42)
+            end
+            local wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
+            if type(Movement.clampToWorldBounds) == "function" then
+                wakeCf = Movement.clampToWorldBounds(wakeCf)
+            end
+            Movement.tpTo(wakeCf, { skyPlatform = true })
+            State.setCurrentZone(zone.label)
+            State.setCombatTarget("Blitz Wake")
+            State.setDoing("Blitz Wake: " .. zone.label, "Combat")
+            return true
+        end
         local now = os.clock()
         local hrp = State.getHRP()
         local distToZone = hrp and (hrp.Position - zone.position).Magnitude or math.huge
@@ -4536,6 +4727,7 @@ function CombatService.step()
             isZoneConfirmedCooling = true
         end
         if reason == "shard_blitz_idle" or isZoneConfirmedCooling then
+            v3State.clearDualPerchEmpty()
             if State.isDumbbellMobSync == true or (Config.get("tr_enabled") ~= true and TrainService.shouldCombatDumbbellFallback()) then
                 Movement.setNoclip(false)
                 zoneArrivedAt = 0
@@ -4593,6 +4785,8 @@ function CombatService.step()
     State.isCombatEngaged = true
     State.combatStance = stance
     v3State.lastIdleAnticipateZoneId = nil
+    v3State.wakeProbeZoneId = nil
+    v3State.wakeProbeStartedAt = 0
     TrainService.unequipTrainingLocks()
     TrainService.unequipChainIfNeeded()
     maintainCombatDumbbell()
@@ -4621,37 +4815,61 @@ function CombatService.step()
         end
         local mobsA = getZoneLiveMonstersByRadius(activeDualPair.zoneA)
         local mobsB = getZoneLiveMonstersByRadius(activeDualPair.zoneB)
-        local cdA = tracker.respawnIntervals[activeDualPair.zoneA.id] or BLITZ_RESPAWN_COOLDOWN
-        local cdB = tracker.respawnIntervals[activeDualPair.zoneB.id] or BLITZ_RESPAWN_COOLDOWN
-        if #mobsA == 0 then
-            if dp.emptySinceA == 0 then
-                dp.emptySinceA = nowDp
-            elseif (nowDp - dp.emptySinceA) > (cdA + 1.2) then
-                dp.unsupported[activeDualPair.pairKey] = true
-                dp.pairKey = nil
+        local timeoutA = math.max(tonumber(v3State.zoneRespawnSec[activeDualPair.zoneA.id]) or 10.5, 12.0) + 4.0
+        local timeoutB = math.max(tonumber(v3State.zoneRespawnSec[activeDualPair.zoneB.id]) or 10.5, 12.0) + 4.0
+        if type(dp.unsupportedStrikes) ~= "table" then
+            dp.unsupportedStrikes = {}
+        end
+        if #mobsA > 0 and #mobsB > 0 then
+            dp.emptySinceA = 0
+            dp.emptySinceB = 0
+            dp.unsupportedStrikes[activeDualPair.pairKey] = 0
+        elseif dp.activeMidpoint == true then
+            if #mobsA == 0 and #mobsB > 0 then
+                if dp.emptySinceA == 0 then
+                    dp.emptySinceA = nowDp
+                elseif (nowDp - dp.emptySinceA) > timeoutA then
+                    local strikes = (tonumber(dp.unsupportedStrikes[activeDualPair.pairKey]) or 0) + 1
+                    dp.unsupportedStrikes[activeDualPair.pairKey] = strikes
+                    dp.emptySinceA = 0
+                    dp.emptySinceB = 0
+                    if strikes >= 3 then
+                        dp.unsupported[activeDualPair.pairKey] = true
+                        dp.pairKey = nil
+                        Watcher.recordAction("BLITZ", "Dual-perch fallback: " .. activeDualPair.pairKey .. " (3/3 timeouts at midpoint)")
+                        activeDualPair = nil
+                    else
+                        Watcher.recordAction("BLITZ", string.format("Dual-perch strike %d/3: %s", strikes, activeDualPair.pairKey))
+                    end
+                end
+            else
                 dp.emptySinceA = 0
-                dp.emptySinceB = 0
-                Watcher.recordAction("BLITZ", "Dual-perch fallback: " .. activeDualPair.pairKey .. " (no spawn at midpoint)")
-                activeDualPair = nil
+            end
+            if activeDualPair then
+                if #mobsB == 0 and #mobsA > 0 then
+                    if dp.emptySinceB == 0 then
+                        dp.emptySinceB = nowDp
+                    elseif (nowDp - dp.emptySinceB) > timeoutB then
+                        local strikes = (tonumber(dp.unsupportedStrikes[activeDualPair.pairKey]) or 0) + 1
+                        dp.unsupportedStrikes[activeDualPair.pairKey] = strikes
+                        dp.emptySinceA = 0
+                        dp.emptySinceB = 0
+                        if strikes >= 3 then
+                            dp.unsupported[activeDualPair.pairKey] = true
+                            dp.pairKey = nil
+                            Watcher.recordAction("BLITZ", "Dual-perch fallback: " .. activeDualPair.pairKey .. " (3/3 timeouts at midpoint)")
+                            activeDualPair = nil
+                        else
+                            Watcher.recordAction("BLITZ", string.format("Dual-perch strike %d/3: %s", strikes, activeDualPair.pairKey))
+                        end
+                    end
+                else
+                    dp.emptySinceB = 0
+                end
             end
         else
             dp.emptySinceA = 0
-        end
-        if activeDualPair then
-            if #mobsB == 0 then
-                if dp.emptySinceB == 0 then
-                    dp.emptySinceB = nowDp
-                elseif (nowDp - dp.emptySinceB) > (cdB + 1.2) then
-                    dp.unsupported[activeDualPair.pairKey] = true
-                    dp.pairKey = nil
-                    dp.emptySinceA = 0
-                    dp.emptySinceB = 0
-                    Watcher.recordAction("BLITZ", "Dual-perch fallback: " .. activeDualPair.pairKey .. " (no spawn at midpoint)")
-                    activeDualPair = nil
-                end
-            else
-                dp.emptySinceB = 0
-            end
+            dp.emptySinceB = 0
         end
         if activeDualPair then
             local neighborZone = (primaryZone.id == activeDualPair.zoneA.id) and activeDualPair.zoneB or activeDualPair.zoneA
@@ -4867,6 +5085,10 @@ function CombatService.destroy()
     v3State.preWarpHoldUntil = {}
     v3State.preWarpCount = 0
     v3State.spawnAnticipationCount = 0
+    v3State.wakeProbeZoneId = nil
+    v3State.wakeProbeStartedAt = 0
+    v3State.wakeProbeCount = 0
+    v3State.lastWakeProbedAt = {}
     v3State.lastSphereSuppressed = false
     v3State.lastIdleAnticipateZoneId = nil
     v3State.lastIdleAnticipateAt = 0
@@ -4897,6 +5119,7 @@ function CombatService.destroy()
         waveStartAt = 0,
         waveWasMidpoint = false,
         unsupported = {},
+        unsupportedStrikes = {},
     }
     sidesteppedZones = {}
     toggleSyncFn = nil
