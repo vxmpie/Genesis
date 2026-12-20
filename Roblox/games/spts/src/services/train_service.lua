@@ -102,6 +102,9 @@ local tsState = {
     cachedAuraVisible = false,
     lastF2pGuardAt = 0,
     lastF2pGuardApplied = nil,
+    respawnWalkedChar = nil,
+    respawnWalkUntil = 0,
+    respawnWalkCount = 0,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -3165,6 +3168,7 @@ end
 
 -- --- 24/7 Boot, IntroGui, RestartNotice & Server AFK Settings ---
 function TrainService.stepBootAndNotices()
+    TrainService.ensurePostRespawnWalk()
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     if not pg then
         return false
@@ -4282,8 +4286,38 @@ function TrainService.cleanupIfIdle()
     State.setActiveTrainStats(nil, nil)
 end
 
+function TrainService.ensurePostRespawnWalk()
+    local alive, char, _, hum = isCharAlive()
+    if not alive or not char or not hum then
+        return false
+    end
+    if tsState.respawnWalkedChar == char then
+        return false
+    end
+    tsState.respawnWalkedChar = char
+    tsState.respawnWalkUntil = os.clock() + 0.35
+    tsState.respawnWalkCount = (tonumber(tsState.respawnWalkCount) or 0) + 1
+    task.spawn(function()
+        pcall(function()
+            if hum and hum.Parent and hum.Health > 0 then
+                hum:Move(Vector3.new(1, 0, 0), false)
+                task.wait(0.28)
+                if hum and hum.Parent and hum.Health > 0 then
+                    hum:Move(Vector3.new(0, 0, 0), false)
+                end
+            end
+        end)
+    end)
+    return true
+end
+
+function TrainService.getRespawnWalkCount()
+    return tonumber(tsState.respawnWalkCount) or 0
+end
+
 -- --- Main Step ---
 function TrainService.step()
+    TrainService.ensurePostRespawnWalk()
     if Config.get("tr_enabled") ~= true then
         TrainService.cleanupIfIdle()
         return
@@ -4384,6 +4418,9 @@ function TrainService.destroy()
     tsState.lastFlyAttemptAt = 0
     tsState.lastFlyExitAt = 0
     lastInvisRefreshAt = 0
+    tsState.lastF2pGuardApplied = nil
+    tsState.respawnWalkedChar = nil
+    tsState.respawnWalkUntil = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = { lastFireAt = 0, attempts = {} }
     State.setActiveTrainStats(nil, nil, nil, nil)

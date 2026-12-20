@@ -3548,9 +3548,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src,
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4192,10 +4192,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.7.0"' in build_src
-        and "v7.7.0" in init_src
-        and '"v7.7.0"' in watcher_src
-        and "v7.7.0" in tab_sys_src,
+        and '"v7.8.0"' in build_src
+        and "v7.8.0" in init_src
+        and '"v7.8.0"' in watcher_src
+        and "v7.8.0" in tab_sys_src,
     )
 
 
@@ -4604,10 +4604,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -4677,10 +4677,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -4754,15 +4754,15 @@ def test_v7_0_2_anti_explosion_defense() -> None:
     check(
         "v7.0.2 #5: CombatService Blitz Wait elevates hover to >= 44 studs on damaging zones",
         'v3State.isSkySiegeZone(zone, State.getStat("BT"))' in blitz_wait_block
-        and 'Movement.hoverAbove(zone.position, math.max(tonumber(Config.get("cb_hover_height")) or 26, tonumber(v3State.SKY_SIEGE_ALT) or 105))' in blitz_wait_block,
+        and 'v3State.getSkySiegeOrbitPos(zone.position, nowIdle)' in blitz_wait_block,
     )
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -4833,10 +4833,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -4947,10 +4947,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -5038,10 +5038,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -5375,10 +5375,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -5418,7 +5418,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v7.7.0"' in sy_ui_src
+        and 'Text = "Verify v7.8.0"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5486,10 +5486,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in sy_ui_src,
+        '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in sy_ui_src,
     )
 
 
@@ -5638,7 +5638,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
 
     check(
         "v7.2.0 Phase 3: Verify v7.5.0 button, v720/v730/v740/v750 audit buckets & v7.5.0 version parity",
-        'Text = "Verify v7.7.0"' in tab_sys_src
+        'Text = "Verify v7.8.0"' in tab_sys_src
         and "v720 = collectV720Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
@@ -5646,11 +5646,11 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
         and "head9StealthNoFalsePositive" in verify_src
         and "piecewiseEtaValid" in verify_src
         and "clampToWorldBoundsAvailable" in verify_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in tab_sys_src
-        and 'or "v7.7.0"' in verify_src,
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
     )
 
 
@@ -5776,7 +5776,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
 
     check(
         "v7.5.0: Verify v7.5.0, v730/v740/v750 buckets, powerIntelSource fix & version parity",
-        'Text = "Verify v7.7.0"' in tab_sys_src
+        'Text = "Verify v7.8.0"' in tab_sys_src
         and "local function collectV730Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "local function collectV740Audit(" in verify_src
@@ -5784,11 +5784,11 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "local pwrIntelOk = (pwrSource ~= \"none\") or (lbCacheCount > 0) or (anyOtherPlayerDecoded == true)" in verify_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in tab_sys_src
-        and 'or "v7.7.0"' in verify_src,
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
     )
 
 
@@ -5868,12 +5868,12 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and "v740 = collectV740Audit(" in verify_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
-        and 'Text = "Verify v7.7.0"' in tab_sys_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in tab_sys_src
-        and 'or "v7.7.0"' in verify_src,
+        and 'Text = "Verify v7.8.0"' in tab_sys_src
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
     )
 
 
@@ -5958,19 +5958,19 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
     # 5. Verify v7.5.0 & version parity
     check(
         "v7.5.0 Release: Verify v7.5.0 button, v750 bucket & version parity",
-        'Text = "Verify v7.7.0"' in tab_sys_src
+        'Text = "Verify v7.8.0"' in tab_sys_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "visitedZoneCount" in verify_src
         and "wakeProbeCount" in verify_src
         and "dualPerchUnsupported" in verify_src
         and "leaderboardBoardCounts" in verify_src
-        and "VERIFY_V770" in verify_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in tab_sys_src
-        and 'or "v7.7.0"' in verify_src,
+        and "VERIFY_V780" in verify_src
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
     )
 
 
@@ -5995,12 +5995,12 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
         and "zoneBt > bt * 10" not in atk_block
         and "slamReflectBlockedCount" in combat_src
         and "function v3State.isSkySiegeZone(zone, bt)" in combat_src
-        and "SKY_SIEGE_ALT = 105" in combat_src
+        and "SKY_SIEGE_ALT = 115" in combat_src
         and "skySiegeActive = false" in combat_src
         and "skySiegeZoneId = nil" in combat_src
         and "and (not skySiege)" in atk_block
         and "skySiege" in pos_block
-        and "v3State.SKY_SIEGE_ALT" in pos_block
+        and "v3State.getSkySiegeOrbitPos(" in pos_block
         and "State.lastPreWarpAt = now" in combat_src
         and "State.lastPreWarpFromZone = zone and zone.label or nil" in combat_src
         and "skySiegeActive = v3State.skySiegeActive == true" in combat_src
@@ -6016,7 +6016,8 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
         and "lastGlobalWakeAt = 0" in combat_src
         and "local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 2.0" in combat_src
         and "math.max(respawnSec - 0.8, 5.0)" in combat_src
-        and "math.max(respawnSec, 10.0)" in combat_src
+        and "math.max(respawnSec - 0.6, 5.5)" in combat_src
+        and "(now - failedAt) >= 10.0" in combat_src
         and "v3State.lastGlobalWakeAt = now" in combat_src,
     )
 
@@ -6054,19 +6055,19 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
     # 5. Verify v7.6.0, v760 audit bucket & version parity
     check(
         "v7.6.0 Release: Verify v7.6.0 button, v760 bucket, immortalShieldZeroDeaths & version parity",
-        'Text = "Verify v7.7.0"' in tab_sys_src
+        'Text = "Verify v7.8.0"' in tab_sys_src
         and "local function collectV760Audit(" in verify_src
         and "v760 = collectV760Audit(" in verify_src
         and "immortalShieldZeroDeaths" in verify_src
         and "immortalShield" in verify_src
         and "tightBlitz" in verify_src
         and "armorCalibration" in verify_src
-        and "VERIFY_V770" in verify_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in tab_sys_src
-        and 'or "v7.7.0"' in verify_src,
+        and "VERIFY_V780" in verify_src
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
     )
 
 
@@ -6088,13 +6089,13 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
     prune_block = combat_src[prune_idx : combat_src.find("function CombatService.selectTargetZone(", prune_idx)] if prune_idx != -1 else ""
     check(
         "v7.7.0 Combat: SKY_SIEGE_ALT=105, unthrottled trySameTickPreWarp, 11.5s cap, 0.35 deep floor & 450 jitter",
-        "SKY_SIEGE_ALT = 105" in combat_src
-        and "skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 105" in combat_src
+        "SKY_SIEGE_ALT = 115" in combat_src
+        and "skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 115" in combat_src
         and "tonumber(v3State.SKY_SIEGE_ALT) or 44" not in combat_src
         and "(now - (v3State.lastGlobalWakeAt or 0)) >= 2.0" not in prewarp_block
         and "local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 2.0" in combat_src
         and "math.min(selectedMaxCd, 11.5) * 0.85" in prune_block
-        and "if candId <= (topZoneId - 4) then" in prune_block
+        and "if candId <= (topZoneId - 5) then" in prune_block
         and "passesFloor = (candRate >= yieldFloor)" in prune_block
         and "(pHrp.Position - myPos).Magnitude <= 450" in combat_src,
     )
@@ -6111,26 +6112,91 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
         and "remoteBindState.lastEventLogAt" in dodge_src,
     )
 
-    # 3. Verify v7.7.0 button, v770 audit bucket & version parity
+    # 3. Verify v7.8.0 button, v770 audit bucket & version parity
     check(
-        "v7.7.0 Release: Verify v7.7.0 button, v770 bucket & version parity",
-        'Text = "Verify v7.7.0"' in tab_sys_src
+        "v7.7.0 Release: Verify v7.8.0 button, v770 bucket & version parity",
+        'Text = "Verify v7.8.0"' in tab_sys_src
         and "local function collectV770Audit(" in verify_src
         and "v770 = collectV770Audit(" in verify_src
         and "zeroDeathShield" in verify_src
         and "hyperBlitz" in verify_src
         and "frostWraithReadiness" in verify_src
-        and "VERIFY_V770" in verify_src
-        and '"version": "v7.7.0"' in build_src
-        and "Genesis Hub SPTS v7.7.0 initialized" in init_src
-        and 'or "v7.7.0"' in watcher_src
-        and 'or "v7.7.0"' in tab_sys_src
-        and 'or "v7.7.0"' in verify_src,
+        and "VERIFY_V780" in verify_src
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
+    )
+
+
+def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
+    dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_DIR / "src" / "services" / "train_service.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_DIR / "src" / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_DIR / "src" / "watcher.lua").read_text(encoding="utf-8")
+
+    # 1. Lateral perpendicular MobBeam dodge
+    check(
+        "v7.8.0 Dodge: lateral perpendicular MobBeam/isPenetrating sidestep (32 studs)",
+        'if reason == "MobBeam" or isPenetrating == true then' in dodge_src
+        and "Vector3.new(-dz, 0, dx).Unit * sign" in dodge_src
+        and "perp.X * 32" in dodge_src
+        and "perp.Z * 32" in dodge_src
+        and "ty + 115" in dodge_src,
+    )
+
+    # 2. Orbiting Sky Siege, true-respawn Z6/Z5 cycle, and Quad-Stat Idle BT Injection
+    check(
+        "v7.8.0 Combat: Orbiting Sky Siege (Y+115, R=48), emptyWakeFailedAt, Z5 idle-fill & Idle BT Dip",
+        "SKY_SIEGE_ALT = 115" in combat_src
+        and "skySiegeOrbitRadius = 48" in combat_src
+        and "function v3State.getSkySiegeOrbitPos(" in combat_src
+        and "emptyWakeFailedAt = {}" in combat_src
+        and "v3State.emptyWakeFailedAt[v3State.wakeProbeZoneId] = now" in combat_src
+        and "local normalCadence = math.max(respawnSec - 0.6, 5.5)" in combat_src
+        and "if candId <= (topZoneId - 5) then" in combat_src
+        and "function v3State.resolveBestZeroDmgBtSpot()" in combat_src
+        and "function v3State.isBtSpotSafeFromPlayers(" in combat_src
+        and "idleBtDipCount = tonumber(v3State.idleBtDipCount) or 0" in combat_src
+        and "idleBtDipSec = tonumber(v3State.idleBtDipSec) or 0" in combat_src,
+    )
+
+    # 3. Post-respawn micro-walk inside tsState (0 new top-level locals)
+    train_locals = len([l for l in train_src.splitlines() if l.startswith("local ")])
+    check(
+        "v7.8.0 Train: ensurePostRespawnWalk/getRespawnWalkCount inside tsState (<160 top-level locals)",
+        "respawnWalkedChar = nil" in train_src
+        and "respawnWalkCount = 0" in train_src
+        and "function TrainService.ensurePostRespawnWalk()" in train_src
+        and "function TrainService.getRespawnWalkCount()" in train_src
+        and "hum:Move(Vector3.new(1, 0, 0), false)" in train_src
+        and train_locals < 160,
+    )
+
+    # 4. Verify v7.8.0 button, sniperCatalog.zones fix, v780 bucket & version parity
+    check(
+        "v7.8.0 Release: Verify v7.8.0, sniperCatalog.zones fix, v780 bucket & version parity",
+        'Text = "Verify v7.8.0"' in tab_sys_src
+        and 'sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0' in verify_src
+        and "v780 = collectV780Audit(" in verify_src
+        and "godmodeShield = {" in verify_src
+        and "quadFarm = {" in verify_src
+        and "VERIFY_V780" in verify_src
+        and '"version": "v7.8.0"' in build_src
+        and "Genesis Hub SPTS v7.8.0 initialized" in init_src
+        and 'or "v7.8.0"' in watcher_src
+        and 'or "v7.8.0"' in tab_sys_src
+        and 'or "v7.8.0"' in verify_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.7.0 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.8.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -6211,6 +6277,7 @@ def main() -> int:
     test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel()
     test_v7_6_0_immortal_zone9_shield_and_tight_blitz()
     test_v7_7_0_apex_zero_death_and_unthrottled_prewarp()
+    test_v7_8_0_quad_farm_godmode_and_beam_dodge()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

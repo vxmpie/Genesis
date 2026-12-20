@@ -112,7 +112,15 @@ local v3State = {
     slamReflectBlockedCount = 0,
     skySiegeActive = false,
     skySiegeZoneId = nil,
-    SKY_SIEGE_ALT = 105,
+    SKY_SIEGE_ALT = 115,
+    skySiegeOrbitAngle = 0,
+    skySiegeOrbitRadius = 48,
+    idleBtDipActive = false,
+    idleBtDipStartedAt = 0,
+    idleBtDipCount = 0,
+    idleBtDipSec = 0,
+    idleBtAreaLabel = nil,
+    emptyWakeFailedAt = {},
     lastSphereSuppressed = false,
     lastIdleAnticipateZoneId = nil,
     lastIdleAnticipateAt = 0,
@@ -441,6 +449,13 @@ function CombatService.cleanupIfIdle()
     v3State.lastGlobalWakeAt = 0
     v3State.skySiegeActive = false
     v3State.skySiegeZoneId = nil
+    v3State.skySiegeOrbitAngle = 0
+    if v3State.idleBtDipActive and (v3State.idleBtDipStartedAt or 0) > 0 then
+        v3State.idleBtDipSec = (tonumber(v3State.idleBtDipSec) or 0) + math.max(0, os.clock() - v3State.idleBtDipStartedAt)
+    end
+    v3State.idleBtDipActive = false
+    v3State.idleBtDipStartedAt = 0
+    v3State.idleBtAreaLabel = nil
     v3State.dualWaveStartAt = 0
     v3State.dualWavePairKey = nil
     v3State.dualWaveWasMidpoint = false
@@ -1840,7 +1855,7 @@ local function pruneBlitzSafeZones(safeZones)
         local dueForReprobe = (candId >= (topZoneId - 2)) and ((now - (cand.entry.lastSampleAt or 0)) >= 180)
         local hasIdleCapacity = selectedClearSec < (math.min(selectedMaxCd, 11.5) * 0.85)
         local passesFloor = false
-        if candId <= (topZoneId - 4) then
+        if candId <= (topZoneId - 5) then
             passesFloor = (candRate >= yieldFloor)
         elseif hasIdleCapacity then
             passesFloor = (candRate >= negligibleFloor)
@@ -2105,6 +2120,7 @@ function CombatService.selectTargetZone(readOnly)
                         tracker.waveRespawnIntervals[z.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
                     end
                     blitzZoneClearedAt[z.id] = nil
+                    v3State.emptyWakeFailedAt[z.id] = nil
                 end
                 local better, ts = isBetterBlitzZone(z, bestLive, bestLiveVisitedAt, adaptiveYield)
                 if better then
@@ -2128,13 +2144,19 @@ function CombatService.selectTargetZone(readOnly)
             return bestLive, "shard_blitz"
         end
 
-        if v3State.wakeProbeZoneId ~= nil and (now - (v3State.wakeProbeStartedAt or 0)) < 0.45 then
-            local heldWake = findZoneById(safeZones, v3State.wakeProbeZoneId)
-            if heldWake and CombatService.isZoneSafe(heldWake) then
-                if not readOnly then
-                    v3State.clearDualPerchEmpty()
+        if v3State.wakeProbeZoneId ~= nil then
+            if (now - (v3State.wakeProbeStartedAt or 0)) < 0.45 then
+                local heldWake = findZoneById(safeZones, v3State.wakeProbeZoneId)
+                if heldWake and CombatService.isZoneSafe(heldWake) then
+                    if not readOnly then
+                        v3State.clearDualPerchEmpty()
+                    end
+                    return heldWake, "shard_blitz_wake"
                 end
-                return heldWake, "shard_blitz_wake"
+            elseif not readOnly then
+                v3State.emptyWakeFailedAt[v3State.wakeProbeZoneId] = now
+                v3State.wakeProbeZoneId = nil
+                v3State.wakeProbeStartedAt = 0
             end
         end
 
@@ -2146,9 +2168,11 @@ function CombatService.selectTargetZone(readOnly)
                 if z and CombatService.isZoneSafe(z) then
                     local yEntry = zoneYield[z.id]
                     local samples = (yEntry and tonumber(yEntry.samples)) or 0
-                    local respawnSec = math.max(tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or 10.0, 8.0)
+                    local respawnSec = math.max(tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or 10.0, 6.0)
                     local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
-                    if samples < 3 and (lastProbed == 0 or (now - lastProbed) >= respawnSec) then
+                    local failedAt = tonumber(v3State.emptyWakeFailedAt[z.id]) or 0
+                    local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 10.0)
+                    if samples < 3 and emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= respawnSec) then
                         if (tonumber(z.id) or 0) > bestDiscoveryId then
                             bestDiscoveryId = tonumber(z.id) or 0
                             bestDiscovery = z
@@ -2167,9 +2191,12 @@ function CombatService.selectTargetZone(readOnly)
                     local clearedAt = tonumber(blitzZoneClearedAt[z.id]) or 0
                     local respawnSec = tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or BLITZ_RESPAWN_COOLDOWN
                     local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
-                    local notTooSoon = (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 10.0))
+                    local failedAt = tonumber(v3State.emptyWakeFailedAt[z.id]) or 0
+                    local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 10.0)
+                    local normalCadence = math.max(respawnSec - 0.6, 5.5)
+                    local notTooSoon = emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= normalCadence)
                     local readyByClear = (clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0))
-                    local readyByProbe = (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 10.0)))
+                    local readyByProbe = (clearedAt == 0 and emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= normalCadence))
                     if notTooSoon and (readyByClear or readyByProbe) then
                         local yEntry = zoneYield[z.id]
                         local ema = (yEntry and (yEntry.samples or 0) > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
@@ -2419,6 +2446,104 @@ function v3State.isSkySiegeZone(zone, bt)
     return zoneFs > 0 and curBt <= (zoneFs * 10)
 end
 
+function v3State.getSkySiegeOrbitPos(centerPos, now)
+    local t = tonumber(now) or os.clock()
+    local alt = tonumber(v3State.SKY_SIEGE_ALT) or 115
+    local radius = tonumber(v3State.skySiegeOrbitRadius) or 48
+    local angle = (t * 2.2) % (math.pi * 2)
+    v3State.skySiegeOrbitAngle = angle
+    local rawPos = Vector3.new(
+        centerPos.X + math.cos(angle) * radius,
+        centerPos.Y + alt,
+        centerPos.Z + math.sin(angle) * radius
+    )
+    if type(Movement.clampToWorldBounds) == "function" then
+        local clampedCf = Movement.clampToWorldBounds(CFrame.new(rawPos))
+        return clampedCf.Position
+    end
+    return rawPos
+end
+
+function v3State.exitIdleBtDip(now)
+    if v3State.idleBtDipActive then
+        local t = tonumber(now) or os.clock()
+        if (v3State.idleBtDipStartedAt or 0) > 0 then
+            v3State.idleBtDipSec = (tonumber(v3State.idleBtDipSec) or 0) + math.max(0, t - v3State.idleBtDipStartedAt)
+        end
+        v3State.idleBtDipActive = false
+        v3State.idleBtDipStartedAt = 0
+        v3State.idleBtAreaLabel = nil
+    end
+end
+
+function v3State.resolveBestZeroDmgBtSpot()
+    local areas = Registry.getTrainingAreas("BT")
+    if type(areas) ~= "table" or #areas == 0 then
+        return nil
+    end
+    local bt = tonumber(State.getStat("BT")) or 0
+    local mq = tonumber(State.getMainQuestNo and State.getMainQuestNo() or State.getStat("MainQuestNo")) or 0
+    local best = nil
+    local bestGive = -1
+    for _, area in ipairs(areas) do
+        if type(area) == "table" and area.verified == true and area.part then
+            local req = tonumber(area.reqStat) or tonumber(area.req) or 0
+            local reqMq = tonumber(area.reqMainQuest) or tonumber(area.reqMq) or 0
+            local dmg = tonumber(area.damage) or tonumber(area.dmg) or 0
+            local give = tonumber(area.give) or 0
+            local unlocked = (bt >= req) and (mq >= reqMq)
+            if unlocked and type(Registry.canUseTrainingArea) == "function" then
+                unlocked = Registry.canUseTrainingArea(area, "BT")
+            end
+            local zeroDmgSafe = (dmg <= 0) or (bt >= (dmg * 10))
+            if unlocked and zeroDmgSafe and give >= bestGive then
+                bestGive = give
+                best = area
+            end
+        end
+    end
+    if not best or not best.part then
+        return nil
+    end
+    local pos = best.part.Position
+    local cf = best.part.CFrame
+    if type(Movement.clampToWorldBounds) == "function" then
+        cf = Movement.clampToWorldBounds(cf)
+        pos = cf.Position
+    end
+    return {
+        area = best,
+        label = tostring(best.label or best.name or "BT Zone"),
+        pos = pos,
+        cframe = cf,
+        give = bestGive,
+    }
+end
+
+function v3State.isBtSpotSafeFromPlayers(spotPos)
+    if not spotPos then
+        return false
+    end
+    if Config.get("surv_prox_farm_enabled") ~= true and Config.get("surv_prox_train_enabled") ~= true then
+        return true
+    end
+    local lp = Players.LocalPlayer
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp and plr.Character then
+            local isFriend = (type(State.isFriendCached) == "function" and State.isFriendCached(plr, false)) == true
+            local isAlly = (type(KillLogService.isAllySquadMember) == "function" and KillLogService.isAllySquadMember(plr)) == true
+            if (not isFriend) and (not isAlly) then
+                local pHrp = plr.Character:FindFirstChild("HumanoidRootPart")
+                local pHum = plr.Character:FindFirstChildOfClass("Humanoid")
+                if pHum and pHum.Health > 0 and pHrp and (pHrp.Position - spotPos).Magnitude <= 160 then
+                    return false
+                end
+            end
+        end
+    end
+    return true
+end
+
 local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
         return "Hover Above"
@@ -2516,12 +2641,14 @@ local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege)
         return Movement.tpTo(cf, { skyPlatform = true }), cf
     end
     local height = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
-    if skySiege then
-        height = math.max(height, tonumber(v3State.SKY_SIEGE_ALT) or 105)
-    end
     Movement.setNoclip(false)
-    local standPos = pos + Vector3.new(0, height, 0)
-    if hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
+    local standPos
+    if skySiege then
+        standPos = v3State.getSkySiegeOrbitPos(pos, os.clock())
+    else
+        standPos = pos + Vector3.new(0, height, 0)
+    end
+    if (not skySiege) and hazards and hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
         local hazDir = getNearestHazardDir(pos, hazards) or hazards.nearestVec
         if hazDir then
             local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
@@ -3842,16 +3969,20 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
                 local yEntry = zoneYield[cand.id]
                 local samples = (yEntry and tonumber(yEntry.samples)) or 0
                 local lastProbed = tonumber(v3State.lastWakeProbedAt[cand.id]) or 0
+                local failedAt = tonumber(v3State.emptyWakeFailedAt[cand.id]) or 0
+                local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 10.0)
                 local clearedAt = tonumber(blitzZoneClearedAt[cand.id]) or 0
                 local respawnSec = tonumber(v3State.zoneRespawnSec[cand.id]) or tonumber(tracker.respawnIntervals[cand.id]) or BLITZ_RESPAWN_COOLDOWN
+                local normalCadence = math.max(respawnSec - 0.6, 5.5)
                 local cid = tonumber(cand.id) or 0
-                if samples < 3 and (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 10.0)) then
+                if samples < 3 and emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= normalCadence) then
                     if cid > wakeDiscId then
                         wakeDiscId = cid
                         wakeDisc = cand
                     end
-                elseif (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 10.0))
-                    and ((clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= math.max(respawnSec, 10.0))))
+                elseif emptyBackoffOk
+                    and (lastProbed == 0 or (now - lastProbed) >= normalCadence)
+                    and ((clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= normalCadence)))
                 then
                     local ema = (yEntry and samples > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
                     if ema > wakeReadyEma or (math.abs(ema - wakeReadyEma) <= 1e-9 and cid > wakeReadyId) then
@@ -3921,11 +4052,13 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
     State.setCurrentZone(nextZone.label)
     State.lastPreWarpAt = now
     State.lastPreWarpFromZone = zone and zone.label or nil
-    local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+    local targetCf
     if v3State.isSkySiegeZone(nextZone, State.getStat("BT")) then
-        hoverH = math.max(hoverH, tonumber(v3State.SKY_SIEGE_ALT) or 105)
+        targetCf = CFrame.new(v3State.getSkySiegeOrbitPos(nextZone.position, now))
+    else
+        local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+        targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
     end
-    local targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
     if type(Movement.clampToWorldBounds) == "function" then
         targetCf = Movement.clampToWorldBounds(targetCf)
     end
@@ -4215,7 +4348,11 @@ function CombatService.getSniperStats()
         sphereSuppressed = v3State.lastSphereSuppressed == true,
         skySiegeActive = v3State.skySiegeActive == true,
         skySiegeZoneId = v3State.skySiegeZoneId,
-        skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 105,
+        skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 115,
+        skySiegeOrbitRadius = tonumber(v3State.skySiegeOrbitRadius) or 48,
+        idleBtDipActive = v3State.idleBtDipActive == true,
+        idleBtDipCount = tonumber(v3State.idleBtDipCount) or 0,
+        idleBtDipSec = tonumber(v3State.idleBtDipSec) or 0,
         slamReflectBlockedCount = tonumber(v3State.slamReflectBlockedCount) or 0,
     }
 end
@@ -4465,11 +4602,48 @@ function CombatService.step()
         resetBlitzYieldSnapshot()
         resetZoneVisitState()
         maintainCombatDumbbell()
+        local nowIdle = os.clock()
+        local nextSpawnIn = nil
+        for _, kz in ipairs(v3State.lastBlitzSafeZones or {}) do
+            if kz and kz.id then
+                local clr = tonumber(blitzZoneClearedAt[kz.id]) or 0
+                if clr > 0 then
+                    local eta = (clr + (tonumber(v3State.zoneRespawnSec[kz.id]) or 10.0)) - nowIdle
+                    if nextSpawnIn == nil or eta < nextSpawnIn then
+                        nextSpawnIn = eta
+                    end
+                end
+            end
+        end
+        local minBtHold = v3State.idleBtDipActive and 1.2 or 2.2
+        local canDipBt = nextSpawnIn ~= nil
+            and nextSpawnIn >= minBtHold
+            and State.getHpPercent() >= 95
+            and (not State.isEvading)
+            and (not State.isUltraInstinctDodging)
+            and (Config.get("tr_enabled") == true or State.isDumbbellMobSync == true)
+        local btSpot = canDipBt and v3State.resolveBestZeroDmgBtSpot() or nil
+        if btSpot and v3State.isBtSpotSafeFromPlayers(btSpot.pos) then
+            if not v3State.idleBtDipActive then
+                v3State.idleBtDipActive = true
+                v3State.idleBtDipStartedAt = nowIdle
+                v3State.idleBtDipCount = (tonumber(v3State.idleBtDipCount) or 0) + 1
+            end
+            v3State.idleBtAreaLabel = btSpot.label
+            v3State.skySiegeActive = false
+            v3State.skySiegeZoneId = nil
+            Movement.tpTo(btSpot.cframe, { skyPlatform = false })
+            State.setCurrentZone(btSpot.label)
+            State.setCombatTarget("Idle BT+FS Dip")
+            State.setDoing("Blitz Idle BT+FS: " .. tostring(btSpot.label), "Combat")
+            return true
+        end
+        v3State.exitIdleBtDip(nowIdle)
         local waitStance = resolveEffectiveStance(zone, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", (snap and snap.fs) or State.getStat("FS"), (snap and snap.pp) or State.getStat("PP"))
         if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
             v3State.skySiegeActive = true
             v3State.skySiegeZoneId = zone.id
-            Movement.hoverAbove(zone.position, math.max(tonumber(Config.get("cb_hover_height")) or 26, tonumber(v3State.SKY_SIEGE_ALT) or 105))
+            Movement.tpTo(CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, nowIdle)), { skyPlatform = true })
         else
             v3State.skySiegeActive = false
             v3State.skySiegeZoneId = nil
@@ -4680,15 +4854,18 @@ function CombatService.step()
         State.isCombatEngaged = false
         State.combatStance = "Idle"
         if reason == "shard_blitz_wake" then
+            v3State.exitIdleBtDip(os.clock())
             v3State.clearDualPerchEmpty()
             v3State.emptyConfirmSinceAt = 0
             zoneArrivedAt = 0
             maintainCombatDumbbell()
-            local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+            local wakeCf
             if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
-                wakeHover = math.max(wakeHover, tonumber(v3State.SKY_SIEGE_ALT) or 105)
+                wakeCf = CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, os.clock()))
+            else
+                local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+                wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
             end
-            local wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
             if type(Movement.clampToWorldBounds) == "function" then
                 wakeCf = Movement.clampToWorldBounds(wakeCf)
             end
@@ -4708,6 +4885,7 @@ function CombatService.step()
         if isBlitzMode and (reason == "shard_blitz" or reason == "shard_blitz_fill") and blitzZoneClearedAt[zone.id] ~= nil then
             if (now - blitzZoneClearedAt[zone.id]) >= respawnCd then
                 blitzZoneClearedAt[zone.id] = nil
+                v3State.emptyWakeFailedAt[zone.id] = nil
                 zoneClearedAt[zone.id] = nil
             end
         end
@@ -4831,7 +5009,9 @@ function CombatService.step()
         end
         v3State.zoneWasEmptyAt[zone.id] = nil
     end
+    v3State.exitIdleBtDip(os.clock())
     blitzZoneClearedAt[zone.id] = nil
+    v3State.emptyWakeFailedAt[zone.id] = nil
     if zoneVisitState.zoneId ~= zone.id then
         zoneVisitState.zoneId = zone.id
         zoneVisitState.startKills = tonumber(State.mobKills) or 0
@@ -5153,6 +5333,13 @@ function CombatService.destroy()
     v3State.slamReflectBlockedCount = 0
     v3State.skySiegeActive = false
     v3State.skySiegeZoneId = nil
+    v3State.skySiegeOrbitAngle = 0
+    v3State.idleBtDipActive = false
+    v3State.idleBtDipStartedAt = 0
+    v3State.idleBtDipCount = 0
+    v3State.idleBtDipSec = 0
+    v3State.idleBtAreaLabel = nil
+    v3State.emptyWakeFailedAt = {}
     v3State.lastSphereSuppressed = false
     v3State.lastIdleAnticipateZoneId = nil
     v3State.lastIdleAnticipateAt = 0

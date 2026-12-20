@@ -409,7 +409,31 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     State.recordMobDodge()
 
     local evadePos
-    if threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
+    if reason == "MobBeam" or isPenetrating == true then
+        local myPos = myHrp.Position
+        local tx = threatPos and threatPos.X or myPos.X
+        local ty = threatPos and threatPos.Y or myPos.Y
+        local tz = threatPos and threatPos.Z or myPos.Z
+        local dx = myPos.X - tx
+        local dz = myPos.Z - tz
+        local horizMag = math.sqrt(dx * dx + dz * dz)
+        local dodgeCount = (type(State.getMobDodgeCount) == "function" and tonumber(State.getMobDodgeCount())) or (tonumber(State.mobDodgeCount) or 0)
+        local sign = (dodgeCount % 2 == 0) and 1 or -1
+        local perp
+        if horizMag < 1 then
+            local rv = myHrp.CFrame.RightVector
+            local flatR = Vector3.new(rv.X, 0, rv.Z)
+            if flatR.Magnitude >= 0.05 then
+                perp = flatR.Unit * sign
+            else
+                perp = Vector3.new(sign, 0, 0)
+            end
+        else
+            perp = Vector3.new(-dz, 0, dx).Unit * sign
+        end
+        local targetY = math.max(myPos.Y + 4, ty + 115)
+        evadePos = Vector3.new(myPos.X + perp.X * 32, targetY, myPos.Z + perp.Z * 32)
+    elseif threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
         local maxHoverY = math.max(threatPos.Y + 54, myHrp.Position.Y + 28)
         local nextY = math.min(myHrp.Position.Y + 22, maxHoverY)
         if nextY <= myHrp.Position.Y + 2 then

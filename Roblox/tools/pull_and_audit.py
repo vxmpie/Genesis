@@ -585,7 +585,7 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     passed = int(verify_data.get("passed") or 0)
     failed = int(verify_data.get("failed") or 0)
     checks = verify_data.get("summaryChecks") or []
-    print(f"=== Genesis SPTS Verify v7.7.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
+    print(f"=== Genesis SPTS Verify v7.8.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
     print(f"Overall: {passed} passed, {failed} failed")
     for ch in checks:
         if isinstance(ch, dict):
@@ -623,6 +623,16 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
         print(f"v7.2.0 P3: sniperZones={len(sc_zones)} eligible={sc_eligible} swordRain={sc.get('swordRainUnlocked')} specials={sc.get('specialCount')} clampOk={v3.get('clampToWorldBoundsAvailable')}")
         if pw_summary:
             print(f"v7.2.0 ETA: {pw_summary}")
+    v780 = verify_data.get("v780") or {}
+    if v780:
+        gs = v780.get("godmodeShield") or {}
+        qf = v780.get("quadFarm") or {}
+        sr = qf.get("sessionRates") or {}
+        fw = v780.get("frostWraithReadiness") or {}
+        unsup = qf.get("dualPerchUnsupported") or {}
+        print(f"v7.8.0 Shield: alt={gs.get('skySiegeAlt')} orbitR={gs.get('skySiegeOrbitRadius')} mobDodge={gs.get('mobDodgeCount')} lastDodge={gs.get('lastDodgeReason')} respawnWalk={gs.get('respawnWalkCount')} deaths={gs.get('deaths')} grief={gs.get('griefDeaths')}")
+        print(f"v7.8.0 QuadFarm: btDip={qf.get('idleBtDipActive')}/{qf.get('idleBtDipCount')} ({qf.get('idleBtDipSec')}s) visited={qf.get('visitedZoneCount')} {qf.get('visitedZoneIds')} preWarp={qf.get('preWarpCount')} wakeProbes={qf.get('wakeProbeCount')} spawnAnt={qf.get('spawnAnticipationCount')} unsup={list(unsup.keys()) if isinstance(unsup, dict) else []} FS={sr.get('FS')} BT={sr.get('BT')} PP={sr.get('PP')} Shards={sr.get('Shards')} Kills={sr.get('Kills')} rpm={qf.get('remotesPerMin')}")
+        print(f"v7.8.0 FrostWraith: fsPct={fw.get('fsTarget100SxPct')} specials={fw.get('unlockedSpecialSkills')} sniperCatalog={fw.get('sniperCatalogCount')}")
     v770 = verify_data.get("v770") or {}
     if v770:
         zds = v770.get("zeroDeathShield") or {}
@@ -681,7 +691,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.7.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.8.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")
