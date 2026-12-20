@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.1.1",
-    commit = "d25362d",
-    builtAt = "2026-12-20 09:17",
+    version = "v7.2.0",
+    commit = "1a64284",
+    builtAt = "2026-12-20 09:29",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "1a64284", date = "2026-12-20", message = "feat(spts): v7.2.0 Phase 3 sniper, auto-weave, piecewise ETA, and Verify v7.2.0" },
+        { hash = "1bb0dd1", date = "2026-12-20", message = "chore(spts): rebuild main.lua for v7.2.0 Phase 2 (d25362d)" },
         { hash = "d25362d", date = "2026-12-20", message = "feat(spts): v7.2.0 Phase 2 hyper-blitz pre-warp, ranged dual-perch, and dumbbell heartbeat" },
         { hash = "c0d2b06", date = "2026-12-20", message = "chore(spts): rebuild main.lua for v7.2.0 Phase 1 (c7a4f78)" },
         { hash = "c7a4f78", date = "2026-12-20", message = "fix(spts): v7.2.0 Phase 1 safety, Head9/10-proof stealth, power intel, and ChromeSanity" },
         { hash = "b34f5ce", date = "2026-12-20", message = "build(spts): rebuild main.lua bundle for v7.1.1 (f24c9ce)" },
         { hash = "f24c9ce", date = "2026-12-20", message = "fix(spts): v7.1.1 dumbbell spam loop, blitz idle-fill pruning, power decode & verify harness" },
         { hash = "d9f4e5a", date = "2026-12-20", message = "feat(spts): add Verify v1.35 Phase 1-5 live verification harness and --verify-only pull mode" },
-        { hash = "b418ed4", date = "2026-12-20", message = "build(spts): rebuild main.lua for v7.1.0" },
-        { hash = "482de08", date = "2026-12-20", message = "feat(spts): v7.1.0 Phase 5 predictive combat and glass-cannon sniper" },
     },
 }
 end
@@ -11133,7 +11133,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.1.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.2.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13639,48 +13639,43 @@ function Registry.getLiveEventsSnapshot()
 end
 
 -- --- Step-Function Training Breakpoints ---
-function Registry.getNextTrainingBreakpoint(statCode)
+local function collectTrainingTiers(statCode)
     local stat = tostring(statCode or "")
-    local curVal = tonumber(State.getStat(stat)) or 0
     local mq = tonumber(State.getStat("MainQuestNo")) or 0
-    local curGive = 1
-    local bestNext = nil
+    local tiers = {}
 
-    local function consider(req, give, reqMq, label)
+    local function pushTier(req, give, reqMq, label)
         local r = tonumber(req) or 0
         local g = tonumber(give) or 0
         local m = tonumber(reqMq) or 0
-        if g <= 0 then
+        if g <= 0 or mq < m then
             return
         end
-        if mq >= m and curVal >= r then
-            if g > curGive then
-                curGive = g
-            end
-        elseif mq >= m and r > curVal then
-            if (not bestNext) or r < bestNext.req or (r == bestNext.req and g > bestNext.give) then
-                bestNext = { req = r, give = g, label = tostring(label or stat) }
-            end
-        end
+        table.insert(tiers, {
+            req = r,
+            give = g,
+            reqMq = m,
+            label = tostring(label or stat),
+        })
     end
 
     if stat == "FS" then
         local areas = Registry.getTrainingAreas("FS")
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
             end
         end
         local dumbbells = Registry.getDumbbells()
         for _, db in ipairs(dumbbells) do
-            consider(db.reqStat, db.give, db.reqMainQuest, db.label)
+            pushTier(db.reqStat, db.give, db.reqMainQuest, db.label)
         end
     elseif stat == "BT" then
         local areas = Registry.getTrainingAreas("BT")
         local verifiedAreas = {}
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
                 if mq >= (tonumber(area.reqMainQuest) or 0) then
                     table.insert(verifiedAreas, area)
                 end
@@ -13700,17 +13695,17 @@ function Registry.getNextTrainingBreakpoint(statCode)
                     local stepReq = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
                     local stepGive = chGive * (giveGrowth ^ math.max(0, vIdx - 1))
                     local stepLabel = string.format("%s + %s", tostring(area.name or ("BT #" .. tostring(vIdx))), tostring(ch.label or ("Chain #" .. tostring(ch.id))))
-                    consider(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
+                    pushTier(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
                 end
             else
-                consider(baseReq, chGive, chReqMq, ch.label)
+                pushTier(baseReq, chGive, chReqMq, ch.label)
             end
         end
     elseif stat == "PP" then
         local areas = Registry.getTrainingAreas("PP")
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
             end
         end
     elseif stat == "MS" or stat == "JF" then
@@ -13719,10 +13714,41 @@ function Registry.getNextTrainingBreakpoint(statCode)
             local req = (stat == "MS") and (tonumber(w.reqMS) or tonumber(w.reqStat) or 0) or (tonumber(w.reqJF) or tonumber(w.reqStat) or 0)
             local tierId = tonumber(w.id) or 0
             local give = (tierId > 0) and (2 ^ tierId) or 1
-            consider(req, give, 0, w.label)
+            pushTier(req, give, 0, w.label)
         end
     else
         return nil
+    end
+
+    table.sort(tiers, function(a, b)
+        if a.req ~= b.req then
+            return a.req < b.req
+        end
+        return a.give > b.give
+    end)
+    return tiers
+end
+
+function Registry.getNextTrainingBreakpoint(statCode)
+    local stat = tostring(statCode or "")
+    local tiers = collectTrainingTiers(stat)
+    if not tiers then
+        return nil
+    end
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local curGive = 1
+    local bestNext = nil
+
+    for _, t in ipairs(tiers) do
+        if curVal >= t.req then
+            if t.give > curGive then
+                curGive = t.give
+            end
+        elseif t.req > curVal then
+            if (not bestNext) or t.req < bestNext.req or (t.req == bestNext.req and t.give > bestNext.give) then
+                bestNext = { req = t.req, give = t.give, label = t.label }
+            end
+        end
     end
 
     if not bestNext or bestNext.req <= curVal or bestNext.give <= curGive then
@@ -13739,6 +13765,77 @@ function Registry.getNextTrainingBreakpoint(statCode)
         curGive = curGive,
         nextGive = bestNext.give,
         jumpMult = bestNext.give / safeCurGive,
+    }
+end
+
+function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+    local stat = tostring(statCode or "")
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local target = tonumber(targetVal) or 0
+    local rate = tonumber(currentRatePerSec) or 0
+
+    if target <= curVal then
+        return 0, {
+            linearEtaSec = 0,
+            piecewiseEtaSec = 0,
+            savedSec = 0,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+    if rate <= 0 then
+        return nil, nil
+    end
+
+    local linearEtaSec = (target - curVal) / rate
+    local tiers = collectTrainingTiers(stat)
+    if not tiers or #tiers == 0 then
+        return linearEtaSec, {
+            linearEtaSec = linearEtaSec,
+            piecewiseEtaSec = linearEtaSec,
+            savedSec = 0,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+
+    local curGive = 1
+    for _, t in ipairs(tiers) do
+        if curVal >= t.req and t.give > curGive then
+            curGive = t.give
+        end
+    end
+
+    local baseRatePerGive = rate / math.max(curGive, 1)
+    local simVal = curVal
+    local simGive = curGive
+    local piecewiseSec = 0
+    local jumps = {}
+
+    for _, t in ipairs(tiers) do
+        if t.req > simVal and t.req < target and t.give > simGive then
+            piecewiseSec += (t.req - simVal) / (baseRatePerGive * simGive)
+            table.insert(jumps, {
+                label = t.label,
+                req = t.req,
+                fromGive = simGive,
+                toGive = t.give,
+                jumpMult = t.give / math.max(simGive, 1),
+            })
+            simVal = t.req
+            simGive = t.give
+        end
+    end
+
+    piecewiseSec += (target - simVal) / (baseRatePerGive * simGive)
+    return piecewiseSec, {
+        linearEtaSec = linearEtaSec,
+        piecewiseEtaSec = piecewiseSec,
+        savedSec = math.max(0, linearEtaSec - piecewiseSec),
+        jumpCount = #jumps,
+        jumps = jumps,
+        nextJumpLabel = jumps[1] and jumps[1].label or nil,
+        nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
     }
 end
 
@@ -15022,7 +15119,7 @@ local function findBestSniperSkill(zone, unlocked, pp)
     if Config.get("cb_glass_cannon_sniper") ~= true then
         return nil, nil
     end
-    if type(zone) ~= "table" or type(unlocked) ~= "table" or not isSkillAllowed("SpecialSkills", unlocked) then
+    if type(zone) ~= "table" or type(unlocked) ~= "table" then
         return nil, nil
     end
     local zonePp = tonumber(zone.pp) or 0
@@ -15033,23 +15130,82 @@ local function findBestSniperSkill(zone, unlocked, pp)
     local bestMeta = nil
     local bestRange = -1
     local bestOneShot = false
-    for _, skillId in ipairs(unlocked.SpecialSkills) do
-        local meta = Registry.getSpecialSkillMeta(skillId)
-        if type(meta) == "table" and meta.monsters ~= false then
-            local clickRange = tonumber(meta.clickRange) or 0
-            local monsterRatio = tonumber(meta.monsterRatio) or 100
-            if clickRange >= 200 and pp > (zonePp * monsterRatio) then
-                local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
-                if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
-                    bestSkillId = skillId
-                    bestMeta = meta
-                    bestRange = clickRange
-                    bestOneShot = isOneShot
+    if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local meta = Registry.getSpecialSkillMeta(skillId)
+            if type(meta) == "table" and meta.monsters ~= false then
+                local clickRange = tonumber(meta.clickRange) or 0
+                local monsterRatio = tonumber(meta.monsterRatio) or 100
+                if clickRange >= 200 and pp > (zonePp * monsterRatio) then
+                    local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
+                    if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
+                        bestSkillId = skillId
+                        bestMeta = meta
+                        bestRange = clickRange
+                        bestOneShot = isOneShot
+                    end
                 end
             end
         end
     end
-    return bestSkillId, bestMeta
+    if bestSkillId then
+        return bestSkillId, bestMeta
+    end
+    if isSkillAllowed("SwordRain", unlocked) and pp > zonePp then
+        return "SwordRain", {
+            isSwordRain = true,
+            mode = "SwordRain",
+            clickRange = 220,
+            monsterRatio = 1,
+            cooldown = Registry.getSkillCooldown("SwordRain"),
+            aimPoint = false,
+            monsters = true,
+        }
+    end
+    return nil, nil
+end
+
+function v3State.isSniperSkillReady(skillId, meta, now)
+    if not skillId or type(meta) ~= "table" then
+        return false
+    end
+    local t = now or os.clock()
+    if meta.isSwordRain == true then
+        return isSkillReady("SwordRain")
+    end
+    local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
+    local cdKey = "Special_" .. tostring(skillId)
+    local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+    local lastCast = lastSkillAt[cdKey] or 0
+    local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
+    local srvUntil = v3State.specialCdUntil[srvKey] or 0
+    return (t - lastCast) >= cdSec and t >= srvUntil and (t - v3State.lastSpecialCastAt) >= SPECIAL_GLOBAL_SPACING_SEC
+end
+
+function v3State.isHuntSetIncomplete(zoneId)
+    local zid = tonumber(zoneId)
+    if not zid then
+        return false
+    end
+    local snap = v3State.tickSnapshot
+    local sets = nil
+    if snap then
+        if snap.huntSets == nil then
+            snap.huntSets = Registry.getHuntIndexStatus() or false
+        end
+        sets = snap.huntSets ~= false and snap.huntSets or nil
+    else
+        sets = Registry.getHuntIndexStatus()
+    end
+    if type(sets) ~= "table" then
+        return false
+    end
+    for _, s in ipairs(sets) do
+        if tonumber(s.id) == zid and s.complete ~= true then
+            return true
+        end
+    end
+    return false
 end
 
 function CombatService.isZoneSniperEligible(zone, readOnly)
@@ -15398,12 +15554,16 @@ local function pruneBlitzSafeZones(safeZones)
     local unsampled = {}
     for _, z in ipairs(safeZones) do
         local zid = tonumber(z.id) or 0
-        local minSamples = (zid >= (topZoneId - 1)) and 5 or 3
-        local entry = zoneYield[z.id]
-        if entry and (entry.samples or 0) >= minSamples and (entry.emaShardsPerSec or 0) > 0 then
-            table.insert(sampled, { zone = z, entry = entry })
-        else
+        if (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, true) and v3State.isHuntSetIncomplete(z.id) then
             table.insert(unsampled, z)
+        else
+            local minSamples = (zid >= (topZoneId - 1)) and 5 or 3
+            local entry = zoneYield[z.id]
+            if entry and (entry.samples or 0) >= minSamples and (entry.emaShardsPerSec or 0) > 0 then
+                table.insert(sampled, { zone = z, entry = entry })
+            else
+                table.insert(unsampled, z)
+            end
         end
     end
     if #sampled == 0 then
@@ -15548,6 +15708,19 @@ function CombatService.selectTargetZone(readOnly)
         end
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
+        if currentZone and (not CombatService.isZoneSafe(currentZone)) and CombatService.isZoneSniperEligible(currentZone, readOnly) then
+            local curUnlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+            local curPp = (snap and snap.pp) or State.getStat("PP")
+            local curSkillId, curMeta = findBestSniperSkill(currentZone, curUnlocked, curPp)
+            if not v3State.isSniperSkillReady(curSkillId, curMeta, now) then
+                for _, z in ipairs(safeZones) do
+                    if CombatService.isZoneSafe(z) and v3State.hasFreshLiveMobsInZone(z, now) then
+                        currentZone = nil
+                        break
+                    end
+                end
+            end
+        end
         if currentZone and isZoneSelectable(currentZone, readOnly) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             local curMobs = getActiveZoneLiveMonsters(currentZone)
             if #curMobs > 0 then
@@ -15647,10 +15820,24 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local adaptiveYield = (Config.get("cb_blitz_adaptive_yield") == true)
+        local blitzUnlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+        local blitzPp = (snap and snap.pp) or State.getStat("PP")
+        local bestHuntWeave = nil
         local bestLive = nil
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
-            if (z.id ~= currentZoneId or #safeZones == 1) and v3State.hasFreshLiveMobsInZone(z, now) then
+            local isSniperOnly = (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, readOnly)
+            local sniperWeaveReady = true
+            if isSniperOnly then
+                local sSkillId, sMeta = findBestSniperSkill(z, blitzUnlocked, blitzPp)
+                sniperWeaveReady = (State.getHpPercent() >= 85) and v3State.isSniperSkillReady(sSkillId, sMeta, now)
+            end
+            if sniperWeaveReady and (z.id ~= currentZoneId or #safeZones == 1) and v3State.hasFreshLiveMobsInZone(z, now) then
+                if isSniperOnly and v3State.isHuntSetIncomplete(z.id) then
+                    if (not bestHuntWeave) or (tonumber(z.id) or 0) > (tonumber(bestHuntWeave.id) or 0) then
+                        bestHuntWeave = z
+                    end
+                end
                 if not readOnly and blitzZoneClearedAt[z.id] then
                     local elapsed = now - blitzZoneClearedAt[z.id]
                     if elapsed >= 3.0 and elapsed <= 25.0 then
@@ -15665,6 +15852,9 @@ function CombatService.selectTargetZone(readOnly)
                     bestLive = z
                 end
             end
+        end
+        if bestHuntWeave then
+            return bestHuntWeave, "shard_blitz"
         end
         if bestLive then
             return bestLive, "shard_blitz"
@@ -15942,8 +16132,8 @@ local function positionNearTarget(pos, mob, stance, hazards)
             local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
             if away.Magnitude > 0.05 then
                 standPos = standPos + (away.Unit * 20)
-                if type(Movement.clampPosition) == "function" then
-                    standPos = Movement.clampPosition(standPos)
+                if type(Movement.clampToWorldBounds) == "function" then
+                    standPos = Movement.clampToWorldBounds(CFrame.new(standPos)).Position
                 end
             end
         end
@@ -17249,13 +17439,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         return true
     end
 
-    local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
-    local cdKey = "Special_" .. tostring(sniperSkillId)
-    local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
-    local lastCast = lastSkillAt[cdKey] or 0
-    local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
-    local srvUntil = v3State.specialCdUntil[srvKey] or 0
-    if (now - lastCast) < cdSec or now < srvUntil or (now - v3State.lastSpecialCastAt) < SPECIAL_GLOBAL_SPACING_SEC then
+    if not v3State.isSniperSkillReady(sniperSkillId, meta, now) then
         sniper.phase = "CooldownPerch"
         Movement.tpToSkyPerch()
         State.setCurrentZone(zone.label)
@@ -17269,8 +17453,8 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         if isStreamingEnabled() and zone and zone.position then
             sniper.phase = "Probing"
             local probePos = zone.position + Vector3.new(0, 95, 0)
-            if type(Movement.clampPosition) == "function" then
-                probePos = Movement.clampPosition(probePos)
+            if type(Movement.clampToWorldBounds) == "function" then
+                probePos = Movement.clampToWorldBounds(CFrame.new(probePos)).Position
             end
             Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
             State.setCurrentZone(zone.label)
@@ -17311,8 +17495,8 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         return true
     end
 
-    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 200) - 25), 560)
-    local standOffset = Vector3.new(0, 85, 0)
+    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 180) - 20), 560)
+    local standOffset = Vector3.new(0, (meta.isSwordRain == true) and 65 or 85, 0)
     local rawDir = (hazards and hazards.hasHazard and (getNearestHazardDir(targetMob.hrp.Position, hazards) or hazards.nearestVec)) or nil
     local lateral = rawDir and Vector3.new(-rawDir.X, 0, -rawDir.Z) or Vector3.new(1, 0, 0)
     if lateral.Magnitude < 0.05 then
@@ -17326,21 +17510,37 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         local dirVec = (vantagePos - targetMob.hrp.Position).Unit
         vantagePos = targetMob.hrp.Position + dirVec * maxHoriz
     end
-    if type(Movement.clampPosition) == "function" then
-        vantagePos = Movement.clampPosition(vantagePos)
+    if type(Movement.clampToWorldBounds) == "function" then
+        vantagePos = Movement.clampToWorldBounds(CFrame.new(vantagePos)).Position
     end
-    local aimArg = (meta.aimPoint == true) and targetMob.hrp.Position or targetMob.hrp
     Movement.tpTo(CFrame.new(vantagePos), { skyPlatform = true })
-    local fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
-    if fired then
-        State.lastSelfProjectileAt = now
-        lastSkillAt[cdKey] = now
-        v3State.lastSpecialCastAt = now
-        v3State.lastSpecialKey = srvKey
-        v3State.recentEngagedMobs[targetMob.model] = now
-        sniper.lastStrikeAt = now
-        sniper.strikes = (sniper.strikes or 0) + 1
-        markSoftDead(targetMob.model, now)
+    local fired = false
+    if meta.isSwordRain == true then
+        fired = fireCombatSkillRemote({ "Skill_SwordRain", targetMob.hrp })
+        if fired then
+            State.lastSelfProjectileAt = now
+            markSkillUsed("SwordRain")
+            markAoeSoftDead(mobs, targetMob.hrp.Position, 20, now)
+            v3State.recentEngagedMobs[targetMob.model] = now
+            sniper.lastStrikeAt = now
+            sniper.strikes = (sniper.strikes or 0) + 1
+            markSoftDead(targetMob.model, now)
+        end
+    else
+        local cdKey = "Special_" .. tostring(sniperSkillId)
+        local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+        local aimArg = (meta.aimPoint == true) and targetMob.hrp.Position or targetMob.hrp
+        fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
+        if fired then
+            State.lastSelfProjectileAt = now
+            lastSkillAt[cdKey] = now
+            v3State.lastSpecialCastAt = now
+            v3State.lastSpecialKey = srvKey
+            v3State.recentEngagedMobs[targetMob.model] = now
+            sniper.lastStrikeAt = now
+            sniper.strikes = (sniper.strikes or 0) + 1
+            markSoftDead(targetMob.model, now)
+        end
     end
     Movement.tpToSkyPerch()
     sniper.retreats = (sniper.retreats or 0) + 1
@@ -17373,6 +17573,42 @@ function CombatService.getSniperStats()
         preWarpCount = tonumber(v3State.preWarpCount) or 0,
         dualPerchPair = v3State.dualPerch and v3State.dualPerch.pairKey or nil,
         dualPerchMidpoint = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true) or false,
+    }
+end
+
+function CombatService.getSniperCatalog()
+    local zones = Registry.getMonsterZones() or {}
+    local unlocked = Registry.getUnlockedSkills() or {}
+    local curPp = tonumber(State.getStat("PP")) or 0
+    local specialList = type(unlocked.SpecialSkills) == "table" and unlocked.SpecialSkills or {}
+    local rows = {}
+    for _, z in ipairs(zones) do
+        if not CombatService.isZoneSafe(z) then
+            local zonePp = tonumber(z.pp) or 0
+            local skillId, meta = findBestSniperSkill(z, unlocked, curPp)
+            local kind = nil
+            if skillId then
+                kind = (type(meta) == "table" and meta.isSwordRain == true) and "SwordRain" or "SpecialSkill"
+            end
+            table.insert(rows, {
+                zoneId = z.id,
+                label = z.label or tostring(z.name or z.id),
+                zonePp = zonePp,
+                curPp = curPp,
+                ppPct = (zonePp > 0) and math.min(999, (curPp / zonePp) * 100) or 0,
+                bestSkillId = skillId,
+                kind = kind,
+                clickRange = type(meta) == "table" and tonumber(meta.clickRange) or nil,
+                monsterRatio = type(meta) == "table" and tonumber(meta.monsterRatio) or nil,
+                eligible = CombatService.isZoneSniperEligible(z, true),
+                huntSetIncomplete = v3State.isHuntSetIncomplete(z.id),
+            })
+        end
+    end
+    return {
+        swordRainUnlocked = unlocked.SwordRain == true,
+        specialCount = #specialList,
+        zones = rows,
     }
 end
 
@@ -27478,7 +27714,27 @@ function TrainService.getActiveZonePushEta()
         ratePerSec = 0
     end
     local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local linearEtaSec = etaSec
+    local jumpCount = 0
+    local nextJumpLabel = nil
+    local nextJumpMult = nil
+    if ratePerSec > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+        local pwSec, pwInfo = Registry.estimatePiecewiseEta(stat, req, ratePerSec)
+        if pwSec and type(pwInfo) == "table" then
+            etaSec = pwSec
+            linearEtaSec = pwInfo.linearEtaSec
+            jumpCount = tonumber(pwInfo.jumpCount) or 0
+            nextJumpLabel = pwInfo.nextJumpLabel
+            nextJumpMult = pwInfo.nextJumpMult
+        end
+    end
     local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    if etaSec and jumpCount > 0 and nextJumpLabel and nextJumpMult then
+        local jTag = string.format(" (via %s x%.0f)", tostring(nextJumpLabel), nextJumpMult)
+        if (#etaText + #jTag) <= 44 then
+            etaText = etaText .. jTag
+        end
+    end
     if zp.kind == "breakpoint" then
         return {
             stat = stat,
@@ -27489,6 +27745,10 @@ function TrainService.getActiveZonePushEta()
             remaining = remaining,
             ratePerSec = ratePerSec,
             etaSec = etaSec,
+            linearEtaSec = linearEtaSec,
+            jumpCount = jumpCount,
+            nextJumpLabel = nextJumpLabel,
+            nextJumpMult = nextJumpMult,
             etaText = etaText,
         }
     end
@@ -27501,6 +27761,10 @@ function TrainService.getActiveZonePushEta()
         remaining = remaining,
         ratePerSec = ratePerSec,
         etaSec = etaSec,
+        linearEtaSec = linearEtaSec,
+        jumpCount = jumpCount,
+        nextJumpLabel = nextJumpLabel,
+        nextJumpMult = nextJumpMult,
         etaText = etaText,
     }
 end
@@ -30574,11 +30838,22 @@ function UpgradeService.getAllowedStats()
                     local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
                         and Registry.getNextTrainingBreakpoint(code)
                         or nil
-                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 and (tonumber(bp.progressPct) or 0) >= 35 then
-                        bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
-                    end
                     local baseEtaSec = 3600
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
+                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 then
+                        local sessRates = (type(State.getSessionRates) == "function") and State.getSessionRates() or nil
+                        local liveRate = (type(sessRates) == "table" and (tonumber(sessRates[code]) or 0) / 3600) or 0
+                        if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+                            local targetVal = (tonumber(bp.req) or 0) * 2
+                            local pwCur = Registry.estimatePiecewiseEta(code, targetVal, liveRate)
+                            local pwUp = Registry.estimatePiecewiseEta(code, targetVal, liveRate * factor)
+                            if pwCur and pwUp and pwCur > pwUp then
+                                etaSavedSec = pwCur - pwUp
+                            end
+                        elseif (tonumber(bp.progressPct) or 0) >= 35 then
+                            bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
+                        end
+                    end
                     local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)
                     table.insert(scored, { code = code, score = roiScore, order = idx })
                 end
@@ -30794,6 +31069,8 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         tokensRatePerSec = tokensRatePerSec,
         tokensEtaSec = tokensEtaSec,
         effectiveEtaSec = effectiveEtaSec,
+        linearEtaSec = type(activeEta) == "table" and activeEta.linearEtaSec or nil,
+        nextJumpLabel = type(activeEta) == "table" and activeEta.nextJumpLabel or nil,
         summaryText = summaryText,
     }
 end
@@ -36157,7 +36434,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.1.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.2.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -36335,10 +36612,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v1.35",
-        Tooltip = "Run automated non-destructive Phase 1-5 live verification probe (~8s)",
+        Text = "Verify v7.2.0",
+        Tooltip = "Run automated non-destructive v7.2.0 Phase 1-3 + v1.35 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v1.35", "Running automated Phase 1-5 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.2.0", "Running automated Phase 1-3 + v1.35 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -36359,10 +36636,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v1.35", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.2.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v1.35", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.2.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -38601,7 +38878,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.2.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -38648,13 +38925,115 @@ local function buildSummaryChecks(report)
     end
     record("sniperSafeGuardIntact", sniperOk, { enabled = sniperEnabled, zones = #report.phase5.sniper.zoneMatrix })
 
+    local v720 = type(report.v720) == "table" and report.v720 or {}
+    local v720p1 = type(v720.phase1) == "table" and v720.phase1 or {}
+    local v720stealth = type(v720p1.stealth) == "table" and v720p1.stealth or {}
+    record("head9StealthNoFalsePositive", v720stealth.head9Or10FalsePositive ~= true, v720stealth)
+
+    local v720p3 = type(v720.phase3) == "table" and v720.phase3 or {}
+    local pwAudit = type(v720p3.piecewiseEtaAudit) == "table" and v720p3.piecewiseEtaAudit or {}
+    local pwOk = type(pwAudit.FS) == "table" and isFiniteNumber(pwAudit.FS.piecewiseEtaSec)
+        and type(pwAudit.BT) == "table" and isFiniteNumber(pwAudit.BT.piecewiseEtaSec)
+        and type(pwAudit.PP) == "table" and isFiniteNumber(pwAudit.PP.piecewiseEtaSec)
+    record("piecewiseEtaValid", pwOk, pwAudit)
+    record("clampToWorldBoundsAvailable", v720p3.clampToWorldBoundsAvailable == true, v720p3.clampToWorldBoundsAvailable)
+
     return checks, passed, failed
+end
+
+local function collectV720Audit(phase1, phase3, phase4, combatSvc, meta)
+    local p1Stealth = type(phase1) == "table" and type(phase1.stealth) == "table" and phase1.stealth or {}
+    local headT = p1Stealth.headTransparency
+    local invisAttr = p1Stealth.invisAttr
+    local isLocalInv = p1Stealth.isLocalInvisible == true
+    local head9Or10FalsePositive = (headT ~= nil and headT >= 0.5 and (invisAttr == nil or invisAttr == 0) and isLocalInv == true)
+
+    local spa = type(phase4) == "table" and type(phase4.serverPowerAudit) == "table" and phase4.serverPowerAudit or {}
+    local lpAudit = type(spa.localPlayer) == "table" and spa.localPlayer or {}
+    local otherSummary = {}
+    if type(spa.otherPlayers) == "table" then
+        for _, op in ipairs(spa.otherPlayers) do
+            table.insert(otherSummary, {
+                name = op.name,
+                maxHp = op.maxHp,
+                powerSource = op.powerSource,
+                verdict = op.verdict,
+                enemyCanMeltUs = op.enemyCanMeltUs == true,
+            })
+        end
+    end
+
+    local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
+    local rates = safeCall(State.getSessionRates) or {}
+    local fsRateHealth = safeCall(Watcher.getRateHealth)
+    local okMov, MovementMod = pcall(require, "movement")
+    local clampOk = okMov and type(MovementMod) == "table" and type(MovementMod.clampToWorldBounds) == "function"
+
+    local piecewiseEtaAudit = {}
+    local bps = type(phase3) == "table" and type(phase3.breakpoints) == "table" and phase3.breakpoints or {}
+    for _, stat in ipairs({ "FS", "BT", "PP" }) do
+        local cur = tonumber(safeCall(State.getStat, stat)) or 0
+        local bp = bps[stat]
+        local bpReq = (type(bp) == "table" and tonumber(bp.req)) or cur
+        local targetVal = math.max(cur * 5, bpReq * 2.5)
+        local liveRate = (tonumber(rates[stat]) or 0) / 3600
+        local sampleRate = (liveRate > 0) and liveRate or 1
+        local okPw, pwSec, pwInfo = pcall(Registry.estimatePiecewiseEta, stat, targetVal, sampleRate)
+        if okPw and type(pwInfo) == "table" then
+            piecewiseEtaAudit[stat] = {
+                target = targetVal,
+                sampleRatePerSec = sampleRate,
+                linearEtaSec = pwInfo.linearEtaSec,
+                piecewiseEtaSec = pwSec or pwInfo.piecewiseEtaSec,
+                savedSec = pwInfo.savedSec,
+                jumpCount = pwInfo.jumpCount,
+                jumps = pwInfo.jumps,
+            }
+        else
+            piecewiseEtaAudit[stat] = { error = tostring(pwSec) }
+        end
+    end
+
+    return {
+        phase1 = {
+            stealth = {
+                isLocalInvisible = isLocalInv,
+                invisAttr = invisAttr,
+                headTransparency = headT,
+                head9Or10FalsePositive = head9Or10FalsePositive,
+            },
+            leaderboardCacheCount = tonumber(spa.leaderboardCacheCount) or 0,
+            localPowerSource = lpAudit.powerSource or "none",
+            rawLocalPP = tonumber(safeCall(State.getStat, "PP")) or 0,
+            otherPlayersSummary = otherSummary,
+        },
+        phase2 = {
+            preWarpCount = sniperStats and tonumber(sniperStats.preWarpCount) or 0,
+            dualPerchPair = sniperStats and sniperStats.dualPerchPair or nil,
+            dualPerchMidpoint = sniperStats and sniperStats.dualPerchMidpoint == true or false,
+            blitzYield = type(phase3) == "table" and phase3.blitzYield or nil,
+            fsRateHealth = fsRateHealth,
+            sessionRates = {
+                FS = tonumber(rates.FS) or 0,
+                BT = tonumber(rates.BT) or 0,
+                PP = tonumber(rates.PP) or 0,
+                Shards = tonumber(rates.Shards) or 0,
+                Kills = tonumber(rates.Kills) or 0,
+            },
+            remotesPerMin = meta and tonumber(meta.remotesPerMin) or 0,
+        },
+        phase3 = {
+            sniperCatalog = combatSvc and safeCall(combatSvc.getSniperCatalog) or nil,
+            piecewiseEtaAudit = piecewiseEtaAudit,
+            clampToWorldBoundsAvailable = clampOk == true,
+        },
+    }
 end
 
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v1.35 already running", nil
+        return false, "Verify v7.2.0 already running", nil
     end
     verifyState.running = true
 
@@ -38673,7 +39052,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.2.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -38740,6 +39119,7 @@ function VerifyV135.run(services)
             phase3 = phase3,
             phase4 = phase4,
             phase5 = phase5,
+            v720 = collectV720Audit(phase1, phase3, phase4, combatSvc, meta),
             health = health,
         }
 
@@ -38763,20 +39143,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v1.35: %d/%d passed (%d failed)%s",
+            "Verify v7.2.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V135", summary)
+        Watcher.recordAction("VERIFY_V720", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v1.35 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V135_ERR", errMsg)
+        local errMsg = "Verify v7.2.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V720_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -39574,7 +39954,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.2.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -40038,7 +40418,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.2.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
