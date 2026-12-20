@@ -88,6 +88,7 @@ local campHoldHandler = nil
 local remoteBindState = {
     remote = nil,
     conn = nil,
+    lastEventLogAt = {},
 }
 local trackedProjectiles = {}
 
@@ -409,7 +410,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
 
     local evadePos
     if threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
-        local maxHoverY = threatPos.Y + math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48) + 28
+        local maxHoverY = math.max(threatPos.Y + 54, myHrp.Position.Y + 28)
         local nextY = math.min(myHrp.Position.Y + 22, maxHoverY)
         if nextY <= myHrp.Position.Y + 2 then
             evadePos = myHrp.Position + Vector3.new(14, 0, 0)
@@ -424,7 +425,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
             toThreat = toThreat.Unit
         end
         local perp = Vector3.new(-toThreat.Z, 0, toThreat.X)
-        local maxHoverY = threatPos and (threatPos.Y + math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48) + 28) or (myHrp.Position.Y + 28)
+        local maxHoverY = threatPos and math.max(threatPos.Y + 54, myHrp.Position.Y + 28) or (myHrp.Position.Y + 28)
         evadePos = myHrp.Position + perp * 14 + Vector3.new(0, 16, 0)
         if evadePos.Y > maxHoverY then
             evadePos = Vector3.new(evadePos.X, maxHoverY, evadePos.Z)
@@ -434,6 +435,9 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     local evadeCf = (evadePos - lookTarget).Magnitude > 0.05
         and CFrame.lookAt(evadePos, lookTarget)
         or CFrame.new(evadePos)
+    if type(Movement.clampToWorldBounds) == "function" then
+        evadeCf = Movement.clampToWorldBounds(evadeCf)
+    end
     Movement.tpTo(evadeCf, { skyPlatform = true })
 end
 
@@ -707,6 +711,20 @@ local function hookMob(mob)
         end
         local maxRange = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
         if (mobHrp.Position - myHrp.Position).Magnitude <= maxRange then
+            if type(Watcher.recordCombatEvent) == "function" then
+                local nowLog = os.clock()
+                local logMap = remoteBindState.lastEventLogAt or {}
+                remoteBindState.lastEventLogAt = logMap
+                if (nowLog - (logMap.MobAction or 0)) >= 0.25 then
+                    logMap.MobAction = nowLog
+                    Watcher.recordCombatEvent("MobAction", {
+                        attacker = mob.Name,
+                        skill = action,
+                        dist = math.floor((mobHrp.Position - myHrp.Position).Magnitude * 10) / 10,
+                        hpPct = math.floor((State.getHpPercent() or 0) * 10) / 10,
+                    })
+                end
+            end
             triggerMobMicroBlink(mobHrp.Position, "MobAction:" .. action, false)
         end
     end)
@@ -835,6 +853,19 @@ local function handleRemoteClientEvent(...)
             local t = lenSq > 0 and math.clamp((myHrp.Position - startPos):Dot(seg) / lenSq, 0, 1) or 0
             local closest = startPos + seg * t
             if (myHrp.Position - closest).Magnitude <= 16 then
+                if type(Watcher.recordCombatEvent) == "function" then
+                    local nowLog = os.clock()
+                    local logMap = remoteBindState.lastEventLogAt or {}
+                    remoteBindState.lastEventLogAt = logMap
+                    if (nowLog - (logMap.CreateNPCBeam_Client or 0)) >= 0.25 then
+                        logMap.CreateNPCBeam_Client = nowLog
+                        Watcher.recordCombatEvent("CreateNPCBeam_Client", {
+                            attacker = typeof(data.npc) == "Instance" and data.npc.Name or tostring(data.npc or "NPC"),
+                            dist = math.floor((myHrp.Position - startPos).Magnitude * 10) / 10,
+                            hpPct = math.floor((State.getHpPercent() or 0) * 10) / 10,
+                        })
+                    end
+                end
                 local nearMob, _, mobModel = isNearLiveMob(startPos, 24)
                 if nearMob and mobModel and isZeroDamageMob(mobModel) then
                     return
@@ -947,6 +978,24 @@ local function handleRemoteClientEvent(...)
                     Movement.tpToSafeZone()
                 else
                     triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
+                end
+            end
+        elseif type(info) == "table" then
+            if type(Watcher.recordCombatEvent) == "function" then
+                local nowLog = os.clock()
+                local logMap = remoteBindState.lastEventLogAt or {}
+                remoteBindState.lastEventLogAt = logMap
+                if (nowLog - (logMap.CreateNPCDamage or 0)) >= 0.25 then
+                    logMap.CreateNPCDamage = nowLog
+                    local dmgAmt = tonumber(info.damage or info.Damage or info.amount or info.Amount or info.dmg) or 0
+                    local mobPos = typeof(info.model) == "Instance" and getInstancePos(info.model) or nil
+                    local distVal = mobPos and (math.floor((myHrp.Position - mobPos).Magnitude * 10) / 10) or -1
+                    Watcher.recordCombatEvent("CreateNPCDamage", {
+                        attacker = typeof(info.model) == "Instance" and info.model.Name or tostring(info.npc or info.name or "NPC"),
+                        amount = dmgAmt,
+                        dist = distVal,
+                        hpPct = math.floor((State.getHpPercent() or 0) * 10) / 10,
+                    })
                 end
             end
         end
