@@ -1971,48 +1971,43 @@ function Registry.getLiveEventsSnapshot()
 end
 
 -- --- Step-Function Training Breakpoints ---
-function Registry.getNextTrainingBreakpoint(statCode)
+local function collectTrainingTiers(statCode)
     local stat = tostring(statCode or "")
-    local curVal = tonumber(State.getStat(stat)) or 0
     local mq = tonumber(State.getStat("MainQuestNo")) or 0
-    local curGive = 1
-    local bestNext = nil
+    local tiers = {}
 
-    local function consider(req, give, reqMq, label)
+    local function pushTier(req, give, reqMq, label)
         local r = tonumber(req) or 0
         local g = tonumber(give) or 0
         local m = tonumber(reqMq) or 0
-        if g <= 0 then
+        if g <= 0 or mq < m then
             return
         end
-        if mq >= m and curVal >= r then
-            if g > curGive then
-                curGive = g
-            end
-        elseif mq >= m and r > curVal then
-            if (not bestNext) or r < bestNext.req or (r == bestNext.req and g > bestNext.give) then
-                bestNext = { req = r, give = g, label = tostring(label or stat) }
-            end
-        end
+        table.insert(tiers, {
+            req = r,
+            give = g,
+            reqMq = m,
+            label = tostring(label or stat),
+        })
     end
 
     if stat == "FS" then
         local areas = Registry.getTrainingAreas("FS")
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
             end
         end
         local dumbbells = Registry.getDumbbells()
         for _, db in ipairs(dumbbells) do
-            consider(db.reqStat, db.give, db.reqMainQuest, db.label)
+            pushTier(db.reqStat, db.give, db.reqMainQuest, db.label)
         end
     elseif stat == "BT" then
         local areas = Registry.getTrainingAreas("BT")
         local verifiedAreas = {}
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
                 if mq >= (tonumber(area.reqMainQuest) or 0) then
                     table.insert(verifiedAreas, area)
                 end
@@ -2032,17 +2027,17 @@ function Registry.getNextTrainingBreakpoint(statCode)
                     local stepReq = baseReq * (reqGrowth ^ math.max(0, vIdx - 1))
                     local stepGive = chGive * (giveGrowth ^ math.max(0, vIdx - 1))
                     local stepLabel = string.format("%s + %s", tostring(area.name or ("BT #" .. tostring(vIdx))), tostring(ch.label or ("Chain #" .. tostring(ch.id))))
-                    consider(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
+                    pushTier(stepReq, stepGive, math.max(chReqMq, tonumber(area.reqMainQuest) or 0), stepLabel)
                 end
             else
-                consider(baseReq, chGive, chReqMq, ch.label)
+                pushTier(baseReq, chGive, chReqMq, ch.label)
             end
         end
     elseif stat == "PP" then
         local areas = Registry.getTrainingAreas("PP")
         for _, area in ipairs(areas) do
             if area.verified == true and area.part then
-                consider(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
+                pushTier(area.reqStat, area.give, area.reqMainQuest, area.name or area.label)
             end
         end
     elseif stat == "MS" or stat == "JF" then
@@ -2051,10 +2046,41 @@ function Registry.getNextTrainingBreakpoint(statCode)
             local req = (stat == "MS") and (tonumber(w.reqMS) or tonumber(w.reqStat) or 0) or (tonumber(w.reqJF) or tonumber(w.reqStat) or 0)
             local tierId = tonumber(w.id) or 0
             local give = (tierId > 0) and (2 ^ tierId) or 1
-            consider(req, give, 0, w.label)
+            pushTier(req, give, 0, w.label)
         end
     else
         return nil
+    end
+
+    table.sort(tiers, function(a, b)
+        if a.req ~= b.req then
+            return a.req < b.req
+        end
+        return a.give > b.give
+    end)
+    return tiers
+end
+
+function Registry.getNextTrainingBreakpoint(statCode)
+    local stat = tostring(statCode or "")
+    local tiers = collectTrainingTiers(stat)
+    if not tiers then
+        return nil
+    end
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local curGive = 1
+    local bestNext = nil
+
+    for _, t in ipairs(tiers) do
+        if curVal >= t.req then
+            if t.give > curGive then
+                curGive = t.give
+            end
+        elseif t.req > curVal then
+            if (not bestNext) or t.req < bestNext.req or (t.req == bestNext.req and t.give > bestNext.give) then
+                bestNext = { req = t.req, give = t.give, label = t.label }
+            end
+        end
     end
 
     if not bestNext or bestNext.req <= curVal or bestNext.give <= curGive then
@@ -2071,6 +2097,77 @@ function Registry.getNextTrainingBreakpoint(statCode)
         curGive = curGive,
         nextGive = bestNext.give,
         jumpMult = bestNext.give / safeCurGive,
+    }
+end
+
+function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+    local stat = tostring(statCode or "")
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local target = tonumber(targetVal) or 0
+    local rate = tonumber(currentRatePerSec) or 0
+
+    if target <= curVal then
+        return 0, {
+            linearEtaSec = 0,
+            piecewiseEtaSec = 0,
+            savedSec = 0,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+    if rate <= 0 then
+        return nil, nil
+    end
+
+    local linearEtaSec = (target - curVal) / rate
+    local tiers = collectTrainingTiers(stat)
+    if not tiers or #tiers == 0 then
+        return linearEtaSec, {
+            linearEtaSec = linearEtaSec,
+            piecewiseEtaSec = linearEtaSec,
+            savedSec = 0,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+
+    local curGive = 1
+    for _, t in ipairs(tiers) do
+        if curVal >= t.req and t.give > curGive then
+            curGive = t.give
+        end
+    end
+
+    local baseRatePerGive = rate / math.max(curGive, 1)
+    local simVal = curVal
+    local simGive = curGive
+    local piecewiseSec = 0
+    local jumps = {}
+
+    for _, t in ipairs(tiers) do
+        if t.req > simVal and t.req < target and t.give > simGive then
+            piecewiseSec += (t.req - simVal) / (baseRatePerGive * simGive)
+            table.insert(jumps, {
+                label = t.label,
+                req = t.req,
+                fromGive = simGive,
+                toGive = t.give,
+                jumpMult = t.give / math.max(simGive, 1),
+            })
+            simVal = t.req
+            simGive = t.give
+        end
+    end
+
+    piecewiseSec += (target - simVal) / (baseRatePerGive * simGive)
+    return piecewiseSec, {
+        linearEtaSec = linearEtaSec,
+        piecewiseEtaSec = piecewiseSec,
+        savedSec = math.max(0, linearEtaSec - piecewiseSec),
+        jumpCount = #jumps,
+        jumps = jumps,
+        nextJumpLabel = jumps[1] and jumps[1].label or nil,
+        nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
     }
 end
 

@@ -1451,7 +1451,27 @@ function TrainService.getActiveZonePushEta()
         ratePerSec = 0
     end
     local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local linearEtaSec = etaSec
+    local jumpCount = 0
+    local nextJumpLabel = nil
+    local nextJumpMult = nil
+    if ratePerSec > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+        local pwSec, pwInfo = Registry.estimatePiecewiseEta(stat, req, ratePerSec)
+        if pwSec and type(pwInfo) == "table" then
+            etaSec = pwSec
+            linearEtaSec = pwInfo.linearEtaSec
+            jumpCount = tonumber(pwInfo.jumpCount) or 0
+            nextJumpLabel = pwInfo.nextJumpLabel
+            nextJumpMult = pwInfo.nextJumpMult
+        end
+    end
     local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    if etaSec and jumpCount > 0 and nextJumpLabel and nextJumpMult then
+        local jTag = string.format(" (via %s x%.0f)", tostring(nextJumpLabel), nextJumpMult)
+        if (#etaText + #jTag) <= 44 then
+            etaText = etaText .. jTag
+        end
+    end
     if zp.kind == "breakpoint" then
         return {
             stat = stat,
@@ -1462,6 +1482,10 @@ function TrainService.getActiveZonePushEta()
             remaining = remaining,
             ratePerSec = ratePerSec,
             etaSec = etaSec,
+            linearEtaSec = linearEtaSec,
+            jumpCount = jumpCount,
+            nextJumpLabel = nextJumpLabel,
+            nextJumpMult = nextJumpMult,
             etaText = etaText,
         }
     end
@@ -1474,6 +1498,10 @@ function TrainService.getActiveZonePushEta()
         remaining = remaining,
         ratePerSec = ratePerSec,
         etaSec = etaSec,
+        linearEtaSec = linearEtaSec,
+        jumpCount = jumpCount,
+        nextJumpLabel = nextJumpLabel,
+        nextJumpMult = nextJumpMult,
         etaText = etaText,
     }
 end

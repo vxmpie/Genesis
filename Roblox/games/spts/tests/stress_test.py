@@ -3547,9 +3547,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src,
+        and '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4191,10 +4191,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.1.1"' in build_src
-        and "v7.1.1" in init_src
-        and '"v7.1.1"' in watcher_src
-        and "v7.1.1" in tab_sys_src,
+        and '"v7.2.0"' in build_src
+        and "v7.2.0" in init_src
+        and '"v7.2.0"' in watcher_src
+        and "v7.2.0" in tab_sys_src,
     )
 
 
@@ -4603,10 +4603,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        and '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -4676,10 +4676,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -4758,10 +4758,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -4832,10 +4832,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -4946,10 +4946,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -5037,10 +5037,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -5374,10 +5374,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        and '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -5417,7 +5417,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v1.35"' in sy_ui_src
+        and 'Text = "Verify v7.2.0"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5485,10 +5485,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v7.1.1"' in build_src
-        and "Genesis Hub SPTS v7.1.1 initialized" in init_src
-        and 'or "v7.1.1"' in watcher_src
-        and 'or "v7.1.1"' in sy_ui_src,
+        '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in sy_ui_src,
     )
 
 
@@ -5596,8 +5596,62 @@ def test_v7_2_0_phase2_hyper_blitz_and_heartbeat() -> None:
     )
 
 
+def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    clamp_hits = [
+        str(path.relative_to(SPTS_SRC))
+        for path in SPTS_SRC.rglob("*.lua")
+        if "Movement.clampPosition" in path.read_text(encoding="utf-8")
+    ]
+    check("v7.2.0 Phase 3: zero Movement.clampPosition calls under spts/src", len(clamp_hits) == 0, ", ".join(clamp_hits))
+
+    check(
+        "v7.2.0 Phase 3: Full-Spectrum Sniper (SpecialSkills + SwordRain), Auto-Weave & getSniperCatalog",
+        "isSwordRain = true" in combat_src
+        and "Skill_SwordRain" in combat_src
+        and "function v3State.isSniperSkillReady(skillId, meta, now)" in combat_src
+        and "function v3State.isHuntSetIncomplete(zoneId)" in combat_src
+        and "function CombatService.getSniperCatalog()" in combat_src
+        and "local bestHuntWeave = nil" in combat_src
+        and "not CombatService.isZoneSafe(z)" in combat_src,
+    )
+
+    check(
+        "v7.2.0 Phase 3: Registry.estimatePiecewiseEta wired into TrainService & UpgradeService",
+        "local function collectTrainingTiers(statCode)" in registry_src
+        and "function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)" in registry_src
+        and "Registry.estimatePiecewiseEta(" in train_src
+        and "linearEtaSec = linearEtaSec" in train_src
+        and "Registry.estimatePiecewiseEta(" in upgrade_src
+        and 'nextJumpLabel = type(activeEta) == "table" and activeEta.nextJumpLabel or nil' in upgrade_src,
+    )
+
+    check(
+        "v7.2.0 Phase 3: Verify v7.2.0 button, v720 audit bucket & v7.2.0 version parity",
+        'Text = "Verify v7.2.0"' in tab_sys_src
+        and "v720 = collectV720Audit(" in verify_src
+        and "head9StealthNoFalsePositive" in verify_src
+        and "piecewiseEtaValid" in verify_src
+        and "clampToWorldBoundsAvailable" in verify_src
+        and '"version": "v7.2.0"' in build_src
+        and "Genesis Hub SPTS v7.2.0 initialized" in init_src
+        and 'or "v7.2.0"' in watcher_src
+        and 'or "v7.2.0"' in tab_sys_src
+        and 'or "v7.2.0"' in verify_src,
+    )
+
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.1.1 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -5671,6 +5725,7 @@ def main() -> int:
     test_v7_1_1_hotfix_regressions()
     test_v7_2_0_phase1_safety_stealth_power_intel()
     test_v7_2_0_phase2_hyper_blitz_and_heartbeat()
+    test_v7_2_0_phase3_sniper_piecewise_eta_and_release()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

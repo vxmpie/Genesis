@@ -179,11 +179,22 @@ function UpgradeService.getAllowedStats()
                     local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
                         and Registry.getNextTrainingBreakpoint(code)
                         or nil
-                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 and (tonumber(bp.progressPct) or 0) >= 35 then
-                        bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
-                    end
                     local baseEtaSec = 3600
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
+                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 then
+                        local sessRates = (type(State.getSessionRates) == "function") and State.getSessionRates() or nil
+                        local liveRate = (type(sessRates) == "table" and (tonumber(sessRates[code]) or 0) / 3600) or 0
+                        if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+                            local targetVal = (tonumber(bp.req) or 0) * 2
+                            local pwCur = Registry.estimatePiecewiseEta(code, targetVal, liveRate)
+                            local pwUp = Registry.estimatePiecewiseEta(code, targetVal, liveRate * factor)
+                            if pwCur and pwUp and pwCur > pwUp then
+                                etaSavedSec = pwCur - pwUp
+                            end
+                        elseif (tonumber(bp.progressPct) or 0) >= 35 then
+                            bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
+                        end
+                    end
                     local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)
                     table.insert(scored, { code = code, score = roiScore, order = idx })
                 end
@@ -399,6 +410,8 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
         tokensRatePerSec = tokensRatePerSec,
         tokensEtaSec = tokensEtaSec,
         effectiveEtaSec = effectiveEtaSec,
+        linearEtaSec = type(activeEta) == "table" and activeEta.linearEtaSec or nil,
+        nextJumpLabel = type(activeEta) == "table" and activeEta.nextJumpLabel or nil,
         summaryText = summaryText,
     }
 end

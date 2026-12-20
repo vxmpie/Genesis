@@ -1258,7 +1258,7 @@ local function findBestSniperSkill(zone, unlocked, pp)
     if Config.get("cb_glass_cannon_sniper") ~= true then
         return nil, nil
     end
-    if type(zone) ~= "table" or type(unlocked) ~= "table" or not isSkillAllowed("SpecialSkills", unlocked) then
+    if type(zone) ~= "table" or type(unlocked) ~= "table" then
         return nil, nil
     end
     local zonePp = tonumber(zone.pp) or 0
@@ -1269,23 +1269,82 @@ local function findBestSniperSkill(zone, unlocked, pp)
     local bestMeta = nil
     local bestRange = -1
     local bestOneShot = false
-    for _, skillId in ipairs(unlocked.SpecialSkills) do
-        local meta = Registry.getSpecialSkillMeta(skillId)
-        if type(meta) == "table" and meta.monsters ~= false then
-            local clickRange = tonumber(meta.clickRange) or 0
-            local monsterRatio = tonumber(meta.monsterRatio) or 100
-            if clickRange >= 200 and pp > (zonePp * monsterRatio) then
-                local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
-                if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
-                    bestSkillId = skillId
-                    bestMeta = meta
-                    bestRange = clickRange
-                    bestOneShot = isOneShot
+    if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local meta = Registry.getSpecialSkillMeta(skillId)
+            if type(meta) == "table" and meta.monsters ~= false then
+                local clickRange = tonumber(meta.clickRange) or 0
+                local monsterRatio = tonumber(meta.monsterRatio) or 100
+                if clickRange >= 200 and pp > (zonePp * monsterRatio) then
+                    local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
+                    if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
+                        bestSkillId = skillId
+                        bestMeta = meta
+                        bestRange = clickRange
+                        bestOneShot = isOneShot
+                    end
                 end
             end
         end
     end
-    return bestSkillId, bestMeta
+    if bestSkillId then
+        return bestSkillId, bestMeta
+    end
+    if isSkillAllowed("SwordRain", unlocked) and pp > zonePp then
+        return "SwordRain", {
+            isSwordRain = true,
+            mode = "SwordRain",
+            clickRange = 220,
+            monsterRatio = 1,
+            cooldown = Registry.getSkillCooldown("SwordRain"),
+            aimPoint = false,
+            monsters = true,
+        }
+    end
+    return nil, nil
+end
+
+function v3State.isSniperSkillReady(skillId, meta, now)
+    if not skillId or type(meta) ~= "table" then
+        return false
+    end
+    local t = now or os.clock()
+    if meta.isSwordRain == true then
+        return isSkillReady("SwordRain")
+    end
+    local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
+    local cdKey = "Special_" .. tostring(skillId)
+    local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+    local lastCast = lastSkillAt[cdKey] or 0
+    local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
+    local srvUntil = v3State.specialCdUntil[srvKey] or 0
+    return (t - lastCast) >= cdSec and t >= srvUntil and (t - v3State.lastSpecialCastAt) >= SPECIAL_GLOBAL_SPACING_SEC
+end
+
+function v3State.isHuntSetIncomplete(zoneId)
+    local zid = tonumber(zoneId)
+    if not zid then
+        return false
+    end
+    local snap = v3State.tickSnapshot
+    local sets = nil
+    if snap then
+        if snap.huntSets == nil then
+            snap.huntSets = Registry.getHuntIndexStatus() or false
+        end
+        sets = snap.huntSets ~= false and snap.huntSets or nil
+    else
+        sets = Registry.getHuntIndexStatus()
+    end
+    if type(sets) ~= "table" then
+        return false
+    end
+    for _, s in ipairs(sets) do
+        if tonumber(s.id) == zid and s.complete ~= true then
+            return true
+        end
+    end
+    return false
 end
 
 function CombatService.isZoneSniperEligible(zone, readOnly)
@@ -1634,12 +1693,16 @@ local function pruneBlitzSafeZones(safeZones)
     local unsampled = {}
     for _, z in ipairs(safeZones) do
         local zid = tonumber(z.id) or 0
-        local minSamples = (zid >= (topZoneId - 1)) and 5 or 3
-        local entry = zoneYield[z.id]
-        if entry and (entry.samples or 0) >= minSamples and (entry.emaShardsPerSec or 0) > 0 then
-            table.insert(sampled, { zone = z, entry = entry })
-        else
+        if (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, true) and v3State.isHuntSetIncomplete(z.id) then
             table.insert(unsampled, z)
+        else
+            local minSamples = (zid >= (topZoneId - 1)) and 5 or 3
+            local entry = zoneYield[z.id]
+            if entry and (entry.samples or 0) >= minSamples and (entry.emaShardsPerSec or 0) > 0 then
+                table.insert(sampled, { zone = z, entry = entry })
+            else
+                table.insert(unsampled, z)
+            end
         end
     end
     if #sampled == 0 then
@@ -1784,6 +1847,19 @@ function CombatService.selectTargetZone(readOnly)
         end
         local hrp = State.getHRP()
         local currentZone = (currentZoneId ~= nil) and findZoneById(zones, currentZoneId) or nil
+        if currentZone and (not CombatService.isZoneSafe(currentZone)) and CombatService.isZoneSniperEligible(currentZone, readOnly) then
+            local curUnlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+            local curPp = (snap and snap.pp) or State.getStat("PP")
+            local curSkillId, curMeta = findBestSniperSkill(currentZone, curUnlocked, curPp)
+            if not v3State.isSniperSkillReady(curSkillId, curMeta, now) then
+                for _, z in ipairs(safeZones) do
+                    if CombatService.isZoneSafe(z) and v3State.hasFreshLiveMobsInZone(z, now) then
+                        currentZone = nil
+                        break
+                    end
+                end
+            end
+        end
         if currentZone and isZoneSelectable(currentZone, readOnly) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
             local curMobs = getActiveZoneLiveMonsters(currentZone)
             if #curMobs > 0 then
@@ -1883,10 +1959,24 @@ function CombatService.selectTargetZone(readOnly)
         end
 
         local adaptiveYield = (Config.get("cb_blitz_adaptive_yield") == true)
+        local blitzUnlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+        local blitzPp = (snap and snap.pp) or State.getStat("PP")
+        local bestHuntWeave = nil
         local bestLive = nil
         local bestLiveVisitedAt = math.huge
         for _, z in ipairs(safeZones) do
-            if (z.id ~= currentZoneId or #safeZones == 1) and v3State.hasFreshLiveMobsInZone(z, now) then
+            local isSniperOnly = (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, readOnly)
+            local sniperWeaveReady = true
+            if isSniperOnly then
+                local sSkillId, sMeta = findBestSniperSkill(z, blitzUnlocked, blitzPp)
+                sniperWeaveReady = (State.getHpPercent() >= 85) and v3State.isSniperSkillReady(sSkillId, sMeta, now)
+            end
+            if sniperWeaveReady and (z.id ~= currentZoneId or #safeZones == 1) and v3State.hasFreshLiveMobsInZone(z, now) then
+                if isSniperOnly and v3State.isHuntSetIncomplete(z.id) then
+                    if (not bestHuntWeave) or (tonumber(z.id) or 0) > (tonumber(bestHuntWeave.id) or 0) then
+                        bestHuntWeave = z
+                    end
+                end
                 if not readOnly and blitzZoneClearedAt[z.id] then
                     local elapsed = now - blitzZoneClearedAt[z.id]
                     if elapsed >= 3.0 and elapsed <= 25.0 then
@@ -1901,6 +1991,9 @@ function CombatService.selectTargetZone(readOnly)
                     bestLive = z
                 end
             end
+        end
+        if bestHuntWeave then
+            return bestHuntWeave, "shard_blitz"
         end
         if bestLive then
             return bestLive, "shard_blitz"
@@ -2178,8 +2271,8 @@ local function positionNearTarget(pos, mob, stance, hazards)
             local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
             if away.Magnitude > 0.05 then
                 standPos = standPos + (away.Unit * 20)
-                if type(Movement.clampPosition) == "function" then
-                    standPos = Movement.clampPosition(standPos)
+                if type(Movement.clampToWorldBounds) == "function" then
+                    standPos = Movement.clampToWorldBounds(CFrame.new(standPos)).Position
                 end
             end
         end
@@ -3485,13 +3578,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         return true
     end
 
-    local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
-    local cdKey = "Special_" .. tostring(sniperSkillId)
-    local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
-    local lastCast = lastSkillAt[cdKey] or 0
-    local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
-    local srvUntil = v3State.specialCdUntil[srvKey] or 0
-    if (now - lastCast) < cdSec or now < srvUntil or (now - v3State.lastSpecialCastAt) < SPECIAL_GLOBAL_SPACING_SEC then
+    if not v3State.isSniperSkillReady(sniperSkillId, meta, now) then
         sniper.phase = "CooldownPerch"
         Movement.tpToSkyPerch()
         State.setCurrentZone(zone.label)
@@ -3505,8 +3592,8 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         if isStreamingEnabled() and zone and zone.position then
             sniper.phase = "Probing"
             local probePos = zone.position + Vector3.new(0, 95, 0)
-            if type(Movement.clampPosition) == "function" then
-                probePos = Movement.clampPosition(probePos)
+            if type(Movement.clampToWorldBounds) == "function" then
+                probePos = Movement.clampToWorldBounds(CFrame.new(probePos)).Position
             end
             Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
             State.setCurrentZone(zone.label)
@@ -3547,8 +3634,8 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         return true
     end
 
-    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 200) - 25), 560)
-    local standOffset = Vector3.new(0, 85, 0)
+    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 180) - 20), 560)
+    local standOffset = Vector3.new(0, (meta.isSwordRain == true) and 65 or 85, 0)
     local rawDir = (hazards and hazards.hasHazard and (getNearestHazardDir(targetMob.hrp.Position, hazards) or hazards.nearestVec)) or nil
     local lateral = rawDir and Vector3.new(-rawDir.X, 0, -rawDir.Z) or Vector3.new(1, 0, 0)
     if lateral.Magnitude < 0.05 then
@@ -3562,21 +3649,37 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         local dirVec = (vantagePos - targetMob.hrp.Position).Unit
         vantagePos = targetMob.hrp.Position + dirVec * maxHoriz
     end
-    if type(Movement.clampPosition) == "function" then
-        vantagePos = Movement.clampPosition(vantagePos)
+    if type(Movement.clampToWorldBounds) == "function" then
+        vantagePos = Movement.clampToWorldBounds(CFrame.new(vantagePos)).Position
     end
-    local aimArg = (meta.aimPoint == true) and targetMob.hrp.Position or targetMob.hrp
     Movement.tpTo(CFrame.new(vantagePos), { skyPlatform = true })
-    local fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
-    if fired then
-        State.lastSelfProjectileAt = now
-        lastSkillAt[cdKey] = now
-        v3State.lastSpecialCastAt = now
-        v3State.lastSpecialKey = srvKey
-        v3State.recentEngagedMobs[targetMob.model] = now
-        sniper.lastStrikeAt = now
-        sniper.strikes = (sniper.strikes or 0) + 1
-        markSoftDead(targetMob.model, now)
+    local fired = false
+    if meta.isSwordRain == true then
+        fired = fireCombatSkillRemote({ "Skill_SwordRain", targetMob.hrp })
+        if fired then
+            State.lastSelfProjectileAt = now
+            markSkillUsed("SwordRain")
+            markAoeSoftDead(mobs, targetMob.hrp.Position, 20, now)
+            v3State.recentEngagedMobs[targetMob.model] = now
+            sniper.lastStrikeAt = now
+            sniper.strikes = (sniper.strikes or 0) + 1
+            markSoftDead(targetMob.model, now)
+        end
+    else
+        local cdKey = "Special_" .. tostring(sniperSkillId)
+        local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+        local aimArg = (meta.aimPoint == true) and targetMob.hrp.Position or targetMob.hrp
+        fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
+        if fired then
+            State.lastSelfProjectileAt = now
+            lastSkillAt[cdKey] = now
+            v3State.lastSpecialCastAt = now
+            v3State.lastSpecialKey = srvKey
+            v3State.recentEngagedMobs[targetMob.model] = now
+            sniper.lastStrikeAt = now
+            sniper.strikes = (sniper.strikes or 0) + 1
+            markSoftDead(targetMob.model, now)
+        end
     end
     Movement.tpToSkyPerch()
     sniper.retreats = (sniper.retreats or 0) + 1
@@ -3609,6 +3712,42 @@ function CombatService.getSniperStats()
         preWarpCount = tonumber(v3State.preWarpCount) or 0,
         dualPerchPair = v3State.dualPerch and v3State.dualPerch.pairKey or nil,
         dualPerchMidpoint = (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true) or false,
+    }
+end
+
+function CombatService.getSniperCatalog()
+    local zones = Registry.getMonsterZones() or {}
+    local unlocked = Registry.getUnlockedSkills() or {}
+    local curPp = tonumber(State.getStat("PP")) or 0
+    local specialList = type(unlocked.SpecialSkills) == "table" and unlocked.SpecialSkills or {}
+    local rows = {}
+    for _, z in ipairs(zones) do
+        if not CombatService.isZoneSafe(z) then
+            local zonePp = tonumber(z.pp) or 0
+            local skillId, meta = findBestSniperSkill(z, unlocked, curPp)
+            local kind = nil
+            if skillId then
+                kind = (type(meta) == "table" and meta.isSwordRain == true) and "SwordRain" or "SpecialSkill"
+            end
+            table.insert(rows, {
+                zoneId = z.id,
+                label = z.label or tostring(z.name or z.id),
+                zonePp = zonePp,
+                curPp = curPp,
+                ppPct = (zonePp > 0) and math.min(999, (curPp / zonePp) * 100) or 0,
+                bestSkillId = skillId,
+                kind = kind,
+                clickRange = type(meta) == "table" and tonumber(meta.clickRange) or nil,
+                monsterRatio = type(meta) == "table" and tonumber(meta.monsterRatio) or nil,
+                eligible = CombatService.isZoneSniperEligible(z, true),
+                huntSetIncomplete = v3State.isHuntSetIncomplete(z.id),
+            })
+        end
+    end
+    return {
+        swordRainUnlocked = unlocked.SwordRain == true,
+        specialCount = #specialList,
+        zones = rows,
     }
 end
 

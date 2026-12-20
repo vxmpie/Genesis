@@ -585,7 +585,7 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     passed = int(verify_data.get("passed") or 0)
     failed = int(verify_data.get("failed") or 0)
     checks = verify_data.get("summaryChecks") or []
-    print(f"=== Genesis SPTS Verify v1.35 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
+    print(f"=== Genesis SPTS Verify v7.2.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
     print(f"Overall: {passed} passed, {failed} failed")
     for ch in checks:
         if isinstance(ch, dict):
@@ -603,6 +603,26 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     print(f"Phase 3: fastSkillSpeed={(p3.get('cooldowns') or {}).get('fastSkillSpeed')} activeTrainStat={p3.get('activeTrainStat')}")
     print(f"Phase 4: f2pAcceptGifts={(p4.get('f2pGuard') or {}).get('serverAcceptGifts')} otherPlayers={len((p4.get('serverPowerAudit') or {}).get('otherPlayers') or [])}")
     print(f"Phase 5: predictive={(p5.get('predictive') or {}).get('configEnabled')} sniper={(p5.get('sniper') or {}).get('configEnabled')}")
+    v720 = verify_data.get("v720") or {}
+    if v720:
+        v1 = v720.get("phase1") or {}
+        v2 = v720.get("phase2") or {}
+        v3 = v720.get("phase3") or {}
+        v1_stealth = v1.get("stealth") or {}
+        sc = v3.get("sniperCatalog") or {}
+        sc_zones = sc.get("zones") or []
+        sc_eligible = sum(1 for z in sc_zones if isinstance(z, dict) and z.get("eligible"))
+        pw = v3.get("piecewiseEtaAudit") or {}
+        pw_summary = ", ".join(
+            f"{k}:jumps={int((pw.get(k) or {}).get('jumpCount') or 0)}"
+            for k in ("FS", "BT", "PP")
+            if isinstance(pw.get(k), dict)
+        )
+        print(f"v7.2.0 P1: head9Or10FalsePositive={v1_stealth.get('head9Or10FalsePositive')} src={v1.get('localPowerSource')} lbCache={v1.get('leaderboardCacheCount')}")
+        print(f"v7.2.0 P2: preWarp={v2.get('preWarpCount')} dualPerch={v2.get('dualPerchPair')}/{v2.get('dualPerchMidpoint')} fsRateHealth={v2.get('fsRateHealth')}")
+        print(f"v7.2.0 P3: sniperZones={len(sc_zones)} eligible={sc_eligible} swordRain={sc.get('swordRainUnlocked')} specials={sc.get('specialCount')} clampOk={v3.get('clampToWorldBoundsAvailable')}")
+        if pw_summary:
+            print(f"v7.2.0 ETA: {pw_summary}")
     print(f"Health: selfTest={health.get('passed')}/{int(health.get('passed') or 0) + int(health.get('failed') or 0)} runtimeErrors={health.get('runtimeErrors')} deaths={health.get('deaths')}")
     print(f"Bundle written: {bundle_path}")
     return 0 if failed == 0 else 1
@@ -616,7 +636,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.2.0/v1.35 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")

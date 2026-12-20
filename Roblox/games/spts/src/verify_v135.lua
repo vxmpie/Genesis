@@ -454,7 +454,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.2.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -501,13 +501,115 @@ local function buildSummaryChecks(report)
     end
     record("sniperSafeGuardIntact", sniperOk, { enabled = sniperEnabled, zones = #report.phase5.sniper.zoneMatrix })
 
+    local v720 = type(report.v720) == "table" and report.v720 or {}
+    local v720p1 = type(v720.phase1) == "table" and v720.phase1 or {}
+    local v720stealth = type(v720p1.stealth) == "table" and v720p1.stealth or {}
+    record("head9StealthNoFalsePositive", v720stealth.head9Or10FalsePositive ~= true, v720stealth)
+
+    local v720p3 = type(v720.phase3) == "table" and v720.phase3 or {}
+    local pwAudit = type(v720p3.piecewiseEtaAudit) == "table" and v720p3.piecewiseEtaAudit or {}
+    local pwOk = type(pwAudit.FS) == "table" and isFiniteNumber(pwAudit.FS.piecewiseEtaSec)
+        and type(pwAudit.BT) == "table" and isFiniteNumber(pwAudit.BT.piecewiseEtaSec)
+        and type(pwAudit.PP) == "table" and isFiniteNumber(pwAudit.PP.piecewiseEtaSec)
+    record("piecewiseEtaValid", pwOk, pwAudit)
+    record("clampToWorldBoundsAvailable", v720p3.clampToWorldBoundsAvailable == true, v720p3.clampToWorldBoundsAvailable)
+
     return checks, passed, failed
+end
+
+local function collectV720Audit(phase1, phase3, phase4, combatSvc, meta)
+    local p1Stealth = type(phase1) == "table" and type(phase1.stealth) == "table" and phase1.stealth or {}
+    local headT = p1Stealth.headTransparency
+    local invisAttr = p1Stealth.invisAttr
+    local isLocalInv = p1Stealth.isLocalInvisible == true
+    local head9Or10FalsePositive = (headT ~= nil and headT >= 0.5 and (invisAttr == nil or invisAttr == 0) and isLocalInv == true)
+
+    local spa = type(phase4) == "table" and type(phase4.serverPowerAudit) == "table" and phase4.serverPowerAudit or {}
+    local lpAudit = type(spa.localPlayer) == "table" and spa.localPlayer or {}
+    local otherSummary = {}
+    if type(spa.otherPlayers) == "table" then
+        for _, op in ipairs(spa.otherPlayers) do
+            table.insert(otherSummary, {
+                name = op.name,
+                maxHp = op.maxHp,
+                powerSource = op.powerSource,
+                verdict = op.verdict,
+                enemyCanMeltUs = op.enemyCanMeltUs == true,
+            })
+        end
+    end
+
+    local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
+    local rates = safeCall(State.getSessionRates) or {}
+    local fsRateHealth = safeCall(Watcher.getRateHealth)
+    local okMov, MovementMod = pcall(require, "movement")
+    local clampOk = okMov and type(MovementMod) == "table" and type(MovementMod.clampToWorldBounds) == "function"
+
+    local piecewiseEtaAudit = {}
+    local bps = type(phase3) == "table" and type(phase3.breakpoints) == "table" and phase3.breakpoints or {}
+    for _, stat in ipairs({ "FS", "BT", "PP" }) do
+        local cur = tonumber(safeCall(State.getStat, stat)) or 0
+        local bp = bps[stat]
+        local bpReq = (type(bp) == "table" and tonumber(bp.req)) or cur
+        local targetVal = math.max(cur * 5, bpReq * 2.5)
+        local liveRate = (tonumber(rates[stat]) or 0) / 3600
+        local sampleRate = (liveRate > 0) and liveRate or 1
+        local okPw, pwSec, pwInfo = pcall(Registry.estimatePiecewiseEta, stat, targetVal, sampleRate)
+        if okPw and type(pwInfo) == "table" then
+            piecewiseEtaAudit[stat] = {
+                target = targetVal,
+                sampleRatePerSec = sampleRate,
+                linearEtaSec = pwInfo.linearEtaSec,
+                piecewiseEtaSec = pwSec or pwInfo.piecewiseEtaSec,
+                savedSec = pwInfo.savedSec,
+                jumpCount = pwInfo.jumpCount,
+                jumps = pwInfo.jumps,
+            }
+        else
+            piecewiseEtaAudit[stat] = { error = tostring(pwSec) }
+        end
+    end
+
+    return {
+        phase1 = {
+            stealth = {
+                isLocalInvisible = isLocalInv,
+                invisAttr = invisAttr,
+                headTransparency = headT,
+                head9Or10FalsePositive = head9Or10FalsePositive,
+            },
+            leaderboardCacheCount = tonumber(spa.leaderboardCacheCount) or 0,
+            localPowerSource = lpAudit.powerSource or "none",
+            rawLocalPP = tonumber(safeCall(State.getStat, "PP")) or 0,
+            otherPlayersSummary = otherSummary,
+        },
+        phase2 = {
+            preWarpCount = sniperStats and tonumber(sniperStats.preWarpCount) or 0,
+            dualPerchPair = sniperStats and sniperStats.dualPerchPair or nil,
+            dualPerchMidpoint = sniperStats and sniperStats.dualPerchMidpoint == true or false,
+            blitzYield = type(phase3) == "table" and phase3.blitzYield or nil,
+            fsRateHealth = fsRateHealth,
+            sessionRates = {
+                FS = tonumber(rates.FS) or 0,
+                BT = tonumber(rates.BT) or 0,
+                PP = tonumber(rates.PP) or 0,
+                Shards = tonumber(rates.Shards) or 0,
+                Kills = tonumber(rates.Kills) or 0,
+            },
+            remotesPerMin = meta and tonumber(meta.remotesPerMin) or 0,
+        },
+        phase3 = {
+            sniperCatalog = combatSvc and safeCall(combatSvc.getSniperCatalog) or nil,
+            piecewiseEtaAudit = piecewiseEtaAudit,
+            clampToWorldBoundsAvailable = clampOk == true,
+        },
+    }
 end
 
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v1.35 already running", nil
+        return false, "Verify v7.2.0 already running", nil
     end
     verifyState.running = true
 
@@ -526,7 +628,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.1.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.2.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -593,6 +695,7 @@ function VerifyV135.run(services)
             phase3 = phase3,
             phase4 = phase4,
             phase5 = phase5,
+            v720 = collectV720Audit(phase1, phase3, phase4, combatSvc, meta),
             health = health,
         }
 
@@ -616,20 +719,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v1.35: %d/%d passed (%d failed)%s",
+            "Verify v7.2.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V135", summary)
+        Watcher.recordAction("VERIFY_V720", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v1.35 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V135_ERR", errMsg)
+        local errMsg = "Verify v7.2.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V720_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
