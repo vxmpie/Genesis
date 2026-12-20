@@ -5650,6 +5650,75 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
     )
 
 
+def test_v7_3_0_phase1_power_leaderboard_and_compounding_eta() -> None:
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    registry_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+
+    decoded_block = state_src.split("function State.getPlayerDecodedPower(", 1)[1].split("function State.getPlayerPowerRatio(", 1)[0]
+    lb_idx = decoded_block.find("refreshTotalPowerLeaderboard(")
+    invis_idx = decoded_block.find('plr:GetAttribute("SPTS_Invisible")')
+    lb_block = state_src.split("local function refreshTotalPowerLeaderboard(", 1)[1].split("function State.getLeaderboardPowerCount(", 1)[0]
+    check(
+        "v7.3.0 Phase 1 State: Armor-Aware estimatePlayerBTFromMaxHp, v1582 Leaderboard parser & priority order",
+        "function State.estimatePlayerBTFromMaxHp(plrOrChar, realMaxHp)" in state_src
+        and "State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)" in decoded_block
+        and "realMaxHp / 10" not in decoded_block
+        and "invisAttr + (estBT or 0)" in decoded_block
+        and lb_idx != -1
+        and invis_idx != -1
+        and lb_idx < invis_idx
+        and 'string.match(nm, "^name(%d+)$")' in lb_block
+        and 'string.match(nm, "^score(%d+)$")' in lb_block
+        and 'lbl:GetAttribute("NumRaw")' in lb_block,
+    )
+
+    inspect_block = radar_src.split("function RadarService.inspectPlayer(", 1)[1].split("function RadarService.formatInspectText(", 1)[0]
+    check(
+        "v7.3.0 Phase 1 RadarService: uses armor-aware estBT for glass-cannon detection",
+        "local estBT = State.estimatePlayerBTFromMaxHp(plr, maxHp)" in inspect_block
+        and "enemyInvisPP >= estBT * 5" in inspect_block
+        and "estBT = estBT" in inspect_block,
+    )
+
+    check(
+        "v7.3.0 Phase 1 Registry: estimatePiecewiseEtaWithBoost defined beside estimatePiecewiseEta",
+        "function Registry.estimatePiecewiseEtaWithBoost(statCode, targetVal, currentRatePerSec, boostDelaySec, boostFactor)" in registry_src
+        and "baselineEtaSec = basePwSec" in registry_src
+        and "compoundedEtaSec = elapsed" in registry_src,
+    )
+
+    special_targets_block = quest_src.split("function QuestService.getSpecialQuestTargets()", 1)[1].split("local function findPrioritizedTarget(", 1)[0]
+    eta_block = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("-- --- Special NPC Interaction ---", 1)[0]
+    check(
+        "v7.3.0 Phase 1 QuestService: piecewise ETA handles absolute (Main/Special) & delta (Daily/Weekly/fromStart) goals",
+        "fromStart = (g.fromStart == true)" in special_targets_block
+        and 'target.questType == "Main"' in eta_block
+        and 'target.questType == "Special" and target.fromStart ~= true' in eta_block
+        and "curStatVal + remaining" in eta_block
+        and "Registry.estimatePiecewiseEta" in eta_block
+        and "absTargetVal = absTargetVal" in eta_block,
+    )
+
+    roi_block = upgrade_src.split("function UpgradeService.getTokenRoiInfo(", 1)[1].split("-- --- Manual & Auto Execution ---", 1)[0]
+    check(
+        "v7.3.0 Phase 1 UpgradeService: getTokenRoiInfo calls estimatePiecewiseEtaWithBoost",
+        "Registry.estimatePiecewiseEtaWithBoost" in roi_block
+        and "local absTarget = tonumber(activeEta.absTargetVal)" in roi_block,
+    )
+
+    check(
+        "v7.3.0 Phase 1 Verify: exposes estBT/hpPerBt and activeGoal/activeTokenRoi in audit",
+        "estBT = estBT" in verify_src
+        and "hpPerBt = hpPerBt" in verify_src
+        and "piecewiseEtaAudit.activeGoal" in verify_src
+        and "piecewiseEtaAudit.activeTokenRoi" in verify_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.2.0 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -5726,6 +5795,7 @@ def main() -> int:
     test_v7_2_0_phase1_safety_stealth_power_intel()
     test_v7_2_0_phase2_hyper_blitz_and_heartbeat()
     test_v7_2_0_phase3_sniper_piecewise_eta_and_release()
+    test_v7_3_0_phase1_power_leaderboard_and_compounding_eta()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

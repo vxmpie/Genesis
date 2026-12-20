@@ -129,9 +129,9 @@ function RadarService.inspectPlayer(plr)
     local humMaxHp = (hum and hum.MaxHealth and hum.MaxHealth > 0) and hum.MaxHealth or 1
     local hpPct = math.clamp(math.floor((hp / math.max(humMaxHp, 1)) * 100 + 0.5), 0, 100)
     local maxHp = State.getPlayerRealMaxHp(hum)
+    local estBT = State.estimatePlayerBTFromMaxHp(plr, maxHp)
     local estTotalPower, rawLog, powerSource = State.getPlayerDecodedPower(plr)
     local powerRatio = State.getPlayerPowerRatio(plr)
-    local isGlassCannon = (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local dist = (myHrp and hrp) and math.floor((hrp.Position - myHrp.Position).Magnitude) or -1
     local inSafeZone = (char and char:FindFirstChild("SafeZoneShield") ~= nil) or false
     local invisAttr = plr:GetAttribute("SPTS_Invisible")
@@ -161,6 +161,8 @@ function RadarService.inspectPlayer(plr)
     local hasSoul = unlocked and unlocked.SoulAttack == true
     local effectiveOffense = hasSoul and math.max(localFS, rawLocalPP * 0.5) or localFS
     local enemyInvisPP = type(invisAttr) == "number" and invisAttr > 0 and invisAttr or nil
+    local isGlassCannon = (enemyInvisPP ~= nil and estBT > 0 and enemyInvisPP >= estBT * 5)
+        or (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
     local verdict = "UNKNOWN"
@@ -212,6 +214,7 @@ function RadarService.inspectPlayer(plr)
         hp = hp,
         hpPct = hpPct,
         maxHp = maxHp,
+        estBT = estBT,
         estTotalPower = estTotalPower,
         rawLog = rawLog,
         powerSource = powerSource,

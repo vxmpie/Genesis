@@ -503,6 +503,15 @@ function State.getPlayerRawPowerValues(plrOrChar)
     return nil, nil, nil
 end
 
+local function normalizeLeaderboardName(raw)
+    local clean = string.lower(string.match(tostring(raw or ""), "^%s*(.-)%s*$") or "")
+    clean = string.gsub(clean, "^#%d+%s*", "")
+    clean = string.gsub(clean, "^%d+[%.%)]%s*", "")
+    clean = string.gsub(clean, "^@", "")
+    clean = string.match(clean, "^%s*(.-)%s*$") or ""
+    return clean
+end
+
 local function refreshTotalPowerLeaderboard(now)
     local curNow = tonumber(now) or os.clock()
     if powerIntelCache.lbRefreshedAt > 0 and (curNow - powerIntelCache.lbRefreshedAt) < powerIntelCache.lbIntervalSec then
@@ -532,34 +541,89 @@ local function refreshTotalPowerLeaderboard(now)
         if not tpPart then
             return
         end
+
+        local indexedNames = {}
+        local indexedPowers = {}
         local rowNames = {}
         local rowPowers = {}
-        for _, desc in ipairs(tpPart:GetDescendants()) do
+
+        local function storeEntry(rawName, pVal)
+            if pVal == nil or pVal <= 0 or pVal ~= pVal or pVal == math.huge then
+                return
+            end
+            local cleanName = normalizeLeaderboardName(rawName)
+            if #cleanName > 0 and newMap[cleanName] == nil then
+                newMap[cleanName] = pVal
+                count = count + 1
+            end
+        end
+
+        local function parseScoreLabel(lbl)
+            local okRaw, numRaw = pcall(function()
+                return lbl:GetAttribute("NumRaw")
+            end)
+            if okRaw and type(numRaw) == "number" and numRaw > 0 and numRaw == numRaw and numRaw ~= math.huge then
+                return numRaw
+            end
+            local txt = tostring(lbl.Text or "")
+            if #txt > 0 then
+                local parsed = State.parseShorthand(txt)
+                if parsed and parsed > 0 and parsed == parsed and parsed ~= math.huge then
+                    return parsed
+                end
+            end
+            return nil
+        end
+
+        local sf = tpPart:FindFirstChild("ScrollingFrame", true)
+        local root = sf or tpPart
+        for _, desc in ipairs(root:GetDescendants()) do
             if desc:IsA("TextLabel") then
+                local nm = string.lower(tostring(desc.Name or ""))
                 local txt = tostring(desc.Text or "")
-                if #txt > 0 then
+                local nameIdx = string.match(nm, "^name(%d+)$")
+                local scoreIdx = string.match(nm, "^score(%d+)$")
+                if nameIdx then
+                    if #txt > 0 then
+                        indexedNames[nameIdx] = txt
+                    end
+                elseif scoreIdx then
+                    local pVal = parseScoreLabel(desc)
+                    if pVal then
+                        indexedPowers[scoreIdx] = pVal
+                    end
+                elseif #txt > 0 then
                     local parentKey = desc.Parent
-                    local nm = string.lower(tostring(desc.Name or ""))
                     if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
                         rowNames[parentKey] = txt
                     elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
-                        local parsed = State.parseShorthand(txt)
-                        if parsed and parsed > 0 and parsed == parsed and parsed ~= math.huge then
-                            rowPowers[parentKey] = parsed
+                        local pVal = parseScoreLabel(desc)
+                        if pVal then
+                            rowPowers[parentKey] = pVal
+                        end
+                    else
+                        local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
+                        if rawName and rawScore then
+                            local pVal = State.parseShorthand(rawScore)
+                            if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
+                                storeEntry(rawName, pVal)
+                            end
                         end
                     end
                 end
             end
         end
+
+        for idx, rawName in pairs(indexedNames) do
+            local pVal = indexedPowers[idx]
+            if pVal then
+                storeEntry(rawName, pVal)
+            end
+        end
         for parentKey, rawName in pairs(rowNames) do
             local pVal = rowPowers[parentKey]
-            if pVal and pVal > 0 then
-                local cleanName = string.lower(string.match(rawName, "^%s*(.-)%s*$") or rawName)
-                cleanName = string.gsub(cleanName, "^@", "")
-                if #cleanName > 0 and newMap[cleanName] == nil then
-                    newMap[cleanName] = pVal
-                    count = count + 1
-                end
+            if pVal then
+                storeEntry(rawName, pVal)
             end
         end
     end)
@@ -571,6 +635,94 @@ end
 
 function State.getLeaderboardPowerCount()
     return powerIntelCache.lbCount or 0
+end
+
+function State.estimatePlayerBTFromMaxHp(plrOrChar, realMaxHp)
+    local plr = nil
+    local char = nil
+    if typeof(plrOrChar) == "Instance" then
+        if plrOrChar:IsA("Player") then
+            plr = plrOrChar
+            char = plrOrChar.Character
+        elseif plrOrChar:IsA("Model") then
+            char = plrOrChar
+            pcall(function()
+                plr = Players:GetPlayerFromCharacter(char)
+            end)
+        end
+    end
+    local maxHp = tonumber(realMaxHp)
+    if maxHp == nil then
+        maxHp = State.getPlayerRealMaxHp(char or plr)
+    end
+    if maxHp == nil or maxHp <= 0 or maxHp ~= maxHp or maxHp == math.huge then
+        return 0, 10.0
+    end
+
+    if (plr ~= nil and plr == LocalPlayer) or (char ~= nil and LocalPlayer ~= nil and char == LocalPlayer.Character) then
+        local myBt = tonumber(State.getStat("BT")) or 0
+        if myBt > 0 then
+            local exactRatio = math.max(10.0, maxHp / myBt)
+            return maxHp / exactRatio, exactRatio
+        end
+    end
+
+    local hpPerBt = 10.0
+    local armorSlotCount = 0
+    local hasAnyInvAcc = false
+    local sumHpBonusPct = 0
+    local hasExactBonus = false
+
+    if char then
+        local seenSlots = {}
+        for _, child in ipairs(char:GetChildren()) do
+            local n = child.Name
+            if n == "SPTS_InvAcc_Armor"
+                or n == "SPTS_InvAcc_Helmet"
+                or n == "SPTS_InvAcc_Body"
+                or n == "SPTS_InvAcc_Shoulder"
+                or n == "SPTS_InvAcc_Leg"
+                or n == "SPTS_InvAcc_Hand"
+            then
+                hasAnyInvAcc = true
+                if not seenSlots[n] then
+                    seenSlots[n] = true
+                    armorSlotCount = armorSlotCount + 1
+                end
+                local okB, bVal = pcall(function()
+                    return child:GetAttribute("HpBonusPct") or child:GetAttribute("MaxHealth")
+                end)
+                if okB and type(bVal) == "number" and bVal > 0 then
+                    sumHpBonusPct = sumHpBonusPct + bVal
+                    hasExactBonus = true
+                end
+            elseif string.sub(n, 1, 12) == "SPTS_InvAcc_" then
+                hasAnyInvAcc = true
+            end
+        end
+    end
+
+    if hasExactBonus and sumHpBonusPct > 0 then
+        hpPerBt = 10.0 * (1.0 + (sumHpBonusPct / 100.0))
+    elseif armorSlotCount > 0 then
+        local localBt = tonumber(State.getStat("BT")) or 0
+        local localMaxHp = State.getPlayerRealMaxHp(LocalPlayer and LocalPlayer.Character)
+        local localRatio = (localBt > 0 and localMaxHp > 0) and math.clamp(localMaxHp / localBt, 10.0, 110.0) or nil
+        if maxHp >= 1e21 then
+            hpPerBt = (localRatio and localRatio >= 40.0) and math.max(73.0, localRatio) or 73.0
+        elseif localRatio then
+            hpPerBt = localRatio
+        elseif maxHp >= 1e15 then
+            hpPerBt = 45.0
+        else
+            hpPerBt = 25.0
+        end
+    elseif hasAnyInvAcc and maxHp >= 1e21 then
+        hpPerBt = 73.0
+    end
+
+    hpPerBt = math.max(hpPerBt, 10.0)
+    return maxHp / hpPerBt, hpPerBt
 end
 
 function State.getPlayerDecodedPower(plrOrChar)
@@ -600,20 +752,10 @@ function State.getPlayerDecodedPower(plrOrChar)
         end
     end
     if plr then
-        local okInv, invisAttr = pcall(function()
-            return plr:GetAttribute("SPTS_Invisible")
-        end)
-        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
-            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
-            local estTP = math.max(invisAttr, realMaxHp > 0 and (realMaxHp / 10) or 0)
-            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
-                return estTP, math.log10(math.max(estTP, 1)), "SPTS_Invisible"
-            end
-        end
         refreshTotalPowerLeaderboard(os.clock())
         local lbTp = nil
-        local lowerName = string.lower(tostring(plr.Name or ""))
-        local lowerDisplay = string.lower(tostring(plr.DisplayName or ""))
+        local lowerName = normalizeLeaderboardName(plr.Name)
+        local lowerDisplay = normalizeLeaderboardName(plr.DisplayName)
         if #lowerName > 0 then
             lbTp = powerIntelCache.lbMap[lowerName]
         end
@@ -622,6 +764,17 @@ function State.getPlayerDecodedPower(plrOrChar)
         end
         if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
             return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
+        end
+        local okInv, invisAttr = pcall(function()
+            return plr:GetAttribute("SPTS_Invisible")
+        end)
+        if okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge then
+            local realMaxHp = State.getPlayerRealMaxHp(char or plr)
+            local estBT = State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)
+            local estTP = invisAttr + (estBT or 0)
+            if estTP > 0 and estTP == estTP and estTP ~= math.huge then
+                return estTP, math.log10(math.max(estTP, 1)), "SPTS_Invisible"
+            end
         end
     end
     return nil, nil, nil

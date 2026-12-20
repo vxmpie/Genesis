@@ -364,14 +364,36 @@ function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
             factor = nextMulti
         end
         if factor > 1 and tokensEtaSec ~= nil then
-            if tokensEtaSec <= 0 then
+            local compSec = nil
+            local activeRate = (type(activeEta) == "table" and tonumber(activeEta.ratePerSec)) or 0
+            if activeRate > 0 and type(Registry.estimatePiecewiseEtaWithBoost) == "function" then
+                local absTarget = tonumber(activeEta.absTargetVal)
+                    or ((tonumber(State.getStat(stat)) or 0) + (tonumber(activeEta.remaining) or 0))
+                local okComp, resComp = pcall(
+                    Registry.estimatePiecewiseEtaWithBoost,
+                    stat,
+                    absTarget,
+                    activeRate,
+                    math.max(0, tokensEtaSec),
+                    factor
+                )
+                if okComp and type(resComp) == "number" and resComp >= 0 and resComp == resComp and resComp ~= math.huge then
+                    compSec = resComp
+                end
+            end
+            if compSec ~= nil then
+                effectiveEtaSec = compSec
+                etaSavedSec = math.max(0, etaSec - compSec)
+            elseif tokensEtaSec <= 0 then
                 effectiveEtaSec = etaSec / factor
+                etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
             elseif tokensEtaSec < etaSec then
                 effectiveEtaSec = tokensEtaSec + ((etaSec - tokensEtaSec) / factor)
+                etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
             else
                 effectiveEtaSec = etaSec
+                etaSavedSec = 0
             end
-            etaSavedSec = (effectiveEtaSec ~= nil and tokensEtaSec < etaSec) and math.max(0, etaSec - effectiveEtaSec) or 0
         end
     end
 

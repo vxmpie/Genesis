@@ -323,6 +323,11 @@ local function collectPhase4(radarSvc, upgradeSvc)
             if okRaw then
                 rawCP, rawMK, rawSrc = cVal, mVal, sVal
             end
+            local estBT, hpPerBt = nil, nil
+            local okBt, btVal, ratioVal = pcall(State.estimatePlayerBTFromMaxHp, plr, insp and insp.maxHp or nil)
+            if okBt then
+                estBT, hpPerBt = btVal, ratioVal
+            end
             table.insert(playersAudit, {
                 name = plr.Name,
                 rawCP = rawCP,
@@ -330,6 +335,8 @@ local function collectPhase4(radarSvc, upgradeSvc)
                 rawSource = rawSrc,
                 powerSource = pwrSrc or (insp and insp.powerSource) or "none",
                 maxHp = insp and insp.maxHp or safeCall(State.getPlayerRealMaxHp, plr),
+                estBT = estBT,
+                hpPerBt = hpPerBt,
                 estTotalPower = estTP,
                 rawLog = rawLog,
                 powerRatio = ratio,
@@ -568,6 +575,34 @@ local function collectV720Audit(phase1, phase3, phase4, combatSvc, meta)
         else
             piecewiseEtaAudit[stat] = { error = tostring(pwSec) }
         end
+    end
+
+    local okQ, questSvc = pcall(require, "services/quest_service")
+    local activeGoalEta = (okQ and type(questSvc) == "table" and type(questSvc.getActiveTrainingEta) == "function")
+        and safeCall(questSvc.getActiveTrainingEta, State.activeTrainStat)
+        or nil
+    local okU, upgradeSvc = pcall(require, "services/upgrade_service")
+    local activeTokenRoi = (okU and type(upgradeSvc) == "table" and type(upgradeSvc.getTokenRoiInfo) == "function")
+        and safeCall(upgradeSvc.getTokenRoiInfo, State.activeTrainStat, activeGoalEta)
+        or nil
+    if activeGoalEta then
+        piecewiseEtaAudit.activeGoal = {
+            stat = activeGoalEta.stat,
+            questType = activeGoalEta.questType,
+            etaText = activeGoalEta.etaText,
+            etaSec = activeGoalEta.etaSec,
+            linearEtaSec = activeGoalEta.linearEtaSec,
+            jumpCount = activeGoalEta.jumpCount,
+            nextJumpLabel = activeGoalEta.nextJumpLabel,
+        }
+    end
+    if activeTokenRoi then
+        piecewiseEtaAudit.activeTokenRoi = {
+            stat = activeTokenRoi.stat,
+            effectiveEtaSec = activeTokenRoi.effectiveEtaSec,
+            etaSavedSec = activeTokenRoi.etaSavedSec,
+            summaryText = activeTokenRoi.summaryText,
+        }
     end
 
     return {

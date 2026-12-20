@@ -950,6 +950,7 @@ function QuestService.getSpecialQuestTargets()
                         req = g.req,
                         remaining = math.max(0, (g.req or 0) - (g.current or 0)),
                         met = false,
+                        fromStart = (g.fromStart == true),
                         eligible = (not isUnacceptedFromStart) and (not isPvpKills),
                         readinessPct = q.readinessPct or 0,
                     })
@@ -1050,8 +1051,34 @@ function QuestService.getActiveTrainingEta(activeStat)
     end
     local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
     local ratePerSec = State.getRollingRatePerSec(statCode)
-    local etaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local curStatVal = tonumber(State.getStat(statCode)) or 0
+    local isAbsoluteGoal = (target.questType == "Main")
+        or (target.questType == "Special" and target.fromStart ~= true)
+    local absTargetVal = isAbsoluteGoal and (tonumber(target.req) or 0) or (curStatVal + remaining)
+    local linearEtaSec = (ratePerSec > 0) and (remaining / ratePerSec) or nil
+    local etaSec = linearEtaSec
+    local jumpCount = 0
+    local nextJumpLabel = nil
+    local nextJumpMult = nil
+    local pwSavedSec = 0
+
+    if ratePerSec > 0 and absTargetVal > curStatVal and type(Registry.estimatePiecewiseEta) == "function" then
+        local okPw, pwSec, pwInfo = pcall(Registry.estimatePiecewiseEta, statCode, absTargetVal, ratePerSec)
+        if okPw and type(pwSec) == "number" and pwSec >= 0 and pwSec == pwSec and pwSec ~= math.huge then
+            etaSec = pwSec
+            if type(pwInfo) == "table" then
+                jumpCount = tonumber(pwInfo.jumpCount) or 0
+                nextJumpLabel = pwInfo.nextJumpLabel
+                nextJumpMult = pwInfo.nextJumpMult
+                pwSavedSec = tonumber(pwInfo.savedSec) or 0
+            end
+        end
+    end
+
     local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    if etaSec and jumpCount > 0 and pwSavedSec >= 300 and type(nextJumpLabel) == "string" and #nextJumpLabel > 0 then
+        etaText = string.format("%s (via %s x%s)", etaText, nextJumpLabel, State.formatNumber(tonumber(nextJumpMult) or 1))
+    end
     return {
         stat = statCode,
         questType = target.questType,
@@ -1059,8 +1086,13 @@ function QuestService.getActiveTrainingEta(activeStat)
         current = target.current or 0,
         req = target.req or 0,
         remaining = remaining,
+        absTargetVal = absTargetVal,
         ratePerSec = ratePerSec,
         etaSec = etaSec,
+        linearEtaSec = linearEtaSec,
+        jumpCount = jumpCount,
+        nextJumpLabel = nextJumpLabel,
+        nextJumpMult = nextJumpMult,
         etaText = etaText,
     }
 end

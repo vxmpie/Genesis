@@ -2171,6 +2171,134 @@ function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
     }
 end
 
+function Registry.estimatePiecewiseEtaWithBoost(statCode, targetVal, currentRatePerSec, boostDelaySec, boostFactor)
+    local stat = tostring(statCode or "")
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local target = tonumber(targetVal) or 0
+    local rate = tonumber(currentRatePerSec) or 0
+    local factor = tonumber(boostFactor) or 1
+
+    if target <= curVal then
+        return 0, {
+            linearEtaSec = 0,
+            baselineEtaSec = 0,
+            compoundedEtaSec = 0,
+            savedSec = 0,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+    if rate <= 0 then
+        return nil, nil
+    end
+    if factor <= 1.001 or boostDelaySec == nil then
+        return Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+    end
+
+    local basePwSec, baseInfo = Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
+    if basePwSec == nil or type(baseInfo) ~= "table" then
+        return nil, nil
+    end
+
+    local linearEtaSec = baseInfo.linearEtaSec or ((target - curVal) / rate)
+    local tiers = collectTrainingTiers(stat)
+    local delayLeft = math.max(0, tonumber(boostDelaySec) or 0)
+    if not tiers or #tiers == 0 then
+        local compSec = 0
+        if delayLeft <= 0 then
+            compSec = linearEtaSec / factor
+        elseif delayLeft < linearEtaSec then
+            compSec = delayLeft + ((linearEtaSec - delayLeft) / factor)
+        else
+            compSec = linearEtaSec
+        end
+        return compSec, {
+            baselineEtaSec = basePwSec,
+            compoundedEtaSec = compSec,
+            savedSec = math.max(0, basePwSec - compSec),
+            linearEtaSec = linearEtaSec,
+            jumpCount = 0,
+            jumps = {},
+        }
+    end
+
+    local curGive = 1
+    for _, t in ipairs(tiers) do
+        if curVal >= t.req and t.give > curGive then
+            curGive = t.give
+        end
+    end
+
+    local baseRatePerGive = rate / math.max(curGive, 1)
+    local simVal = curVal
+    local simGive = curGive
+    local elapsed = 0
+    local boostActive = (delayLeft <= 0)
+    local speedMult = boostActive and factor or 1.0
+    local jumps = {}
+
+    for _, t in ipairs(tiers) do
+        if t.req > simVal and t.req < target and t.give > simGive then
+            if not boostActive then
+                local segRate = baseRatePerGive * simGive
+                local segTime = (t.req - simVal) / segRate
+                if segTime <= delayLeft then
+                    elapsed += segTime
+                    delayLeft -= segTime
+                    if delayLeft <= 0 then
+                        boostActive = true
+                        speedMult = factor
+                    end
+                else
+                    simVal += segRate * delayLeft
+                    elapsed += delayLeft
+                    delayLeft = 0
+                    boostActive = true
+                    speedMult = factor
+                    elapsed += (t.req - simVal) / (segRate * speedMult)
+                end
+            else
+                elapsed += (t.req - simVal) / (baseRatePerGive * simGive * speedMult)
+            end
+            table.insert(jumps, {
+                label = t.label,
+                req = t.req,
+                fromGive = simGive,
+                toGive = t.give,
+                jumpMult = t.give / math.max(simGive, 1),
+            })
+            simVal = t.req
+            simGive = t.give
+        end
+    end
+
+    if target > simVal then
+        local segRate = baseRatePerGive * simGive
+        if not boostActive then
+            local segTime = (target - simVal) / segRate
+            if segTime <= delayLeft then
+                elapsed += segTime
+            else
+                simVal += segRate * delayLeft
+                elapsed += delayLeft + ((target - simVal) / (segRate * factor))
+            end
+        else
+            elapsed += (target - simVal) / (segRate * speedMult)
+        end
+    end
+
+    return elapsed, {
+        baselineEtaSec = basePwSec,
+        compoundedEtaSec = elapsed,
+        savedSec = math.max(0, basePwSec - elapsed),
+        linearEtaSec = linearEtaSec,
+        jumpCount = #jumps,
+        jumps = jumps,
+        nextJumpLabel = jumps[1] and jumps[1].label or nil,
+        nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
+    }
+end
+
 function Registry.getDiscoveredCounts()
     return {
         fsAreas = #Registry.getTrainingAreas("FS"),
