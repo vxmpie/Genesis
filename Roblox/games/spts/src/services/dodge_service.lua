@@ -114,7 +114,7 @@ end
 function remoteBindState.getEffectiveMobThreatRadius()
     local hoverH = tonumber(Config.get("cb_hover_height")) or 26
     if isCombatAutomationActive() then
-        return math.max(185, hoverH + 150)
+        return math.max(250, hoverH + 220)
     end
     return math.max(60, hoverH + 28)
 end
@@ -439,7 +439,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
         else
             perp = Vector3.new(-dz, 0, dx).Unit * sign
         end
-        local targetY = math.max(myPos.Y + 20, ty + 165)
+        local targetY = math.max(myPos.Y + 20, ty + 210)
         evadePos = Vector3.new(myPos.X + perp.X * 36, targetY, myPos.Z + perp.Z * 36)
     elseif threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
         local maxHoverY = math.max(threatPos.Y + 54, myHrp.Position.Y + 28)

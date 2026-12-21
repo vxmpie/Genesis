@@ -90,6 +90,10 @@ def analyze_luau_function_locals(path: Path) -> list[tuple[str, int]]:
         "=", "(", "{", "[", ",", "return", "and", "or", "not",
         "+", "-", "*", "/", "^", "%", "..", "==", "~=", "<", "<=", ">", ">=", "#",
     }
+    cont_tokens = {
+        "and", "or", "+", "-", "*", "/", "^", "%", "..", "==", "~=", "<", "<=", ">", ">=",
+        ".", ":", ",", "(", "[", "{",
+    }
     stmt_end_tokens = {"=", ";", "local", "function", "if", "for", "while", "return", "end", "do"}
 
     def is_inline_if_expr(idx: int) -> bool:
@@ -3548,9 +3552,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src,
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4192,10 +4196,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.9.0"' in build_src
-        and "v7.9.0" in init_src
-        and '"v7.9.0"' in watcher_src
-        and "v7.9.0" in tab_sys_src,
+        and '"v7.9.1"' in build_src
+        and "v7.9.1" in init_src
+        and '"v7.9.1"' in watcher_src
+        and "v7.9.1" in tab_sys_src,
     )
 
 
@@ -4604,10 +4608,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -4677,10 +4681,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -4753,16 +4757,16 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #5: CombatService Blitz Wait elevates hover to >= 44 studs on damaging zones",
-        'v3State.isSkySiegeZone(zone, State.getStat("BT"))' in blitz_wait_block
-        and 'v3State.getSkySiegeOrbitPos(zone.position, nowIdle)' in blitz_wait_block,
+        'v3State.isSkySiegeZone(zone, idleBt)' in blitz_wait_block
+        and 'v3State.getSkySiegeOrbitPos(zone.position, nowIdle, idlePerchAlt)' in blitz_wait_block,
     )
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -4833,10 +4837,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -4947,10 +4951,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -5038,10 +5042,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -5375,10 +5379,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -5418,7 +5422,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v7.9.0"' in sy_ui_src
+        and 'Text = "Verify v7.9.1"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5486,10 +5490,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in sy_ui_src,
+        '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in sy_ui_src,
     )
 
 
@@ -5638,7 +5642,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
 
     check(
         "v7.2.0 Phase 3: Verify v7.5.0 button, v720/v730/v740/v750 audit buckets & v7.5.0 version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and "v720 = collectV720Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
@@ -5646,11 +5650,11 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
         and "head9StealthNoFalsePositive" in verify_src
         and "piecewiseEtaValid" in verify_src
         and "clampToWorldBoundsAvailable" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -5776,7 +5780,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
 
     check(
         "v7.5.0: Verify v7.5.0, v730/v740/v750 buckets, powerIntelSource fix & version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and "local function collectV730Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "local function collectV740Audit(" in verify_src
@@ -5784,11 +5788,11 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "local pwrIntelOk = (pwrSource ~= \"none\") or (lbCacheCount > 0) or (anyOtherPlayerDecoded == true)" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -5868,12 +5872,12 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and "v740 = collectV740Audit(" in verify_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
-        and 'Text = "Verify v7.9.0"' in tab_sys_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and 'Text = "Verify v7.9.1"' in tab_sys_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -5958,19 +5962,19 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
     # 5. Verify v7.5.0 & version parity
     check(
         "v7.5.0 Release: Verify v7.5.0 button, v750 bucket & version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "visitedZoneCount" in verify_src
         and "wakeProbeCount" in verify_src
         and "dualPerchUnsupported" in verify_src
         and "leaderboardBoardCounts" in verify_src
-        and "VERIFY_V790" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and "VERIFY_V791" in verify_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -5995,7 +5999,7 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
         and "zoneBt > bt * 10" not in atk_block
         and "slamReflectBlockedCount" in combat_src
         and "function v3State.isSkySiegeZone(zone, bt)" in combat_src
-        and "SKY_SIEGE_ALT = 125" in combat_src
+        and "SKY_SIEGE_ALT = 135" in combat_src
         and "skySiegeActive = false" in combat_src
         and "skySiegeZoneId = nil" in combat_src
         and "and (not skySiege)" in atk_block
@@ -6055,19 +6059,19 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
     # 5. Verify v7.6.0, v760 audit bucket & version parity
     check(
         "v7.6.0 Release: Verify v7.6.0 button, v760 bucket, immortalShieldZeroDeaths & version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and "local function collectV760Audit(" in verify_src
         and "v760 = collectV760Audit(" in verify_src
         and "immortalShieldZeroDeaths" in verify_src
         and "immortalShield" in verify_src
         and "tightBlitz" in verify_src
         and "armorCalibration" in verify_src
-        and "VERIFY_V790" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and "VERIFY_V791" in verify_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -6089,8 +6093,8 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
     prune_block = combat_src[prune_idx : combat_src.find("function CombatService.selectTargetZone(", prune_idx)] if prune_idx != -1 else ""
     check(
         "v7.7.0 Combat: SKY_SIEGE_ALT=105, unthrottled trySameTickPreWarp, 11.5s cap, 0.35 deep floor & 450 jitter",
-        "SKY_SIEGE_ALT = 125" in combat_src
-        and "skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 125" in combat_src
+        "SKY_SIEGE_ALT = 135" in combat_src
+        and "skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 135" in combat_src
         and "tonumber(v3State.SKY_SIEGE_ALT) or 44" not in combat_src
         and "(now - (v3State.lastGlobalWakeAt or 0)) >= 2.0" not in prewarp_block
         and "local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 2.0" in combat_src
@@ -6115,18 +6119,18 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
     # 3. Verify v7.8.0 button, v770 audit bucket & version parity
     check(
         "v7.7.0 Release: Verify v7.8.0 button, v770 bucket & version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and "local function collectV770Audit(" in verify_src
         and "v770 = collectV770Audit(" in verify_src
         and "zeroDeathShield" in verify_src
         and "hyperBlitz" in verify_src
         and "frostWraithReadiness" in verify_src
-        and "VERIFY_V790" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and "VERIFY_V791" in verify_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -6147,13 +6151,13 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
         and "Vector3.new(-dz, 0, dx).Unit * sign" in dodge_src
         and "perp.X * 36" in dodge_src
         and "perp.Z * 36" in dodge_src
-        and "ty + 165" in dodge_src,
+        and "ty + 210" in dodge_src,
     )
 
     # 2. Orbiting Sky Siege, true-respawn Z6/Z5 cycle, and Quad-Stat Idle BT Injection
     check(
         "v7.8.0 Combat: Orbiting Sky Siege (Y+115, R=48), emptyWakeFailedAt, Z5 idle-fill & Idle BT Dip",
-        "SKY_SIEGE_ALT = 125" in combat_src
+        "SKY_SIEGE_ALT = 135" in combat_src
         and "skySiegeOrbitRadius = 48" in combat_src
         and "function v3State.getSkySiegeOrbitPos(" in combat_src
         and "emptyWakeFailedAt = {}" in combat_src
@@ -6181,17 +6185,17 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
     # 4. Verify v7.8.0 button, sniperCatalog.zones fix, v780 bucket & version parity
     check(
         "v7.8.0 Release: Verify v7.8.0, sniperCatalog.zones fix, v780 bucket & version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and 'sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0' in verify_src
         and "v780 = collectV780Audit(" in verify_src
         and "godmodeShield = {" in verify_src
         and "quadFarm = {" in verify_src
-        and "VERIFY_V790" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and "VERIFY_V791" in verify_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
@@ -6210,7 +6214,7 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
 
     # 1. cb_blitz_idle_bt_dip toggle (default false) in config.lua & tab_combat.lua
     check(
-        "v7.9.0 Config & UI: cb_blitz_idle_bt_dip defaults false and exposed in blitzDep",
+        "v7.9.1 Config & UI: cb_blitz_idle_bt_dip defaults false and exposed in blitzDep",
         "cb_blitz_idle_bt_dip = false," in config_src
         and '"cb_blitz_idle_bt_dip"' in tab_cb_src
         and '"Blitz Idle BT+FS Dip"' in tab_cb_src
@@ -6219,52 +6223,474 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
 
     # 2. Combat: Idle BT Dip gated, zoneRespawnSec capped at 12.5, safeMult aligned, terrain-proof orbit, cooldown perch
     check(
-        "v7.9.0 Combat: Idle BT Dip gated, respawn clamp [6.0,12.5], aligned safeMult, terrain-proof orbit & cooldown perch",
+        "v7.9.1 Combat: Idle BT Dip gated, respawn clamp [6.0,12.5], aligned safeMult, terrain-proof orbit & cooldown perch",
         'Config.get("cb_blitz_idle_bt_dip") == true' in combat_src
         and "zoneContaminatedByDip = {}" in combat_src
         and "math.clamp(prevResp * 0.75 + elapsed * 0.25, 6.0, 12.5)" in combat_src
         and "elapsed <= 14.5" in combat_src
         and "local safeMult = math.max(10, rh * 2.0)" in combat_src
         and "Vector3.new(pos.X, math.max(pos.Y, mobPos.Y), pos.Z)" in combat_src
-        and "SKY_SIEGE_ALT = 125" in combat_src
-        and "skySiegeCooldownPerchAlt = 195" in combat_src
+        and "SKY_SIEGE_ALT = 135" in combat_src
+        and "skySiegeCooldownPerchAlt = 210" in combat_src
         and "function v3State.hasAnyRangedKillSkillReady(" in combat_src
         and "idleBtDipEnabled = Config.get" in combat_src,
     )
 
     # 3. Dodge: getEffectiveMobThreatRadius across all 3 sites, zero hardcoded math.max(60,...) mob radius checks
     check(
-        "v7.9.0 Dodge: getEffectiveMobThreatRadius (>=185) at all 3 sites & elevated MobBeam dodge",
+        "v7.9.1 Dodge: getEffectiveMobThreatRadius (>=185) at all 3 sites & elevated MobBeam dodge",
         "function remoteBindState.getEffectiveMobThreatRadius()" in dodge_src
-        and "return math.max(185, hoverH + 150)" in dodge_src
+        and "return math.max(250, hoverH + 220)" in dodge_src
         and dodge_src.count("remoteBindState.getEffectiveMobThreatRadius()") == 4
         and 'local maxRange = math.max(60,' not in dodge_src
         and 'local hoverMobRad = math.max(60,' not in dodge_src
-        and "math.max(myPos.Y + 20, ty + 165)" in dodge_src
+        and "math.max(myPos.Y + 20, ty + 210)" in dodge_src
         and "perp.X * 36" in dodge_src,
     )
 
-    # 4. Verify v7.9.0 button, v790 audit bucket & version parity
+    # 4. Verify v7.9.1 button, v790 audit bucket & version parity
     check(
-        "v7.9.0 Release: Verify v7.9.0 button, v790 audit bucket & version parity",
-        'Text = "Verify v7.9.0"' in tab_sys_src
+        "v7.9.1 Release: Verify v7.9.1 button, v790 audit bucket & version parity",
+        'Text = "Verify v7.9.1"' in tab_sys_src
         and "v790 = collectV790Audit(" in verify_src
         and "sovereignShield = {" in verify_src
         and "blitzCycle = {" in verify_src
         and "skySiegeCooldownPerchAlt =" in verify_src
         and "uiDodgeCount =" in verify_src
         and "idleBtDipEnabled =" in verify_src
-        and "VERIFY_V790" in verify_src
-        and '"version": "v7.9.0"' in build_src
-        and "Genesis Hub SPTS v7.9.0 initialized" in init_src
-        and 'or "v7.9.0"' in watcher_src
-        and 'or "v7.9.0"' in tab_sys_src
-        and 'or "v7.9.0"' in verify_src,
+        and "VERIFY_V791" in verify_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
+    )
+
+
+LUAU_KEYWORDS = {
+    "and", "break", "continue", "do", "else", "elseif", "end", "false",
+    "for", "function", "goto", "if", "in", "local", "nil", "not", "or",
+    "repeat", "return", "then", "true", "until", "while",
+}
+
+LUAU_ALLOWED_GLOBALS = {
+    "_", "_G", "_VERSION", "pairs", "ipairs", "next", "pcall", "xpcall", "error",
+    "assert", "type", "typeof", "tonumber", "tostring", "select", "unpack",
+    "rawget", "rawset", "rawequal", "rawlen", "setmetatable", "getmetatable",
+    "require", "print", "warn", "math", "string", "table", "os", "coroutine",
+    "bit32", "utf8", "buffer", "debug", "task", "tick", "time", "wait",
+    "spawn", "delay", "elapsedTime", "ElapsedTime", "game", "workspace",
+    "Workspace", "script", "shared", "Enum", "Instance", "Vector2", "Vector3",
+    "Vector2int16", "Vector3int16", "CFrame", "Color3", "UDim", "UDim2", "Rect",
+    "BrickColor", "NumberRange", "NumberSequence", "NumberSequenceKeypoint",
+    "ColorSequence", "ColorSequenceKeypoint", "RaycastParams", "OverlapParams",
+    "TweenInfo", "Font", "Drawing", "Ray", "Region3", "Region3int16",
+    "PhysicalProperties", "Faces", "Axes", "Random", "DateTime",
+    "PathWaypoint", "CatalogSearchParams", "SharedTable", "newproxy",
+    "collectgarbage", "gcinfo", "settings", "Settings", "UserSettings",
+    "getrenv", "getgenv", "getfenv", "setfenv", "hookmetamethod",
+    "hookfunction", "getnamecallmethod", "checkcaller", "newcclosure",
+    "getconnections", "firesignal", "firetouchinterest", "fireclickdetector",
+    "fireproximityprompt", "setfpscap", "getfpscap", "isfile", "readfile",
+    "writefile", "appendfile", "delfile", "isfolder", "makefolder", "delfolder",
+    "listfiles", "getcustomasset", "queue_on_teleport", "syn", "fluxus",
+    "identifyexecutor", "getexecutorname", "setthreadidentity",
+    "getthreadidentity", "setidentity", "getidentity", "set_thread_identity",
+    "get_thread_identity", "request", "http_request", "http", "setclipboard",
+    "toclipboard", "Clipboard", "getrawmetatable", "setreadonly", "isreadonly", "cloneref",
+    "getnilinstances", "getinstances", "getscripts", "getloadedmodules",
+    "decompile", "getconstants", "getupvalues", "getscriptclosure",
+    "loadstring", "loadfile", "dofile",
+}
+
+IDENT_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+LUAU_SCAN_TOKEN_RE = re.compile(
+    r'""|\.\.\.|\.\.|==|~=|<=|>=|::|->|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b'
+    r"|\b[A-Za-z_][A-Za-z0-9_]*\b|[()\{\}\[\]=,:;.\+\-\*/\^%<>#\n]"
+)
+
+
+def find_luau_undefined_globals(src: str) -> list[tuple[int, str]]:
+    cleaned = strip_luau_comments_and_strings(src)
+    raw_tokens = LUAU_SCAN_TOKEN_RE.findall(cleaned)
+    tokens: list[tuple[int, str]] = []
+    line_no = 1
+    for tok in raw_tokens:
+        if tok == "\n":
+            line_no += 1
+        else:
+            tokens.append((line_no, tok))
+
+    n = len(tokens)
+    scopes: list[dict] = [{"kind": "chunk", "vars": set(), "pending_vars": [], "pending_depth": None}]
+    group_stack: list[str] = []
+    undefined: list[tuple[int, str]] = []
+
+    expr_prev_tokens = {
+        "=", "(", "{", "[", ",", "return", "and", "or", "not",
+        "+", "-", "*", "/", "^", "%", "..", "==", "~=", "<", "<=", ">", ">=", "#",
+    }
+    cont_tokens = {
+        "and", "or", "+", "-", "*", "/", "^", "%", "..", "==", "~=", "<", "<=", ">", ">=",
+        ".", ":", ",", "(", "[", "{",
+    }
+
+    def is_declared(name: str) -> bool:
+        for sc in reversed(scopes):
+            if name in sc["vars"]:
+                return True
+        return name in LUAU_ALLOWED_GLOBALS
+
+    def is_inline_if_expr(idx: int) -> bool:
+        prev_tok = tokens[idx - 1][1] if idx > 0 else ""
+        if prev_tok not in expr_prev_tokens:
+            return False
+        depth = 0
+        seen_then = False
+        scan = idx + 1
+        while scan < n and scan < idx + 96:
+            t = tokens[scan][1]
+            if t in ("(", "{", "["):
+                depth += 1
+            elif t in (")", "}", "]"):
+                if depth == 0:
+                    return seen_then
+                depth -= 1
+            elif depth == 0:
+                if t == "then":
+                    seen_then = True
+                elif t == "else" and seen_then:
+                    return True
+                elif t == "end":
+                    return False
+                elif t in (";", "local", "return", "for", "while", "repeat", "until"):
+                    return False
+            scan += 1
+        return False
+
+    pending_loop_vars: list[str] = []
+    awaiting_do = False
+    pending_until_pop = False
+
+    def flush_scope_pending(sc: dict) -> None:
+        if sc["pending_vars"]:
+            sc["vars"].update(sc["pending_vars"])
+            sc["pending_vars"] = []
+            sc["pending_depth"] = None
+
+    i = 0
+    while i < n:
+        ln, tok = tokens[i]
+        prev_tok = tokens[i - 1][1] if i > 0 else ""
+        next_tok = tokens[i + 1][1] if i + 1 < n else ""
+
+        if pending_until_pop and len(group_stack) == 0:
+            if tok in (";", "local", "function", "if", "for", "while", "repeat", "return", "end", "else", "elseif", "until"):
+                if len(scopes) > 1 and scopes[-1]["kind"] == "repeat":
+                    flush_scope_pending(scopes[-1])
+                    scopes.pop()
+                pending_until_pop = False
+
+        cur_sc = scopes[-1]
+        if cur_sc["pending_vars"] and len(group_stack) == cur_sc["pending_depth"]:
+            if tok == "function" and prev_tok not in expr_prev_tokens:
+                flush_scope_pending(cur_sc)
+            elif tok == "if" and not is_inline_if_expr(i):
+                flush_scope_pending(cur_sc)
+            elif tok == "do" and not awaiting_do:
+                flush_scope_pending(cur_sc)
+            elif prev_tok not in expr_prev_tokens and prev_tok not in (".", ":") and tok not in cont_tokens:
+                flush_scope_pending(cur_sc)
+
+        if tok == "local":
+            if i + 1 < n and tokens[i + 1][1] == "function":
+                if i + 2 < n and IDENT_TOKEN_RE.match(tokens[i + 2][1]):
+                    scopes[-1]["vars"].add(tokens[i + 2][1])
+                scopes.append({"kind": "func", "vars": set(), "pending_vars": [], "pending_depth": None})
+                j = i + 3
+                if j < n and tokens[j][1] == "(":
+                    j += 1
+                    while j < n and tokens[j][1] != ")":
+                        ptok = tokens[j][1]
+                        if ptok == ":":
+                            pdepth = 0
+                            j += 1
+                            while j < n and not (pdepth == 0 and tokens[j][1] in (",", ")")):
+                                if tokens[j][1] in ("(", "{", "["):
+                                    pdepth += 1
+                                elif tokens[j][1] in (")", "}", "]"):
+                                    pdepth -= 1
+                                j += 1
+                            continue
+                        if IDENT_TOKEN_RE.match(ptok) and ptok not in LUAU_KEYWORDS:
+                            scopes[-1]["vars"].add(ptok)
+                        j += 1
+                    i = j + 1
+                    continue
+                i += 3
+                continue
+            j = i + 1
+            new_vars: list[str] = []
+            while j < n:
+                t = tokens[j][1]
+                if IDENT_TOKEN_RE.match(t) and t not in LUAU_KEYWORDS:
+                    new_vars.append(t)
+                    j += 1
+                    if j < n and tokens[j][1] == ":":
+                        pdepth = 0
+                        j += 1
+                        while j < n and not (pdepth == 0 and tokens[j][1] in (",", "=", ";")):
+                            if tokens[j][1] in ("(", "{", "["):
+                                pdepth += 1
+                            elif tokens[j][1] in (")", "}", "]"):
+                                pdepth -= 1
+                            if pdepth == 0 and tokens[j][1] not in (",", "=", ";"):
+                                j += 1
+                            else:
+                                break
+                    if j < n and tokens[j][1] == ",":
+                        j += 1
+                        continue
+                    break
+                break
+            if j < n and tokens[j][1] == "=":
+                flush_scope_pending(scopes[-1])
+                scopes[-1]["pending_vars"] = new_vars
+                scopes[-1]["pending_depth"] = len(group_stack)
+                i = j + 1
+                continue
+            scopes[-1]["vars"].update(new_vars)
+            i = j
+            continue
+
+        if tok == "function":
+            j = i + 1
+            is_method = False
+            if j < n and IDENT_TOKEN_RE.match(tokens[j][1]) and tokens[j][1] not in LUAU_KEYWORDS:
+                fname = tokens[j][1]
+                if not is_declared(fname):
+                    undefined.append((tokens[j][0], fname))
+                j += 1
+                while j < n and tokens[j][1] in (".", ":"):
+                    if tokens[j][1] == ":":
+                        is_method = True
+                    j += 2
+            func_vars: set[str] = {"self"} if is_method else set()
+            scopes.append({"kind": "func", "vars": func_vars, "pending_vars": [], "pending_depth": None})
+            if j < n and tokens[j][1] == "(":
+                j += 1
+                while j < n and tokens[j][1] != ")":
+                    ptok = tokens[j][1]
+                    if ptok == ":":
+                        pdepth = 0
+                        j += 1
+                        while j < n and not (pdepth == 0 and tokens[j][1] in (",", ")")):
+                            if tokens[j][1] in ("(", "{", "["):
+                                pdepth += 1
+                            elif tokens[j][1] in (")", "}", "]"):
+                                pdepth -= 1
+                            j += 1
+                        continue
+                    if IDENT_TOKEN_RE.match(ptok) and ptok not in LUAU_KEYWORDS:
+                        scopes[-1]["vars"].add(ptok)
+                    j += 1
+                i = j + 1
+                continue
+            i += 1
+            continue
+
+        if tok == "for":
+            j = i + 1
+            lvars: list[str] = []
+            while j < n and tokens[j][1] not in ("=", "in"):
+                t = tokens[j][1]
+                if IDENT_TOKEN_RE.match(t) and t not in LUAU_KEYWORDS:
+                    lvars.append(t)
+                j += 1
+            pending_loop_vars = lvars
+            awaiting_do = True
+            i = j + 1 if j < n else j
+            continue
+
+        if tok == "while":
+            awaiting_do = True
+            i += 1
+            continue
+
+        if tok == "do":
+            if awaiting_do:
+                scopes.append({"kind": "for" if pending_loop_vars else "while", "vars": set(pending_loop_vars), "pending_vars": [], "pending_depth": None})
+                pending_loop_vars = []
+                awaiting_do = False
+            else:
+                scopes.append({"kind": "do", "vars": set(), "pending_vars": [], "pending_depth": None})
+            i += 1
+            continue
+
+        if tok == "if":
+            if is_inline_if_expr(i):
+                scopes.append({"kind": "if_expr", "vars": set(), "pending_vars": [], "pending_depth": None})
+            else:
+                scopes.append({"kind": "if", "vars": set(), "pending_vars": [], "pending_depth": None})
+            i += 1
+            continue
+
+        if tok == "elseif" or tok == "else":
+            if len(scopes) > 1 and scopes[-1]["kind"] == "if":
+                scopes[-1]["vars"] = set()
+                scopes[-1]["pending_vars"] = []
+                scopes[-1]["pending_depth"] = None
+            i += 1
+            continue
+
+        if tok == "repeat":
+            scopes.append({"kind": "repeat", "vars": set(), "pending_vars": [], "pending_depth": None})
+            i += 1
+            continue
+
+        if tok == "until":
+            flush_scope_pending(scopes[-1])
+            pending_until_pop = True
+            i += 1
+            continue
+
+        if tok == "end":
+            while len(scopes) > 1 and scopes[-1]["kind"] == "if_expr":
+                scopes.pop()
+            if len(scopes) > 1 and scopes[-1]["kind"] != "repeat":
+                flush_scope_pending(scopes[-1])
+                scopes.pop()
+            i += 1
+            continue
+
+        if tok == "then":
+            i += 1
+            continue
+
+        if tok in ("(", "{", "["):
+            group_stack.append(tok)
+            i += 1
+            continue
+
+        if tok in (")", "}", "]"):
+            if group_stack:
+                group_stack.pop()
+            i += 1
+            continue
+
+        if tok == "::":
+            if i + 2 < n and tokens[i + 2][1] == "::":
+                i += 3
+                continue
+
+        if IDENT_TOKEN_RE.match(tok) and tok not in LUAU_KEYWORDS:
+            in_field = prev_tok in (".", ":")
+            in_table_key = len(group_stack) > 0 and group_stack[-1] == "{" and next_tok == "="
+            if not in_field and not in_table_key and prev_tok != "goto":
+                if not is_declared(tok):
+                    undefined.append((ln, tok))
+
+        i += 1
+
+    return undefined
+
+
+def test_luau_undefined_globals() -> None:
+    # Synthetic self-check: dropping `local bt` inside CombatService.step() must be caught
+    synthetic_bug = """
+local State = {}
+local v3State = { skySiegeActive = true }
+local function step(zone)
+    local fs = State.getStat("FS")
+    local pp = State.getStat("PP")
+    if v3State.skySiegeActive and (bt < (tonumber(zone.fs) or 0)) then
+        return fs, pp
+    end
+end
+return step
+"""
+    syn_hits = [name for _, name in find_luau_undefined_globals(synthetic_bug)]
+    check(
+        "Undefined Global Gate: synthetic missing local bt is caught",
+        "bt" in syn_hits,
+        f"hits={syn_hits}",
+    )
+
+    lua_files = sorted(SPTS_SRC.rglob("*.lua"))
+    all_hits: dict[str, list[tuple[int, str]]] = {}
+    for path in lua_files:
+        hits = find_luau_undefined_globals(path.read_text(encoding="utf-8"))
+        if hits:
+            all_hits[path.relative_to(SPTS_SRC).as_posix()] = hits
+
+    detail = "; ".join(
+        f"{rel}: " + ", ".join(f"{name}@L{ln}" for ln, name in hits[:5])
+        for rel, hits in sorted(all_hits.items())
+    )
+    check(
+        f"Undefined Global Gate: 0 undeclared globals across {len(lua_files)} SPTS src modules",
+        len(all_hits) == 0,
+        detail or f"{len(lua_files)} files clean",
+    )
+
+
+def test_v7_9_1_hotfix_contracts() -> None:
+    combat_src = (SPTS_DIR / "src" / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_DIR / "src" / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_DIR / "src" / "verify_v135.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_DIR / "src" / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+    init_src = (SPTS_DIR / "src" / "init.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_DIR / "src" / "watcher.lua").read_text(encoding="utf-8")
+
+    # 1. Combat: local bt declared in step(), 135/210 Sky Siege, SoulAttack gated, same-tick snap back, 14.5s wave cap
+    has_non_soul_gate = "local hasEligibleNonSoul = false" in combat_src and "if not hasEligibleNonSoul and isSkillAllowed(\"SoulAttack\"" in combat_src
+    has_same_tick_snap = (
+        "if v3State.skySiegeActive == true and (bt < (tonumber(zone.fs) or 0)) and not DodgeService.isMobBlinking() then" in combat_src
+        and "v3State.getSkySiegeOrbitPos(snapPos, os.clock(), v3State.skySiegeCooldownPerchAlt)" in combat_src
+    )
+    has_select_zone_cap = (
+        "local contaminated = v3State.zoneContaminatedByDip[z.id] == true" in combat_src
+        and "if not contaminated and elapsed >= 3.0 and elapsed <= 14.5 then" in combat_src
+        and "elapsed <= 25.0" not in combat_src
+    )
+    check(
+        "v7.9.1 Combat: local bt crash fix, 210<->135 Sky Siege, SoulAttack perch guard, same-tick snap & 14.5s wave cap",
+        'local bt = (snap and snap.bt) or State.getStat("BT")' in combat_src
+        and "SKY_SIEGE_ALT = 135" in combat_src
+        and "skySiegeCooldownPerchAlt = 210" in combat_src
+        and has_non_soul_gate
+        and has_same_tick_snap
+        and has_select_zone_cap
+        and "local idlePerchAlt = (idleBt < (tonumber(zone.fs) or 0)) and v3State.skySiegeCooldownPerchAlt or nil" in combat_src
+        and "local wakePerchAlt = (bt < (tonumber(zone.fs) or 0)) and v3State.skySiegeCooldownPerchAlt or nil" in combat_src
+        and "local perchAlt = (nextBt < (tonumber(nextZone.fs) or 0)) and v3State.skySiegeCooldownPerchAlt or nil" in combat_src,
+    )
+
+    # 2. Dodge: 250-stud combat threat radius & 210-stud MobBeam dodge floor
+    check(
+        "v7.9.1 Dodge: 250-stud threat radius & 210-stud MobBeam dodge floor",
+        "return math.max(250, hoverH + 220)" in dodge_src
+        and "local targetY = math.max(myPos.Y + 20, ty + 210)" in dodge_src,
+    )
+
+    # 3. Verify v7.9.1 zeroDamageMobs alignment & version parity
+    check(
+        "v7.9.1 Release: zeroDamageMobs safeMult aligned & version parity across all entry files",
+        "local safeMult = math.max(10, rh * 2.0)" in verify_src
+        and "if zoneFs > 0 and liveBt > (zoneFs * safeMult) then" in verify_src
+        and 'Text = "Verify v7.9.1"' in tab_sys_src
+        and "VERIFY_V791" in verify_src
+        and '"version": "v7.9.1"' in build_src
+        and "Genesis Hub SPTS v7.9.1 initialized" in init_src
+        and 'or "v7.9.1"' in watcher_src
+        and 'or "v7.9.1"' in tab_sys_src
+        and 'or "v7.9.1"' in verify_src,
     )
 
 
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.9.0 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.9.1 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -6347,6 +6773,8 @@ def main() -> int:
     test_v7_7_0_apex_zero_death_and_unthrottled_prewarp()
     test_v7_8_0_quad_farm_godmode_and_beam_dodge()
     test_v7_9_0_sovereign_apex_and_v1590_compat()
+    test_v7_9_1_hotfix_contracts()
+    test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
     if FAILURES:

@@ -585,7 +585,7 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     passed = int(verify_data.get("passed") or 0)
     failed = int(verify_data.get("failed") or 0)
     checks = verify_data.get("summaryChecks") or []
-    print(f"=== Genesis SPTS Verify v7.9.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
+    print(f"=== Genesis SPTS Verify v7.9.1 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
     print(f"Overall: {passed} passed, {failed} failed")
     for ch in checks:
         if isinstance(ch, dict):
@@ -630,9 +630,9 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
         sr = bc.get("sessionRates") or {}
         fw = v790.get("frostWraithReadiness") or {}
         unsup = bc.get("dualPerchUnsupported") or {}
-        print(f"v7.9.0 Shield: alt={ss.get('skySiegeAlt')} perchAlt={ss.get('skySiegeCooldownPerchAlt')} orbitR={ss.get('skySiegeOrbitRadius')} mobDodge={ss.get('mobDodgeCount')} uiDodge={ss.get('uiDodgeCount')} lastDodge={ss.get('lastDodgeReason')} respawnWalk={ss.get('respawnWalkCount')} deaths={ss.get('deaths')} grief={ss.get('griefDeaths')}")
-        print(f"v7.9.0 BlitzCycle: btDipEn={bc.get('idleBtDipEnabled')} btDipCnt={bc.get('idleBtDipCount')} ({bc.get('idleBtDipSec')}s) visited={bc.get('visitedZoneCount')} {bc.get('visitedZoneIds')} preWarp={bc.get('preWarpCount')} wakeProbes={bc.get('wakeProbeCount')} spawnAnt={bc.get('spawnAnticipationCount')} unsup={list(unsup.keys()) if isinstance(unsup, dict) else []} FS={sr.get('FS')} BT={sr.get('BT')} PP={sr.get('PP')} Shards={sr.get('Shards')} Kills={sr.get('Kills')} rpm={bc.get('remotesPerMin')}")
-        print(f"v7.9.0 FrostWraith: fsPct={fw.get('fsTarget100SxPct')} specials={fw.get('unlockedSpecialSkills')} sniperCatalog={fw.get('sniperCatalogCount')}")
+        print(f"v7.9.1 Shield: alt={ss.get('skySiegeAlt')} perchAlt={ss.get('skySiegeCooldownPerchAlt')} orbitR={ss.get('skySiegeOrbitRadius')} mobDodge={ss.get('mobDodgeCount')} uiDodge={ss.get('uiDodgeCount')} lastDodge={ss.get('lastDodgeReason')} respawnWalk={ss.get('respawnWalkCount')} deaths={ss.get('deaths')} grief={ss.get('griefDeaths')}")
+        print(f"v7.9.1 BlitzCycle: btDipEn={bc.get('idleBtDipEnabled')} btDipCnt={bc.get('idleBtDipCount')} ({bc.get('idleBtDipSec')}s) visited={bc.get('visitedZoneCount')} {bc.get('visitedZoneIds')} preWarp={bc.get('preWarpCount')} wakeProbes={bc.get('wakeProbeCount')} spawnAnt={bc.get('spawnAnticipationCount')} unsup={list(unsup.keys()) if isinstance(unsup, dict) else []} FS={sr.get('FS')} BT={sr.get('BT')} PP={sr.get('PP')} Shards={sr.get('Shards')} Kills={sr.get('Kills')} rpm={bc.get('remotesPerMin')}")
+        print(f"v7.9.1 FrostWraith: fsPct={fw.get('fsTarget100SxPct')} specials={fw.get('unlockedSpecialSkills')} sniperCatalog={fw.get('sniperCatalogCount')}")
     v780 = verify_data.get("v780") or {}
     if v780:
         gs = v780.get("godmodeShield") or {}
@@ -701,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.9.0/v1.36 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.9.1/v1.36 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")

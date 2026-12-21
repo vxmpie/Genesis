@@ -113,8 +113,8 @@ local v3State = {
     slamReflectBlockedCount = 0,
     skySiegeActive = false,
     skySiegeZoneId = nil,
-    SKY_SIEGE_ALT = 125,
-    skySiegeCooldownPerchAlt = 195,
+    SKY_SIEGE_ALT = 135,
+    skySiegeCooldownPerchAlt = 210,
     skySiegeOrbitAngle = 0,
     skySiegeOrbitRadius = 48,
     idleBtDipActive = false,
@@ -2118,7 +2118,9 @@ function CombatService.selectTargetZone(readOnly)
                 end
                 if not readOnly and blitzZoneClearedAt[z.id] then
                     local elapsed = now - blitzZoneClearedAt[z.id]
-                    if elapsed >= 3.0 and elapsed <= 25.0 then
+                    local contaminated = v3State.zoneContaminatedByDip[z.id] == true
+                    v3State.zoneContaminatedByDip[z.id] = nil
+                    if not contaminated and elapsed >= 3.0 and elapsed <= 14.5 then
                         local prev = tracker.waveRespawnIntervals[z.id]
                         tracker.waveRespawnIntervals[z.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
                     end
@@ -2461,29 +2463,36 @@ function v3State.hasAnyRangedKillSkillReady(zone, unlocked, pp, now)
     local t = tonumber(now) or os.clock()
     local curPp = tonumber(pp) or tonumber(State.getStat("PP")) or 0
     local zonePp = zone and (tonumber(zone.pp) or 0) or 0
-    if isSkillAllowed("SwordRain", unlocked) and (zonePp <= 0 or curPp > zonePp) and isSkillReady("SwordRain") then
-        return true
-    end
-    if isSkillAllowed("SoulAttack", unlocked) and (zonePp <= 0 or curPp >= zonePp * 10) and isSkillReady("SoulAttack") then
-        return true
+    local hasEligibleNonSoul = false
+    if isSkillAllowed("SwordRain", unlocked) and (zonePp <= 0 or curPp > zonePp) then
+        hasEligibleNonSoul = true
+        if isSkillReady("SwordRain") then
+            return true
+        end
     end
     if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             local meta = Registry.getSpecialSkillMeta(skillId)
             if type(meta) == "table" and meta.monsters ~= false then
                 local monsterRatio = tonumber(meta.monsterRatio) or 100
-                if (zonePp <= 0 or curPp > (zonePp * monsterRatio)) and v3State.isSniperSkillReady(skillId, meta, t) then
-                    return true
+                if (zonePp <= 0 or curPp > (zonePp * monsterRatio)) then
+                    hasEligibleNonSoul = true
+                    if v3State.isSniperSkillReady(skillId, meta, t) then
+                        return true
+                    end
                 end
             end
         end
+    end
+    if not hasEligibleNonSoul and isSkillAllowed("SoulAttack", unlocked) and (zonePp <= 0 or curPp >= zonePp * 10) and isSkillReady("SoulAttack") then
+        return true
     end
     return false
 end
 
 function v3State.getSkySiegeOrbitPos(centerPos, now, overrideAlt)
     local t = tonumber(now) or os.clock()
-    local alt = tonumber(overrideAlt) or tonumber(v3State.SKY_SIEGE_ALT) or 125
+    local alt = tonumber(overrideAlt) or tonumber(v3State.SKY_SIEGE_ALT) or 135
     local radius = tonumber(v3State.skySiegeOrbitRadius) or 48
     local angle = (t * 2.2) % (math.pi * 2)
     v3State.skySiegeOrbitAngle = angle
@@ -4090,8 +4099,10 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
     State.lastPreWarpAt = now
     State.lastPreWarpFromZone = zone and zone.label or nil
     local targetCf
-    if v3State.isSkySiegeZone(nextZone, State.getStat("BT")) then
-        targetCf = CFrame.new(v3State.getSkySiegeOrbitPos(nextZone.position, now))
+    local nextBt = tonumber(State.getStat("BT")) or 0
+    if v3State.isSkySiegeZone(nextZone, nextBt) then
+        local perchAlt = (nextBt < (tonumber(nextZone.fs) or 0)) and v3State.skySiegeCooldownPerchAlt or nil
+        targetCf = CFrame.new(v3State.getSkySiegeOrbitPos(nextZone.position, now, perchAlt))
     else
         local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
         targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
@@ -4385,8 +4396,8 @@ function CombatService.getSniperStats()
         sphereSuppressed = v3State.lastSphereSuppressed == true,
         skySiegeActive = v3State.skySiegeActive == true,
         skySiegeZoneId = v3State.skySiegeZoneId,
-        skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 125,
-        skySiegeCooldownPerchAlt = tonumber(v3State.skySiegeCooldownPerchAlt) or 195,
+        skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 135,
+        skySiegeCooldownPerchAlt = tonumber(v3State.skySiegeCooldownPerchAlt) or 210,
         skySiegeOrbitRadius = tonumber(v3State.skySiegeOrbitRadius) or 48,
         idleBtDipEnabled = Config.get("cb_blitz_idle_bt_dip") == true,
         idleBtDipActive = v3State.idleBtDipActive == true,
@@ -4685,10 +4696,12 @@ function CombatService.step()
         end
         v3State.exitIdleBtDip(nowIdle)
         local waitStance = resolveEffectiveStance(zone, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, Config.get("cb_skill_mode") == "Manual", (snap and snap.fs) or State.getStat("FS"), (snap and snap.pp) or State.getStat("PP"))
-        if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
+        local idleBt = tonumber(State.getStat("BT")) or 0
+        if v3State.isSkySiegeZone(zone, idleBt) then
             v3State.skySiegeActive = true
             v3State.skySiegeZoneId = zone.id
-            Movement.tpTo(CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, nowIdle)), { skyPlatform = true })
+            local idlePerchAlt = (idleBt < (tonumber(zone.fs) or 0)) and v3State.skySiegeCooldownPerchAlt or nil
+            Movement.tpTo(CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, nowIdle, idlePerchAlt)), { skyPlatform = true })
         else
             v3State.skySiegeActive = false
             v3State.skySiegeZoneId = nil
@@ -4890,6 +4903,7 @@ function CombatService.step()
     local unlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
     local isManual = Config.get("cb_skill_mode") == "Manual"
     local fs = (snap and snap.fs) or State.getStat("FS")
+    local bt = (snap and snap.bt) or State.getStat("BT")
     local pp = (snap and snap.pp) or State.getStat("PP")
     local stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
 
@@ -4905,8 +4919,9 @@ function CombatService.step()
             zoneArrivedAt = 0
             maintainCombatDumbbell()
             local wakeCf
-            if v3State.isSkySiegeZone(zone, State.getStat("BT")) then
-                wakeCf = CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, os.clock()))
+            if v3State.isSkySiegeZone(zone, bt) then
+                local wakePerchAlt = (bt < (tonumber(zone.fs) or 0)) and v3State.skySiegeCooldownPerchAlt or nil
+                wakeCf = CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, os.clock(), wakePerchAlt))
             else
                 local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
                 wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
@@ -5253,6 +5268,10 @@ function CombatService.step()
     local skillsFired, hazardVetoed = attackMob(activeMob, zone, clusterPos, stance, liveMobs, hazards)
     if skillsFired > 0 and v3State.trySameTickPreWarp(zone, liveMobs, os.clock()) then
         return true
+    end
+    if v3State.skySiegeActive == true and (bt < (tonumber(zone.fs) or 0)) and not DodgeService.isMobBlinking() then
+        local snapPos = Vector3.new(aimPos.X, math.max(aimPos.Y, zone.position.Y), aimPos.Z)
+        Movement.tpTo(CFrame.new(v3State.getSkySiegeOrbitPos(snapPos, os.clock(), v3State.skySiegeCooldownPerchAlt)), { skyPlatform = true })
     end
     if skillsFired == 0 and hazardVetoed == true then
         local nowHaz = os.clock()

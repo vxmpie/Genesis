@@ -132,7 +132,12 @@ local function collectPhase1(trainSvc, dodgeSvc)
                             end
                         end
                         local zoneFs = bestZone and (tonumber(bestZone.fs) or 0) or 0
-                        if zoneFs > 0 and liveBt > (zoneFs * 10) then
+                        local rh = tonumber(bestZone and bestZone.rh)
+                        if not rh or rh < 1 then
+                            rh = 5
+                        end
+                        local safeMult = math.max(10, rh * 2.0)
+                        if zoneFs > 0 and liveBt > (zoneFs * safeMult) then
                             zeroDmgMobs = zeroDmgMobs + 1
                         end
                     end
@@ -461,7 +466,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.1"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -905,8 +910,8 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
     local fsCurrent = tonumber(safeCall(State.getStat, "FS")) or 0
     return {
         sovereignShield = {
-            skySiegeAlt = sniperStats and tonumber(sniperStats.skySiegeAlt) or 125,
-            skySiegeCooldownPerchAlt = sniperStats and tonumber(sniperStats.skySiegeCooldownPerchAlt) or 195,
+            skySiegeAlt = sniperStats and tonumber(sniperStats.skySiegeAlt) or 135,
+            skySiegeCooldownPerchAlt = sniperStats and tonumber(sniperStats.skySiegeCooldownPerchAlt) or 210,
             skySiegeOrbitRadius = sniperStats and tonumber(sniperStats.skySiegeOrbitRadius) or 48,
             mobDodgeCount = tonumber(State.mobDodgeCount) or 0,
             uiDodgeCount = tonumber(State.uiDodgeCount) or (dodgeStats and tonumber(dodgeStats.uiDodgeCount)) or 0,
@@ -1085,7 +1090,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.0 already running", nil
+        return false, "Verify v7.9.1 already running", nil
     end
     verifyState.running = true
 
@@ -1104,7 +1109,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1202,20 +1207,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.0: %d/%d passed (%d failed)%s",
+            "Verify v7.9.1: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V790", summary)
+        Watcher.recordAction("VERIFY_V791", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.0 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V790_ERR", errMsg)
+        local errMsg = "Verify v7.9.1 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V791_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
