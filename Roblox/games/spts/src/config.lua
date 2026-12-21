@@ -217,6 +217,7 @@ local DEFAULTS = {
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
     perf_hide_drop_vfx = false,
+    perf_hide_xp_popups = false,
     perf_silence_game_popups = false,
     perf_extreme_afk = false,
     perf_3d_disabled = false,

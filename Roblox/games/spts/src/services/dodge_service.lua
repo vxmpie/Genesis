@@ -302,7 +302,7 @@ local function isZeroDamageMob(mob)
         return false
     end
     local bestZone = nil
-    local bestDist = 140
+    local bestDist = 185
     for _, z in ipairs(zones) do
         if z and z.position then
             local d = (z.position - mobPos).Magnitude

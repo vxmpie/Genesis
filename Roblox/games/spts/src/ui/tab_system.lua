@@ -20,7 +20,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -74,8 +74,11 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Suppress Workspace DropVFX clones and hide real XP frames", function(val)
+    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide 3D DropVFX", "Suppress Workspace 3D DropVFX loot clones and low-HP flash", function(val)
         PerfService.applyHideDropVfx(val)
+    end)
+    Theme.addToggle(perfBox, "perf_hide_xp_popups", "Hide XP Popups", "Hide floating +FS/+BT/+PP training tick popups on screen (OFF by default)", function(val)
+        PerfService.applyHideXpPopups(val)
     end)
     Theme.addToggle(perfBox, "perf_silence_game_popups", "Silence Game Popups (Server)", "Opt-in toggle to silence server-side damage/XP popups and rank FX (never auto-applied by AFK presets)", function(val)
         local okSil, sent = pcall(TrainService.applySilencePopupSettings, val)
@@ -198,10 +201,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.1",
-        Tooltip = "Run automated non-destructive v7.9.1 Sovereign Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
+        Text = "Verify v7.9.2",
+        Tooltip = "Run automated non-destructive v7.9.2 Apex Polish + Phase 1-3 + v1.36 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.1", "Running automated Sovereign Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.2", "Running automated Apex Polish + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -222,10 +225,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })

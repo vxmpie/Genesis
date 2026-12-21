@@ -88,6 +88,7 @@ local cpuKillState = {
     effectFirstSeenAt = setmetatable({}, { __mode = "k" }),
     cpuFxSuppressedCount = 0,
     staleEffectsPurged = 0,
+    hideXpPopupsApplied = false,
 }
 
 -- --- Helpers ---
@@ -166,6 +167,10 @@ end
 
 local function shouldHideDropVfx()
     return Config.get("perf_hide_drop_vfx") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function shouldHideXpPopups()
+    return Config.get("perf_hide_xp_popups") == true or Config.get("perf_extreme_afk") == true
 end
 
 local function isDodgeTrackingActive()
@@ -598,7 +603,7 @@ local function cleanWorkspaceDropVfx()
     end
 end
 
-local function suppressScreenGuiPopups(hide)
+local function suppressXpPopupFrames(hide)
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     if not sg then
@@ -609,7 +614,18 @@ local function suppressScreenGuiPopups(hide)
             pcall(function()
                 child.Visible = not hide
             end)
-        elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and hide and Config.get("pack_suppress_popup") == true then
+        end
+    end
+end
+
+local function suppressScreenGuiPopups(hide)
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if not sg then
+        return
+    end
+    for _, child in ipairs(sg:GetChildren()) do
+        if child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and hide and Config.get("pack_suppress_popup") == true then
             pcall(function()
                 child.Visible = false
             end)
@@ -695,7 +711,20 @@ local function suppressLowHealthGui(hide)
     end)
 end
 
+local function disconnectScreenGuiConnIfIdle()
+    if sgConn and (not shouldHideDropVfx()) and (not shouldHideXpPopups()) then
+        pcall(function()
+            sgConn:Disconnect()
+        end)
+        sgConn = nil
+    end
+end
+
 local function attachScreenGuiConn()
+    if not shouldHideDropVfx() and not shouldHideXpPopups() then
+        disconnectScreenGuiConnIfIdle()
+        return
+    end
     if sgConn and sgConn.Connected then
         return
     end
@@ -709,14 +738,11 @@ local function attachScreenGuiConn()
     local sg = pg and pg:FindFirstChild("ScreenGui")
     if sg then
         sgConn = sg.ChildAdded:Connect(function(child)
-            if not shouldHideDropVfx() then
-                return
-            end
-            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
+            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") and shouldHideXpPopups() then
                 pcall(function()
                     child.Visible = false
                 end)
-            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
+            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and shouldHideDropVfx() and Config.get("pack_suppress_popup") == true then
                 pcall(function()
                     child.Visible = false
                 end)
@@ -725,11 +751,24 @@ local function attachScreenGuiConn()
     end
 end
 
+function PerfService.applyHideXpPopups(enabled)
+    local target = enabled == true
+    cpuKillState.hideXpPopupsApplied = target
+    suppressXpPopupFrames(target)
+    if target then
+        attachScreenGuiConn()
+    else
+        disconnectScreenGuiConnIfIdle()
+    end
+end
+
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
     if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and wsDropConn.Connected)) then
         if target then
             attachScreenGuiConn()
+        else
+            disconnectScreenGuiConnIfIdle()
         end
         suppressLowHealthGui(shouldSuppressLowHealth())
         return
@@ -741,16 +780,11 @@ function PerfService.applyHideDropVfx(enabled)
         end)
         wsDropConn = nil
     end
-    if sgConn then
-        pcall(function()
-            sgConn:Disconnect()
-        end)
-        sgConn = nil
-    end
     if not target then
         sweepDropConnQueue(os.clock(), true)
         suppressScreenGuiPopups(false)
         suppressLowHealthGui(shouldSuppressLowHealth())
+        disconnectScreenGuiConnIfIdle()
         return
     end
 
@@ -1387,6 +1421,7 @@ function PerfService.applyExtremeAfk(enabled)
         applyModernNightAndMapKillSwitch(potatoGen)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
+        PerfService.applyHideXpPopups(true)
         suppressLowHealthGui(true)
         if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
             pcall(universalCtrl.setLowGfx, true)
@@ -1401,6 +1436,7 @@ function PerfService.applyExtremeAfk(enabled)
         restoreMapFx()
         PerfService.applyVfxNuke(Config.get("perf_vfx_nuke") == true)
         PerfService.applyHideDropVfx(Config.get("perf_hide_drop_vfx") == true)
+        PerfService.applyHideXpPopups(Config.get("perf_hide_xp_popups") == true)
         suppressLowHealthGui(shouldSuppressLowHealth())
         if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
             pcall(universalCtrl.setLowGfx, false)
@@ -1484,6 +1520,9 @@ function PerfService.init()
     if Config.get("perf_hide_drop_vfx") == true then
         PerfService.applyHideDropVfx(true)
     end
+    if Config.get("perf_hide_xp_popups") == true then
+        PerfService.applyHideXpPopups(true)
+    end
     if Config.get("perf_extreme_afk") == true then
         PerfService.applyExtremeAfk(true)
     end
@@ -1516,6 +1555,15 @@ function PerfService.stepFast()
         else
             attachScreenGuiConn()
         end
+    end
+    if shouldHideXpPopups() then
+        if not cpuKillState.hideXpPopupsApplied then
+            PerfService.applyHideXpPopups(true)
+        else
+            attachScreenGuiConn()
+        end
+    elseif cpuKillState.hideXpPopupsApplied then
+        PerfService.applyHideXpPopups(false)
     end
     if shouldSuppressLowHealth() then
         if (not lowHpActive) or pgLowHpConn == nil then
@@ -1575,6 +1623,8 @@ function PerfService.destroy()
         end)
     end
     suppressScreenGuiPopups(false)
+    suppressXpPopupFrames(false)
+    cpuKillState.hideXpPopupsApplied = false
     restoreLighting()
     restoreMapFx()
     if renderDisabled then
