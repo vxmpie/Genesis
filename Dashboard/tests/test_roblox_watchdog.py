@@ -44,6 +44,12 @@ class TestRobloxWatchdogProbes(unittest.TestCase):
         self.assertTrue(hit_273)
         self.assertEqual(code_273, 273)
 
+        hit_301, code_301, _ = rw.parse_ocr_disconnect_text(
+            "Disconnected (Error Code: 301)\nReconnect"
+        )
+        self.assertTrue(hit_301)
+        self.assertEqual(code_301, 301)
+
         hit_clean, code_clean, excerpt_clean = rw.parse_ocr_disconnect_text(
             "Level 42  Coins: 12,450  Inventory  Shop  Settings"
         )
@@ -115,6 +121,7 @@ class TestRobloxWatchdogProbes(unittest.TestCase):
             ("I/Roblox: ID_CONNECTION_LOST", None),
             ("I/Roblox: ErrorPrompt shown to user", None),
             ("I/Roblox: Disconnect Error Code: 279", 279),
+            ("I/Roblox: Error Code: 301", 301),
             ("I/Roblox: Failed to connect to the experience", None),
         ]
         for sample_line, expected_code in genuine_samples:

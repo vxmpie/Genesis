@@ -116,6 +116,7 @@ local DEFAULTS = {
     cb_blitz_adaptive_yield = true,
     cb_blitz_prune_low_yield = true,
     cb_blitz_dual_perch = true,
+    cb_blitz_idle_bt_dip = false,
     cb_auto_max_skill_lvl = true,
     cb_stealth_mode = true,
     cb_stealth_witness_radius = 450,

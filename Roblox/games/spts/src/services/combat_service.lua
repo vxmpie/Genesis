@@ -102,6 +102,7 @@ local v3State = {
     },
     dualPerchBench = {},
     zoneRespawnSec = {},
+    zoneContaminatedByDip = {},
     zoneWasEmptyAt = {},
     spawnAnticipationCount = 0,
     wakeProbeZoneId = nil,
@@ -112,7 +113,8 @@ local v3State = {
     slamReflectBlockedCount = 0,
     skySiegeActive = false,
     skySiegeZoneId = nil,
-    SKY_SIEGE_ALT = 115,
+    SKY_SIEGE_ALT = 125,
+    skySiegeCooldownPerchAlt = 195,
     skySiegeOrbitAngle = 0,
     skySiegeOrbitRadius = 48,
     idleBtDipActive = false,
@@ -441,6 +443,7 @@ function CombatService.cleanupIfIdle()
     v3State.softDeadUntil = {}
     v3State.preWarpHoldUntil = {}
     v3State.zoneWasEmptyAt = {}
+    v3State.zoneContaminatedByDip = {}
     v3State.lastSphereSuppressed = false
     v3State.lastIdleAnticipateZoneId = nil
     v3State.lastIdleAnticipateAt = 0
@@ -2443,12 +2446,44 @@ function v3State.isSkySiegeZone(zone, bt)
     end
     local zoneFs = tonumber(zone.fs) or 0
     local curBt = tonumber(bt) or tonumber(State.getStat("BT")) or 0
-    return zoneFs > 0 and curBt <= (zoneFs * 10)
+    local rh = tonumber(zone.rh)
+    if not rh or rh < 1 then
+        rh = 5
+    end
+    local safeMult = math.max(10, rh * 2.0)
+    return zoneFs > 0 and curBt <= (zoneFs * safeMult)
 end
 
-function v3State.getSkySiegeOrbitPos(centerPos, now)
+function v3State.hasAnyRangedKillSkillReady(zone, unlocked, pp, now)
+    if type(unlocked) ~= "table" then
+        return false
+    end
     local t = tonumber(now) or os.clock()
-    local alt = tonumber(v3State.SKY_SIEGE_ALT) or 115
+    local curPp = tonumber(pp) or tonumber(State.getStat("PP")) or 0
+    local zonePp = zone and (tonumber(zone.pp) or 0) or 0
+    if isSkillAllowed("SwordRain", unlocked) and (zonePp <= 0 or curPp > zonePp) and isSkillReady("SwordRain") then
+        return true
+    end
+    if isSkillAllowed("SoulAttack", unlocked) and (zonePp <= 0 or curPp >= zonePp * 10) and isSkillReady("SoulAttack") then
+        return true
+    end
+    if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            local meta = Registry.getSpecialSkillMeta(skillId)
+            if type(meta) == "table" and meta.monsters ~= false then
+                local monsterRatio = tonumber(meta.monsterRatio) or 100
+                if (zonePp <= 0 or curPp > (zonePp * monsterRatio)) and v3State.isSniperSkillReady(skillId, meta, t) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function v3State.getSkySiegeOrbitPos(centerPos, now, overrideAlt)
+    local t = tonumber(now) or os.clock()
+    local alt = tonumber(overrideAlt) or tonumber(v3State.SKY_SIEGE_ALT) or 125
     local radius = tonumber(v3State.skySiegeOrbitRadius) or 48
     local angle = (t * 2.2) % (math.pi * 2)
     v3State.skySiegeOrbitAngle = angle
@@ -2594,7 +2629,7 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
     return configured
 end
 
-local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege)
+local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege, forceSkyPerch)
     local skySiege = (forceSkySiege == true) or (v3State.skySiegeActive == true)
     local mode = skySiege and "Hover Above" or (stance or tostring(Config.get("cb_position_mode") or "Auto Smart (Hover / FS Orbit)"))
     if mode == "Auto Smart (PP Hide / FS Orbit)" then
@@ -2644,7 +2679,9 @@ local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege)
     Movement.setNoclip(false)
     local standPos
     if skySiege then
-        standPos = v3State.getSkySiegeOrbitPos(pos, os.clock())
+        local orbitCenter = Vector3.new(pos.X, math.max(pos.Y, mobPos.Y), pos.Z)
+        local overrideAlt = (forceSkyPerch == true) and v3State.skySiegeCooldownPerchAlt or nil
+        standPos = v3State.getSkySiegeOrbitPos(orbitCenter, os.clock(), overrideAlt)
     else
         standPos = pos + Vector3.new(0, height, 0)
     end
@@ -4348,8 +4385,10 @@ function CombatService.getSniperStats()
         sphereSuppressed = v3State.lastSphereSuppressed == true,
         skySiegeActive = v3State.skySiegeActive == true,
         skySiegeZoneId = v3State.skySiegeZoneId,
-        skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 115,
+        skySiegeAlt = tonumber(v3State.SKY_SIEGE_ALT) or 125,
+        skySiegeCooldownPerchAlt = tonumber(v3State.skySiegeCooldownPerchAlt) or 195,
         skySiegeOrbitRadius = tonumber(v3State.skySiegeOrbitRadius) or 48,
+        idleBtDipEnabled = Config.get("cb_blitz_idle_bt_dip") == true,
         idleBtDipActive = v3State.idleBtDipActive == true,
         idleBtDipCount = tonumber(v3State.idleBtDipCount) or 0,
         idleBtDipSec = tonumber(v3State.idleBtDipSec) or 0,
@@ -4616,7 +4655,8 @@ function CombatService.step()
             end
         end
         local minBtHold = v3State.idleBtDipActive and 1.2 or 2.2
-        local canDipBt = nextSpawnIn ~= nil
+        local canDipBt = Config.get("cb_blitz_idle_bt_dip") == true
+            and nextSpawnIn ~= nil
             and nextSpawnIn >= minBtHold
             and State.getHpPercent() >= 95
             and (not State.isEvading)
@@ -4628,6 +4668,11 @@ function CombatService.step()
                 v3State.idleBtDipActive = true
                 v3State.idleBtDipStartedAt = nowIdle
                 v3State.idleBtDipCount = (tonumber(v3State.idleBtDipCount) or 0) + 1
+            end
+            for _, kz in ipairs(v3State.lastBlitzSafeZones or {}) do
+                if kz and kz.id then
+                    v3State.zoneContaminatedByDip[kz.id] = true
+                end
             end
             v3State.idleBtAreaLabel = btSpot.label
             v3State.skySiegeActive = false
@@ -5001,11 +5046,13 @@ function CombatService.step()
     if blitzZoneClearedAt[zone.id] or v3State.zoneWasEmptyAt[zone.id] then
         local emptyAt = v3State.zoneWasEmptyAt[zone.id] or blitzZoneClearedAt[zone.id]
         local elapsed = os.clock() - emptyAt
-        if elapsed >= 3.0 and elapsed <= 25.0 then
+        local contaminated = v3State.zoneContaminatedByDip[zone.id] == true
+        v3State.zoneContaminatedByDip[zone.id] = nil
+        if (not contaminated) and elapsed >= 3.0 and elapsed <= 14.5 then
             local prev = tracker.waveRespawnIntervals[zone.id]
             tracker.waveRespawnIntervals[zone.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
             local prevResp = v3State.zoneRespawnSec[zone.id] or 10.0
-            v3State.zoneRespawnSec[zone.id] = math.clamp(prevResp * 0.75 + elapsed * 0.25, 6.0, 20.0)
+            v3State.zoneRespawnSec[zone.id] = math.clamp(prevResp * 0.75 + elapsed * 0.25, 6.0, 12.5)
         end
         v3State.zoneWasEmptyAt[zone.id] = nil
     end
@@ -5186,10 +5233,10 @@ function CombatService.step()
             local anchorTargetPos = (primaryMob.hrp and primaryMob.hrp.Position) or primaryZone.position
             _, anchorCf = positionNearTarget(anchorTargetPos, primaryMob, primaryStance, getUnsafeNeighborHazards(primaryZone))
         else
-            _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
+            _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards, nil, v3State.skySiegeActive and (bt < (tonumber(zone.fs) or 0)) and (not v3State.hasAnyRangedKillSkillReady(zone, unlocked, pp, os.clock())) or false)
         end
     else
-        _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards)
+        _, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards, nil, v3State.skySiegeActive and (bt < (tonumber(zone.fs) or 0)) and (not v3State.hasAnyRangedKillSkillReady(zone, unlocked, pp, os.clock())) or false)
     end
     local liveHp = (activeMob.humanoid and activeMob.humanoid.Health) or activeMob.health or 0
     local liveMaxHp = (activeMob.humanoid and activeMob.humanoid.MaxHealth) or activeMob.maxHealth or 0
@@ -5348,6 +5395,7 @@ function CombatService.destroy()
     v3State.dualWaveWasMidpoint = false
     v3State.dualPerchBench = {}
     v3State.zoneRespawnSec = {}
+    v3State.zoneContaminatedByDip = {}
     v3State.zoneWasEmptyAt = {}
     v3State.softDeadUntil = {}
     v3State.sniper = {

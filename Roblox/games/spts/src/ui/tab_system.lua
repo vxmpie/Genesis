@@ -20,7 +20,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.8.0"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -198,10 +198,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.8.0",
-        Tooltip = "Run automated non-destructive v7.8.0 Quad-Farm Godmode + Phase 1-3 + v1.35 live verification probe (~8s)",
+        Text = "Verify v7.9.0",
+        Tooltip = "Run automated non-destructive v7.9.0 Sovereign Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.8.0", "Running automated Quad-Farm Godmode + Phase 1-3 + v1.35 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.0", "Running automated Sovereign Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -222,10 +222,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.8.0", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.8.0", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })

@@ -111,6 +111,14 @@ local function isCombatAutomationActive()
         ))
 end
 
+function remoteBindState.getEffectiveMobThreatRadius()
+    local hoverH = tonumber(Config.get("cb_hover_height")) or 26
+    if isCombatAutomationActive() then
+        return math.max(185, hoverH + 150)
+    end
+    return math.max(60, hoverH + 28)
+end
+
 local function disconnectList(list)
     for _, conn in ipairs(list) do
         pcall(function()
@@ -431,8 +439,8 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
         else
             perp = Vector3.new(-dz, 0, dx).Unit * sign
         end
-        local targetY = math.max(myPos.Y + 4, ty + 115)
-        evadePos = Vector3.new(myPos.X + perp.X * 32, targetY, myPos.Z + perp.Z * 32)
+        local targetY = math.max(myPos.Y + 20, ty + 165)
+        evadePos = Vector3.new(myPos.X + perp.X * 36, targetY, myPos.Z + perp.Z * 36)
     elseif threatPos and (myHrp.Position.Y - threatPos.Y) >= 14 then
         local maxHoverY = math.max(threatPos.Y + 54, myHrp.Position.Y + 28)
         local nextY = math.min(myHrp.Position.Y + 22, maxHoverY)
@@ -733,7 +741,7 @@ local function hookMob(mob)
                 return
             end
         end
-        local maxRange = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+        local maxRange = remoteBindState.getEffectiveMobThreatRadius()
         if (mobHrp.Position - myHrp.Position).Magnitude <= maxRange then
             if type(Watcher.recordCombatEvent) == "function" then
                 local nowLog = os.clock()
@@ -960,7 +968,7 @@ local function handleRemoteClientEvent(...)
                     isBtDamaging = State.isBtDamaging == true,
                 })
             end
-            local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+            local hoverMobRad = remoteBindState.getEffectiveMobThreatRadius()
             local maxHp = State.getEffectiveMaxHp()
             local isSignificant
             if dmgAmount > 0 and maxHp > 0 then
@@ -1213,7 +1221,7 @@ local function bindCharacterHealth(char)
         if not myHrp then
             return
         end
-        local hoverMobRad = math.max(60, (tonumber(Config.get("cb_hover_height")) or 26) + 28)
+        local hoverMobRad = remoteBindState.getEffectiveMobThreatRadius()
         if hasNearbyDamagingMob(myHrp.Position, hoverMobRad) and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
             if hpPctNow <= 35 then
                 Movement.tpToSafeZone()

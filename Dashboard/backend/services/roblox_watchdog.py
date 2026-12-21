@@ -33,6 +33,7 @@ _KNOWN_DISCONNECT_CODES = {
     279,
     291,
     292,
+    301,
     529,
 }
 
