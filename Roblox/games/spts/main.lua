@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.1",
-    commit = "f51c2df",
-    builtAt = "2026-12-21 09:38",
+    version = "v7.9.2",
+    commit = "e1a3e7c",
+    builtAt = "2026-12-21 10:35",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "e1a3e7c", date = "2026-12-21", message = "feat(spts): v7.9.2 0-hit sky perch, self-tuning wake cadence, split hide XP popups" },
+        { hash = "cf6173b", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.1" },
         { hash = "f51c2df", date = "2026-12-21", message = "fix(spts): v7.9.1 undefined bt crash, 210<->135 sky siege, 250-stud threat radius & undefined-global CI gate" },
         { hash = "dc3fe9a", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.0 (commit 813237b)" },
         { hash = "813237b", date = "2026-12-21", message = "feat(spts): v7.9.0 Sovereign Apex idle BT dip toggle, Sky Siege outrange, 3-site mob radius fix, watchdog 301" },
         { hash = "61a58f5", date = "2026-12-21", message = "build(spts): rebuild v7.8.0 bundle @ 045e46d" },
         { hash = "045e46d", date = "2026-12-21", message = "feat(spts): v7.8.0 quad-farm godmode, beam dodge, sky orbit, respawn walk & verify" },
         { hash = "e32ac8e", date = "2026-12-21", message = "build(spts): bundle v7.7.0 main.lua (d7df307)" },
-        { hash = "d7df307", date = "2026-12-21", message = "feat(spts): v7.7.0 105-stud sky siege, mob telemetry, unthrottled pre-warp and tight 4-zone lock" },
-        { hash = "1667986", date = "2026-12-20", message = "chore(spts): rebuild main.lua bundle for v7.6.0" },
     },
 }
 end
@@ -10811,6 +10811,7 @@ local DEFAULTS = {
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
     perf_hide_drop_vfx = false,
+    perf_hide_xp_popups = false,
     perf_silence_game_popups = false,
     perf_extreme_afk = false,
     perf_3d_disabled = false,
@@ -11134,7 +11135,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -16149,13 +16150,15 @@ function CombatService.selectTargetZone(readOnly)
                     return heldWake, "shard_blitz_wake"
                 end
             elseif not readOnly then
-                v3State.emptyWakeFailedAt[v3State.wakeProbeZoneId] = now
+                local failedZid = v3State.wakeProbeZoneId
+                v3State.emptyWakeFailedAt[failedZid] = now
+                v3State.zoneRespawnSec[failedZid] = math.min(12.5, v3State.getWakeRespawnSec(failedZid) + 1.2)
                 v3State.wakeProbeZoneId = nil
                 v3State.wakeProbeStartedAt = 0
             end
         end
 
-        local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 2.0
+        local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 0.85
         local bestDiscovery = nil
         local bestDiscoveryId = -1
         if globalWakeReady then
@@ -16163,10 +16166,10 @@ function CombatService.selectTargetZone(readOnly)
                 if z and CombatService.isZoneSafe(z) then
                     local yEntry = zoneYield[z.id]
                     local samples = (yEntry and tonumber(yEntry.samples)) or 0
-                    local respawnSec = math.max(tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or 10.0, 6.0)
+                    local respawnSec = v3State.getWakeRespawnSec(z.id)
                     local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
                     local failedAt = tonumber(v3State.emptyWakeFailedAt[z.id]) or 0
-                    local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 10.0)
+                    local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 3.0)
                     if samples < 3 and emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= respawnSec) then
                         if (tonumber(z.id) or 0) > bestDiscoveryId then
                             bestDiscoveryId = tonumber(z.id) or 0
@@ -16184,13 +16187,13 @@ function CombatService.selectTargetZone(readOnly)
             for _, z in ipairs(safeZones) do
                 if z and CombatService.isZoneSafe(z) then
                     local clearedAt = tonumber(blitzZoneClearedAt[z.id]) or 0
-                    local respawnSec = tonumber(v3State.zoneRespawnSec[z.id]) or tonumber(tracker.respawnIntervals[z.id]) or BLITZ_RESPAWN_COOLDOWN
+                    local respawnSec = v3State.getWakeRespawnSec(z.id)
                     local lastProbed = tonumber(v3State.lastWakeProbedAt[z.id]) or 0
                     local failedAt = tonumber(v3State.emptyWakeFailedAt[z.id]) or 0
-                    local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 10.0)
-                    local normalCadence = math.max(respawnSec - 0.6, 5.5)
+                    local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 3.0)
+                    local normalCadence = math.max(respawnSec - 0.5, 6.3)
                     local notTooSoon = emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= normalCadence)
-                    local readyByClear = (clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0))
+                    local readyByClear = (clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.6, 6.2))
                     local readyByProbe = (clearedAt == 0 and emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= normalCadence))
                     if notTooSoon and (readyByClear or readyByProbe) then
                         local yEntry = zoneYield[z.id]
@@ -16432,6 +16435,10 @@ local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
     return hasQuieterSkill == true
 end
 
+function v3State.getWakeRespawnSec(zoneId)
+    return math.clamp(tonumber(v3State.zoneRespawnSec[zoneId]) or tonumber(tracker.waveRespawnIntervals[zoneId]) or 9.0, 6.8, 12.5)
+end
+
 function v3State.isSkySiegeZone(zone, bt)
     if not zone then
         return false
@@ -16594,12 +16601,17 @@ local function resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
         end
         local zoneBt = (zone and zone.bt > 0) and zone.bt or (zone and zone.tp or 0)
         local zoneFs = (zone and tonumber(zone.fs)) or 0
+        local rh = tonumber(zone and zone.rh)
+        if not rh or rh < 1 then
+            rh = 5
+        end
+        local safeMult = math.max(10, rh * 2.0)
         local bt = State.getStat("BT")
         local canTankFast = (zoneBt <= 0) or (bt >= zoneBt * 5)
         local hpHealthy = State.getHpPercent() >= 75
         if Config.get("cb_stealth_mode") == true
             and hpHealthy
-            and (zoneFs <= 0 or bt > zoneFs * 10)
+            and (zoneFs <= 0 or bt > zoneFs * safeMult)
         then
             return "FS Orbit (Close)"
         end
@@ -16643,7 +16655,7 @@ local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege, forc
         mode = "FS Orbit (Close)"
     end
     local mobPos = (mob and mob.hrp and mob.hrp.Parent and mob.hrp.Position) or pos
-    if (not skySiege) and mode == "FS Orbit (Close)" then
+    if (not skySiege) and mob ~= nil and mode == "FS Orbit (Close)" then
         local now = os.clock()
         local dt = math.min(0.5, math.max(0.01, now - lastOrbitAt))
         lastOrbitAt = now
@@ -16667,7 +16679,7 @@ local function positionNearTarget(pos, mob, stance, hazards, forceSkySiege, forc
         local cf = (lookAt - standPos).Magnitude > 0.05 and CFrame.lookAt(standPos, lookAt) or CFrame.new(standPos)
         Movement.setNoclip(false)
         return Movement.tpTo(cf, { skyPlatform = true }), cf
-    elseif (not skySiege) and mode == "Melee Dip" then
+    elseif (not skySiege) and mob ~= nil and mode == "Melee Dip" then
         Movement.setNoclip(false)
         local standPos = mobPos + Vector3.new(0, 3, 4)
         local lookAt = Vector3.new(mobPos.X, standPos.Y, mobPos.Z)
@@ -17769,7 +17781,12 @@ local function shouldSnapKiCluster(clusterPos, stance, zone, unlocked, pp, hazar
         return false
     end
     local zoneFs = tonumber(zone and zone.fs) or 0
-    if zoneFs > 0 and State.getStat("BT") <= zoneFs * 10 then
+    local rh = tonumber(zone and zone.rh)
+    if not rh or rh < 1 then
+        rh = 5
+    end
+    local safeMult = math.max(10, rh * 2.0)
+    if zoneFs > 0 and State.getStat("BT") <= zoneFs * safeMult then
         return false
     end
     local zonePp = tonumber(zone and zone.pp) or 0
@@ -18006,10 +18023,10 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
                 local samples = (yEntry and tonumber(yEntry.samples)) or 0
                 local lastProbed = tonumber(v3State.lastWakeProbedAt[cand.id]) or 0
                 local failedAt = tonumber(v3State.emptyWakeFailedAt[cand.id]) or 0
-                local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 10.0)
+                local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 3.0)
                 local clearedAt = tonumber(blitzZoneClearedAt[cand.id]) or 0
-                local respawnSec = tonumber(v3State.zoneRespawnSec[cand.id]) or tonumber(tracker.respawnIntervals[cand.id]) or BLITZ_RESPAWN_COOLDOWN
-                local normalCadence = math.max(respawnSec - 0.6, 5.5)
+                local respawnSec = v3State.getWakeRespawnSec(cand.id)
+                local normalCadence = math.max(respawnSec - 0.5, 6.3)
                 local cid = tonumber(cand.id) or 0
                 if samples < 3 and emptyBackoffOk and (lastProbed == 0 or (now - lastProbed) >= normalCadence) then
                     if cid > wakeDiscId then
@@ -18018,7 +18035,7 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
                     end
                 elseif emptyBackoffOk
                     and (lastProbed == 0 or (now - lastProbed) >= normalCadence)
-                    and ((clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.8, 5.0)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= normalCadence)))
+                    and ((clearedAt > 0 and (now - clearedAt) >= math.max(respawnSec - 0.6, 6.2)) or (clearedAt == 0 and (lastProbed == 0 or (now - lastProbed) >= normalCadence)))
                 then
                     local ema = (yEntry and samples > 0 and (yEntry.emaShardsPerSec or 0) > 0) and yEntry.emaShardsPerSec or 0
                     if ema > wakeReadyEma or (math.abs(ema - wakeReadyEma) <= 1e-9 and cid > wakeReadyId) then
@@ -18898,6 +18915,7 @@ function CombatService.step()
     local stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
 
     if not activeMob then
+        local holdSkyPerch = v3State.skySiegeActive and (bt < (tonumber(zone.fs) or 0))
         endSoulAttack()
         endKillingIntent()
         State.isCombatEngaged = false
@@ -18943,7 +18961,7 @@ function CombatService.step()
         if reason ~= "shard_blitz_idle" and not isZoneConfirmedCooling then
             maintainCombatDumbbell()
             if (isStreamingEnabled() or not isBlitzMode) and distToZone > 140 then
-                positionNearTarget(zone.position, nil, stance)
+                positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
                 v3State.emptyConfirmSinceAt = 0
                 zoneArrivedAt = 0
                 State.setCurrentZone(zone.label)
@@ -18958,7 +18976,7 @@ function CombatService.step()
             if isStreamingEnabled() then
                 local streamGrace = getAdaptiveStreamGrace()
                 if (now - zoneArrivedAt) < streamGrace then
-                    positionNearTarget(zone.position, nil, stance)
+                    positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
                     v3State.emptyConfirmSinceAt = 0
                     State.setCurrentZone(zone.label)
                     State.setCombatTarget("Streaming " .. tostring(zone.name))
@@ -18968,14 +18986,14 @@ function CombatService.step()
             end
             if v3State.emptyConfirmSinceAt == 0 then
                 v3State.emptyConfirmSinceAt = now
-                positionNearTarget(zone.position, nil, stance)
+                positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
                 State.setCurrentZone(zone.label)
                 State.setCombatTarget("Confirming clear")
                 State.setDoing("Combat: Confirming " .. zone.label, "Combat")
                 return true
             end
             if (now - v3State.emptyConfirmSinceAt) < getEffectiveEmptyConfirmSec(zone.id) then
-                positionNearTarget(zone.position, nil, stance)
+                positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
                 State.setCurrentZone(zone.label)
                 State.setCombatTarget("Confirming clear")
                 State.setDoing("Combat: Confirming " .. zone.label, "Combat")
@@ -19021,7 +19039,7 @@ function CombatService.step()
                 zoneArrivedAt = 0
                 if isBlitzMode or (not isStreamingEnabled()) then
                     maintainCombatDumbbell()
-                    positionNearTarget(zone.position, nil, stance)
+                    positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
                     State.setCurrentZone(zone.label)
                     State.setCombatTarget("Respawning (Dumbbell FS)")
                     State.setDoing("Combat: Waiting in " .. zone.label, "Combat")
@@ -19040,7 +19058,7 @@ function CombatService.step()
             end
         end
         maintainCombatDumbbell()
-        positionNearTarget(zone.position, nil, stance)
+        positionNearTarget(zone.position, nil, stance, hazards, nil, holdSkyPerch)
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Waiting for respawn")
         State.setDoing((reason == "shard_blitz_idle" and "Blitz Pre-Pos: " or "Combat: Waiting in ") .. zone.label, "Combat")
@@ -19743,7 +19761,7 @@ local function isZeroDamageMob(mob)
         return false
     end
     local bestZone = nil
-    local bestDist = 140
+    local bestDist = 185
     for _, z in ipairs(zones) do
         if z and z.position then
             local d = (z.position - mobPos).Magnitude
@@ -22921,6 +22939,7 @@ local cpuKillState = {
     effectFirstSeenAt = setmetatable({}, { __mode = "k" }),
     cpuFxSuppressedCount = 0,
     staleEffectsPurged = 0,
+    hideXpPopupsApplied = false,
 }
 
 -- --- Helpers ---
@@ -22999,6 +23018,10 @@ end
 
 local function shouldHideDropVfx()
     return Config.get("perf_hide_drop_vfx") == true or Config.get("perf_extreme_afk") == true
+end
+
+local function shouldHideXpPopups()
+    return Config.get("perf_hide_xp_popups") == true or Config.get("perf_extreme_afk") == true
 end
 
 local function isDodgeTrackingActive()
@@ -23431,7 +23454,7 @@ local function cleanWorkspaceDropVfx()
     end
 end
 
-local function suppressScreenGuiPopups(hide)
+local function suppressXpPopupFrames(hide)
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     if not sg then
@@ -23442,7 +23465,18 @@ local function suppressScreenGuiPopups(hide)
             pcall(function()
                 child.Visible = not hide
             end)
-        elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and hide and Config.get("pack_suppress_popup") == true then
+        end
+    end
+end
+
+local function suppressScreenGuiPopups(hide)
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    if not sg then
+        return
+    end
+    for _, child in ipairs(sg:GetChildren()) do
+        if child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and hide and Config.get("pack_suppress_popup") == true then
             pcall(function()
                 child.Visible = false
             end)
@@ -23528,7 +23562,20 @@ local function suppressLowHealthGui(hide)
     end)
 end
 
+local function disconnectScreenGuiConnIfIdle()
+    if sgConn and (not shouldHideDropVfx()) and (not shouldHideXpPopups()) then
+        pcall(function()
+            sgConn:Disconnect()
+        end)
+        sgConn = nil
+    end
+end
+
 local function attachScreenGuiConn()
+    if not shouldHideDropVfx() and not shouldHideXpPopups() then
+        disconnectScreenGuiConnIfIdle()
+        return
+    end
     if sgConn and sgConn.Connected then
         return
     end
@@ -23542,14 +23589,11 @@ local function attachScreenGuiConn()
     local sg = pg and pg:FindFirstChild("ScreenGui")
     if sg then
         sgConn = sg.ChildAdded:Connect(function(child)
-            if not shouldHideDropVfx() then
-                return
-            end
-            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") then
+            if XP_FRAME_NAMES[child.Name] and child:IsA("GuiObject") and shouldHideXpPopups() then
                 pcall(function()
                     child.Visible = false
                 end)
-            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and Config.get("pack_suppress_popup") == true then
+            elseif child.Name == "Claim_Item_Frame" and child:IsA("GuiObject") and shouldHideDropVfx() and Config.get("pack_suppress_popup") == true then
                 pcall(function()
                     child.Visible = false
                 end)
@@ -23558,11 +23602,24 @@ local function attachScreenGuiConn()
     end
 end
 
+function PerfService.applyHideXpPopups(enabled)
+    local target = enabled == true
+    cpuKillState.hideXpPopupsApplied = target
+    suppressXpPopupFrames(target)
+    if target then
+        attachScreenGuiConn()
+    else
+        disconnectScreenGuiConnIfIdle()
+    end
+end
+
 function PerfService.applyHideDropVfx(enabled)
     local target = enabled == true
     if target == hideDropVfxApplied and ((not target) or (wsDropConn ~= nil and wsDropConn.Connected)) then
         if target then
             attachScreenGuiConn()
+        else
+            disconnectScreenGuiConnIfIdle()
         end
         suppressLowHealthGui(shouldSuppressLowHealth())
         return
@@ -23574,16 +23631,11 @@ function PerfService.applyHideDropVfx(enabled)
         end)
         wsDropConn = nil
     end
-    if sgConn then
-        pcall(function()
-            sgConn:Disconnect()
-        end)
-        sgConn = nil
-    end
     if not target then
         sweepDropConnQueue(os.clock(), true)
         suppressScreenGuiPopups(false)
         suppressLowHealthGui(shouldSuppressLowHealth())
+        disconnectScreenGuiConnIfIdle()
         return
     end
 
@@ -24220,6 +24272,7 @@ function PerfService.applyExtremeAfk(enabled)
         applyModernNightAndMapKillSwitch(potatoGen)
         PerfService.applyVfxNuke(true)
         PerfService.applyHideDropVfx(true)
+        PerfService.applyHideXpPopups(true)
         suppressLowHealthGui(true)
         if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
             pcall(universalCtrl.setLowGfx, true)
@@ -24234,6 +24287,7 @@ function PerfService.applyExtremeAfk(enabled)
         restoreMapFx()
         PerfService.applyVfxNuke(Config.get("perf_vfx_nuke") == true)
         PerfService.applyHideDropVfx(Config.get("perf_hide_drop_vfx") == true)
+        PerfService.applyHideXpPopups(Config.get("perf_hide_xp_popups") == true)
         suppressLowHealthGui(shouldSuppressLowHealth())
         if universalCtrl and type(universalCtrl.setLowGfx) == "function" then
             pcall(universalCtrl.setLowGfx, false)
@@ -24317,6 +24371,9 @@ function PerfService.init()
     if Config.get("perf_hide_drop_vfx") == true then
         PerfService.applyHideDropVfx(true)
     end
+    if Config.get("perf_hide_xp_popups") == true then
+        PerfService.applyHideXpPopups(true)
+    end
     if Config.get("perf_extreme_afk") == true then
         PerfService.applyExtremeAfk(true)
     end
@@ -24349,6 +24406,15 @@ function PerfService.stepFast()
         else
             attachScreenGuiConn()
         end
+    end
+    if shouldHideXpPopups() then
+        if not cpuKillState.hideXpPopupsApplied then
+            PerfService.applyHideXpPopups(true)
+        else
+            attachScreenGuiConn()
+        end
+    elseif cpuKillState.hideXpPopupsApplied then
+        PerfService.applyHideXpPopups(false)
     end
     if shouldSuppressLowHealth() then
         if (not lowHpActive) or pgLowHpConn == nil then
@@ -24408,6 +24474,8 @@ function PerfService.destroy()
         end)
     end
     suppressScreenGuiPopups(false)
+    suppressXpPopupFrames(false)
+    cpuKillState.hideXpPopupsApplied = false
     restoreLighting()
     restoreMapFx()
     if renderDisabled then
@@ -37877,7 +37945,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -37931,8 +37999,11 @@ local function buildPerfAfkBox(ctx, tab)
     Theme.addToggle(perfBox, "perf_vfx_nuke", "SPTS Effects Cleaner", "Clear Workspace.Effects visual beams on spawn", function(val)
         PerfService.applyVfxNuke(val)
     end)
-    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide DropVFX & XP", "Suppress Workspace DropVFX clones and hide real XP frames", function(val)
+    Theme.addToggle(perfBox, "perf_hide_drop_vfx", "Hide 3D DropVFX", "Suppress Workspace 3D DropVFX loot clones and low-HP flash", function(val)
         PerfService.applyHideDropVfx(val)
+    end)
+    Theme.addToggle(perfBox, "perf_hide_xp_popups", "Hide XP Popups", "Hide floating +FS/+BT/+PP training tick popups on screen (OFF by default)", function(val)
+        PerfService.applyHideXpPopups(val)
     end)
     Theme.addToggle(perfBox, "perf_silence_game_popups", "Silence Game Popups (Server)", "Opt-in toggle to silence server-side damage/XP popups and rank FX (never auto-applied by AFK presets)", function(val)
         local okSil, sent = pcall(TrainService.applySilencePopupSettings, val)
@@ -38055,10 +38126,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.1",
-        Tooltip = "Run automated non-destructive v7.9.1 Sovereign Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
+        Text = "Verify v7.9.2",
+        Tooltip = "Run automated non-destructive v7.9.2 Apex Polish + Phase 1-3 + v1.36 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.1", "Running automated Sovereign Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.2", "Running automated Apex Polish + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -38079,10 +38150,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -39988,7 +40059,7 @@ local function collectPhase1(trainSvc, dodgeSvc)
                     local mobPos = hrp and hrp.Position or nil
                     if mobPos and #zones > 0 then
                         local bestZone = nil
-                        local bestDist = 140
+                        local bestDist = 185
                         for _, z in ipairs(zones) do
                             if z and z.position then
                                 local d = (z.position - mobPos).Magnitude
@@ -40333,7 +40404,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -40791,6 +40862,8 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             idleBtDipEnabled = sniperStats and sniperStats.idleBtDipEnabled == true or false,
             idleBtDipCount = sniperStats and tonumber(sniperStats.idleBtDipCount) or 0,
             idleBtDipSec = sniperStats and tonumber(sniperStats.idleBtDipSec) or 0,
+            perfHideDropVfx = Config.get("perf_hide_drop_vfx") == true,
+            perfHideXpPopups = Config.get("perf_hide_xp_popups") == true,
             visitedZoneCount = #visitedZoneIds,
             visitedZoneIds = visitedZoneIds,
             preWarpCount = sniperStats and tonumber(sniperStats.preWarpCount) or 0,
@@ -40846,6 +40919,8 @@ local function collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             idleBtDipActive = sniperStats and sniperStats.idleBtDipActive == true or false,
             idleBtDipCount = sniperStats and tonumber(sniperStats.idleBtDipCount) or 0,
             idleBtDipSec = sniperStats and tonumber(sniperStats.idleBtDipSec) or 0,
+            perfHideDropVfx = Config.get("perf_hide_drop_vfx") == true,
+            perfHideXpPopups = Config.get("perf_hide_xp_popups") == true,
             visitedZoneCount = #visitedZoneIds,
             visitedZoneIds = visitedZoneIds,
             preWarpCount = sniperStats and tonumber(sniperStats.preWarpCount) or 0,
@@ -40957,7 +41032,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.1 already running", nil
+        return false, "Verify v7.9.2 already running", nil
     end
     verifyState.running = true
 
@@ -40976,7 +41051,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -41074,20 +41149,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.1: %d/%d passed (%d failed)%s",
+            "Verify v7.9.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V791", summary)
+        Watcher.recordAction("VERIFY_V792", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.1 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V791_ERR", errMsg)
+        local errMsg = "Verify v7.9.2 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V792_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -41885,7 +41960,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -42349,7 +42424,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
