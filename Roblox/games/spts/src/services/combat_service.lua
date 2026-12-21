@@ -1969,7 +1969,7 @@ function CombatService.selectTargetZone(readOnly)
                 end
             end
         end
-        if currentZone and isZoneSelectable(currentZone, readOnly) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil then
+        if currentZone and isZoneSelectable(currentZone, readOnly) and not isZoneSidestepped(currentZone.id, now) and blitzZoneClearedAt[currentZone.id] == nil and v3State.wakeProbeZoneId ~= currentZone.id then
             local curMobs = getActiveZoneLiveMonsters(currentZone)
             if #curMobs > 0 then
                 local dp = v3State.dualPerch
@@ -2143,6 +2143,11 @@ function CombatService.selectTargetZone(readOnly)
         end
         if bestLive then
             if not readOnly then
+                if (bestLive.id == v3State.wakeProbeZoneId and (now - (v3State.wakeProbeStartedAt or 0)) <= 0.15)
+                    or (v3State.wakeProbeZoneId == nil and v3State.zoneRespawnSec[bestLive.id] ~= nil)
+                then
+                    v3State.zoneRespawnSec[bestLive.id] = math.max(7.0, v3State.getWakeRespawnSec(bestLive.id) - 0.6)
+                end
                 v3State.wakeProbeZoneId = nil
                 v3State.wakeProbeStartedAt = 0
             end
@@ -2161,7 +2166,7 @@ function CombatService.selectTargetZone(readOnly)
             elseif not readOnly then
                 local failedZid = v3State.wakeProbeZoneId
                 v3State.emptyWakeFailedAt[failedZid] = now
-                v3State.zoneRespawnSec[failedZid] = math.min(12.5, v3State.getWakeRespawnSec(failedZid) + 1.2)
+                v3State.zoneRespawnSec[failedZid] = math.min(11.5, v3State.getWakeRespawnSec(failedZid) + 0.5)
                 v3State.wakeProbeZoneId = nil
                 v3State.wakeProbeStartedAt = 0
             end
@@ -2295,7 +2300,7 @@ function CombatService.selectTargetZone(readOnly)
                     bestTopUnsampled = z
                 end
                 local clearedAt = tonumber(blitzZoneClearedAt[z.id]) or 0
-                local respawnSec = v3State.zoneRespawnSec[z.id] or 10.0
+                local respawnSec = v3State.getWakeRespawnSec(z.id)
                 local timeUntilSpawn = (clearedAt + respawnSec) - now
                 if clearedAt > 0 and timeUntilSpawn >= -0.5 and timeUntilSpawn <= 2.5 then
                     if ema > 0 then
@@ -2370,23 +2375,75 @@ end
 function CombatService.sidestepCurrentZone(durationSec)
     local dur = math.max(5, tonumber(durationSec) or 45)
     local now = os.clock()
-    local zId = currentZoneId
-    if zId == nil then
-        local z = CombatService.selectTargetZone(true)
-        zId = z and z.id or nil
+    local hrp = State.getHRP()
+    local myPos = (hrp and hrp.Parent) and hrp.Position or nil
+    local zones = Registry.getMonsterZones()
+    local zId = nil
+    if currentZoneId ~= nil then
+        local curZ = findZoneById(zones, currentZoneId)
+        if myPos and curZ and curZ.position and (curZ.position - myPos).Magnitude <= 350 then
+            zId = currentZoneId
+        end
+    end
+    if zId == nil and myPos and type(zones) == "table" then
+        local bestDist = 350
+        for _, z in ipairs(zones) do
+            if z and z.position and not isZoneSidestepped(z.id, now) then
+                local d = (z.position - myPos).Magnitude
+                if d <= bestDist then
+                    bestDist = d
+                    zId = z.id
+                end
+            end
+        end
     end
     if zId == nil then
         return false
     end
     sidesteppedZones[zId] = now + dur
     local nextZone = CombatService.selectTargetZone(true)
-    if nextZone and nextZone.id ~= zId then
-        if currentZoneId == zId then
-            currentZoneId = nil
+    if nextZone and myPos and nextZone.position and (nextZone.position - myPos).Magnitude <= 350 then
+        local farAlt = nil
+        for i = #zones, 1, -1 do
+            local cand = zones[i]
+            if cand and cand.id ~= zId and cand.position
+                and isZoneSelectable(cand, true)
+                and not isZoneSidestepped(cand.id, now)
+                and (cand.position - myPos).Magnitude > 350
+            then
+                farAlt = cand
+                break
+            end
         end
+        if farAlt then
+            nextZone = farAlt
+        end
+    end
+    if nextZone and nextZone.id ~= zId then
+        currentZoneId = nextZone.id
+        activeMob = nil
+        tracker.stallModel = nil
+        v3State.wakeProbeZoneId = nil
+        v3State.wakeProbeStartedAt = 0
+        v3State.emptyConfirmSinceAt = 0
+        v3State.clearDualPerchEmpty()
         resetBlitzYieldSnapshot()
         resetZoneVisitState()
-        v3State.emptyConfirmSinceAt = 0
+        State.setCurrentZone(nextZone.label)
+        if nextZone.position then
+            local curBt = State.getStat("BT")
+            local destCf
+            if v3State.isSkySiegeZone(nextZone, curBt) and curBt < (tonumber(nextZone.fs) or 0) then
+                destCf = CFrame.new(v3State.getSkySiegeOrbitPos(nextZone.position, now, v3State.skySiegeCooldownPerchAlt))
+            else
+                local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
+                destCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
+            end
+            if type(Movement.clampToWorldBounds) == "function" then
+                destCf = Movement.clampToWorldBounds(destCf)
+            end
+            Movement.tpTo(destCf, { skyPlatform = true })
+        end
         Watcher.recordAction("COMBAT", string.format("Sidestepped Zone %s (%ds) -> Zone %s", tostring(zId), dur, tostring(nextZone.id)))
         return true
     end
@@ -2445,7 +2502,7 @@ local function shouldSuppressSpherePunch(zone, unlocked, isManual, fs, pp)
 end
 
 function v3State.getWakeRespawnSec(zoneId)
-    return math.clamp(tonumber(v3State.zoneRespawnSec[zoneId]) or tonumber(tracker.waveRespawnIntervals[zoneId]) or 9.0, 6.8, 12.5)
+    return math.clamp(tonumber(v3State.zoneRespawnSec[zoneId]) or tonumber(tracker.waveRespawnIntervals[zoneId]) or 9.0, 6.8, 11.5)
 end
 
 function v3State.isSkySiegeZone(zone, bt)
@@ -2885,7 +2942,7 @@ local function fireFSProjectile(skillName, aimPos)
     return ok
 end
 
-local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount, hazards)
+local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, mob, posMode, maxCount, hazards, liveMobs)
     local limit = maxCount or 1
     if limit <= 0 then
         return 0, false
@@ -2915,6 +2972,9 @@ local function tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs
     local canOneShotFsProj = (zoneHpProj > 0 and (fs * dmgMultProj) >= zoneHpProj)
     if canSphere and fired < limit then
         if fireFSProjectile("SpherePunch", spherePos) then
+            if canOneShotFsProj then
+                markAoeSoftDead(liveMobs, spherePos, 28, os.clock())
+            end
             fired = fired + 1
         end
     end
@@ -3279,7 +3339,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             State.lastSelfProjectileAt = os.clock()
             markSkillUsed("SlamHammer")
             if canOneShotSlam then
-                markAoeSoftDead(liveMobs, aoEPart.Position, 20, os.clock())
+                markAoeSoftDead(liveMobs, aoEPart.Position, 28, os.clock())
             end
             skillsFired = skillsFired + 1
         end
@@ -3398,7 +3458,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
         local myPos = (myHrp and myHrp.Parent) and myHrp.Position or nil
         local bulletPos = getPiercingBulletAimPos(myPos, stMob or mob, liveMobs) or (stMob and stMob.hrp and stMob.hrp.Position) or targetPart.Position
         if favorFS then
-            local firedProj, projVeto = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
+            local firedProj, projVeto = tryFireFSProjectiles(spherePos, bulletPos, unlocked, isManual, fs, zone, stMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards, liveMobs)
             skillsFired = skillsFired + firedProj
             if projVeto then
                 hazardVetoed = true
@@ -3416,7 +3476,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             if skillsFired < MAX_SKILLS_PER_TICK then
                 local projMob = nextTargetMob()
                 local projBullet = getPiercingBulletAimPos(myPos, projMob or mob, liveMobs) or bulletPos
-                local firedProj, projVeto = tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards)
+                local firedProj, projVeto = tryFireFSProjectiles(spherePos, projBullet, unlocked, isManual, fs, zone, projMob or mob, posMode, MAX_SKILLS_PER_TICK - skillsFired, hazards, liveMobs)
                 skillsFired = skillsFired + firedProj
                 if projVeto then
                     hazardVetoed = true
@@ -4674,7 +4734,7 @@ function CombatService.step()
             if kz and kz.id then
                 local clr = tonumber(blitzZoneClearedAt[kz.id]) or 0
                 if clr > 0 then
-                    local eta = (clr + (tonumber(v3State.zoneRespawnSec[kz.id]) or 10.0)) - nowIdle
+                    local eta = (clr + v3State.getWakeRespawnSec(kz.id)) - nowIdle
                     if nextSpawnIn == nil or eta < nextSpawnIn then
                         nextSpawnIn = eta
                     end
@@ -5084,7 +5144,7 @@ function CombatService.step()
             local prev = tracker.waveRespawnIntervals[zone.id]
             tracker.waveRespawnIntervals[zone.id] = prev and (prev * 0.7 + elapsed * 0.3) or elapsed
             local prevResp = v3State.zoneRespawnSec[zone.id] or 10.0
-            v3State.zoneRespawnSec[zone.id] = math.clamp(prevResp * 0.75 + elapsed * 0.25, 6.0, 12.5)
+            v3State.zoneRespawnSec[zone.id] = math.clamp(prevResp * 0.75 + elapsed * 0.25, 6.0, 11.5)
         end
         v3State.zoneWasEmptyAt[zone.id] = nil
     end

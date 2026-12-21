@@ -89,6 +89,7 @@ local remoteBindState = {
     remote = nil,
     conn = nil,
     lastEventLogAt = {},
+    lastMobName = "None",
 }
 local trackedProjectiles = {}
 
@@ -302,7 +303,7 @@ local function isZeroDamageMob(mob)
         return false
     end
     local bestZone = nil
-    local bestDist = 185
+    local bestDist = 280
     for _, z in ipairs(zones) do
         if z and z.position then
             local d = (z.position - mobPos).Magnitude
@@ -330,18 +331,22 @@ end
 local function hasNearbyDamagingMob(pos, maxDist)
     local monsters = Workspace:FindFirstChild("Monsters")
     if not monsters then
-        return false
+        return false, nil
     end
+    local bestName = nil
+    local bestD = maxDist
     for _, mob in ipairs(monsters:GetChildren()) do
         local hum = mob:FindFirstChildOfClass("Humanoid")
         local hrp = mob:FindFirstChild("HumanoidRootPart")
-        if hum and hum.Health > 0 and hrp and (hrp.Position - pos).Magnitude <= maxDist then
-            if not isZeroDamageMob(mob) then
-                return true
+        if hum and hum.Health > 0 and hrp then
+            local d = (hrp.Position - pos).Magnitude
+            if d <= bestD and not isZeroDamageMob(mob) then
+                bestD = d
+                bestName = mob.Name
             end
         end
     end
-    return false
+    return bestName ~= nil, bestName
 end
 
 local function readPartVelocity(obj, part, prevPos, dt, cachedBv, cachedLv)
@@ -670,6 +675,7 @@ local function stepProjectiles(dt)
                             entry.triggered = true
                             if entry.fromMob then
                                 if not (entry.mobModel and isZeroDamageMob(entry.mobModel)) then
+                                    remoteBindState.lastMobName = entry.mobModel and tostring(entry.mobModel.Name) or "ProjectileMob"
                                     triggerMobMicroBlink(pos, "MobProjectile", false)
                                 end
                             elseif Config.get("surv_ui_dodge") == true or Config.get("surv_auto_counter") == true then
@@ -757,6 +763,7 @@ local function hookMob(mob)
                     })
                 end
             end
+            remoteBindState.lastMobName = tostring(mob.Name)
             triggerMobMicroBlink(mobHrp.Position, "MobAction:" .. action, false)
         end
     end)
@@ -902,6 +909,7 @@ local function handleRemoteClientEvent(...)
                 if nearMob and mobModel and isZeroDamageMob(mobModel) then
                     return
                 end
+                remoteBindState.lastMobName = typeof(data.npc) == "Instance" and data.npc.Name or tostring(data.npc or (mobModel and mobModel.Name) or "NPC")
                 triggerMobMicroBlink(startPos, "MobBeam", true)
             end
         end
@@ -948,6 +956,7 @@ local function handleRemoteClientEvent(...)
                 if mobModel and isZeroDamageMob(mobModel) then
                     return
                 end
+                remoteBindState.lastMobName = mobModel and tostring(mobModel.Name) or tostring(attackerObj or "Mob")
                 triggerMobMicroBlink(getInstancePos(attackerObj) or myHrp.Position, "MobSkill", true)
             elseif attackerPlr ~= LocalPlayer then
                 tryCounterOrDodgePlayer(attackerPlr, nil, tostring(args[2] or "Skill"), 0)
@@ -976,7 +985,7 @@ local function handleRemoteClientEvent(...)
             else
                 isSignificant = (iconId == 2429890961 or iconId == 2429890438)
             end
-            local nearMob = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
+            local nearMob, nearMobName = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
             local nearExposedPlayer = hasNearbyNonAllyPlayer(myHrp.Position, 650, true)
             local nearClosePlayer = hasNearbyNonAllyPlayer(myHrp.Position, 300, true)
             local likelyPlayerHit = (not nearMob)
@@ -989,6 +998,7 @@ local function handleRemoteClientEvent(...)
                         tryCounterOrDodgePlayer(attacker, nil, "BurstDamage", 0)
                     end
                 elseif nearMob then
+                    remoteBindState.lastMobName = tostring(nearMobName or "Mob")
                     triggerMobMicroBlink(myHrp.Position, "MobDamageBbGui", false)
                 end
             end
@@ -1222,7 +1232,9 @@ local function bindCharacterHealth(char)
             return
         end
         local hoverMobRad = remoteBindState.getEffectiveMobThreatRadius()
-        if hasNearbyDamagingMob(myHrp.Position, hoverMobRad) and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
+        local hasDmgMob, dmgMobName = hasNearbyDamagingMob(myHrp.Position, hoverMobRad)
+        if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
+            remoteBindState.lastMobName = tostring(dmgMobName or "Mob")
             if hpPctNow <= 35 then
                 Movement.tpToSafeZone()
             else
@@ -1408,6 +1420,7 @@ function DodgeService.getStats()
         activeUiDodge = State.isUltraInstinctDodging == true,
         activeMobBlink = os.clock() < mobBlinkUntil,
         lastReason = lastReason,
+        lastMobName = remoteBindState.lastMobName or "None",
     }
 end
 
@@ -1446,6 +1459,7 @@ function DodgeService.destroy()
         remoteBindState.conn = nil
     end
     remoteBindState.remote = nil
+    remoteBindState.lastMobName = "None"
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0
