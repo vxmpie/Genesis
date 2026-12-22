@@ -2168,6 +2168,7 @@ function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
         jumps = jumps,
         nextJumpLabel = jumps[1] and jumps[1].label or nil,
         nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
+        nextJumpReq = jumps[1] and jumps[1].req or nil,
     }
 end
 
@@ -2296,6 +2297,7 @@ function Registry.estimatePiecewiseEtaWithBoost(statCode, targetVal, currentRate
         jumps = jumps,
         nextJumpLabel = jumps[1] and jumps[1].label or nil,
         nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
+        nextJumpReq = jumps[1] and jumps[1].req or nil,
     }
 end
 

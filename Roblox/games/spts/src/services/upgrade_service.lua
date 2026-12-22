@@ -149,7 +149,12 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        local anchorPrimary = (isShortQuest and VALID_STAT_SET[longTerm]) and longTerm or primary
         local syncLabel = "ROI"
+        if isShortQuest and VALID_STAT_SET[longTerm] and longTerm ~= primary and syncLabel == "ROI" then
+            syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+        end
         if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
             if pushPrice > 0 then
@@ -167,8 +172,14 @@ function UpgradeService.getAllowedStats()
                 if price > 0 then
                     local curMulti = tonumber(State.getMultiplier(code)) or 0
                     local factor = (curMulti > 0 and nextMulti > curMulti) and (nextMulti / curMulti) or 2
+                    local activeTier = 0
+                    if code == anchorPrimary or code == dual then
+                        activeTier = 2
+                    elseif code == longTerm then
+                        activeTier = 1
+                    end
                     local activeBoost = 1.0
-                    if code == primary then
+                    if code == anchorPrimary then
                         activeBoost = 4.0
                     elseif code == dual then
                         activeBoost = 3.0
@@ -182,25 +193,38 @@ function UpgradeService.getAllowedStats()
                     local baseEtaSec = 3600
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
                     if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 then
-                        local sessRates = (type(State.getSessionRates) == "function") and State.getSessionRates() or nil
-                        local liveRate = (type(sessRates) == "table" and (tonumber(sessRates[code]) or 0) / 3600) or 0
-                        if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
-                            local targetVal = (tonumber(bp.req) or 0) * 2
-                            local pwCur = Registry.estimatePiecewiseEta(code, targetVal, liveRate)
-                            local pwUp = Registry.estimatePiecewiseEta(code, targetVal, liveRate * factor)
-                            if pwCur and pwUp and pwCur > pwUp then
-                                etaSavedSec = pwCur - pwUp
+                        local usedPiecewise = false
+                        if activeTier >= 2 then
+                            local liveRate = (type(State.getRollingRatePerSec) == "function")
+                                and (tonumber(State.getRollingRatePerSec(code)) or 0)
+                                or 0
+                            if liveRate <= 0 then
+                                local sessRates = (type(State.getSessionRates) == "function") and State.getSessionRates() or nil
+                                liveRate = (type(sessRates) == "table" and (tonumber(sessRates[code]) or 0) / 3600) or 0
                             end
-                        elseif (tonumber(bp.progressPct) or 0) >= 35 then
+                            if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+                                local targetVal = (tonumber(bp.req) or 0) * 2
+                                local pwCur = Registry.estimatePiecewiseEta(code, targetVal, liveRate)
+                                local pwUp = Registry.estimatePiecewiseEta(code, targetVal, liveRate * factor)
+                                if pwCur and pwUp and pwCur > pwUp then
+                                    etaSavedSec = math.min(pwCur - pwUp, 86400 * 14)
+                                    usedPiecewise = true
+                                end
+                            end
+                        end
+                        if not usedPiecewise and (tonumber(bp.progressPct) or 0) >= 35 then
                             bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
                         end
                     end
                     local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)
-                    table.insert(scored, { code = code, score = roiScore, order = idx })
+                    table.insert(scored, { code = code, activeTier = activeTier, score = roiScore, order = idx })
                 end
             end
         end
         table.sort(scored, function(a, b)
+            if a.activeTier ~= b.activeTier then
+                return a.activeTier > b.activeTier
+            end
             if a.score ~= b.score then
                 return a.score > b.score
             end

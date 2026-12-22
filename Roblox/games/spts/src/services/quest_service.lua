@@ -912,10 +912,20 @@ function QuestService.getMainQuestTargets()
 end
 
 function QuestService.getUnderlyingLongTermStat()
-    local targets = QuestService.getMainQuestTargets()
-    for _, t in ipairs(targets) do
-        if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 then
-            return t.statCode
+    local order = {
+        tostring(Config.get("q_priority_1") or "Daily"),
+        tostring(Config.get("q_priority_2") or "Main"),
+        tostring(Config.get("q_priority_3") or "Weekly"),
+        tostring(Config.get("q_priority_4") or "Special"),
+    }
+    for _, bucket in ipairs(order) do
+        if bucket == "Main" or bucket == "Special" then
+            local targets = (bucket == "Main") and QuestService.getMainQuestTargets() or QuestService.getSpecialQuestTargets()
+            for _, t in ipairs(targets) do
+                if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 and t.statCode ~= "MS" and t.statCode ~= "JF" then
+                    return t.statCode
+                end
+            end
         end
     end
     return tostring(Config.get("tr_fallback_stat") or "PP")
@@ -1046,6 +1056,7 @@ function QuestService.getActiveTrainingEta(activeStat)
             remaining = target.remaining or 0,
             ratePerSec = 0,
             etaSec = nil,
+            etaShortText = "Mob Kills",
             etaText = "Mob Kills",
         }
     end
@@ -1060,6 +1071,7 @@ function QuestService.getActiveTrainingEta(activeStat)
     local jumpCount = 0
     local nextJumpLabel = nil
     local nextJumpMult = nil
+    local nextJumpReq = nil
     local pwSavedSec = 0
 
     if ratePerSec > 0 and absTargetVal > curStatVal and type(Registry.estimatePiecewiseEta) == "function" then
@@ -1070,14 +1082,21 @@ function QuestService.getActiveTrainingEta(activeStat)
                 jumpCount = tonumber(pwInfo.jumpCount) or 0
                 nextJumpLabel = pwInfo.nextJumpLabel
                 nextJumpMult = pwInfo.nextJumpMult
+                nextJumpReq = pwInfo.nextJumpReq
                 pwSavedSec = tonumber(pwInfo.savedSec) or 0
             end
         end
     end
 
-    local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    local etaShortText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    local etaText = etaShortText
     if etaSec and jumpCount > 0 and pwSavedSec >= 300 and type(nextJumpLabel) == "string" and #nextJumpLabel > 0 then
-        etaText = string.format("%s (via %s x%s)", etaText, nextJumpLabel, State.formatNumber(tonumber(nextJumpMult) or 1))
+        local jumpReqNum = tonumber(nextJumpReq)
+        if jumpReqNum and jumpReqNum > 0 then
+            etaText = string.format("%s (next x%s: %s @ %s)", etaShortText, State.formatNumber(tonumber(nextJumpMult) or 1), nextJumpLabel, State.formatNumber(jumpReqNum))
+        else
+            etaText = string.format("%s (next x%s: %s)", etaShortText, State.formatNumber(tonumber(nextJumpMult) or 1), nextJumpLabel)
+        end
     end
     return {
         stat = statCode,
@@ -1093,6 +1112,8 @@ function QuestService.getActiveTrainingEta(activeStat)
         jumpCount = jumpCount,
         nextJumpLabel = nextJumpLabel,
         nextJumpMult = nextJumpMult,
+        nextJumpReq = nextJumpReq,
+        etaShortText = etaShortText,
         etaText = etaText,
     }
 end

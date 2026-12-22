@@ -466,7 +466,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.3"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -893,7 +893,7 @@ local function collectV770Audit(phase3, combatSvc, meta, health)
     }
 end
 
-local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health)
+local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc)
     local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
     local dodgeStats = dodgeSvc and safeCall(dodgeSvc.getStats) or nil
     local rates = safeCall(State.getSessionRates) or {}
@@ -950,6 +950,8 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             unlockedSpecialSkills = specialSkills,
             sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0,
         },
+        upgradeAllowed = upgradeSvc and safeCall(upgradeSvc.getAllowedStats) or nil,
+        longTermStat = questSvc and safeCall(questSvc.getUnderlyingLongTermStat) or nil,
     }
 end
 
@@ -1096,7 +1098,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.3 already running", nil
+        return false, "Verify v7.9.4 already running", nil
     end
     verifyState.running = true
 
@@ -1108,6 +1110,7 @@ function VerifyV135.run(services)
         local trainSvc = resolveService(svc, "TrainService", "services/train_service")
         local radarSvc = resolveService(svc, "RadarService", "services/radar_service")
         local upgradeSvc = resolveService(svc, "UpgradeService", "services/upgrade_service")
+        local questSvc = resolveService(svc, "QuestService", "services/quest_service")
 
         local uptimeSec = math.floor(math.max(0, os.clock() - (State.startedAt or os.clock())) * 10) / 10
         local elapsedMin = math.max(1 / 60, uptimeSec / 60)
@@ -1115,7 +1118,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1189,7 +1192,7 @@ function VerifyV135.run(services)
             v760 = collectV760Audit(phase3, phase4, combatSvc, meta, health),
             v770 = collectV770Audit(phase3, combatSvc, meta, health),
             v780 = collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
-            v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
+            v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
             health = health,
         }
 
@@ -1213,20 +1216,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.3: %d/%d passed (%d failed)%s",
+            "Verify v7.9.4: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V793", summary)
+        Watcher.recordAction("VERIFY_V794", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.3 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V793_ERR", errMsg)
+        local errMsg = "Verify v7.9.4 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V794_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

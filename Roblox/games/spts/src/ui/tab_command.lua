@@ -214,11 +214,12 @@ function TabCommand.getLiveGoalSnapshot()
         local req = tonumber(eta.req) or 0
         local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
         local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+        local shortEta = tostring(eta.etaShortText or eta.etaText or "?")
         snap.progressPct = pct
-        snap.etaText = tostring(eta.etaText or "?")
+        snap.etaText = shortEta
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
-        snap.valText = string.format("%.1f%% | ETA %s", pct, snap.etaText)
+        snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
         local roiStat = resolveAnchoredRoiStat(activeStat)
         if tostring(roiStat) == tostring(eta.stat) then
             local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
@@ -302,6 +303,13 @@ local function resolveHeroState(sharedSnap)
     local heroTitle = mode
     if string.find(doing, "Blitz", 1, true) then
         heroTitle = "Shard Blitz"
+    elseif string.sub(mode, 1, 5) == "Train" and string.match(doing, "^Training%s+%w+%s*%(") then
+        local statTag = string.match(doing, "^Training%s+(%w+)") or tostring(snap.activeStat or "Stat")
+        if statTag == "BT" and string.find(doing, "Death%-Train") then
+            heroTitle = "Training BT (Death-Train)"
+        else
+            heroTitle = "Training " .. statTag
+        end
     elseif doing ~= "" and doing ~= "Idle" and doing ~= mode then
         heroTitle = doing
     end
@@ -340,11 +348,29 @@ function TabCommand.formatQuestEtaRichText()
             ))
             local rawRate = (tonumber(eta.ratePerSec) or 0) * 3600
             local rateHr = Theme.isFiniteNum(rawRate) and math.max(0, rawRate) or 0
+            local shortEta = eta.etaShortText or eta.etaText or "Calculating..."
             table.insert(lines, string.format(
                 '<font color="#F5B82E"><b>Live (45s): +%s/hr | ETA: %s</b></font>',
                 State.formatNumber(rateHr),
-                Theme.escapeRichText(eta.etaText or "Calculating...")
+                Theme.escapeRichText(shortEta)
             ))
+            if (tonumber(eta.jumpCount) or 0) > 0 and type(eta.nextJumpLabel) == "string" and #eta.nextJumpLabel > 0 then
+                local jumpReqNum = tonumber(eta.nextJumpReq)
+                if jumpReqNum and jumpReqNum > 0 then
+                    table.insert(lines, string.format(
+                        '<font color="#94A3B8">Next x%s: %s @ %s</font>',
+                        State.formatNumber(tonumber(eta.nextJumpMult) or 1),
+                        Theme.escapeRichText(eta.nextJumpLabel),
+                        State.formatNumber(jumpReqNum)
+                    ))
+                else
+                    table.insert(lines, string.format(
+                        '<font color="#94A3B8">Next x%s: %s</font>',
+                        State.formatNumber(tonumber(eta.nextJumpMult) or 1),
+                        Theme.escapeRichText(eta.nextJumpLabel)
+                    ))
+                end
+            end
         else
             table.insert(lines, string.format('<font color="#60A5FA"><b>%s</b></font>', qLabel))
             table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', Theme.escapeRichText(eta.etaText or "Mob Kills")))
@@ -705,7 +731,7 @@ local function buildHeroAndControls(ctx, tab)
             hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
         end,
     }, {
-        Text = "AFK Screen",
+        Text = "AFK HUD",
         Tooltip = "Toggle OLED AFK Command Screen overlay",
         Func = function()
             if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then

@@ -1457,6 +1457,7 @@ local function buildProgressBar(box, opts)
     root.Size = UDim2.new(1, 0, 0, 38)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
+    root.ClipsDescendants = true
     root.Parent = container
 
     local rootCorner = Instance.new("UICorner")
@@ -1476,24 +1477,29 @@ local function buildProgressBar(box, opts)
     pad.Parent = root
 
     local leftLabel = Instance.new("TextLabel")
-    leftLabel.Size = UDim2.new(0.65, 0, 0, 14)
+    leftLabel.Size = UDim2.new(0.54, -4, 0, 14)
     leftLabel.BackgroundTransparency = 1
     leftLabel.Font = Enum.Font.GothamBold
     leftLabel.TextSize = 11
     leftLabel.TextColor3 = Color3.fromHex("E2E8F0")
     leftLabel.TextXAlignment = Enum.TextXAlignment.Left
     leftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    leftLabel.TextWrapped = false
+    leftLabel.ClipsDescendants = true
     leftLabel.Text = tostring(opts.label or "Progress")
     leftLabel.Parent = root
 
     local rightLabel = Instance.new("TextLabel")
-    rightLabel.Size = UDim2.new(0.35, 0, 0, 14)
-    rightLabel.Position = UDim2.new(0.65, 0, 0, 0)
+    rightLabel.Size = UDim2.new(0.46, 0, 0, 14)
+    rightLabel.Position = UDim2.new(0.54, 0, 0, 0)
     rightLabel.BackgroundTransparency = 1
     rightLabel.Font = Enum.Font.Gotham
     rightLabel.TextSize = 11
     rightLabel.TextColor3 = Color3.fromHex("94A3B8")
     rightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    rightLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    rightLabel.TextWrapped = false
+    rightLabel.ClipsDescendants = true
     rightLabel.Text = tostring(opts.valueText or "0%")
     rightLabel.Parent = root
 
@@ -1644,6 +1650,7 @@ local function buildSparkChart(box, opts)
     root.Size = UDim2.new(1, 0, 0, chartHeight + 30)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
+    root.ClipsDescendants = true
     root.Parent = container
 
     local rootCorner = Instance.new("UICorner")
@@ -2434,27 +2441,33 @@ local function buildAfkOverlay(hub, opts)
     progBox.Size = UDim2.new(1, 0, 0, 34)
     progBox.Position = UDim2.fromOffset(0, 108)
     progBox.BackgroundTransparency = 1
+    progBox.ClipsDescendants = true
     progBox.Parent = body
 
     local goalLeftLabel = Instance.new("TextLabel")
-    goalLeftLabel.Size = UDim2.new(0.62, 0, 0, 16)
+    goalLeftLabel.Size = UDim2.new(0.54, -4, 0, 16)
     goalLeftLabel.BackgroundTransparency = 1
     goalLeftLabel.Font = Enum.Font.GothamBold
     goalLeftLabel.TextSize = 11
     goalLeftLabel.TextColor3 = Color3.fromHex("CBD5E1")
     goalLeftLabel.TextXAlignment = Enum.TextXAlignment.Left
     goalLeftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLeftLabel.TextWrapped = false
+    goalLeftLabel.ClipsDescendants = true
     goalLeftLabel.Text = "Active Goal"
     goalLeftLabel.Parent = progBox
 
     local goalRightLabel = Instance.new("TextLabel")
-    goalRightLabel.Size = UDim2.new(0.38, 0, 0, 16)
-    goalRightLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    goalRightLabel.Size = UDim2.new(0.46, 0, 0, 16)
+    goalRightLabel.Position = UDim2.new(0.54, 0, 0, 0)
     goalRightLabel.BackgroundTransparency = 1
     goalRightLabel.Font = Enum.Font.GothamMedium
     goalRightLabel.TextSize = 11
     goalRightLabel.TextColor3 = Color3.fromHex("94A3B8")
     goalRightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    goalRightLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalRightLabel.TextWrapped = false
+    goalRightLabel.ClipsDescendants = true
     goalRightLabel.Text = "0% | ETA ?"
     goalRightLabel.Parent = progBox
 
