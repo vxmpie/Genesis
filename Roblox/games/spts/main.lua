@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.3",
-    commit = "ba337f8",
-    builtAt = "2026-12-21 12:06",
+    version = "v7.9.4",
+    commit = "2a15c21",
+    builtAt = "2026-12-22 16:38",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "2a15c21", date = "2026-12-22", message = "fix(spts): v7.9.4 active-tier smart ROI, special-quest longTerm, clipped bars and next-x2 ETA" },
+        { hash = "badaf86", date = "2026-12-21", message = "chore(spts): rebuild main.lua bundle for v7.9.3" },
         { hash = "ba337f8", date = "2026-12-21", message = "fix(spts): v7.9.3 wake guard, bidirectional respawn, phantom sidestep & soft-dead fixes" },
         { hash = "a125ccb", date = "2026-12-21", message = "build(spts): rebuild v7.9.2 bundle (e1a3e7c)" },
         { hash = "e1a3e7c", date = "2026-12-21", message = "feat(spts): v7.9.2 0-hit sky perch, self-tuning wake cadence, split hide XP popups" },
         { hash = "cf6173b", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.1" },
         { hash = "f51c2df", date = "2026-12-21", message = "fix(spts): v7.9.1 undefined bt crash, 210<->135 sky siege, 250-stud threat radius & undefined-global CI gate" },
         { hash = "dc3fe9a", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.0 (commit 813237b)" },
-        { hash = "813237b", date = "2026-12-21", message = "feat(spts): v7.9.0 Sovereign Apex idle BT dip toggle, Sky Siege outrange, 3-site mob radius fix, watchdog 301" },
-        { hash = "61a58f5", date = "2026-12-21", message = "build(spts): rebuild v7.8.0 bundle @ 045e46d" },
     },
 }
 end
@@ -1504,6 +1504,7 @@ local function buildProgressBar(box, opts)
     root.Size = UDim2.new(1, 0, 0, 38)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
+    root.ClipsDescendants = true
     root.Parent = container
 
     local rootCorner = Instance.new("UICorner")
@@ -1523,24 +1524,29 @@ local function buildProgressBar(box, opts)
     pad.Parent = root
 
     local leftLabel = Instance.new("TextLabel")
-    leftLabel.Size = UDim2.new(0.65, 0, 0, 14)
+    leftLabel.Size = UDim2.new(0.54, -4, 0, 14)
     leftLabel.BackgroundTransparency = 1
     leftLabel.Font = Enum.Font.GothamBold
     leftLabel.TextSize = 11
     leftLabel.TextColor3 = Color3.fromHex("E2E8F0")
     leftLabel.TextXAlignment = Enum.TextXAlignment.Left
     leftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    leftLabel.TextWrapped = false
+    leftLabel.ClipsDescendants = true
     leftLabel.Text = tostring(opts.label or "Progress")
     leftLabel.Parent = root
 
     local rightLabel = Instance.new("TextLabel")
-    rightLabel.Size = UDim2.new(0.35, 0, 0, 14)
-    rightLabel.Position = UDim2.new(0.65, 0, 0, 0)
+    rightLabel.Size = UDim2.new(0.46, 0, 0, 14)
+    rightLabel.Position = UDim2.new(0.54, 0, 0, 0)
     rightLabel.BackgroundTransparency = 1
     rightLabel.Font = Enum.Font.Gotham
     rightLabel.TextSize = 11
     rightLabel.TextColor3 = Color3.fromHex("94A3B8")
     rightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    rightLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    rightLabel.TextWrapped = false
+    rightLabel.ClipsDescendants = true
     rightLabel.Text = tostring(opts.valueText or "0%")
     rightLabel.Parent = root
 
@@ -1691,6 +1697,7 @@ local function buildSparkChart(box, opts)
     root.Size = UDim2.new(1, 0, 0, chartHeight + 30)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
+    root.ClipsDescendants = true
     root.Parent = container
 
     local rootCorner = Instance.new("UICorner")
@@ -2481,27 +2488,33 @@ local function buildAfkOverlay(hub, opts)
     progBox.Size = UDim2.new(1, 0, 0, 34)
     progBox.Position = UDim2.fromOffset(0, 108)
     progBox.BackgroundTransparency = 1
+    progBox.ClipsDescendants = true
     progBox.Parent = body
 
     local goalLeftLabel = Instance.new("TextLabel")
-    goalLeftLabel.Size = UDim2.new(0.62, 0, 0, 16)
+    goalLeftLabel.Size = UDim2.new(0.54, -4, 0, 16)
     goalLeftLabel.BackgroundTransparency = 1
     goalLeftLabel.Font = Enum.Font.GothamBold
     goalLeftLabel.TextSize = 11
     goalLeftLabel.TextColor3 = Color3.fromHex("CBD5E1")
     goalLeftLabel.TextXAlignment = Enum.TextXAlignment.Left
     goalLeftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLeftLabel.TextWrapped = false
+    goalLeftLabel.ClipsDescendants = true
     goalLeftLabel.Text = "Active Goal"
     goalLeftLabel.Parent = progBox
 
     local goalRightLabel = Instance.new("TextLabel")
-    goalRightLabel.Size = UDim2.new(0.38, 0, 0, 16)
-    goalRightLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    goalRightLabel.Size = UDim2.new(0.46, 0, 0, 16)
+    goalRightLabel.Position = UDim2.new(0.54, 0, 0, 0)
     goalRightLabel.BackgroundTransparency = 1
     goalRightLabel.Font = Enum.Font.GothamMedium
     goalRightLabel.TextSize = 11
     goalRightLabel.TextColor3 = Color3.fromHex("94A3B8")
     goalRightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    goalRightLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalRightLabel.TextWrapped = false
+    goalRightLabel.ClipsDescendants = true
     goalRightLabel.Text = "0% | ETA ?"
     goalRightLabel.Parent = progBox
 
@@ -11135,7 +11148,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.3 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.4 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13838,6 +13851,7 @@ function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
         jumps = jumps,
         nextJumpLabel = jumps[1] and jumps[1].label or nil,
         nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
+        nextJumpReq = jumps[1] and jumps[1].req or nil,
     }
 end
 
@@ -13966,6 +13980,7 @@ function Registry.estimatePiecewiseEtaWithBoost(statCode, targetVal, currentRate
         jumps = jumps,
         nextJumpLabel = jumps[1] and jumps[1].label or nil,
         nextJumpMult = jumps[1] and jumps[1].jumpMult or nil,
+        nextJumpReq = jumps[1] and jumps[1].req or nil,
     }
 end
 
@@ -25491,10 +25506,20 @@ function QuestService.getMainQuestTargets()
 end
 
 function QuestService.getUnderlyingLongTermStat()
-    local targets = QuestService.getMainQuestTargets()
-    for _, t in ipairs(targets) do
-        if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 then
-            return t.statCode
+    local order = {
+        tostring(Config.get("q_priority_1") or "Daily"),
+        tostring(Config.get("q_priority_2") or "Main"),
+        tostring(Config.get("q_priority_3") or "Weekly"),
+        tostring(Config.get("q_priority_4") or "Special"),
+    }
+    for _, bucket in ipairs(order) do
+        if bucket == "Main" or bucket == "Special" then
+            local targets = (bucket == "Main") and QuestService.getMainQuestTargets() or QuestService.getSpecialQuestTargets()
+            for _, t in ipairs(targets) do
+                if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 and t.statCode ~= "MS" and t.statCode ~= "JF" then
+                    return t.statCode
+                end
+            end
         end
     end
     return tostring(Config.get("tr_fallback_stat") or "PP")
@@ -25625,6 +25650,7 @@ function QuestService.getActiveTrainingEta(activeStat)
             remaining = target.remaining or 0,
             ratePerSec = 0,
             etaSec = nil,
+            etaShortText = "Mob Kills",
             etaText = "Mob Kills",
         }
     end
@@ -25639,6 +25665,7 @@ function QuestService.getActiveTrainingEta(activeStat)
     local jumpCount = 0
     local nextJumpLabel = nil
     local nextJumpMult = nil
+    local nextJumpReq = nil
     local pwSavedSec = 0
 
     if ratePerSec > 0 and absTargetVal > curStatVal and type(Registry.estimatePiecewiseEta) == "function" then
@@ -25649,14 +25676,21 @@ function QuestService.getActiveTrainingEta(activeStat)
                 jumpCount = tonumber(pwInfo.jumpCount) or 0
                 nextJumpLabel = pwInfo.nextJumpLabel
                 nextJumpMult = pwInfo.nextJumpMult
+                nextJumpReq = pwInfo.nextJumpReq
                 pwSavedSec = tonumber(pwInfo.savedSec) or 0
             end
         end
     end
 
-    local etaText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    local etaShortText = etaSec and State.formatDuration(etaSec) or "Calculating..."
+    local etaText = etaShortText
     if etaSec and jumpCount > 0 and pwSavedSec >= 300 and type(nextJumpLabel) == "string" and #nextJumpLabel > 0 then
-        etaText = string.format("%s (via %s x%s)", etaText, nextJumpLabel, State.formatNumber(tonumber(nextJumpMult) or 1))
+        local jumpReqNum = tonumber(nextJumpReq)
+        if jumpReqNum and jumpReqNum > 0 then
+            etaText = string.format("%s (next x%s: %s @ %s)", etaShortText, State.formatNumber(tonumber(nextJumpMult) or 1), nextJumpLabel, State.formatNumber(jumpReqNum))
+        else
+            etaText = string.format("%s (next x%s: %s)", etaShortText, State.formatNumber(tonumber(nextJumpMult) or 1), nextJumpLabel)
+        end
     end
     return {
         stat = statCode,
@@ -25672,6 +25706,8 @@ function QuestService.getActiveTrainingEta(activeStat)
         jumpCount = jumpCount,
         nextJumpLabel = nextJumpLabel,
         nextJumpMult = nextJumpMult,
+        nextJumpReq = nextJumpReq,
+        etaShortText = etaShortText,
         etaText = etaText,
     }
 end
@@ -32130,7 +32166,12 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
+        local anchorPrimary = (isShortQuest and VALID_STAT_SET[longTerm]) and longTerm or primary
         local syncLabel = "ROI"
+        if isShortQuest and VALID_STAT_SET[longTerm] and longTerm ~= primary and syncLabel == "ROI" then
+            syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+        end
         if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
             if pushPrice > 0 then
@@ -32148,8 +32189,14 @@ function UpgradeService.getAllowedStats()
                 if price > 0 then
                     local curMulti = tonumber(State.getMultiplier(code)) or 0
                     local factor = (curMulti > 0 and nextMulti > curMulti) and (nextMulti / curMulti) or 2
+                    local activeTier = 0
+                    if code == anchorPrimary or code == dual then
+                        activeTier = 2
+                    elseif code == longTerm then
+                        activeTier = 1
+                    end
                     local activeBoost = 1.0
-                    if code == primary then
+                    if code == anchorPrimary then
                         activeBoost = 4.0
                     elseif code == dual then
                         activeBoost = 3.0
@@ -32163,25 +32210,38 @@ function UpgradeService.getAllowedStats()
                     local baseEtaSec = 3600
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
                     if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 then
-                        local sessRates = (type(State.getSessionRates) == "function") and State.getSessionRates() or nil
-                        local liveRate = (type(sessRates) == "table" and (tonumber(sessRates[code]) or 0) / 3600) or 0
-                        if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
-                            local targetVal = (tonumber(bp.req) or 0) * 2
-                            local pwCur = Registry.estimatePiecewiseEta(code, targetVal, liveRate)
-                            local pwUp = Registry.estimatePiecewiseEta(code, targetVal, liveRate * factor)
-                            if pwCur and pwUp and pwCur > pwUp then
-                                etaSavedSec = pwCur - pwUp
+                        local usedPiecewise = false
+                        if activeTier >= 2 then
+                            local liveRate = (type(State.getRollingRatePerSec) == "function")
+                                and (tonumber(State.getRollingRatePerSec(code)) or 0)
+                                or 0
+                            if liveRate <= 0 then
+                                local sessRates = (type(State.getSessionRates) == "function") and State.getSessionRates() or nil
+                                liveRate = (type(sessRates) == "table" and (tonumber(sessRates[code]) or 0) / 3600) or 0
                             end
-                        elseif (tonumber(bp.progressPct) or 0) >= 35 then
+                            if liveRate > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+                                local targetVal = (tonumber(bp.req) or 0) * 2
+                                local pwCur = Registry.estimatePiecewiseEta(code, targetVal, liveRate)
+                                local pwUp = Registry.estimatePiecewiseEta(code, targetVal, liveRate * factor)
+                                if pwCur and pwUp and pwCur > pwUp then
+                                    etaSavedSec = math.min(pwCur - pwUp, 86400 * 14)
+                                    usedPiecewise = true
+                                end
+                            end
+                        end
+                        if not usedPiecewise and (tonumber(bp.progressPct) or 0) >= 35 then
                             bpBoost = 1 + math.min(math.log10(bp.jumpMult) * 1.5, 2.5) * math.clamp((bp.progressPct - 30) / 70, 0.15, 1.0)
                         end
                     end
                     local roiScore = (etaSavedSec * activeBoost * bpBoost) / math.max(price, 1)
-                    table.insert(scored, { code = code, score = roiScore, order = idx })
+                    table.insert(scored, { code = code, activeTier = activeTier, score = roiScore, order = idx })
                 end
             end
         end
         table.sort(scored, function(a, b)
+            if a.activeTier ~= b.activeTier then
+                return a.activeTier > b.activeTier
+            end
             if a.score ~= b.score then
                 return a.score > b.score
             end
@@ -35559,11 +35619,12 @@ function TabCommand.getLiveGoalSnapshot()
         local req = tonumber(eta.req) or 0
         local pct = req > 0 and math.clamp((cur / req) * 100, 0, 100) or 100
         local rateHr = math.max(0, (tonumber(eta.ratePerSec) or 0) * 3600)
+        local shortEta = tostring(eta.etaShortText or eta.etaText or "?")
         snap.progressPct = pct
-        snap.etaText = tostring(eta.etaText or "?")
+        snap.etaText = shortEta
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
-        snap.valText = string.format("%.1f%% | ETA %s", pct, snap.etaText)
+        snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
         local roiStat = resolveAnchoredRoiStat(activeStat)
         if tostring(roiStat) == tostring(eta.stat) then
             local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
@@ -35647,6 +35708,13 @@ local function resolveHeroState(sharedSnap)
     local heroTitle = mode
     if string.find(doing, "Blitz", 1, true) then
         heroTitle = "Shard Blitz"
+    elseif string.sub(mode, 1, 5) == "Train" and string.match(doing, "^Training%s+%w+%s*%(") then
+        local statTag = string.match(doing, "^Training%s+(%w+)") or tostring(snap.activeStat or "Stat")
+        if statTag == "BT" and string.find(doing, "Death%-Train") then
+            heroTitle = "Training BT (Death-Train)"
+        else
+            heroTitle = "Training " .. statTag
+        end
     elseif doing ~= "" and doing ~= "Idle" and doing ~= mode then
         heroTitle = doing
     end
@@ -35685,11 +35753,29 @@ function TabCommand.formatQuestEtaRichText()
             ))
             local rawRate = (tonumber(eta.ratePerSec) or 0) * 3600
             local rateHr = Theme.isFiniteNum(rawRate) and math.max(0, rawRate) or 0
+            local shortEta = eta.etaShortText or eta.etaText or "Calculating..."
             table.insert(lines, string.format(
                 '<font color="#F5B82E"><b>Live (45s): +%s/hr | ETA: %s</b></font>',
                 State.formatNumber(rateHr),
-                Theme.escapeRichText(eta.etaText or "Calculating...")
+                Theme.escapeRichText(shortEta)
             ))
+            if (tonumber(eta.jumpCount) or 0) > 0 and type(eta.nextJumpLabel) == "string" and #eta.nextJumpLabel > 0 then
+                local jumpReqNum = tonumber(eta.nextJumpReq)
+                if jumpReqNum and jumpReqNum > 0 then
+                    table.insert(lines, string.format(
+                        '<font color="#94A3B8">Next x%s: %s @ %s</font>',
+                        State.formatNumber(tonumber(eta.nextJumpMult) or 1),
+                        Theme.escapeRichText(eta.nextJumpLabel),
+                        State.formatNumber(jumpReqNum)
+                    ))
+                else
+                    table.insert(lines, string.format(
+                        '<font color="#94A3B8">Next x%s: %s</font>',
+                        State.formatNumber(tonumber(eta.nextJumpMult) or 1),
+                        Theme.escapeRichText(eta.nextJumpLabel)
+                    ))
+                end
+            end
         else
             table.insert(lines, string.format('<font color="#60A5FA"><b>%s</b></font>', qLabel))
             table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', Theme.escapeRichText(eta.etaText or "Mob Kills")))
@@ -36050,7 +36136,7 @@ local function buildHeroAndControls(ctx, tab)
             hub:notify("Discovery", "Re-scanned live SPTS modules and Workspace", 3, "refresh-cw")
         end,
     }, {
-        Text = "AFK Screen",
+        Text = "AFK HUD",
         Tooltip = "Toggle OLED AFK Command Screen overlay",
         Func = function()
             if ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
@@ -38019,7 +38105,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.3"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.4"
 end
 
 function TabSystem.formatHealthRichText()
@@ -38200,10 +38286,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.3",
-        Tooltip = "Run automated non-destructive v7.9.3 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
+        Text = "Verify v7.9.4",
+        Tooltip = "Run automated non-destructive v7.9.4 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.3", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.4", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -38224,10 +38310,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.3", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.4", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.3", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.4", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -40478,7 +40564,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.3"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -40905,7 +40991,7 @@ local function collectV770Audit(phase3, combatSvc, meta, health)
     }
 end
 
-local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health)
+local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc)
     local sniperStats = combatSvc and safeCall(combatSvc.getSniperStats) or nil
     local dodgeStats = dodgeSvc and safeCall(dodgeSvc.getStats) or nil
     local rates = safeCall(State.getSessionRates) or {}
@@ -40962,6 +41048,8 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             unlockedSpecialSkills = specialSkills,
             sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0,
         },
+        upgradeAllowed = upgradeSvc and safeCall(upgradeSvc.getAllowedStats) or nil,
+        longTermStat = questSvc and safeCall(questSvc.getUnderlyingLongTermStat) or nil,
     }
 end
 
@@ -41108,7 +41196,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.3 already running", nil
+        return false, "Verify v7.9.4 already running", nil
     end
     verifyState.running = true
 
@@ -41120,6 +41208,7 @@ function VerifyV135.run(services)
         local trainSvc = resolveService(svc, "TrainService", "services/train_service")
         local radarSvc = resolveService(svc, "RadarService", "services/radar_service")
         local upgradeSvc = resolveService(svc, "UpgradeService", "services/upgrade_service")
+        local questSvc = resolveService(svc, "QuestService", "services/quest_service")
 
         local uptimeSec = math.floor(math.max(0, os.clock() - (State.startedAt or os.clock())) * 10) / 10
         local elapsedMin = math.max(1 / 60, uptimeSec / 60)
@@ -41127,7 +41216,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -41201,7 +41290,7 @@ function VerifyV135.run(services)
             v760 = collectV760Audit(phase3, phase4, combatSvc, meta, health),
             v770 = collectV770Audit(phase3, combatSvc, meta, health),
             v780 = collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
-            v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
+            v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
             health = health,
         }
 
@@ -41225,20 +41314,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.3: %d/%d passed (%d failed)%s",
+            "Verify v7.9.4: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V793", summary)
+        Watcher.recordAction("VERIFY_V794", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.3 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V793_ERR", errMsg)
+        local errMsg = "Verify v7.9.4 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V794_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -42036,7 +42125,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -42500,7 +42589,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.3",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
