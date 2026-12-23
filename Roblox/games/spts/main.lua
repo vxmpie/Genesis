@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.4",
-    commit = "2a15c21",
-    builtAt = "2026-12-22 16:38",
+    version = "v7.9.5",
+    commit = "8d5998b",
+    builtAt = "2026-12-24 00:46",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "8d5998b", date = "2026-12-24", message = "fix(spts): fix Special NPC Talk truthy-0 bug and bump to v7.9.5" },
+        { hash = "de1275d", date = "2026-12-22", message = "chore(spts): rebuild v7.9.4 bundle" },
         { hash = "2a15c21", date = "2026-12-22", message = "fix(spts): v7.9.4 active-tier smart ROI, special-quest longTerm, clipped bars and next-x2 ETA" },
         { hash = "badaf86", date = "2026-12-21", message = "chore(spts): rebuild main.lua bundle for v7.9.3" },
         { hash = "ba337f8", date = "2026-12-21", message = "fix(spts): v7.9.3 wake guard, bidirectional respawn, phantom sidestep & soft-dead fixes" },
         { hash = "a125ccb", date = "2026-12-21", message = "build(spts): rebuild v7.9.2 bundle (e1a3e7c)" },
         { hash = "e1a3e7c", date = "2026-12-21", message = "feat(spts): v7.9.2 0-hit sky perch, self-tuning wake cadence, split hide XP popups" },
         { hash = "cf6173b", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.1" },
-        { hash = "f51c2df", date = "2026-12-21", message = "fix(spts): v7.9.1 undefined bt crash, 210<->135 sky siege, 250-stud threat radius & undefined-global CI gate" },
-        { hash = "dc3fe9a", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.0 (commit 813237b)" },
     },
 }
 end
@@ -11148,7 +11148,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.5 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -25902,11 +25902,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         end
         local triggeredBtn = false
         if talkBtn then
-            triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
-            if not triggeredBtn then
-                clickGuiButton(talkBtn)
-                triggeredBtn = true
-            end
+            triggeredBtn = (clickGuiButton(talkBtn) == true)
         end
         if not triggeredBtn then
             rem:FireServer({ "Talk", targetKeyStr })
@@ -25915,6 +25911,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
 
         local talkDeadline = os.clock() + 20.0
         local frame = nil
+        local talkFallbackSent = false
         local waitDeadline = os.clock() + 3.5
         while os.clock() < waitDeadline and os.clock() < talkDeadline do
             if isSurvivalBusy() then
@@ -25923,6 +25920,11 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             frame = getSpecialNpcMsgFrame()
             if frame or isSpecialQuestStateSatisfied(questId, expectClaim) then
                 break
+            end
+            if triggeredBtn == true and (not talkFallbackSent) and os.clock() >= (lastSpecialNpcTalkAt + 1.2) then
+                rem:FireServer({ "Talk", targetKeyStr })
+                State.remoteCount = State.remoteCount + 1
+                talkFallbackSent = true
             end
             task.wait(0.10)
         end
@@ -38105,7 +38107,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.4"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.5"
 end
 
 function TabSystem.formatHealthRichText()
@@ -38286,10 +38288,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.4",
-        Tooltip = "Run automated non-destructive v7.9.4 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
+        Text = "Verify v7.9.5",
+        Tooltip = "Run automated non-destructive v7.9.5 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.4", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.5", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -38310,10 +38312,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.4", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.5", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.4", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.5", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -40564,7 +40566,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -41196,7 +41198,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.4 already running", nil
+        return false, "Verify v7.9.5 already running", nil
     end
     verifyState.running = true
 
@@ -41216,7 +41218,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -41314,20 +41316,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.4: %d/%d passed (%d failed)%s",
+            "Verify v7.9.5: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V794", summary)
+        Watcher.recordAction("VERIFY_V795", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.4 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V794_ERR", errMsg)
+        local errMsg = "Verify v7.9.5 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V795_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -42125,7 +42127,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -42589,7 +42591,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
