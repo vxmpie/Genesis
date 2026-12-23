@@ -1308,11 +1308,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
         end
         local triggeredBtn = false
         if talkBtn then
-            triggeredBtn = fireSignalConnections(talkBtn.Activated) or fireSignalConnections(talkBtn.MouseButton1Click)
-            if not triggeredBtn then
-                clickGuiButton(talkBtn)
-                triggeredBtn = true
-            end
+            triggeredBtn = (clickGuiButton(talkBtn) == true)
         end
         if not triggeredBtn then
             rem:FireServer({ "Talk", targetKeyStr })
@@ -1321,6 +1317,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
 
         local talkDeadline = os.clock() + 20.0
         local frame = nil
+        local talkFallbackSent = false
         local waitDeadline = os.clock() + 3.5
         while os.clock() < waitDeadline and os.clock() < talkDeadline do
             if isSurvivalBusy() then
@@ -1329,6 +1326,11 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
             frame = getSpecialNpcMsgFrame()
             if frame or isSpecialQuestStateSatisfied(questId, expectClaim) then
                 break
+            end
+            if triggeredBtn == true and (not talkFallbackSent) and os.clock() >= (lastSpecialNpcTalkAt + 1.2) then
+                rem:FireServer({ "Talk", targetKeyStr })
+                State.remoteCount = State.remoteCount + 1
+                talkFallbackSent = true
             end
             task.wait(0.10)
         end
