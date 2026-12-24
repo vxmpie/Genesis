@@ -296,6 +296,13 @@ _pid_slot_map: dict[int, int] = {}
 _state_tracker = MuMuStateTracker(settle_seconds=4.0)
 
 _cached_mumu_instances: list[dict] = []
+_adb_elevation_error: str = ""
+_adb_elevation_warned: bool = False
+_ADB_ELEVATION_MSG = (
+    "ADB requires Administrator privileges (WinError 740). "
+    "Restart Dashboard via start.bat as Administrator."
+)
+
 _cached_mumu_health: dict = {
     "devices": [],
     "launchers": [],
@@ -305,6 +312,7 @@ _cached_mumu_health: dict = {
     "launcher_running": False,
     "cleaner_active": False,
     "pending_settle": False,
+    "adb_elevation_error": "",
     "vm_disk": [],
     "vm_disk_last_check": None,
     "instance_places": {},
@@ -313,6 +321,49 @@ _cached_mumu_health: dict = {
     "instance_auto_rejoin": {},
     "instance_server_modes": {},
 }
+
+
+def get_adb_elevation_error() -> str:
+    return _adb_elevation_error
+
+
+def _record_adb_elevation_error() -> None:
+    global _adb_elevation_error, _adb_elevation_warned
+    _adb_elevation_error = _ADB_ELEVATION_MSG
+    should_warn = not _adb_elevation_warned
+    if should_warn:
+        _adb_elevation_warned = True
+        add_event("warning", f"MuMu Watchdog: {_adb_elevation_error}")
+        print(f"[MUMU WATCHDOG ERROR] {_adb_elevation_error}")
+
+    with _process_sampler_lock:
+        _cached_mumu_health["adb_elevation_error"] = _adb_elevation_error
+        serials = []
+        for inst in _cached_mumu_instances:
+            if inst.get("type") != "Emulator":
+                continue
+            port_val = inst.get("adb_port")
+            if isinstance(port_val, int) and port_val > 0:
+                serials.append(f"127.0.0.1:{port_val}")
+
+    now = time.time()
+    for serial in serials:
+        update_watchdog_state(
+            serial,
+            state="admin_required",
+            reason=_adb_elevation_error,
+            last_checked=now,
+        )
+
+
+def _clear_adb_elevation_error() -> None:
+    global _adb_elevation_error, _adb_elevation_warned
+    if not _adb_elevation_error and not _adb_elevation_warned:
+        return
+    _adb_elevation_error = ""
+    _adb_elevation_warned = False
+    with _process_sampler_lock:
+        _cached_mumu_health["adb_elevation_error"] = ""
 
 
 # --- Auto-Rejoin Policy & Canonical Slot/Port Mapping ---
@@ -777,10 +828,17 @@ def _sample_all_processes_sync() -> None:
                 entry["adb_port"] = adb_port
                 entry["auto_rejoin"] = auto_rejoin_val
                 entry["server_mode"] = get_instance_server_mode(device_idx)
-                entry["watchdog_status"] = get_watchdog_status_for_slot(
+                ws = get_watchdog_status_for_slot(
                     device_idx,
                     f"127.0.0.1:{adb_port}",
                 )
+                if _adb_elevation_error:
+                    ws = {
+                        **ws,
+                        "state": "admin_required",
+                        "reason": _adb_elevation_error,
+                    }
+                entry["watchdog_status"] = ws
             mumu_instances.append(entry)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
@@ -838,6 +896,7 @@ def _sample_all_processes_sync() -> None:
             "launcher_running": launcher_running,
             "cleaner_active": cleaner_active,
             "pending_settle": _state_tracker.has_pending_settle,
+            "adb_elevation_error": _adb_elevation_error,
             "vm_disk": list(_vm_disk_cache_ref),
             "vm_disk_last_check": _vm_disk_last_check_ref,
             "instance_places": instance_places_snap,
@@ -914,12 +973,16 @@ def get_mumu_adb_devices() -> list[str]:
             creationflags=_CREATE_NO_WINDOW,
         )
         if r.returncode == 0:
+            _clear_adb_elevation_error()
             devices = []
             for line in r.stdout.strip().splitlines()[1:]:
                 parts = line.strip().split()
                 if len(parts) >= 2 and parts[1] == "device":
                     devices.append(parts[0])
             return devices
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 740:
+            _record_adb_elevation_error()
     except Exception:
         pass
     return []
@@ -1585,6 +1648,10 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> subprocess.CompletedProcess:
         )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, returncode=-1, stdout="", stderr="timeout")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 740:
+            _record_adb_elevation_error()
+        return subprocess.CompletedProcess(cmd, returncode=-1, stdout="", stderr=str(exc))
     except Exception as exc:
         return subprocess.CompletedProcess(cmd, returncode=-1, stdout="", stderr=str(exc))
 

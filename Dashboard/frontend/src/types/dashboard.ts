@@ -129,6 +129,7 @@ export interface WatchdogStatus {
     | 'recovering'
     | 'disabled'
     | 'cooldown_alert'
+    | 'admin_required'
     | string;
   reason: string;
   error_code?: number | null;
@@ -185,6 +186,7 @@ export interface MuMuHealth {
   launcher_running: boolean;
   cleaner_active: boolean;
   pending_settle: boolean;
+  adb_elevation_error?: string;
   vm_disk: VmDiskItem[];
   vm_disk_last_check: string | null;
   instance_places: Record<string, number>;

@@ -12,6 +12,20 @@ set "SERVER_LOG=C:\Genesis\dashboard_server.log"
 set "SERVER_LOG_OLD=C:\Genesis\dashboard_server.log.old"
 set "STOP_FLAG=C:\Genesis\stop_dashboard.flag"
 
+REM --- Administrator Elevation Guard ---
+net session >nul 2>&1
+if %errorlevel% neq 0 (
+    if "%SILENT_MODE%"=="0" (
+        call :log_event "[WARN] Not running as Administrator; requesting UAC elevation..."
+        echo [WARN] Administrator privileges required. Requesting UAC elevation...
+        powershell -NoProfile -ExecutionPolicy Bypass -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+        exit /b 0
+    ) else (
+        call :log_event "[ERROR] Genesis Dashboard requires Administrator privileges (ADB & Win32 APIs blocked without elevation). Start via Task Scheduler (Highest) or Run as Administrator."
+        exit /b 1
+    )
+)
+
 if "%SILENT_MODE%"=="0" (
     title Genesis Dashboard
     color 0C

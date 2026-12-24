@@ -8,6 +8,7 @@ import {
   MonitorSmartphone,
   RotateCcw,
   Scissors,
+  ShieldAlert,
   Square,
   Wrench,
 } from 'lucide-react';
@@ -96,6 +97,12 @@ function renderWatchdogBadge(ws?: WatchdogStatus): React.ReactNode {
       return (
         <StatusBadge tone="danger" title={ws.reason || undefined}>
           3x Fail Backoff
+        </StatusBadge>
+      );
+    case 'admin_required':
+      return (
+        <StatusBadge tone="danger" title={ws.reason || undefined}>
+          Admin Required
         </StatusBadge>
       );
     case 'suspect':
@@ -282,6 +289,13 @@ export const MuMuFleetTable: React.FC<MuMuFleetTableProps> = ({
           </div>
         }
       />
+
+      {mumu?.adb_elevation_error && (
+        <div className="px-3 py-2 rounded-md bg-ops-danger/10 border border-ops-danger/30 text-xs text-ops-danger flex items-center gap-2">
+          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+          <span>{mumu.adb_elevation_error}</span>
+        </div>
+      )}
 
       {mumu?.cleaner_active && (
         <div className="px-3 py-2 rounded-md bg-ops-warn/10 border border-ops-warn/30 text-xs text-ops-warn flex items-center gap-2">

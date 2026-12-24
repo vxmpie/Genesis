@@ -790,5 +790,68 @@ class TestWatchdogEvaluationAndRecovery(unittest.TestCase):
         self.assertEqual(fields_stopped["presence_status"], "Stopped")
 
 
+# --- ADB Elevation Guard (WinError 740) Tests ---
+class TestAdbElevationGuard(unittest.TestCase):
+    def setUp(self) -> None:
+        rw.clear_watchdog_state()
+        mm._clear_adb_elevation_error()
+
+    def tearDown(self) -> None:
+        rw.clear_watchdog_state()
+        mm._clear_adb_elevation_error()
+
+    def test_get_mumu_adb_devices_handles_winerror_740_once_and_clears_on_success(self) -> None:
+        err = OSError("The requested operation requires elevation")
+        err.winerror = 740
+        serial = "127.0.0.1:16384"
+
+        with patch.object(mm, "find_mumu_adb", return_value=Path("adb.exe")), patch.object(
+            mm,
+            "_cached_mumu_instances",
+            [{"type": "Emulator", "instance_index": 1, "adb_port": 16384}],
+        ), patch.object(mm.subprocess, "run", side_effect=err), patch.object(
+            mm, "add_event"
+        ) as mock_event:
+            self.assertEqual(mm.get_mumu_adb_devices(), [])
+            self.assertEqual(mm.get_mumu_adb_devices(), [])
+
+        self.assertIn("WinError 740", mm.get_adb_elevation_error())
+        mock_event.assert_called_once()
+        self.assertEqual(mock_event.call_args.args[0], "warning")
+        self.assertIn("WinError 740", mock_event.call_args.args[1])
+
+        st = rw.get_watchdog_state(serial)
+        self.assertEqual(st.state, "admin_required")
+        self.assertIn("WinError 740", st.reason)
+        self.assertEqual(
+            mm.check_mumu_health().get("adb_elevation_error"),
+            mm.get_adb_elevation_error(),
+        )
+
+        ok_stdout = "List of devices attached\n127.0.0.1:16384\tdevice\n"
+        with patch.object(mm, "find_mumu_adb", return_value=Path("adb.exe")), patch.object(
+            mm.subprocess,
+            "run",
+            return_value=MagicMock(returncode=0, stdout=ok_stdout),
+        ):
+            devices = mm.get_mumu_adb_devices()
+
+        self.assertEqual(devices, [serial])
+        self.assertEqual(mm.get_adb_elevation_error(), "")
+        self.assertEqual(mm.check_mumu_health().get("adb_elevation_error"), "")
+
+    def test_run_cmd_records_winerror_740(self) -> None:
+        err = OSError("The requested operation requires elevation")
+        err.winerror = 740
+        with patch.object(mm.subprocess, "run", side_effect=err), patch.object(
+            mm, "add_event"
+        ) as mock_event:
+            res = mm._run_cmd(["adb.exe", "devices"])
+
+        self.assertEqual(res.returncode, -1)
+        self.assertIn("WinError 740", mm.get_adb_elevation_error())
+        mock_event.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
