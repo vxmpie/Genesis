@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.8",
-    commit = "aa3a7ef",
-    builtAt = "2026-12-27 02:08",
+    version = "v7.9.9",
+    commit = "80daeb6",
+    builtAt = "2026-12-27 02:57",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "80daeb6", date = "2026-12-27", message = "fix(spts): v7.9.9 safe dual-perch/sidestep, long-term upgrade anchor, and v1.37 audit cleanup" },
+        { hash = "28fea47", date = "2026-12-27", message = "feat(dashboard): v3.1 Delta Key ADB sync, script-dead screenshot alerts & unified E2E audit" },
+        { hash = "1e0a87e", date = "2026-12-27", message = "chore(spts): rebuild v7.9.8 main.lua bundle" },
         { hash = "aa3a7ef", date = "2026-12-27", message = "feat(spts): implement v7.9.8 Delta Key-Lock Fortress and shared delta_key_state contract" },
         { hash = "4cdb201", date = "2026-12-27", message = "chore(spts): rebuild main.lua v7.9.7 (bc31f12)" },
         { hash = "bc31f12", date = "2026-12-27", message = "feat(spts): v7.9.7 Update 1.37 support, Auto Christmas Event, Zone 10 sniper fix & weight/hop purge" },
         { hash = "ab6cb06", date = "2026-12-26", message = "build(spts): bundle v7.9.6 main.lua (b3dee3e)" },
         { hash = "b3dee3e", date = "2026-12-26", message = "fix(spts): v7.9.6 zero automated SafeZone traps, instant direct hop, and full MaxHP baseline" },
-        { hash = "301ff36", date = "2026-12-25", message = "fix(watchdog): guard non-elevated startup and surface ADB WinError 740" },
-        { hash = "058d46f", date = "2026-12-24", message = "chore(spts): rebuild main.lua for v7.9.5 (8d5998b)" },
-        { hash = "8d5998b", date = "2026-12-24", message = "fix(spts): fix Special NPC Talk truthy-0 bug and bump to v7.9.5" },
     },
 }
 end
@@ -11176,7 +11176,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.8 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.9 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -13786,6 +13786,13 @@ function Registry.getLiveEventsSnapshot()
             return
         end
         if type(ownerSet) ~= "table" or ownerSet.Released == false then
+            return
+        end
+        local setEv = tostring(ownerSet.Event or "")
+        if setEv ~= "" and type(liveLock) == "table" and type(liveLock.Events) == "table" and liveLock.Events[setEv] ~= true then
+            return
+        end
+        if shopMeta == nil and type(evHub) == "table" and type(evHub.Event) == "string" and #evHub.Event > 0 and setEv ~= evHub.Event then
             return
         end
         local price = tonumber(ownerSet.Price) or 0
@@ -16704,7 +16711,8 @@ function CombatService.sidestepCurrentZone(durationSec)
         for i = #zones, 1, -1 do
             local cand = zones[i]
             if cand and cand.id ~= zId and cand.position
-                and isZoneSelectable(cand, true)
+                and ((tonumber(zId) or 0) >= 100 or (cand.isEventZone ~= true and (tonumber(cand.id) or 0) < 100))
+                and CombatService.isZoneSafe(cand)
                 and not isZoneSidestepped(cand.id, now)
                 and (cand.position - myPos).Magnitude > 350
             then
@@ -18551,10 +18559,10 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
     local bestScore = -1
     for i = 1, #safeZones do
         local zA = safeZones[i]
-        if zA and zA.position then
+        if zA and zA.position and CombatService.isZoneSafe(zA) then
             for j = i + 1, #safeZones do
                 local zB = safeZones[j]
-                if zB and zB.position and (zA.id == activeZone.id or zB.id == activeZone.id) then
+                if zB and zB.position and CombatService.isZoneSafe(zB) and (zA.id == activeZone.id or zB.id == activeZone.id) then
                     local dist = (zA.position - zB.position).Magnitude
                     if dist <= 260 then
                         local idLo = math.min(zA.id, zB.id)
@@ -32712,6 +32720,23 @@ local function getPriorityWhitelist()
     return whitelist
 end
 
+local function resolveLongTermFallback()
+    local trMode = tostring(Config.get("tr_mode") or "")
+    if trMode == "Quest Priority Auto" or trMode == "Main Quest Auto" or trMode == "Main Quest Only" then
+        local okQ, qSvc = pcall(require, "services/quest_service")
+        if okQ and type(qSvc) == "table" and type(qSvc.getUnderlyingLongTermStat) == "function" then
+            local okStat, qStat = pcall(qSvc.getUnderlyingLongTermStat)
+            if okStat and VALID_STAT_SET[qStat] then
+                return qStat
+            end
+        end
+    end
+    if VALID_STAT_SET[State.lastLongTermTrainStat] then
+        return State.lastLongTermTrainStat
+    end
+    return nil
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -32750,6 +32775,9 @@ function UpgradeService.getAllowedStats()
         local seen = {}
         local whitelist = getPriorityWhitelist()
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        if not VALID_STAT_SET[longTerm] then
+            longTerm = resolveLongTermFallback()
+        end
         local syncLabel = "Idle->Priority"
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
@@ -32789,6 +32817,19 @@ function UpgradeService.getAllowedStats()
                 syncLabel = primary .. "(Skip)->Priority"
                 appendPriorityStats(allowed, seen)
             end
+        elseif VALID_STAT_SET[longTerm] and whitelist[longTerm] then
+            local ltPrice = UpgradeService.getUpgradeInfo(longTerm)
+            if ltPrice > 0 then
+                seen[longTerm] = true
+                table.insert(allowed, longTerm)
+                syncLabel = "LongTerm->" .. longTerm
+                if Config.get("up_strict_priority") ~= true then
+                    appendPriorityStats(allowed, seen)
+                end
+            else
+                syncLabel = longTerm .. "(MAX)->Priority"
+                appendPriorityStats(allowed, seen)
+            end
         else
             appendPriorityStats(allowed, seen)
         end
@@ -32797,11 +32838,17 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        if not VALID_STAT_SET[longTerm] then
+            longTerm = resolveLongTermFallback()
+        end
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         local anchorPrimary = (isShortQuest and VALID_STAT_SET[longTerm]) and longTerm or primary
         local syncLabel = "ROI"
         if isShortQuest and VALID_STAT_SET[longTerm] and longTerm ~= primary and syncLabel == "ROI" then
             syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+        end
+        if (not VALID_STAT_SET[primary]) and VALID_STAT_SET[longTerm] and syncLabel == "ROI" then
+            syncLabel = "LongTerm->" .. longTerm
         end
         if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
@@ -32993,7 +33040,7 @@ function UpgradeService.getAutoStatusText()
 end
 
 function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
-    local stat = tostring(activeStat or State.activeTrainStat or Config.get("tr_stat") or "PP")
+    local stat = tostring(activeStat or State.activeTrainStat or resolveLongTermFallback() or Config.get("tr_stat") or "PP")
     if not VALID_STAT_SET[stat] then
         stat = "PP"
     end
@@ -39163,7 +39210,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.8"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.9"
 end
 
 function TabSystem.formatHealthRichText()
@@ -39344,10 +39391,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.8",
-        Tooltip = "Run automated non-destructive v7.9.8 Delta Key-Lock Fortress + Update 1.37 live verification probe (~8s)",
+        Text = "Verify v7.9.9",
+        Tooltip = "Run automated non-destructive v7.9.9 Safe Dual-Perch + Upgrade Anchor + Update 1.37 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.8", "Running automated Delta Key-Lock + Update 1.37 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.9", "Running automated Safe Dual-Perch + Upgrade Anchor probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -39368,10 +39415,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.8", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.9", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.8", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.9", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -41623,7 +41670,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.9"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -42269,7 +42316,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.8 already running", nil
+        return false, "Verify v7.9.9 already running", nil
     end
     verifyState.running = true
 
@@ -42289,7 +42336,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.9",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -42364,7 +42411,7 @@ function VerifyV135.run(services)
         end
         local paidQuestsSkipped = {}
         for _, q in ipairs(evSnap.quests or {}) do
-            if type(q) == "table" and q.isPaid == true then
+            if type(q) == "table" and q.isPaid == true and q.started ~= true and q.claimed ~= true then
                 table.insert(paidQuestsSkipped, {
                     id = tostring(q.id or ""),
                     name = tostring(q.name or ""),
@@ -42423,20 +42470,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.8: %d/%d passed (%d failed)%s",
+            "Verify v7.9.9: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V798", summary)
+        Watcher.recordAction("VERIFY_V799", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.8 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V798_ERR", errMsg)
+        local errMsg = "Verify v7.9.9 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V799_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -43236,7 +43283,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.9",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -43701,7 +43748,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.9",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
