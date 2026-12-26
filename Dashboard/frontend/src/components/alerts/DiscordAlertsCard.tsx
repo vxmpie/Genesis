@@ -376,7 +376,7 @@ const DiscordAlertsForm: React.FC<DiscordAlertsCardProps> = ({
               placeholder={
                 alertsStatus?.discord_webhook_configured
                   ? 'Paste new webhook URL to replace existing secret...'
-                  : 'https://discord.com/api/webhooks/...'
+                  : 'Paste Discord Webhook URL...'
               }
               autoComplete="off"
               className="ops-input w-full h-9 pl-3 pr-9 text-xs font-mono"
