@@ -151,6 +151,14 @@ function Registry.getSpecialNpcConfig()
     end)
 end
 
+function Registry.getEventHub()
+    return safeRequire("EventHub", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        return (mods and mods:FindFirstChild("EventHub"))
+            or ReplicatedStorage:FindFirstChild("EventHub", true)
+    end)
+end
+
 function Registry.getRemoteController()
     return safeRequire("RemoteController", function()
         local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
@@ -417,7 +425,7 @@ function Registry.getTrainingAreas(statKey)
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
                 local dmg = tonumber(entry.Damage or entry.Dmg) or 0
                 local numIdx = tonumber(idx) or 0
-                local baseName = tostring(entry.Name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
+                local baseName = tostring(entry.Name or entry.name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
                 local label = formatAreaLabel(statKey, baseName, statReq, give)
                 loadedCdsCount = loadedCdsCount + 1
                 table.insert(list, {
@@ -796,6 +804,8 @@ function Registry.getMonsterZones()
     local cds = Registry.getCDS()
     local areaInfo = cds and cds.NPC_Area_INFO or {}
     local setInfo = cds and cds.Set_INFO or {}
+    local evHub = Registry.getEventHub()
+    local evSets = type(evHub) == "table" and type(evHub.Sets) == "table" and evHub.Sets or nil
 
     if spawns then
         for _, zoneFolder in ipairs(spawns:GetChildren()) do
@@ -804,6 +814,7 @@ function Registry.getMonsterZones()
             if id and center and center:IsA("BasePart") then
                 local info = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
                 local sInfo = type(setInfo) == "table" and (setInfo[id] or setInfo[tostring(id)]) or nil
+                local evSet = evSets and (evSets[id] or evSets[tostring(id)]) or nil
                 local bt = tonumber(center:GetAttribute("BT")) or (type(info) == "table" and tonumber(info.BT)) or 0
                 local pp = tonumber(center:GetAttribute("PP")) or (type(info) == "table" and tonumber(info.PP)) or 0
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
@@ -811,8 +822,10 @@ function Registry.getMonsterZones()
                 local hp = tonumber(center:GetAttribute("HP")) or (type(info) == "table" and tonumber(info.HP)) or 0
                 local rawRh = tonumber(center:GetAttribute("RH"))
                 local rh = (rawRh and rawRh >= 1) and rawRh or 5
-                local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
-                local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
+                local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or (type(evSet) == "table" and evSet.Location) or ("Zone " .. tostring(id))
+                local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or (type(evSet) == "table" and evSet.Name) or areaName
+                local isEventZone = (evSet ~= nil) or (id >= 100)
+                local eventName = (type(evSet) == "table" and evSet.Event) and tostring(evSet.Event) or nil
                 local displayName = (tostring(monsterName) ~= tostring(areaName))
                     and (tostring(monsterName) .. " - " .. tostring(areaName))
                     or tostring(monsterName)
@@ -855,6 +868,8 @@ function Registry.getMonsterZones()
                     fs = fs,
                     hp = hp,
                     rh = rh,
+                    isEventZone = isEventZone,
+                    eventName = eventName,
                     folder = zoneFolder,
                 })
             end
@@ -871,7 +886,9 @@ end
 function Registry.getHuntIndexStatus()
     local cds = Registry.getCDS()
     local setInfo = cds and cds.Set_INFO or nil
-    if type(setInfo) ~= "table" then
+    local evHub = Registry.getEventHub()
+    local evSets = type(evHub) == "table" and type(evHub.Sets) == "table" and evHub.Sets or nil
+    if type(setInfo) ~= "table" and type(evSets) ~= "table" then
         return {}
     end
     local areaInfo = cds and cds.NPC_Area_INFO or {}
@@ -880,40 +897,59 @@ function Registry.getHuntIndexStatus()
     local ownedItems = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
 
     local list = {}
-    for rawId, meta in pairs(setInfo) do
+    local seenIds = {}
+
+    local function pushSetEntry(rawId, meta, isEventSet)
         local id = tonumber(rawId)
-        if id and type(meta) == "table" then
-            local aInfo = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
-            local areaName = (type(aInfo) == "table" and (aInfo.Name or aInfo.NPCName)) or ("Zone " .. tostring(id))
-            local setName = tostring(meta.Name or meta.Title or areaName)
-            local reqItems = meta.Items or meta.SetItems or meta.Req
-            local total = 0
-            local owned = 0
-            local missingPieces = {}
-            if type(reqItems) == "table" then
-                for _, reqKey in pairs(reqItems) do
-                    total = total + 1
-                    if (tonumber(ownedItems[reqKey]) or 0) > 0 then
-                        owned = owned + 1
-                    else
-                        table.insert(missingPieces, tostring(reqKey))
-                    end
+        if not id or seenIds[id] or type(meta) ~= "table" then
+            return
+        end
+        if isEventSet and meta.Show == false then
+            return
+        end
+        seenIds[id] = true
+        local aInfo = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
+        local areaName = (type(aInfo) == "table" and (aInfo.Name or aInfo.NPCName)) or meta.Location or ("Zone " .. tostring(id))
+        local setName = tostring(meta.Name or meta.Title or areaName)
+        local reqItems = meta.SetItems or meta.Items or meta.Req
+        local total = 0
+        local owned = 0
+        local missingPieces = {}
+        if type(reqItems) == "table" then
+            for _, reqKey in pairs(reqItems) do
+                total = total + 1
+                if (tonumber(ownedItems[reqKey]) or 0) > 0 then
+                    owned = owned + 1
+                else
+                    table.insert(missingPieces, tostring(reqKey))
                 end
             end
-            local claimed = type(claimedSets) == "table"
-                and (claimedSets[id] == true or claimedSets[tostring(id)] == true)
-                or false
-            local complete = claimed
-            table.insert(list, {
-                id = id,
-                name = setName,
-                areaName = tostring(areaName),
-                owned = owned,
-                total = total,
-                claimed = claimed,
-                complete = complete,
-                missingPieces = missingPieces,
-            })
+        end
+        local claimed = type(claimedSets) == "table"
+            and (claimedSets[tostring(id)] == true or claimedSets[id] == true)
+            or false
+        table.insert(list, {
+            id = id,
+            name = setName,
+            areaName = tostring(areaName),
+            owned = owned,
+            total = total,
+            claimed = claimed,
+            complete = claimed,
+            missingPieces = missingPieces,
+            isEventSet = isEventSet == true,
+            eventName = isEventSet and tostring(meta.Event or "") or nil,
+        })
+    end
+
+    if type(setInfo) == "table" then
+        for rawId, meta in pairs(setInfo) do
+            pushSetEntry(rawId, meta, false)
+        end
+    end
+    if type(evSets) == "table" then
+        for rawId, meta in pairs(evSets) do
+            pushSetEntry(rawId, meta, true)
         end
     end
 
@@ -1251,6 +1287,8 @@ function Registry.getSpecialSkillMeta(skillId)
         ratio = 1000,
         clickRange = 200,
         isAoe = false,
+        powerStat = "PP",
+        powerVersus = "PP",
     }
     local sCfg = Registry.getSpecialSkillConfig()
     if type(sCfg) ~= "table" then
@@ -1359,6 +1397,8 @@ function Registry.getSpecialSkillMeta(skillId)
     meta.ratio = tonumber(override.Ratio or override.KillRatio or override.FullAtRatio or base.Ratio or base.KillRatio or base.FullAtRatio) or 1000
     meta.clickRange = tonumber(override.ClickRange or override.Range or base.ClickRange or base.Range) or 200
     meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or meta.aimPoint == true)
+    meta.powerStat = tostring((type(override) == "table" and override.PowerStat) or (type(base) == "table" and base.PowerStat) or (type(entry) == "table" and entry.PowerStat) or "PP")
+    meta.powerVersus = tostring((type(override) == "table" and override.PowerVersus) or (type(base) == "table" and base.PowerVersus) or (type(entry) == "table" and entry.PowerVersus) or "PP")
 
     local cdVal = type(override.Cooldown) == "number" and override.Cooldown
         or (type(base.Cooldown) == "number" and base.Cooldown or nil)
@@ -1780,9 +1820,44 @@ function Registry.getLiveEventsSnapshot()
     local setsMod = Registry.getSpecialSets()
     local npcCfg = Registry.getSpecialNpcConfig()
     local sqCfg = Registry.getSpecialQuestConfig()
+    local evHub = Registry.getEventHub()
+    local evShopCfg = type(evHub) == "table" and type(evHub.Shop) == "table" and evHub.Shop or {}
+    local allZones = Registry.getMonsterZones()
     local data = State.getClientData()
     local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
     local sqData = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or {}
+    local ownedItems = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or {}
+
+    local function findOwningSet(bucketName, entryId)
+        if type(setsMod) ~= "table" or type(setsMod.Sets) ~= "table" then
+            return nil, nil
+        end
+        if type(setsMod.Owner) == "function" then
+            local okOw, setKey = pcall(setsMod.Owner, bucketName, entryId)
+            if okOw and setKey ~= nil and type(setsMod.Sets[setKey]) == "table" then
+                return setKey, setsMod.Sets[setKey]
+            end
+        end
+        for setKey, setTbl in pairs(setsMod.Sets) do
+            if type(setTbl) == "table" and type(setTbl[bucketName]) == "table" and setTbl[bucketName][entryId] ~= nil then
+                return setKey, setTbl
+            end
+        end
+        return nil, nil
+    end
+
+    local function resolveMonsterZoneId(monKey, monName)
+        local keyLow = string.lower(tostring(monKey or ""))
+        local nameLow = string.lower(tostring(monName or ""))
+        for _, z in ipairs(allZones) do
+            local zNameLow = string.lower(tostring(z.monsterName or z.name or ""))
+            if #zNameLow > 0 and (zNameLow == keyLow or zNameLow == nameLow or (keyLow ~= "" and string.find(zNameLow, keyLow, 1, true)) or (nameLow ~= "" and string.find(zNameLow, nameLow, 1, true))) then
+                return z.id
+            end
+        end
+        return nil
+    end
 
     local activeEvents = {}
     if type(liveLock) == "table" and type(liveLock.Events) == "table" then
@@ -1847,6 +1922,18 @@ function Registry.getLiveEventsSnapshot()
                 released = okR and resR == true
             end
             if released then
+                local _, ownerSet = findOwningSet("Quests", qId)
+                local price = type(ownerSet) == "table" and (tonumber(ownerSet.Price) or 0) or 0
+                local devProduct = type(ownerSet) == "table" and (tonumber(ownerSet.DevProduct) or 0) or 0
+                local isPaid = (price > 0) or (devProduct > 0)
+                local evName = type(ownerSet) == "table" and tostring(ownerSet.Event or "") or ""
+                local ownerNpcKey = nil
+                if type(ownerSet) == "table" and type(ownerSet.Npcs) == "table" then
+                    for nk in pairs(ownerSet.Npcs) do
+                        ownerNpcKey = tostring(nk)
+                        break
+                    end
+                end
                 local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
                 local no = tonumber(qEntry.No) or 0
                 local started = (no == 1)
@@ -1901,9 +1988,13 @@ function Registry.getLiveEventsSnapshot()
                     elseif type(g) == "table" then
                         local req = tonumber(g.Amount or g.Req) or 0
                         if req > 0 or g.Type ~= nil then
-                            local goalKey = g.Key or g.Stat or g.Type
+                            local goalKey = g.Monster or g.Key or g.Stat or g.Type
                             local rawCur = 0
-                            if goalKey ~= nil and qEntry[goalKey] ~= nil then
+                            if g.Type == "Monster" and g.Monster ~= nil then
+                                if type(qEntry.Defeats) == "table" then
+                                    rawCur = tonumber(qEntry.Defeats[tostring(g.Monster)]) or 0
+                                end
+                            elseif goalKey ~= nil and qEntry[goalKey] ~= nil then
                                 rawCur = tonumber(qEntry[goalKey]) or 0
                             elseif qEntry.Progress ~= nil then
                                 rawCur = tonumber(qEntry.Progress) or 0
@@ -1917,10 +2008,16 @@ function Registry.getLiveEventsSnapshot()
                             if pct < minPct then
                                 minPct = pct
                             end
+                            local monStr = g.Monster and tostring(g.Monster) or nil
+                            local monName = tostring(g.Name or g.Monster or "")
+                            local zId = (g.Type == "Monster") and resolveMonsterZoneId(monStr, monName) or nil
                             table.insert(goals, {
                                 statField = tostring(goalKey or g.Type or "Extra"),
                                 statCode = nil,
                                 kind = tostring(g.Type or "Extra"),
+                                monster = monStr,
+                                monsterName = (#monName > 0) and monName or nil,
+                                zoneId = zId,
                                 current = cur,
                                 req = req,
                                 pct = pct,
@@ -1950,6 +2047,11 @@ function Registry.getLiveEventsSnapshot()
                     statReadinessPct = (readyToClaim or claimed) and 100 or (math.floor(rawMinPct * 100) / 100),
                     goals = goals,
                     reward = qMeta.Reward,
+                    price = price,
+                    devProduct = devProduct,
+                    isPaid = isPaid,
+                    event = evName,
+                    npcKey = ownerNpcKey,
                 })
             end
         end
@@ -1958,11 +2060,137 @@ function Registry.getLiveEventsSnapshot()
         return a.id < b.id
     end)
 
+    local eventShop = {}
+    local seenShopNpc = {}
+    local function pushShopItem(npcKey, ownerSet, shopMeta, npcMeta)
+        local keyStr = tostring(npcKey or "")
+        if #keyStr == 0 or seenShopNpc[keyStr] then
+            return
+        end
+        if type(ownerSet) ~= "table" or ownerSet.Released == false then
+            return
+        end
+        local price = tonumber(ownerSet.Price) or 0
+        local devProduct = tonumber(ownerSet.DevProduct) or 0
+        if price <= 0 and devProduct <= 0 then
+            return
+        end
+        seenShopNpc[keyStr] = true
+        local qId = (type(npcMeta) == "table" and npcMeta.Quest) and tostring(npcMeta.Quest) or nil
+        if (not qId) and type(ownerSet.Quests) == "table" then
+            for k in pairs(ownerSet.Quests) do
+                qId = tostring(k)
+                break
+            end
+        end
+        local owned = false
+        local started = false
+        if qId then
+            local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
+            local no = tonumber(qEntry.No) or 0
+            started = (no == 1)
+            owned = (no >= 2)
+        end
+        if not owned and type(ownerSet.ItemSets) == "table" then
+            local foundAny = false
+            local allOwned = true
+            for _, iset in pairs(ownerSet.ItemSets) do
+                if type(iset) == "table" then
+                    if iset.InventoryItem then
+                        foundAny = true
+                        local ik = tostring(iset.InventoryItem)
+                        if not ((tonumber(ownedItems[ik]) or 0) > 0 or inv[ik] == true) then
+                            allOwned = false
+                        end
+                    end
+                    if type(iset.InventoryItems) == "table" then
+                        for _, rawIk in pairs(iset.InventoryItems) do
+                            foundAny = true
+                            local ik = tostring(rawIk)
+                            if not ((tonumber(ownedItems[ik]) or 0) > 0 or inv[ik] == true) then
+                                allOwned = false
+                            end
+                        end
+                    end
+                end
+            end
+            if foundAny and allOwned then
+                owned = true
+            end
+        end
+        if not owned and type(ownerSet.Skills) == "table" then
+            for skId in pairs(ownerSet.Skills) do
+                if inv[tostring(skId)] == true then
+                    owned = true
+                    break
+                end
+            end
+        end
+        local name = (type(shopMeta) == "table" and shopMeta.Name)
+            or (type(npcMeta) == "table" and npcMeta.Name)
+            or keyStr
+        local line = (type(shopMeta) == "table" and shopMeta.Line) or ""
+        local goalsText = (type(shopMeta) == "table" and shopMeta.Goals) or ""
+        if qId and type(goalsText) == "string" and string.find(goalsText, "{goals}", 1, true) then
+            local qMeta = rawQuests[qId]
+            local gParts = {}
+            if type(qMeta) == "table" and type(qMeta.Goals) == "table" then
+                for _, g in ipairs(qMeta.Goals) do
+                    if type(g) == "table" then
+                        if g.Type == "Monster" then
+                            table.insert(gParts, 1, tostring(g.Amount or 0) .. " " .. tostring(g.Name or g.Monster or "Mob") .. " kills")
+                        elseif g.Type == "Stat" and g.Stat then
+                            table.insert(gParts, State.formatNumber(g.Amount) .. " " .. tostring(STAT_FIELD_TO_CODE[g.Stat] or g.Stat))
+                        end
+                    end
+                end
+            end
+            goalsText = string.gsub(goalsText, "{goals}", table.concat(gParts, ", "))
+        end
+        local kind = qId and "Quest"
+            or ((type(ownerSet.Skills) == "table" and next(ownerSet.Skills) ~= nil) and "Skill" or "Cosmetic")
+        table.insert(eventShop, {
+            npcKey = keyStr,
+            name = tostring(name),
+            line = tostring(line),
+            goalsText = tostring(goalsText),
+            kind = kind,
+            price = price,
+            devProduct = devProduct,
+            event = tostring(ownerSet.Event or ""),
+            owned = owned,
+            started = started,
+            questId = qId,
+        })
+    end
+
+    if type(setsMod) == "table" and type(setsMod.Sets) == "table" then
+        for npcKey, shopMeta in pairs(evShopCfg) do
+            local _, ownerSet = findOwningSet("Npcs", npcKey)
+            local npcMeta = (type(ownerSet) == "table" and type(ownerSet.Npcs) == "table" and ownerSet.Npcs[npcKey]) or rawNpcs[npcKey]
+            pushShopItem(npcKey, ownerSet, shopMeta, npcMeta)
+        end
+        for _, setTbl in pairs(setsMod.Sets) do
+            if type(setTbl) == "table" and type(setTbl.Npcs) == "table" then
+                for npcKey, npcMeta in pairs(setTbl.Npcs) do
+                    pushShopItem(npcKey, setTbl, evShopCfg[npcKey], npcMeta)
+                end
+            end
+        end
+    end
+    table.sort(eventShop, function(a, b)
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return a.name < b.name
+    end)
+
     local snap = {
         activeEvents = activeEvents,
         activeSets = activeSets,
         npcs = npcs,
         quests = quests,
+        eventShop = eventShop,
         weekendStatus = Registry.detectWeekendStatsStatus(),
     }
     cache.liveEvents = snap

@@ -467,7 +467,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -807,7 +807,7 @@ local function collectV750Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
             table.insert(visitedZoneIds, row.zoneId)
         end
     end
-    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0 }
+    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0, pp = 0 }
     return {
         proximityWake = {
             visitedZoneCount = #visitedZoneIds,
@@ -1067,7 +1067,7 @@ local function collectV760Audit(phase3, phase4, combatSvc, meta, health)
     if lastDeathReport then
         lastDeathKiller = lastDeathReport.reason or lastDeathReport.killer or lastDeathReport.cause
     end
-    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0 }
+    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0, pp = 0 }
     return {
         immortalShield = {
             skySiegeActive = sniperStats and sniperStats.skySiegeActive == true or false,
@@ -1111,7 +1111,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.6 already running", nil
+        return false, "Verify v7.9.7 already running", nil
     end
     verifyState.running = true
 
@@ -1131,7 +1131,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1191,6 +1191,41 @@ function VerifyV135.run(services)
             lastDeathReport = lastDeathReport,
         }
 
+        local evSnap = safeCall(Registry.getLiveEventsSnapshot) or {}
+        local allZones = safeCall(Registry.getMonsterZones) or {}
+        local eventZones = {}
+        for _, z in ipairs(allZones) do
+            if type(z) == "table" and (z.isEventZone == true or (tonumber(z.id) or 0) >= 100) then
+                table.insert(eventZones, {
+                    id = tonumber(z.id) or 0,
+                    name = tostring(z.name or ""),
+                    isEventZone = z.isEventZone == true,
+                    eventName = z.eventName,
+                })
+            end
+        end
+        local paidQuestsSkipped = {}
+        for _, q in ipairs(evSnap.quests or {}) do
+            if type(q) == "table" and q.isPaid == true then
+                table.insert(paidQuestsSkipped, {
+                    id = tostring(q.id or ""),
+                    name = tostring(q.name or ""),
+                    price = tonumber(q.price) or 0,
+                    isPaid = true,
+                    started = q.started == true,
+                })
+            end
+        end
+        local nextLocked = combatSvc and safeCall(combatSvc.getNextLockedZoneInfo) or nil
+        local v137Audit = {
+            boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = 0, fs = 0, bt = 0, pp = 0 },
+            nextLockedZone = nextLocked and { zoneId = nextLocked.zoneId, summary = nextLocked.summary } or nil,
+            eventZones = eventZones,
+            paidQuestsSkipped = paidQuestsSkipped,
+            eventShopCount = type(evSnap.eventShop) == "table" and #evSnap.eventShop or 0,
+            xmasPilot = combatSvc and safeCall(combatSvc.getChristmasEventPilotStatus) or nil,
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -1206,6 +1241,7 @@ function VerifyV135.run(services)
             v770 = collectV770Audit(phase3, combatSvc, meta, health),
             v780 = collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
             v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
+            v137 = v137Audit,
             health = health,
         }
 
@@ -1229,20 +1265,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.6: %d/%d passed (%d failed)%s",
+            "Verify v7.9.7: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V796", summary)
+        Watcher.recordAction("VERIFY_V797", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.6 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V796_ERR", errMsg)
+        local errMsg = "Verify v7.9.7 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V797_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

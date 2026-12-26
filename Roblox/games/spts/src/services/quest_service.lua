@@ -942,9 +942,25 @@ function QuestService.getSpecialQuestTargets()
     end
     local hasActiveEvent = #(snap.activeEvents or {}) > 0
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    local orderedQuests = {}
     for _, q in ipairs(snap.quests or {}) do
+        table.insert(orderedQuests, q)
+    end
+    table.sort(orderedQuests, function(a, b)
+        local aStartedStat = (a.started == true and a.isPaid ~= true)
+        local bStartedStat = (b.started == true and b.isPaid ~= true)
+        if aStartedStat ~= bStartedStat then
+            return aStartedStat
+        end
+        if (a.isPaid == true) ~= (b.isPaid == true) then
+            return a.isPaid ~= true
+        end
+        return tostring(a.id or "") < tostring(b.id or "")
+    end)
+    for _, q in ipairs(orderedQuests) do
+        local skipUnacceptedPaid = (q.isPaid == true and q.started ~= true)
         local readyPct = (q.started == true) and (q.readinessPct or 0) or (q.statReadinessPct or q.readinessPct or 0)
-        if q.claimed ~= true and q.done ~= true and q.readyToClaim ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
+        if (not skipUnacceptedPaid) and q.claimed ~= true and q.done ~= true and q.readyToClaim ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
             for _, g in ipairs(q.goals or {}) do
                 if g.met ~= true then
                     local isUnacceptedFromStart = (g.fromStart == true and q.started ~= true)
@@ -1378,6 +1394,46 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
     return true
 end
 
+function QuestService.purchaseSpecialNpcWithTimeCoins(npcKey)
+    local keyStr = tostring(npcKey or "")
+    if #keyStr == 0 then
+        return false, "Invalid NPC key"
+    end
+    local snap = Registry.getLiveEventsSnapshot() or {}
+    local item = nil
+    for _, entry in ipairs(snap.eventShop or {}) do
+        if entry.npcKey == keyStr then
+            item = entry
+            break
+        end
+    end
+    if not item then
+        return false, "Item not found in Event Shop: " .. keyStr
+    end
+    if item.owned == true or item.started == true then
+        return false, tostring(item.name or keyStr) .. " is already unlocked/started"
+    end
+    local tc = State.getTimeCoinInfo() or {}
+    local coins = tonumber(tc.coins) or 0
+    local price = tonumber(item.price) or 0
+    if price > 0 and coins < price then
+        return false, string.format("Need %d Time Coins (have %d)", price, coins)
+    end
+    local rem = getSpecialNpcRemote()
+    if not rem then
+        return false, "SpecialNpcRemote not found"
+    end
+    local okFire, errFire = pcall(function()
+        rem:FireServer({ "Buy", keyStr })
+    end)
+    if not okFire then
+        return false, "Purchase remote error: " .. tostring(errFire)
+    end
+    State.remoteCount = State.remoteCount + 1
+    Watcher.recordAction("EVENT_SHOP", string.format("Manual purchase requested: %s (%d TC)", tostring(item.name or keyStr), price))
+    return true, string.format("Requested unlock for %s (%d TC)", tostring(item.name or keyStr), price)
+end
+
 function QuestService.acceptSpecialQuestNow()
     local now = os.clock()
     if isAcceptingSpecial or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
@@ -1391,7 +1447,7 @@ function QuestService.acceptSpecialQuestNow()
     local targetQuest = nil
     local targetNpc = nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.claimed ~= true and q.done ~= true and q.started ~= true and q.readyToClaim ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
+        if q.isPaid ~= true and q.claimed ~= true and q.done ~= true and q.started ~= true and q.readyToClaim ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id and (specialAcceptBackoffUntil[npc.key] or 0) <= now then
                     targetQuest = q
@@ -1443,7 +1499,7 @@ function QuestService.acceptSpecialQuestNow()
     return false
 end
 
-function QuestService.claimSpecialQuestNow()
+function QuestService.claimSpecialQuestNow(targetQuestId)
     local now = os.clock()
     if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
@@ -1452,8 +1508,10 @@ function QuestService.claimSpecialQuestNow()
     local snap = Registry.getLiveEventsSnapshot()
     local readyNpc = nil
     local readyQuestId = nil
+    local filterId = targetQuestId and tostring(targetQuestId) or nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.claimed ~= true and q.done ~= true and (q.readyToClaim == true or (q.started == true and q.allMet == true)) and (specialClaimBackoffUntil[q.id] or 0) <= now then
+        local matchesFilter = (filterId == nil) or (tostring(q.id) == filterId)
+        if matchesFilter and q.claimed ~= true and q.done ~= true and (q.readyToClaim == true or (q.started == true and q.allMet == true)) and (specialClaimBackoffUntil[q.id] or 0) <= now then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id and (specialClaimBackoffUntil[npc.key] or 0) <= now then
                     readyNpc = npc
@@ -1547,7 +1605,9 @@ function QuestService.claimIndexSetsNow()
     end
     local data = State.getClientData()
     local setInfo = Registry.getSetInfo()
-    if type(data) ~= "table" or type(setInfo) ~= "table" then
+    local evHub = Registry.getEventHub()
+    local evSets = type(evHub) == "table" and type(evHub.Sets) == "table" and evHub.Sets or nil
+    if type(data) ~= "table" or (type(setInfo) ~= "table" and type(evSets) ~= "table") then
         return 0
     end
     isClaimingIndex = true
@@ -1555,35 +1615,48 @@ function QuestService.claimIndexSetsNow()
     local okRun, errRun = pcall(function()
         local claimedSets = type(data.UnlocksLog) == "table" and data.UnlocksLog.SetItemLog or {}
         local ownedItems = type(data.Items) == "table" and data.Items or {}
+        local seenSetIds = {}
 
-        for setId, meta in pairs(setInfo) do
-            local already = type(claimedSets) == "table" and (claimedSets[setId] == true or claimedSets[tostring(setId)] == true)
-            if not already and type(meta) == "table" then
-                local reqItems = meta.Items or meta.SetItems or meta.Req
-                if type(reqItems) == "table" then
-                    local allOwned = true
-                    local count = 0
-                    for _, reqKey in pairs(reqItems) do
-                        count = count + 1
-                        if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
-                            allOwned = false
-                            break
-                        end
-                    end
-                    if count > 0 and allOwned then
-                        if claimed > 0 then
-                            task.wait(0.15)
-                        end
-                        local payloadSetId = tonumber(setId) or setId
-                        State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
-                        claimed = claimed + 1
-                        if claimed >= 3 then
-                            break
+        local function tryClaimSetTable(tbl, isEventSet)
+            if type(tbl) ~= "table" then
+                return
+            end
+            for setId, meta in pairs(tbl) do
+                if claimed >= 3 then
+                    break
+                end
+                local idKey = tostring(setId)
+                if not seenSetIds[idKey] and type(meta) == "table" and (not isEventSet or meta.Show ~= false) then
+                    seenSetIds[idKey] = true
+                    local already = type(claimedSets) == "table" and (claimedSets[idKey] == true or claimedSets[setId] == true)
+                    if not already then
+                        local reqItems = meta.SetItems or meta.Items or meta.Req
+                        if type(reqItems) == "table" then
+                            local allOwned = true
+                            local count = 0
+                            for _, reqKey in pairs(reqItems) do
+                                count = count + 1
+                                if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
+                                    allOwned = false
+                                    break
+                                end
+                            end
+                            if count > 0 and allOwned then
+                                if claimed > 0 then
+                                    task.wait(0.15)
+                                end
+                                local payloadSetId = tonumber(setId) or setId
+                                State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
+                                claimed = claimed + 1
+                            end
                         end
                     end
                 end
             end
         end
+
+        tryClaimSetTable(setInfo, false)
+        tryClaimSetTable(evSets, true)
     end)
     isClaimingIndex = false
     if not okRun then

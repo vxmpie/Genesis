@@ -179,6 +179,8 @@ local DEFAULTS = {
     event_auto_accept_enabled = true,
     event_auto_claim_enabled = true,
     event_min_readiness_pct = 1,
+    event_xmas_auto_enabled = false,
+    event_xmas_farm_armor = true,
     up_auto_multi = false,
     up_auto_buy_x2_skill_speed = false,
     up_buy_mode = "Match Active Training",
@@ -214,6 +216,7 @@ local DEFAULTS = {
     _prox_profiles_migrated = false,
     _v7_blitz_prune_migrated = false,
     _v796_no_safezone_trap_migrated = true,
+    _v797_hp_retreat_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -369,6 +372,14 @@ function Config.load()
             values.surv_prox_farm_action = "Server Hop"
         end
         values._v796_no_safezone_trap_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v797_hp_retreat_migrated ~= true then
+        if values.cb_hp_retreat_mode == "SafeZone" then
+            values.cb_hp_retreat_mode = "Sky Perch (In-Bounds)"
+        end
+        values._v797_hp_retreat_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

@@ -4,6 +4,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
@@ -45,10 +46,37 @@ function TabProgression.formatLiveEventsRichText()
     local snap = Registry.getLiveEventsSnapshot()
     local evList = snap.activeEvents or {}
     local evBanner = #evList > 0 and (table.concat(evList, ", ") .. " Event: LIVE") or "No Active Live Events"
+    local hasChristmas = false
+    for _, evName in ipairs(evList) do
+        if string.find(string.lower(tostring(evName)), "christmas", 1, true) then
+            hasChristmas = true
+            break
+        end
+    end
     local lines = {
         string.format('<font color="#F87171"><b>%s</b></font>', Theme.escapeRichText(evBanner)),
-        string.format("Weekend x2 Stats: %s", Theme.escapeRichText(snap.weekendStatus or "Unknown")),
+        string.format("Weekend x2 Stats: %s%s", Theme.escapeRichText(snap.weekendStatus or "Unknown"), hasChristmas and " | Double Tokens: 1,000/min" or ""),
     }
+    local pilot = CombatService.getChristmasEventPilotStatus()
+    if type(pilot) == "table" and pilot.active == true then
+        table.insert(lines, string.format('<font color="#F5B82E"><b>Event Pilot:</b> %s</font>', Theme.escapeRichText(pilot.status or "Running")))
+    end
+    local set101 = nil
+    for _, s in ipairs(Registry.getHuntIndexStatus() or {}) do
+        if tonumber(s.id) == 101 then
+            set101 = s
+            break
+        end
+    end
+    if set101 then
+        local sTag = set101.claimed and "Claimed" or "Farming"
+        table.insert(lines, string.format(
+            "Krampus Armor Set 101: %d/%d [%s]",
+            tonumber(set101.owned) or 0,
+            tonumber(set101.total) or 5,
+            sTag
+        ))
+    end
     local npcs = snap.npcs or {}
     if #npcs > 0 then
         local npcNames = {}
@@ -59,16 +87,28 @@ function TabProgression.formatLiveEventsRichText()
     end
     for _, q in ipairs(snap.quests or {}) do
         local _, statusTxt = QuestService.getSpecialQuestStatus(q)
+        local badge = "[FREE]"
+        if q.claimed == true or q.done == true then
+            badge = "[DONE]"
+        elseif q.readyToClaim == true or (q.started == true and q.allMet == true) then
+            badge = "[READY]"
+        elseif q.started == true then
+            badge = "[Active]"
+        elseif q.isPaid == true then
+            badge = string.format("[%d TC]", tonumber(q.price) or 0)
+        end
         table.insert(lines, string.format(
-            "<b>%s</b> [%s] (Readiness: %.2f%%)",
+            "<b>%s</b> %s [%s] (Readiness: %.2f%%)",
             Theme.escapeRichText(q.name),
+            Theme.escapeRichText(badge),
             Theme.escapeRichText(statusTxt),
             tonumber(q.readinessPct) or 0
         ))
         for _, g in ipairs(q.goals or {}) do
+            local goalName = g.monsterName or g.statCode or g.kind or "Goal"
             table.insert(lines, string.format(
                 "  %s: %s / %s (%.2f%%)",
-                Theme.escapeRichText(g.statCode or g.kind or "Goal"),
+                Theme.escapeRichText(goalName),
                 State.formatNumber(g.current),
                 State.formatNumber(g.req),
                 tonumber(g.pct) or 0
@@ -76,6 +116,35 @@ function TabProgression.formatLiveEventsRichText()
         end
     end
     return table.concat(lines, "\n")
+end
+
+function TabProgression.formatChristmasShopRichText()
+    local snap = Registry.getLiveEventsSnapshot() or {}
+    local shop = snap.eventShop or {}
+    if #shop == 0 then
+        return "No Event Shop items discovered yet."
+    end
+    local autoLines = { '<font color="#34D399"><b>AUTO-COMPLETABLE (FREE / PILOT)</b></font>' }
+    table.insert(autoLines, "  Krampus Armor Set 101 (Zone 101): 5 pieces (+5% MaxHP)")
+    local manualLines = { '<font color="#F5B82E"><b>MANUAL TIME COINS / ROBUX SHOP</b></font>' }
+    for _, item in ipairs(shop) do
+        local status = item.owned and "[OWNED]" or (item.started and "[STARTED]" or "[MANUAL]")
+        local priceStr = (tonumber(item.price) or 0) > 0 and (tostring(item.price) .. " TC") or "FREE"
+        local effectStr = (item.line and #item.line > 0) and item.line or tostring(item.kind or "Item")
+        local row = string.format(
+            "  <b>%s</b> | %s | %s | %s",
+            Theme.escapeRichText(item.name or item.npcKey),
+            Theme.escapeRichText(priceStr),
+            status,
+            Theme.escapeRichText(effectStr)
+        )
+        if item.questId ~= nil then
+            table.insert(autoLines, row .. " (Pilot farms kills after unlock)")
+        else
+            table.insert(manualLines, row)
+        end
+    end
+    return table.concat(autoLines, "\n") .. "\n\n" .. table.concat(manualLines, "\n")
 end
 
 function TabProgression.formatRankProgressRichText()
@@ -211,6 +280,52 @@ local function buildLiveEventsSubTab(ctx, box)
         Text = TabProgression.formatLiveEventsRichText(),
         DoesWrap = true,
     }))
+    hub:addSectionHeader(box, "CHRISTMAS EVENT 1-CLICK PILOT")
+    Theme.addToggle(box, "event_xmas_auto_enabled", "Auto Christmas Event (1-Click)", "Farm Krampus kills + 5/5 Armor Set, auto-claim Nutcracker/Tokens/Index, then auto-return to Frost Wraith / Training")
+    Theme.addToggle(box, "event_xmas_farm_armor", "Also Farm Free 5/5 Krampus Armor", "Complete Set 101 (+5% MaxHP) before returning to training")
+    hub:addPairedButtons(box, {
+        Text = "Start Xmas",
+        Tooltip = "Start Xmas Auto: Enable 1-click Christmas Event Pilot without touching Auto-Train or Quest Priority",
+        Func = function()
+            Config.set("event_xmas_auto_enabled", true)
+            local tog = hub.Toggles and hub.Toggles.event_xmas_auto_enabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, true)
+            end
+            local snap = Registry.getLiveEventsSnapshot() or {}
+            local qState = "Quest locked (49 TC) - farming free armor if enabled"
+            for _, q in ipairs(snap.quests or {}) do
+                if q.id == "Xmas2026Step3Quest" then
+                    if q.claimed == true then
+                        qState = "Krampus Quest complete - checking Set 101"
+                    elseif q.started == true then
+                        qState = "Krampus Quest active - farming kills + Set 101"
+                    end
+                    break
+                end
+            end
+            hub:notify("Christmas Event", qState, 4, "flame")
+        end,
+    }, {
+        Text = "Unlock 49 TC",
+        Tooltip = "Unlock Krampus (49 TC) - Manual purchase ONLY: spend 49 Time Coins to unlock Krampus King's Hunt",
+        Func = function()
+            local ok, msg = QuestService.purchaseSpecialNpcWithTimeCoins("KrampusKing")
+            hub:notify("Event Shop", tostring(msg), 4, ok and "check" or "alert-triangle")
+        end,
+    })
+    local showShopTog = box:AddToggle("event_show_xmas_shop", {
+        Text = "Show Christmas 8-NPC Shop (Manual)",
+        Default = false,
+        Tooltip = "Expand or collapse the manual 8-NPC Christmas Event Shop checklist",
+    })
+    local shopDep = hub:addDependencyBox(box)
+    ctx.xmasShopLabel = Theme.enableRichText(shopDep:AddLabel({
+        Text = TabProgression.formatChristmasShopRichText(),
+        DoesWrap = true,
+    }))
+    Theme.bindDependency(hub, shopDep, { { showShopTog or "event_show_xmas_shop", true } })
+    hub:addSectionHeader(box, "SPECIAL QUEST ROUTING")
     Theme.addToggle(box, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
     Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
     Theme.addToggle(box, "event_auto_accept_enabled", "Auto-Accept Special Quests", "Automatically talk to released Special Event NPCs to start unaccepted quests")
@@ -832,6 +947,12 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                     local qName = q and tostring(q.name or "Event") or "No Active Event"
                     pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
                 end
+            end
+        end
+        if ctx.xmasShopLabel and Theme.isLabelVisible(ctx.xmasShopLabel) then
+            local okS, shopTxt = pcall(TabProgression.formatChristmasShopRichText)
+            if okS and type(shopTxt) == "string" then
+                ctx.setLabelIfChanged("xmasShop", ctx.xmasShopLabel, shopTxt)
             end
         end
         if ctx.rankLabel and Theme.isLabelVisible(ctx.rankLabel) then

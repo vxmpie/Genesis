@@ -621,6 +621,10 @@ local function verifyPendingLegWeight()
     if not weightVerifyPending then
         return
     end
+    local liveWeight, ws, jp = State.getServerMovementStats()
+    if liveWeight == weightVerifyPending.tier then
+        appliedWeightIdx = liveWeight
+    end
     if isLegWeightCheckBlocked() then
         return
     end
@@ -629,7 +633,6 @@ local function verifyPendingLegWeight()
     end
     local pending = weightVerifyPending
     weightVerifyPending = nil
-    local liveWeight, ws, jp = State.getServerMovementStats()
     appliedWeightIdx = liveWeight
     local tooHeavyMS = pending.needMS and ws <= 9
     local tooHeavyJF = pending.needJF and jp <= 9
@@ -693,7 +696,9 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
     end
     local forceZeroUnequip = target == 0
         and ((ws and ws <= 9) or (jp and jp <= 9) or verifyOpts == true or (type(verifyOpts) == "table" and verifyOpts.force == true))
-    if (not forceZeroUnequip) and appliedWeightIdx == target and liveWeight == target then
+    if (not forceZeroUnequip) and liveWeight == target then
+        appliedWeightIdx = liveWeight
+        weightVerifyPending = nil
         return true
     end
     local now = os.clock()
@@ -3079,7 +3084,9 @@ local function checkProximityThreat()
                         isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                     elseif prof.smartOnly then
                         if not isHostile then
-                            if isFarming and (not hasSafeShield) and distExact <= 100 then
+                            if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
+                                isThreat = false
+                            elseif isFarming and (not hasSafeShield) and distExact <= 100 then
                                 isThreat = true
                             elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                 isThreat = true

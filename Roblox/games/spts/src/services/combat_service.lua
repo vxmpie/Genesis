@@ -140,8 +140,21 @@ local v3State = {
         skillId = nil,
         lastStrikeAt = 0,
         lastInvisAt = 0,
+        probeStartedAt = 0,
         strikes = 0,
         retreats = 0,
+    },
+    xmasPilot = {
+        active = false,
+        status = "Idle",
+        trace = "Christmas Krampus",
+        kills = 0,
+        killsReq = 0,
+        armorOwned = 0,
+        armorTotal = 5,
+        lastClaimAt = 0,
+        lastQuestCheckAt = 0,
+        lastIndexClaimAt = 0,
     },
 }
 local tracker = {
@@ -1260,14 +1273,20 @@ local function hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
     if type(zone) ~= "table" or type(unlocked) ~= "table" or not isSkillAllowed("SpecialSkills", unlocked) then
         return false, false
     end
-    local zonePp = tonumber(zone.pp) or 0
+    local fs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or State.getStat("FS")
+    local bt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or State.getStat("BT")
     local usable = false
     local canOneShot = false
     for _, skillId in ipairs(unlocked.SpecialSkills) do
         local meta = Registry.getSpecialSkillMeta(skillId)
         if meta.monsters == true then
+            local pStat = tostring(meta.powerStat or "PP")
+            local pVersus = tostring(meta.powerVersus or "PP")
+            local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
+            local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
             local ratio = tonumber(meta.monsterRatio) or 100
-            if isManual or zonePp <= 0 or pp > (zonePp * ratio) then
+            if isManual or zoneReq <= 0 or myStat > (zoneReq * ratio) then
                 usable = true
                 if meta.mode == "Reap" or meta.mode == "Burn" then
                     canOneShot = true
@@ -1375,14 +1394,21 @@ local function findBestSniperSkill(zone, unlocked, pp)
     local bestMeta = nil
     local bestRange = -1
     local bestOneShot = false
+    local fs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or State.getStat("FS")
+    local bt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or State.getStat("BT")
     if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             local meta = Registry.getSpecialSkillMeta(skillId)
             if type(meta) == "table" and meta.monsters ~= false then
                 local clickRange = tonumber(meta.clickRange) or 0
                 local monsterRatio = tonumber(meta.monsterRatio) or 100
-                if clickRange >= 200 and pp > (zonePp * monsterRatio) then
-                    local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
+                local pStat = tostring(meta.powerStat or "PP")
+                local pVersus = tostring(meta.powerVersus or "PP")
+                local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
+                local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                    or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or zonePp)
+                if clickRange >= 200 and zoneReq > 0 and myStat > (zoneReq * monsterRatio) then
+                    local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (myStat > (zoneReq * monsterRatio))
                     if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
                         bestSkillId = skillId
                         bestMeta = meta
@@ -1400,11 +1426,13 @@ local function findBestSniperSkill(zone, unlocked, pp)
         return "SwordRain", {
             isSwordRain = true,
             mode = "SwordRain",
-            clickRange = 220,
+            clickRange = 560,
             monsterRatio = 1,
             cooldown = Registry.getSkillCooldown("SwordRain"),
             aimPoint = false,
             monsters = true,
+            powerStat = "PP",
+            powerVersus = "PP",
         }
     end
     return nil, nil
@@ -1938,7 +1966,7 @@ function CombatService.selectTargetZone(readOnly)
         local safeZones = {}
         for i = #zones, 1, -1 do
             local z = zones[i]
-            if z.id >= minZone and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, now) then
+            if z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and z.id >= minZone and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, now) then
                 table.insert(safeZones, z)
             end
         end
@@ -2361,7 +2389,7 @@ function CombatService.selectTargetZone(readOnly)
     local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
-        if isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, nowAuto) then
+        if z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, nowAuto) then
             best = z
             break
         end
@@ -2534,11 +2562,20 @@ function v3State.hasAnyRangedKillSkillReady(zone, unlocked, pp, now)
         end
     end
     if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
+        local curFs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or tonumber(State.getStat("FS")) or 0
+        local curBt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or tonumber(State.getStat("BT")) or 0
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             local meta = Registry.getSpecialSkillMeta(skillId)
             if type(meta) == "table" and meta.monsters ~= false then
                 local monsterRatio = tonumber(meta.monsterRatio) or 100
-                if (zonePp <= 0 or curPp > (zonePp * monsterRatio)) then
+                local pStat = tostring(meta.powerStat or "PP")
+                local pVersus = tostring(meta.powerVersus or "PP")
+                local myStat = (pStat == "FS") and curFs or ((pStat == "BT") and curBt or curPp)
+                local zoneReq = zone and (
+                    (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                    or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
+                ) or 0
+                if (zoneReq <= 0 or myStat > (zoneReq * monsterRatio)) then
                     hasEligibleNonSoul = true
                     if v3State.isSniperSkillReady(skillId, meta, t) then
                         return true
@@ -3417,7 +3454,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             end
             local meta = Registry.getSpecialSkillMeta(skillId)
             local monsterRatio = tonumber(meta.monsterRatio) or 100
-            local canTargetMonster = (meta.monsters ~= false) and (isManual or (zonePp <= 0) or (pp > zonePp * monsterRatio))
+            local pStat = tostring(meta.powerStat or "PP")
+            local pVersus = tostring(meta.powerVersus or "PP")
+            local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
+            local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
+            local canTargetMonster = (meta.monsters ~= false) and (isManual or (zoneReq <= 0) or (myStat > zoneReq * monsterRatio))
             local isAoe = (meta.isAoe == true)
             local skillPart = isAoe and aoEPart or targetPart
             local hazardOk = (not isAoe) or aoESafe
@@ -3438,7 +3480,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
                         v3State.lastSpecialCastAt = nowSp
                         v3State.lastSpecialKey = srvKey
                         local canOneShotSpecial = (meta.mode == "Reap" or meta.mode == "Burn")
-                            or (zonePp > 0 and pp > zonePp * monsterRatio)
+                            or (zoneReq > 0 and myStat > zoneReq * monsterRatio)
                         if canOneShotSpecial then
                             if isAoe then
                                 markAoeSoftDead(liveMobs, skillPart.Position, 20, nowSp)
@@ -3563,14 +3605,15 @@ function CombatService.getNextLockedZoneInfo()
     end
     local highestSafeId = 0
     for _, z in ipairs(zones) do
-        if CombatService.isZoneSafe(z) and (tonumber(z.id) or 0) > highestSafeId then
-            highestSafeId = tonumber(z.id) or 0
+        local zid = tonumber(z.id) or 0
+        if z.isEventZone ~= true and zid < 100 and CombatService.isZoneSafe(z) and zid > highestSafeId then
+            highestSafeId = zid
         end
     end
     local nextZone = nil
     for _, z in ipairs(zones) do
         local zid = tonumber(z.id) or 0
-        if zid > highestSafeId and not CombatService.isZoneSafe(z) then
+        if z.isEventZone ~= true and zid < 100 and zid > highestSafeId and not CombatService.isZoneSafe(z) then
             if not nextZone or zid < (tonumber(nextZone.id) or math.huge) then
                 nextZone = z
             end
@@ -4342,17 +4385,25 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     local mobs = liveMobs or getActiveZoneLiveMonsters(zone)
     if #mobs == 0 then
-        if isStreamingEnabled() and zone and zone.position then
-            sniper.phase = "Probing"
-            local probePos = zone.position + Vector3.new(0, 95, 0)
-            if type(Movement.clampToWorldBounds) == "function" then
-                probePos = Movement.clampToWorldBounds(CFrame.new(probePos)).Position
+        if zone and zone.position then
+            if (sniper.probeStartedAt or 0) == 0 then
+                sniper.probeStartedAt = now
             end
-            Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
-            State.setCurrentZone(zone.label)
-            State.setCombatTarget("Sniper Probing " .. tostring(zone.name))
-            State.setDoing("Sniper: Probing " .. zone.label, "Combat")
-            return true
+            if (now - (sniper.probeStartedAt or 0)) <= 1.6 then
+                sniper.phase = "Probing"
+                local probePos = zone.position + Vector3.new(0, 155, 0)
+                if type(Movement.clampToWorldBounds) == "function" then
+                    probePos = Movement.clampToWorldBounds(CFrame.new(probePos)).Position
+                end
+                Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Sniper Probing " .. tostring(zone.name))
+                State.setDoing("Sniper: Probing " .. zone.label, "Combat")
+                return true
+            end
+            if (now - (sniper.probeStartedAt or 0)) >= 4.0 then
+                sniper.probeStartedAt = now
+            end
         end
         sniper.phase = "WaitRespawn"
         Movement.tpToSkyPerch()
@@ -4361,6 +4412,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
         return true
     end
+    sniper.probeStartedAt = 0
 
     local freshMobs = filterPreferNonSoftDead(mobs, now)
     local allSoftDead = true
@@ -4387,8 +4439,10 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         return true
     end
 
-    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 180) - 20), 560)
-    local standOffset = Vector3.new(0, (meta.isSwordRain == true) and 65 or 85, 0)
+    local clickRange = tonumber(meta.clickRange) or 180
+    local maxHoriz = math.min(math.max(40, clickRange - 20), 560)
+    local perchAlt = math.min(clickRange * 0.78, 460)
+    local standOffset = Vector3.new(0, math.min(perchAlt, (meta.isSwordRain == true) and 460 or 260), 0)
     local rawDir = (hazards and hazards.hasHazard and (getNearestHazardDir(targetMob.hrp.Position, hazards) or hazards.nearestVec)) or nil
     local lateral = rawDir and Vector3.new(-rawDir.X, 0, -rawDir.Z) or Vector3.new(1, 0, 0)
     if lateral.Magnitude < 0.05 then
@@ -4396,7 +4450,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     else
         lateral = lateral.Unit
     end
-    local horizDist = math.min(math.max(40, maxHoriz * 0.45), 240)
+    local horizDist = math.min(math.max(40, maxHoriz * 0.35), 220)
     local vantagePos = targetMob.hrp.Position + lateral * horizDist + standOffset
     if (vantagePos - targetMob.hrp.Position).Magnitude > maxHoriz then
         local dirVec = (vantagePos - targetMob.hrp.Position).Unit
@@ -4490,7 +4544,7 @@ function CombatService.getSniperCatalog()
     local specialList = type(unlocked.SpecialSkills) == "table" and unlocked.SpecialSkills or {}
     local rows = {}
     for _, z in ipairs(zones) do
-        if not CombatService.isZoneSafe(z) then
+        if z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and not CombatService.isZoneSafe(z) then
             local zonePp = tonumber(z.pp) or 0
             local skillId, meta = findBestSniperSkill(z, unlocked, curPp)
             local kind = nil
@@ -4507,6 +4561,8 @@ function CombatService.getSniperCatalog()
                 kind = kind,
                 clickRange = type(meta) == "table" and tonumber(meta.clickRange) or nil,
                 monsterRatio = type(meta) == "table" and tonumber(meta.monsterRatio) or nil,
+                powerStat = type(meta) == "table" and tostring(meta.powerStat or "PP") or nil,
+                powerVersus = type(meta) == "table" and tostring(meta.powerVersus or "PP") or nil,
                 eligible = CombatService.isZoneSniperEligible(z, true),
                 huntSetIncomplete = v3State.isHuntSetIncomplete(z.id),
             })
@@ -5387,6 +5443,186 @@ function CombatService.getBlitzYieldSummary()
     return summary
 end
 
+function CombatService.getChristmasEventPilotStatus()
+    local xp = v3State.xmasPilot or {}
+    return {
+        active = xp.active == true,
+        status = tostring(xp.status or "Idle"),
+        trace = tostring(xp.trace or "Christmas Krampus"),
+        kills = tonumber(xp.kills) or 0,
+        killsReq = tonumber(xp.killsReq) or 0,
+        armorOwned = tonumber(xp.armorOwned) or 0,
+        armorTotal = tonumber(xp.armorTotal) or 5,
+    }
+end
+
+function CombatService.stepChristmasEventPilot()
+    local xp = v3State.xmasPilot
+    if not xp then
+        xp = { active = false, status = "Idle", trace = "Christmas Krampus", kills = 0, killsReq = 0, armorOwned = 0, armorTotal = 5, lastClaimAt = 0, lastQuestCheckAt = 0, lastIndexClaimAt = 0 }
+        v3State.xmasPilot = xp
+    end
+    if Config.get("event_xmas_auto_enabled") ~= true then
+        xp.active = false
+        xp.status = "Idle"
+        return false
+    end
+
+    local now = os.clock()
+    local evSnap = Registry.getLiveEventsSnapshot() or {}
+    local krampusQuest = nil
+    for _, q in ipairs(evSnap.quests or {}) do
+        if q.id == "Xmas2026Step3Quest" or string.find(string.lower(tostring(q.name or "")), "krampus", 1, true) then
+            krampusQuest = q
+            break
+        end
+    end
+
+    local kills = 0
+    local killsReq = 0
+    if krampusQuest and type(krampusQuest.goals) == "table" then
+        for _, g in ipairs(krampusQuest.goals) do
+            if g.kind == "Monster" or string.upper(tostring(g.monster or "")) == "KRAMPUS" then
+                kills = tonumber(g.current) or 0
+                killsReq = tonumber(g.req) or 0
+                break
+            end
+        end
+    end
+
+    local set101 = nil
+    for _, s in ipairs(Registry.getHuntIndexStatus() or {}) do
+        if tonumber(s.id) == 101 then
+            set101 = s
+            break
+        end
+    end
+    local armorOwned = set101 and (tonumber(set101.owned) or 0) or 0
+    local armorTotal = set101 and (tonumber(set101.total) or 5) or 5
+    local armorClaimed = set101 and set101.claimed == true or false
+
+    xp.active = true
+    xp.kills = kills
+    xp.killsReq = killsReq
+    xp.armorOwned = armorOwned
+    xp.armorTotal = armorTotal
+
+    if krampusQuest and krampusQuest.started == true and krampusQuest.claimed ~= true and (krampusQuest.readyToClaim == true or krampusQuest.allMet == true) then
+        if (now - (xp.lastClaimAt or 0)) >= 5.0 then
+            xp.lastClaimAt = now
+            pcall(QuestService.claimSpecialQuestNow, krampusQuest.id)
+        end
+        xp.status = "Claiming Krampus Quest"
+        xp.trace = "Claiming Nutcracker / Tokens"
+        State.setDoing("Christmas Event: Claiming Krampus Quest", "Combat")
+        return true
+    end
+
+    if set101 and armorTotal > 0 and armorOwned >= armorTotal and not armorClaimed then
+        if (now - (xp.lastIndexClaimAt or 0)) >= 2.0 then
+            xp.lastIndexClaimAt = now
+            pcall(QuestService.claimIndexSetsNow)
+            pcall(QuestService.claimCollectionsNow)
+        end
+        xp.status = string.format("Claiming Set 101 (%d/%d)", armorOwned, armorTotal)
+        xp.trace = "Claiming Krampus Armor Set 101"
+        State.setDoing("Christmas Event: Claiming Set 101", "Combat")
+        return true
+    end
+
+    local needKills = (krampusQuest ~= nil and krampusQuest.started == true and krampusQuest.claimed ~= true and krampusQuest.readyToClaim ~= true and krampusQuest.allMet ~= true and (killsReq == 0 or kills < killsReq))
+    local needArmor = (Config.get("event_xmas_farm_armor") == true and set101 ~= nil and (not armorClaimed or armorOwned < armorTotal))
+
+    if (not needKills) and (not needArmor) then
+        xp.active = false
+        xp.status = "Complete"
+        xp.trace = "Complete (Returned)"
+        setConfigAndSync("event_xmas_auto_enabled", false)
+        CombatService.cleanupIfIdle()
+        Watcher.recordAction("EVENT", "Christmas Event Pilot complete! Returning to Frost Wraith / Training")
+        if type(notifier) == "function" then
+            pcall(notifier, "Christmas Event", "Krampus tasks complete! Returned to Frost Wraith / Training", 4, "check")
+        end
+        return false
+    end
+
+    local zones = Registry.getMonsterZones() or {}
+    local zone101 = findZoneById(zones, 101)
+    if not zone101 then
+        xp.status = "Waiting for Zone 101"
+        xp.trace = "Zone 101 not found"
+        State.setDoing("Christmas Event: Waiting for Zone 101", "Combat")
+        return false
+    end
+
+    local parts = {}
+    if needKills then
+        table.insert(parts, string.format("Kills %d/%d", kills, killsReq))
+    end
+    if needArmor then
+        table.insert(parts, string.format("Armor %d/%d", armorOwned, armorTotal))
+    end
+    local summary = table.concat(parts, " | ")
+    xp.status = summary
+    xp.trace = "Krampus (" .. summary .. ")"
+
+    local snap = beginTickSnapshot()
+    local okRun, errRun = pcall(function()
+        if not CombatService.isZoneSafe(zone101) then
+            xp.status = "Zone 101 Unsafe"
+            State.setDoing("Christmas Event: Zone 101 unsafe (training?)", "Combat")
+            return
+        end
+        if currentZoneId ~= 101 then
+            endSoulAttack()
+            endKillingIntent()
+            activeMob = nil
+            currentZoneId = 101
+            zoneArrivedAt = 0
+            v3State.emptyConfirmSinceAt = 0
+        end
+        local unlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+        local isManual = Config.get("cb_skill_mode") == "Manual"
+        local fs = (snap and snap.fs) or State.getStat("FS")
+        local bt = (snap and snap.bt) or State.getStat("BT")
+        local pp = (snap and snap.pp) or State.getStat("PP")
+        local stance = resolveEffectiveStance(zone101, unlocked, isManual, fs, pp)
+        local hazards = getUnsafeNeighborHazards(zone101)
+        local mobs = getActiveZoneLiveMonsters(zone101)
+        local mob = pickBestSafeMob(mobs, State.getHRP(), now, hazards, hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
+        if not mob then
+            endSoulAttack()
+            endKillingIntent()
+            State.isCombatEngaged = false
+            State.combatStance = "Idle"
+            positionNearTarget(zone101.position, nil, stance, hazards, false, false)
+            State.setCurrentZone(zone101.label)
+            State.setCombatTarget("Krampus Respawn")
+            State.setDoing("Christmas Event: Krampus (" .. summary .. ")", "Combat")
+            return
+        end
+        activeMob = mob
+        State.isCombatEngaged = true
+        State.combatStance = stance
+        TrainService.unequipTrainingLocks()
+        TrainService.unequipChainIfNeeded()
+        maintainCombatDumbbell()
+        local clusterPos = pickBestClusterPos(mobs, 30)
+        positionNearTarget(mob.hrp.Position, mob, stance, hazards, false, false)
+        local liveHp = (mob.humanoid and mob.humanoid.Health) or mob.health or 0
+        local liveMaxHp = (mob.humanoid and mob.humanoid.MaxHealth) or mob.maxHealth or 0
+        State.setCurrentZone(zone101.label)
+        State.setCombatTarget(string.format("%s (%s/%s)", tostring(mob.displayName), State.formatNumber(liveHp), State.formatNumber(liveMaxHp)))
+        State.setDoing("Christmas Event: Krampus (" .. summary .. ")", "Combat")
+        attackMob(mob, zone101, clusterPos, stance, mobs, hazards)
+    end)
+    endTickSnapshot()
+    if not okRun then
+        Watcher.recordRuntimeError("xmas_pilot", errRun)
+    end
+    return true
+end
+
 function CombatService.resetBlitzYield()
     zoneYield = {}
     lastBlitzPrunedCount = 0
@@ -5494,8 +5730,21 @@ function CombatService.destroy()
         skillId = nil,
         lastStrikeAt = 0,
         lastInvisAt = 0,
+        probeStartedAt = 0,
         strikes = 0,
         retreats = 0,
+    }
+    v3State.xmasPilot = {
+        active = false,
+        status = "Idle",
+        trace = "Christmas Krampus",
+        kills = 0,
+        killsReq = 0,
+        armorOwned = 0,
+        armorTotal = 5,
+        lastClaimAt = 0,
+        lastQuestCheckAt = 0,
+        lastIndexClaimAt = 0,
     }
     v3State.dualPerch = {
         pairKey = nil,

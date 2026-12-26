@@ -99,7 +99,7 @@ local steadyTokenEvents = {}
 local lastSteadyTokenVal = nil
 local steadyTokenWindowStartAt = 0
 local STEADY_TOKEN_WINDOW_SEC = 300
-local STEADY_TOKEN_BURST_CAP = 500
+local STEADY_TOKEN_BURST_CAP = 2500
 local timeCoinState = {
     coins = 0,
     perCoin = 3600,
@@ -112,7 +112,8 @@ local powerIntelCache = {
     lbMap = {},
     fsMap = {},
     btMap = {},
-    boardCounts = { tp = 0, fs = 0, bt = 0 },
+    ppMap = {},
+    boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 },
     lbRefreshedAt = 0,
     lbCount = 0,
     lbIntervalSec = 45,
@@ -526,6 +527,7 @@ local function refreshTotalPowerLeaderboard(now)
     local tpMap, tpCount = {}, 0
     local fsMap, fsCount = {}, 0
     local btMap, btCount = {}, 0
+    local ppMap, ppCount = {}, 0
     pcall(function()
         local ws = game:GetService("Workspace")
         local lbFolder = ws and ws:FindFirstChild("Leaderboards")
@@ -563,7 +565,10 @@ local function refreshTotalPowerLeaderboard(now)
             if not part then
                 for _, child in ipairs(lbFolder:GetChildren()) do
                     local n = string.lower(tostring(child.Name or ""))
-                    if (kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true)) then
+                    local isExcluded = string.find(n, "truegrinder", 1, true)
+                        or string.find(n, "puregrind", 1, true)
+                        or string.find(n, "f2p", 1, true)
+                    if not isExcluded and ((kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true))) then
                         part = child
                         break
                     end
@@ -646,8 +651,9 @@ local function refreshTotalPowerLeaderboard(now)
         tpMap, tpCount = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
         fsMap, fsCount = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
         btMap, btCount = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
+        ppMap, ppCount = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
     end)
-    local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0 }
+    local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
     if tpCount > 0 or (powerIntelCache.lbCount or 0) == 0 then
         powerIntelCache.lbMap = tpMap
         powerIntelCache.lbCount = tpCount
@@ -658,10 +664,14 @@ local function refreshTotalPowerLeaderboard(now)
     if btCount > 0 or (prevCounts.bt or 0) == 0 then
         powerIntelCache.btMap = btMap
     end
+    if ppCount > 0 or (prevCounts.pp or 0) == 0 then
+        powerIntelCache.ppMap = ppMap
+    end
     powerIntelCache.boardCounts = {
         tp = powerIntelCache.lbCount or 0,
         fs = (fsCount > 0) and fsCount or (prevCounts.fs or 0),
         bt = (btCount > 0) and btCount or (prevCounts.bt or 0),
+        pp = (ppCount > 0) and ppCount or (prevCounts.pp or 0),
     }
 end
 
@@ -671,6 +681,7 @@ function State.getLeaderboardBoardCounts()
         tp = tonumber(bc.tp) or tonumber(powerIntelCache.lbCount) or 0,
         fs = tonumber(bc.fs) or 0,
         bt = tonumber(bc.bt) or 0,
+        pp = tonumber(bc.pp) or 0,
     }
 end
 
@@ -694,13 +705,15 @@ function State.getLeaderboardStats(plr)
     local tp = lookup(powerIntelCache.lbMap)
     local fs = lookup(powerIntelCache.fsMap)
     local bt = lookup(powerIntelCache.btMap)
-    if tp == nil and fs == nil and bt == nil then
+    local pp = lookup(powerIntelCache.ppMap)
+    if tp == nil and fs == nil and bt == nil and pp == nil then
         return nil
     end
     return {
         tp = tp,
         fs = fs,
         bt = bt,
+        pp = pp,
     }
 end
 
@@ -819,13 +832,14 @@ function State.getPlayerDecodedPower(plrOrChar)
     end
     if plr then
         refreshTotalPowerLeaderboard(os.clock())
-        local lbTp, lbFs, lbBt = nil, nil, nil
+        local lbTp, lbFs, lbBt, lbPp = nil, nil, nil, nil
         local lowerName = normalizeLeaderboardName(plr.Name)
         local lowerDisplay = normalizeLeaderboardName(plr.DisplayName)
         if #lowerName > 0 then
             lbTp = powerIntelCache.lbMap[lowerName]
             lbFs = powerIntelCache.fsMap and powerIntelCache.fsMap[lowerName] or nil
             lbBt = powerIntelCache.btMap and powerIntelCache.btMap[lowerName] or nil
+            lbPp = powerIntelCache.ppMap and powerIntelCache.ppMap[lowerName] or nil
         end
         if lbTp == nil and #lowerDisplay > 0 then
             lbTp = powerIntelCache.lbMap[lowerDisplay]
@@ -836,6 +850,9 @@ function State.getPlayerDecodedPower(plrOrChar)
         if lbBt == nil and #lowerDisplay > 0 and powerIntelCache.btMap then
             lbBt = powerIntelCache.btMap[lowerDisplay]
         end
+        if lbPp == nil and #lowerDisplay > 0 and powerIntelCache.ppMap then
+            lbPp = powerIntelCache.ppMap[lowerDisplay]
+        end
         if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
             return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
         end
@@ -843,10 +860,10 @@ function State.getPlayerDecodedPower(plrOrChar)
             return plr:GetAttribute("SPTS_Invisible")
         end)
         local invisPP = (okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge) and invisAttr or nil
-        if lbFs ~= nil or lbBt ~= nil then
+        if lbFs ~= nil or lbBt ~= nil or lbPp ~= nil then
             local realMaxHp = State.getPlayerRealMaxHp(char or plr)
             local estBT = (lbBt ~= nil and lbBt > 0) and lbBt or State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)
-            local estTP = (lbFs or 0) + (estBT or 0) + (invisPP or 0)
+            local estTP = (lbFs or 0) + (estBT or 0) + math.max(lbPp or 0, invisPP or 0)
             if estTP > 0 and estTP == estTP and estTP ~= math.huge then
                 return estTP, math.log10(math.max(estTP, 1)), "Leaderboard(Partial)"
             end
@@ -2294,7 +2311,8 @@ function State.destroy()
     powerIntelCache.lbMap = {}
     powerIntelCache.fsMap = {}
     powerIntelCache.btMap = {}
-    powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0 }
+    powerIntelCache.ppMap = {}
+    powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0
     State.resetRollingSamples()

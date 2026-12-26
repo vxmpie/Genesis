@@ -1367,7 +1367,7 @@ def test_phase3_1_contracts() -> None:
         and "BT_WARP_LOG_COOLDOWN" in train_src,
     )
 
-    claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow()")[1].split("function QuestService.claimDailyNow()")[0]
+    claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow(")[1].split("function QuestService.claimDailyNow()")[0]
     destroy_src = quest_src.split("function QuestService.destroy()")[1]
     special_txt_src = quest_src.split("function QuestService.getSpecialQuestText()")[1].split("-- --- Natural Sath Dialog Helpers ---")[0]
     check(
@@ -2046,7 +2046,7 @@ def test_pvp_survival_regressions() -> None:
     quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
     walk_sath_src = quest_src.split("local function walkToSathNatural(")[1].split("function QuestService.claimMainNow(")[0]
     claim_main_src = quest_src.split("function QuestService.claimMainNow(")[1].split("State.isQuestTalking = true")[0]
-    claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow()")[1].split("function QuestService.claimDailyNow()")[0]
+    claim_special_src = quest_src.split("function QuestService.claimSpecialQuestNow(")[1].split("function QuestService.claimDailyNow()")[0]
     step_auto_src = quest_src.split("function QuestService.stepAuto()")[1].split("function QuestService.destroy()")[0]
     check(
         "PvP Survival: quest_service.lua guards walkToSathNatural, claimMainNow, claimSpecialQuestNow, and stepAuto via isSurvivalBusy()",
@@ -2941,7 +2941,7 @@ def test_v5_8_bt_overclock_unlock_and_steady_token_roi() -> None:
     check(
         "v5.8 Steady Token ROI: State.getSteadyTokenRatePerSec() filters >500 burst deltas & UpgradeService prefers it",
         "function State.getSteadyTokenRatePerSec()" in state_src
-        and "STEADY_TOKEN_BURST_CAP = 500" in state_src
+        and "STEADY_TOKEN_BURST_CAP = 2500" in state_src
         and "STEADY_TOKEN_WINDOW_SEC = 300" in state_src
         and "State.getSteadyTokenRatePerSec" in roi_block,
     )
@@ -3273,8 +3273,8 @@ def test_v5_9_3_special_quest_auto_accept_contracts() -> None:
     tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
     tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
 
-    accept_src = quest_src.split("function QuestService.acceptSpecialQuestNow()", 1)[1].split("function QuestService.claimSpecialQuestNow()", 1)[0]
-    claim_src = quest_src.split("function QuestService.claimSpecialQuestNow()", 1)[1].split("function QuestService.claimDailyNow()", 1)[0]
+    accept_src = quest_src.split("function QuestService.acceptSpecialQuestNow()", 1)[1].split("function QuestService.claimSpecialQuestNow(", 1)[0]
+    claim_src = quest_src.split("function QuestService.claimSpecialQuestNow(", 1)[1].split("function QuestService.claimDailyNow()", 1)[0]
     step_auto_src = quest_src.split("function QuestService.stepAuto()", 1)[1].split("function QuestService.destroy()", 1)[0]
     text_src = quest_src.split("function QuestService.getSpecialQuestText()", 1)[1].split("-- --- Natural Sath Dialog Helpers ---", 1)[0]
     destroy_src = quest_src.split("function QuestService.destroy()", 1)[1]
@@ -3552,9 +3552,9 @@ def test_v6_2_final_polish_dedup_and_endgame_suite() -> None:
         and "q_follow_priority_in_train" not in cfg_src
         and "q_follow_priority_in_train" not in cmd_ui_src
         and "q_follow_priority_in_train" not in train_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src,
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src,
     )
 
     perf_fast_block = perf_src.split("function PerfService.stepFast()", 1)[1].split("function PerfService.getStats()", 1)[0]
@@ -4196,10 +4196,10 @@ def test_v6_4_5_crash_guard_and_observability() -> None:
         and 'record("Watcher.RuntimeErrors", runtimeErrTotal == 0,' in selftest_block
         and "runtimeErrors = {}" in destroy_block
         and "runtimeErrorLastLogAt = {}" in destroy_block
-        and '"v7.9.6"' in build_src
-        and "v7.9.6" in init_src
-        and '"v7.9.6"' in watcher_src
-        and "v7.9.6" in tab_sys_src,
+        and '"v7.9.7"' in build_src
+        and "v7.9.7" in init_src
+        and '"v7.9.7"' in watcher_src
+        and "v7.9.7" in tab_sys_src,
     )
 
 
@@ -4608,10 +4608,10 @@ def test_v7_0_wave4_protocols_economy_and_ui() -> None:
         and "Watcher.getRateHealth()" in sy_ui_src
         and "wh_stall_drop_pct" in sy_ui_src
         and "wh_stall_min_sec" in sy_ui_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -4681,10 +4681,10 @@ def test_v7_0_1_audit_hotfixes() -> None:
 
     check(
         "v7.0.5 Version Bump: build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -4764,10 +4764,10 @@ def test_v7_0_2_anti_explosion_defense() -> None:
 
     check(
         "v7.0.2 #6: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -4838,10 +4838,10 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
 
     check(
         "v7.0.3 #5: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -4953,10 +4953,10 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
 
     check(
         "v7.0.4 #8: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -5044,10 +5044,10 @@ def test_v7_0_5_parallel_blitz_and_bbgui_fix() -> None:
 
     check(
         "v7.0.5 #4: Version bump synced across build.py, init.lua, watcher.lua, & tab_system.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -5381,10 +5381,10 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "35% Relative Yield Floor + Marginal-Yield Optimizer (>2% net cycle shards/s gain)" in cb_ui_src
         and "combatPhase5 = combatPhase5" in watcher_src
         and "perfStats = perfStats" in watcher_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -5424,7 +5424,7 @@ def test_verify_v135_harness() -> None:
     check(
         "Verify v1.35: tab_system.lua button runs async via task.spawn",
         'local VerifyV135 = require("verify_v135")' in sy_ui_src
-        and 'Text = "Verify v7.9.6"' in sy_ui_src
+        and 'Text = "Verify v7.9.7"' in sy_ui_src
         and "task.spawn(function()" in sy_ui_src
         and "pcall(VerifyV135.run" in sy_ui_src,
     )
@@ -5492,10 +5492,10 @@ def test_v7_1_1_hotfix_regressions() -> None:
     )
     check(
         "v7.1.1: version bump across build.py, init.lua, watcher.lua, tab_system.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in sy_ui_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in sy_ui_src,
     )
 
 
@@ -5644,7 +5644,7 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
 
     check(
         "v7.2.0 Phase 3: Verify v7.5.0 button, v720/v730/v740/v750 audit buckets & v7.5.0 version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and "v720 = collectV720Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "v740 = collectV740Audit(" in verify_src
@@ -5652,11 +5652,11 @@ def test_v7_2_0_phase3_sniper_piecewise_eta_and_release() -> None:
         and "head9StealthNoFalsePositive" in verify_src
         and "piecewiseEtaValid" in verify_src
         and "clampToWorldBoundsAvailable" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -5782,7 +5782,7 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
 
     check(
         "v7.5.0: Verify v7.5.0, v730/v740/v750 buckets, powerIntelSource fix & version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and "local function collectV730Audit(" in verify_src
         and "v730 = collectV730Audit(" in verify_src
         and "local function collectV740Audit(" in verify_src
@@ -5790,11 +5790,11 @@ def test_v7_3_0_phase2_overdrive_combat_and_release() -> None:
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "local pwrIntelOk = (pwrSource ~= \"none\") or (lbCacheCount > 0) or (anyOtherPlayerDecoded == true)" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -5874,12 +5874,12 @@ def test_v7_4_0_hyper_cycle_and_ratio_fixes() -> None:
         and "v740 = collectV740Audit(" in verify_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -5951,7 +5951,7 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
         and '"Leaderboard(Partial)"' in state_src
         and "powerIntelCache.fsMap = {}" in destroy_block
         and "powerIntelCache.btMap = {}" in destroy_block
-        and "powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0 }" in destroy_block,
+        and "powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }" in destroy_block,
     )
 
     # 4. Radar & Survival Est. BT fallback
@@ -5964,19 +5964,19 @@ def test_v7_5_0_proximity_wake_dual_perch_and_hide_armor_intel() -> None:
     # 5. Verify v7.5.0 & version parity
     check(
         "v7.5.0 Release: Verify v7.5.0 button, v750 bucket & version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and "local function collectV750Audit(" in verify_src
         and "v750 = collectV750Audit(" in verify_src
         and "visitedZoneCount" in verify_src
         and "wakeProbeCount" in verify_src
         and "dualPerchUnsupported" in verify_src
         and "leaderboardBoardCounts" in verify_src
-        and "VERIFY_V796" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and "VERIFY_V797" in verify_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -6061,19 +6061,19 @@ def test_v7_6_0_immortal_zone9_shield_and_tight_blitz() -> None:
     # 5. Verify v7.6.0, v760 audit bucket & version parity
     check(
         "v7.6.0 Release: Verify v7.6.0 button, v760 bucket, immortalShieldZeroDeaths & version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and "local function collectV760Audit(" in verify_src
         and "v760 = collectV760Audit(" in verify_src
         and "immortalShieldZeroDeaths" in verify_src
         and "immortalShield" in verify_src
         and "tightBlitz" in verify_src
         and "armorCalibration" in verify_src
-        and "VERIFY_V796" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and "VERIFY_V797" in verify_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -6121,18 +6121,18 @@ def test_v7_7_0_apex_zero_death_and_unthrottled_prewarp() -> None:
     # 3. Verify v7.8.0 button, v770 audit bucket & version parity
     check(
         "v7.7.0 Release: Verify v7.8.0 button, v770 bucket & version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and "local function collectV770Audit(" in verify_src
         and "v770 = collectV770Audit(" in verify_src
         and "zeroDeathShield" in verify_src
         and "hyperBlitz" in verify_src
         and "frostWraithReadiness" in verify_src
-        and "VERIFY_V796" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and "VERIFY_V797" in verify_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -6187,17 +6187,17 @@ def test_v7_8_0_quad_farm_godmode_and_beam_dodge() -> None:
     # 4. Verify v7.8.0 button, sniperCatalog.zones fix, v780 bucket & version parity
     check(
         "v7.8.0 Release: Verify v7.8.0, sniperCatalog.zones fix, v780 bucket & version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and 'sniperCatalogCount = (type(catalog) == "table" and type(catalog.zones) == "table") and #catalog.zones or 0' in verify_src
         and "v780 = collectV780Audit(" in verify_src
         and "godmodeShield = {" in verify_src
         and "quadFarm = {" in verify_src
-        and "VERIFY_V796" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and "VERIFY_V797" in verify_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -6253,19 +6253,19 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
     # 4. Verify v7.9.2 button, v790 audit bucket & version parity
     check(
         "v7.9.2 Release: Verify v7.9.2 button, v790 audit bucket & version parity",
-        'Text = "Verify v7.9.6"' in tab_sys_src
+        'Text = "Verify v7.9.7"' in tab_sys_src
         and "v790 = collectV790Audit(" in verify_src
         and "sovereignShield = {" in verify_src
         and "blitzCycle = {" in verify_src
         and "skySiegeCooldownPerchAlt =" in verify_src
         and "uiDodgeCount =" in verify_src
         and "idleBtDipEnabled =" in verify_src
-        and "VERIFY_V796" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and "VERIFY_V797" in verify_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -6681,13 +6681,13 @@ def test_v7_9_1_hotfix_contracts() -> None:
         "v7.9.2 Release: zeroDamageMobs safeMult aligned & version parity across all entry files",
         "local safeMult = math.max(10, rh * 2.0)" in verify_src
         and "if zoneFs > 0 and liveBt > (zoneFs * safeMult) then" in verify_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and "VERIFY_V796" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src,
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and "VERIFY_V797" in verify_src
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src,
     )
 
 
@@ -6747,13 +6747,13 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
     # 4. Version parity v7.9.5
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src
-        and "VERIFY_V796" in verify_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src
+        and "VERIFY_V797" in verify_src,
     )
 
 
@@ -6817,14 +6817,14 @@ def test_v7_9_3_atomic_wake_sidestep_and_softdead() -> None:
     # 5. Version parity v7.9.5
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src
-        and "VERIFY_V796" in verify_src
-        and "VERIFY_V796_ERR" in verify_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src
+        and "VERIFY_V797" in verify_src
+        and "VERIFY_V797_ERR" in verify_src,
     )
 
 
@@ -6909,14 +6909,14 @@ def test_v7_9_4_smart_roi_active_tier_and_ui_clipping() -> None:
         "v7.9.5 Release: upgradeAllowed/longTermStat audit & version parity",
         "upgradeAllowed = upgradeSvc and safeCall(upgradeSvc.getAllowedStats) or nil" in verify_src
         and "longTermStat = questSvc and safeCall(questSvc.getUnderlyingLongTermStat) or nil" in verify_src
-        and '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src
-        and "VERIFY_V796" in verify_src
-        and "VERIFY_V796_ERR" in verify_src,
+        and '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src
+        and "VERIFY_V797" in verify_src
+        and "VERIFY_V797_ERR" in verify_src,
     )
 
 
@@ -6961,14 +6961,14 @@ def test_v7_9_5_special_npc_truthy_zero_fix() -> None:
     # 3. Version parity v7.9.5 across all 5 release files
     check(
         "v7.9.5 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src
-        and "VERIFY_V796" in verify_src
-        and "VERIFY_V796_ERR" in verify_src,
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src
+        and "VERIFY_V797" in verify_src
+        and "VERIFY_V797_ERR" in verify_src,
     )
 
 def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
@@ -7045,19 +7045,132 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
     # 5. Version parity v7.9.6 & zeroSafeZoneTraps verify telemetry
     check(
         "v7.9.6 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
-        '"version": "v7.9.6"' in build_src
-        and "Genesis Hub SPTS v7.9.6 initialized" in init_src
-        and 'or "v7.9.6"' in watcher_src
-        and 'or "v7.9.6"' in tab_sys_src
-        and 'Text = "Verify v7.9.6"' in tab_sys_src
-        and 'or "v7.9.6"' in verify_src
-        and "VERIFY_V796" in verify_src
-        and "VERIFY_V796_ERR" in verify_src
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src
+        and "VERIFY_V797" in verify_src
+        and "VERIFY_V797_ERR" in verify_src
         and "zeroSafeZoneTraps" in verify_src,
     )
 
+def test_v7_9_7_update_137_and_xmas_event() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+    tab_prog_src = (SPTS_SRC / "ui" / "tab_progression.lua").read_text(encoding="utf-8")
+    tab_cmd_src = (SPTS_SRC / "ui" / "tab_command.lua").read_text(encoding="utf-8")
+    tab_cb_src = (SPTS_SRC / "ui" / "tab_combat.lua").read_text(encoding="utf-8")
+    tab_sys_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    verify_src = (SPTS_SRC / "verify_v135.lua").read_text(encoding="utf-8")
+    build_src = (SPTS_DIR / "build.py").read_text(encoding="utf-8")
+
+    # 1. Registry v1.37 support
+    check(
+        "v7.9.7 Registry: getEventHub, isEventZone, EventHub.Sets merge, lowercase name, powerStat/powerVersus, isPaid & eventShop",
+        "function Registry.getEventHub()" in reg_src
+        and "entry.Name or entry.name" in reg_src
+        and "isEventZone = isEventZone" in reg_src
+        and "evSets[id] or evSets[tostring(id)]" in reg_src
+        and "isEventSet = isEventSet == true" in reg_src
+        and "meta.powerStat =" in reg_src
+        and "meta.powerVersus =" in reg_src
+        and "isPaid = isPaid" in reg_src
+        and "qEntry.Defeats" in reg_src
+        and "eventShop = eventShop" in reg_src,
+    )
+
+    # 2. State: STEADY_TOKEN_BURST_CAP 2500 & 4-board LB (tp/fs/bt/pp)
+    check(
+        "v7.9.7 State: STEADY_TOKEN_BURST_CAP=2500 and 4-board Leaderboard (tp/fs/bt/pp)",
+        "STEADY_TOKEN_BURST_CAP = 2500" in state_src
+        and "PsychicPowerLeaderBoardPart" in state_src
+        and "ppMap = {}" in state_src
+        and "boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }" in state_src
+        and "truegrinder" in state_src,
+    )
+
+    # 3. QuestService: skip paid quests, manual-only purchase helper, EventHub.Sets claim, targetQuestId
+    accept_fn = quest_src.split("function QuestService.acceptSpecialQuestNow()", 1)[1].split("function QuestService.claimSpecialQuestNow(", 1)[0]
+    step_auto_fn = quest_src.split("function QuestService.stepAuto()", 1)[1].split("function QuestService.destroy()", 1)[0]
+    check(
+        "v7.9.7 QuestService: skip paid quests in acceptSpecialQuestNow, manual-only purchaseSpecialNpcWithTimeCoins, Set 101 claim",
+        "q.isPaid ~= true" in accept_fn
+        and "function QuestService.purchaseSpecialNpcWithTimeCoins(npcKey)" in quest_src
+        and "purchaseSpecialNpcWithTimeCoins" not in step_auto_fn
+        and "purchaseSpecialNpcWithTimeCoins" not in combat_src
+        and "function QuestService.claimSpecialQuestNow(targetQuestId)" in quest_src
+        and "tryClaimSetTable(evSets, true)" in quest_src,
+    )
+
+    # 4. CombatService: Event Zone separation, powerStat/powerVersus, Sniper fix, Christmas Event Pilot
+    sniper_fn = combat_src.split("local function stepGlassCannonSniper(", 1)[1].split("function CombatService.getSniperStats()", 1)[0]
+    next_locked_fn = combat_src.split("function CombatService.getNextLockedZoneInfo()", 1)[1].split("function CombatService.getNextLockedZoneReadiness()", 1)[0]
+    check(
+        "v7.9.7 CombatService: Event Zone filter, powerStat/powerVersus, Sniper StreamingEnabled removal + 560 range, Xmas pilot",
+        "z.isEventZone ~= true" in next_locked_fn
+        and "meta.powerStat" in combat_src
+        and "meta.powerVersus" in combat_src
+        and "isStreamingEnabled()" not in sniper_fn
+        and "clickRange = 560" in combat_src
+        and "function CombatService.stepChristmasEventPilot()" in combat_src
+        and "function CombatService.getChristmasEventPilotStatus()" in combat_src
+        and 'setConfigAndSync("event_xmas_auto_enabled", false)' in combat_src,
+    )
+
+    # 5. TrainService: applyLegWeightNow spam fix & unloaded player theirMaxHp<=0 guard
+    apply_w_fn = train_src.split("function TrainService.applyLegWeightNow(", 1)[1].split("local function isCharAlive()", 1)[0]
+    prox_fn = train_src.split("local function checkProximityThreat()", 1)[1].split("function TrainService.stepBootAndNotices()", 1)[0]
+    check(
+        "v7.9.7 TrainService: applyLegWeightNow liveWeight==target fast-return & unloaded player guard in checkProximityThreat",
+        "(not forceZeroUnequip) and liveWeight == target" in apply_w_fn
+        and "appliedWeightIdx = liveWeight" in apply_w_fn
+        and "weightVerifyPending = nil" in apply_w_fn
+        and "theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil" in prox_fn,
+    )
+
+    # 6. Config, Init & UI tabs
+    retreat_block = tab_cb_src.split('hpRetreatDep:AddDropdown("cb_hp_retreat_mode"', 1)[1].split("Theme.addSlider(", 1)[0]
+    check(
+        "v7.9.7 Config/Init/UI: Xmas 1-Click Pilot controls, 8-button preset grid, clean cb_hp_retreat_mode dropdown",
+        "event_xmas_auto_enabled = false" in cfg_src
+        and "event_xmas_farm_armor = true" in cfg_src
+        and "_v797_hp_retreat_migrated = true" in cfg_src
+        and "CombatService.stepChristmasEventPilot" in init_src
+        and '"Auto Christmas Event (1-Click)"' in tab_prog_src
+        and '"Start Xmas"' in tab_prog_src
+        and '"Unlock 49 TC"' in tab_prog_src
+        and "Start Xmas Auto" in tab_prog_src
+        and "Unlock Krampus (49 TC)" in tab_prog_src
+        and '"Show Christmas 8-NPC Shop (Manual)"' in tab_prog_src
+        and 'id = "christmas_event"' in tab_cmd_src
+        and 'id = "zone10_sniper"' in tab_cmd_src
+        and '"SafeZone"' not in retreat_block,
+    )
+
+    # 7. Version parity v7.9.7 & v137 verify bucket
+    check(
+        "v7.9.7 Release: version parity across build.py, init.lua, watcher.lua, tab_system.lua & verify_v135.lua",
+        '"version": "v7.9.7"' in build_src
+        and "Genesis Hub SPTS v7.9.7 initialized" in init_src
+        and 'or "v7.9.7"' in watcher_src
+        and 'or "v7.9.7"' in tab_sys_src
+        and 'Text = "Verify v7.9.7"' in tab_sys_src
+        and 'or "v7.9.7"' in verify_src
+        and "VERIFY_V797" in verify_src
+        and "VERIFY_V797_ERR" in verify_src
+        and "v137 = v137Audit" in verify_src,
+    )
+
 def main() -> int:
-    print("=== Genesis Hub SPTS v7.9.6 & Universal Dumper v2 Stress Test ===")
+    print("=== Genesis Hub SPTS v7.9.7 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
     test_local_budgets()
     test_config_integrity()
@@ -7146,6 +7259,7 @@ def main() -> int:
     test_v7_9_4_smart_roi_active_tier_and_ui_clipping()
     test_v7_9_5_special_npc_truthy_zero_fix()
     test_v7_9_6_zero_safezone_traps_and_instant_hop()
+    test_v7_9_7_update_137_and_xmas_event()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

@@ -65,6 +65,10 @@ function TabCommand.resolveDecisionTrace()
     if State.isRollingPack == true then
         return "Rolling Gear Pack"
     end
+    if Config.get("event_xmas_auto_enabled") == true then
+        local pilot = CombatService.getChristmasEventPilotStatus()
+        return "Event Pilot > " .. tostring((type(pilot) == "table" and pilot.trace) or "Christmas Krampus")
+    end
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "")
     if mode == "Evade" then
@@ -899,6 +903,28 @@ local PRESET_PATCHES = {
             q_auto_index = true,
         },
     },
+    christmas_event = {
+        label = "Christmas Event",
+        icon = "flame",
+        patch = {
+            pause_all = false,
+            event_xmas_auto_enabled = true,
+            event_xmas_farm_armor = true,
+        },
+    },
+    zone10_sniper = {
+        label = "Zone 10 Sniper",
+        icon = "crosshair",
+        patch = {
+            pause_all = false,
+            tr_enabled = false,
+            cb_hunt_index_enabled = true,
+            cb_hunt_index_target = "Zone 10",
+            cb_glass_cannon_sniper = true,
+            cb_mob_auto_dodge = true,
+            surv_auto_invis = true,
+        },
+    },
     potato_stealth = {
         label = "Potato Stealth",
         icon = "cpu",
@@ -948,6 +974,8 @@ local function buildPresetSwitcher(ctx, tab)
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "bt_death", label = "BT Death-Train", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
         { id = "hunt_index", label = "Hunt Index", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "christmas_event", label = "Christmas Event", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "christmas_event") end },
+        { id = "zone10_sniper", label = "Zone 10 Sniper", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "zone10_sniper") end },
         { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
     }
     ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
