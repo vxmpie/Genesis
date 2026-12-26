@@ -16,8 +16,12 @@ from backend.core.config import CONFIG, CONFIG_LOCK, save_config
 from backend.core.events import add_event
 from backend.services.discord_notifier import NotificationEvent, notifier
 from backend.services.roblox_watchdog import (
+    DELTA_KEY_STATE_REMOTE_PATH,
+    DELTA_LICENSE_PATHS,
+    SPTS_DIAG_REMOTE_PATH,
     VALID_SERVER_MODES,
     build_roblox_launch_deeplink,
+    capture_device_screenshot_png,
     clear_watchdog_state,
     evaluate_presence_signal,
     get_watchdog_state,
@@ -26,12 +30,15 @@ from backend.services.roblox_watchdog import (
     mark_recovery_started,
     normalize_server_mode,
     pick_roblox_server_job_id,
+    probe_adb_file_stat,
     probe_device_net_bytes,
     probe_roblox_focus_and_display,
     probe_roblox_focused,
     probe_roblox_logcat_error,
     probe_roblox_pid,
     probe_screen_ocr_error,
+    read_adb_json_file,
+    sync_delta_key_state_to_device,
     update_watchdog_state,
 )
 from backend.services.telemetry import increment_watchdog_recovery, set_cached_top_processes
@@ -2172,22 +2179,299 @@ def evaluate_watchdog_device_sync(
     return "ok"
 
 
+def _format_remaining_short(seconds: int) -> str:
+    if seconds <= 0:
+        return "0m"
+    hours, rem = divmod(seconds, 3600)
+    mins = rem // 60
+    if hours > 0:
+        return f"{hours}h {mins}m"
+    return f"{mins}m"
+
+
+def probe_delta_key_and_script_heartbeat_sync(
+    adb: Path,
+    serial: str,
+    enum_idx: int,
+    now: float | None = None,
+    force: bool = False,
+) -> dict:
+    ts = now if now is not None else time.time()
+    slot_idx = resolve_instance_index_from_serial(serial, enum_idx)
+    st = get_watchdog_state(serial)
+
+    with CONFIG_LOCK:
+        mumu_cfg = CONFIG.get("mumu", {})
+        duration_sec = max(3600, int(mumu_cfg.get("delta_key_duration_seconds", 86400)))
+        warn_min = max(5, int(mumu_cfg.get("delta_key_warn_minutes", 45)))
+        script_dead_timeout_s = max(30, int(mumu_cfg.get("script_dead_timeout_seconds", 180)))
+        diag_interval_s = max(15, int(mumu_cfg.get("script_diag_check_interval_seconds", 60)))
+
+    if not force and st.last_diag_probe_at > 0 and (ts - st.last_diag_probe_at) < diag_interval_s:
+        return {
+            "skipped": True,
+            "delta_key_state": st.delta_key_state,
+            "delta_key_remaining_s": st.delta_key_remaining_s,
+            "delta_key_locked": st.delta_key_locked,
+            "script_diag_age_s": st.script_diag_age_s,
+            "script_diag_stale": st.script_diag_stale,
+        }
+
+    # --- Part A: Zero-Touch Delta Key Sync & Warning ---
+    newest_license_mtime = 0
+    for lic_path in DELTA_LICENSE_PATHS:
+        lic_mtime, _lic_size = probe_adb_file_stat(adb, serial, lic_path)
+        if lic_mtime is not None and lic_mtime > newest_license_mtime:
+            newest_license_mtime = lic_mtime
+
+    renewed_at = st.delta_key_renewed_at
+    expires_at = st.delta_key_expires_at
+    key_source = st.delta_key_source
+    last_warn_exp = st.last_key_warn_expires_at
+    last_exp_exp = st.last_key_expired_expires_at
+
+    should_check_state_file = (
+        force
+        or expires_at <= 0
+        or (newest_license_mtime > 0 and newest_license_mtime != st.last_license_mtime)
+    )
+    if should_check_state_file:
+        existing = read_adb_json_file(adb, serial, DELTA_KEY_STATE_REMOTE_PATH)
+        existing_renewed = 0
+        existing_expires = 0
+        existing_source = "device_state"
+        if isinstance(existing, dict):
+            try:
+                existing_renewed = int(existing.get("renewedAt") or 0)
+            except (TypeError, ValueError):
+                existing_renewed = 0
+            try:
+                existing_expires = int(existing.get("expiresAt") or 0)
+            except (TypeError, ValueError):
+                existing_expires = 0
+            raw_src = existing.get("source")
+            if isinstance(raw_src, str) and raw_src.strip():
+                existing_source = raw_src.strip()
+            if existing_renewed > 0 and existing_expires <= 0:
+                existing_expires = existing_renewed + duration_sec
+
+        if newest_license_mtime > 0 and (existing is None or newest_license_mtime > existing_renewed):
+            ok, pushed = sync_delta_key_state_to_device(
+                adb,
+                serial,
+                newest_license_mtime,
+                duration_sec=duration_sec,
+                source="adb_license_mtime",
+                now=ts,
+            )
+            if ok:
+                renewed_at = int(pushed["renewedAt"])
+                expires_at = int(pushed["expiresAt"])
+                key_source = str(pushed["source"])
+            elif existing_expires > 0:
+                renewed_at = existing_renewed
+                expires_at = existing_expires
+                key_source = existing_source
+        elif existing_expires > 0:
+            renewed_at = existing_renewed
+            expires_at = existing_expires
+            key_source = existing_source
+
+    lock_buffer_s = 30 * 60
+    warn_buffer_s = warn_min * 60
+    if expires_at > 0:
+        remaining_s: int | None = expires_at - int(ts)
+        key_locked = remaining_s <= lock_buffer_s
+        if remaining_s <= 0:
+            key_state = "expired"
+        elif key_locked:
+            key_state = "locked"
+        elif remaining_s <= warn_buffer_s:
+            key_state = "warning"
+        else:
+            key_state = "armed"
+    else:
+        remaining_s = None
+        key_locked = False
+        key_state = "untracked"
+
+    if expires_at > 0 and remaining_s is not None:
+        if 0 < remaining_s <= warn_buffer_s and last_warn_exp != expires_at:
+            last_warn_exp = expires_at
+            rem_label = _format_remaining_short(remaining_s)
+            fortress_label = "ACTIVE (No-Hop Locked)" if key_locked else "ARMED (locks at 30m)"
+            add_event(
+                "warning",
+                f"Delta Key Warning: Instance {slot_idx} ({serial}) has {rem_label} remaining [Key-Lock {fortress_label}]",
+            )
+            notifier.notify_sync(
+                NotificationEvent(
+                    event_type="delta_key_alert",
+                    severity="warning",
+                    title="Delta Key Expiring Soon",
+                    description=(
+                        f"Instance {slot_idx} ({serial}) Delta key has {rem_label} remaining.\n"
+                        f"Key-Lock Fortress status: {fortress_label}."
+                    ),
+                    dedupe_key=f"delta_key_warn:{slot_idx}:{expires_at}",
+                    fields=[
+                        {"name": "Instance", "value": f"Instance {slot_idx} ({serial})", "inline": True},
+                        {"name": "Remaining", "value": rem_label, "inline": True},
+                        {"name": "Key-Lock Fortress", "value": fortress_label, "inline": True},
+                    ],
+                )
+            )
+        elif remaining_s <= 0 and last_exp_exp != expires_at:
+            last_exp_exp = expires_at
+            add_event(
+                "warning",
+                f"Delta Key Expired: Instance {slot_idx} ({serial}) key reached 0m (Key-Lock Fortress holding session)",
+            )
+            notifier.notify_sync(
+                NotificationEvent(
+                    event_type="delta_key_alert",
+                    severity="critical",
+                    title="Delta Key Expired",
+                    description=(
+                        f"Instance {slot_idx} ({serial}) Delta key timer reached 0m.\n"
+                        f"Key-Lock Fortress is active to block server hops until renewed."
+                    ),
+                    dedupe_key=f"delta_key_expired:{slot_idx}:{expires_at}",
+                    fields=[
+                        {"name": "Instance", "value": f"Instance {slot_idx} ({serial})", "inline": True},
+                        {"name": "State", "value": "Expired (Locked)", "inline": True},
+                        {"name": "Source", "value": key_source, "inline": True},
+                    ],
+                )
+            )
+
+    # --- Part B: Script-Dead Heartbeat Guard & Screenshot Alert ---
+    diag_mtime, _diag_size = probe_adb_file_stat(adb, serial, SPTS_DIAG_REMOTE_PATH)
+    diag_age_s: int | None = None
+    diag_stale = st.script_diag_stale
+    diag_last_mtime = st.script_diag_last_mtime
+    last_dead_alert_at = st.last_script_dead_alert_at
+
+    if diag_mtime is not None:
+        diag_last_mtime = diag_mtime
+        diag_age_s = max(0, int(ts) - diag_mtime)
+        if diag_age_s >= script_dead_timeout_s:
+            if st.state not in ("grace_period", "recovering", "process_dead", "unfocused"):
+                pid_out = probe_roblox_pid(adb, serial)
+                if pid_out:
+                    is_focused, display_id = probe_roblox_focus_and_display(adb, serial)
+                    if is_focused:
+                        diag_stale = True
+                        if (ts - last_dead_alert_at) >= 900.0:
+                            last_dead_alert_at = ts
+                            png_bytes = capture_device_screenshot_png(
+                                adb, serial, display_id=display_id
+                            )
+                            age_label = _format_remaining_short(diag_age_s) if diag_age_s >= 60 else f"{diag_age_s}s"
+                            add_event(
+                                "warning",
+                                f"Script Heartbeat Stale: Instance {slot_idx} ({serial}) spts_diag.json age {diag_age_s}s",
+                            )
+                            notifier.notify_sync(
+                                NotificationEvent(
+                                    event_type="script_dead",
+                                    severity="critical",
+                                    title="Roblox Script Heartbeat Dead",
+                                    description=(
+                                        f"Instance {slot_idx} ({serial}) has Roblox focused, but "
+                                        f"spts_diag.json has not updated for {diag_age_s}s ({age_label})."
+                                    ),
+                                    dedupe_key=f"script_dead:{slot_idx}",
+                                    fields=[
+                                        {"name": "Instance", "value": f"Instance {slot_idx} ({serial})", "inline": True},
+                                        {"name": "Diag Age", "value": f"{diag_age_s}s", "inline": True},
+                                        {"name": "Threshold", "value": f"{script_dead_timeout_s}s", "inline": True},
+                                    ],
+                                    attachment_png=png_bytes,
+                                    attachment_filename=f"mumu_slot{slot_idx}_script_dead.png",
+                                )
+                            )
+        else:
+            if st.script_diag_stale:
+                diag_stale = False
+                add_event(
+                    "system",
+                    f"Script Heartbeat Recovered: Instance {slot_idx} ({serial}) spts_diag.json age {diag_age_s}s",
+                )
+                notifier.notify_sync(
+                    NotificationEvent(
+                        event_type="script_dead",
+                        severity="recovery",
+                        title="Roblox Script Heartbeat Recovered",
+                        description=(
+                            f"Instance {slot_idx} ({serial}) spts_diag.json resumed updating "
+                            f"(age {diag_age_s}s)."
+                        ),
+                        dedupe_key=f"script_dead_recovery:{slot_idx}",
+                        fields=[
+                            {"name": "Instance", "value": f"Instance {slot_idx} ({serial})", "inline": True},
+                            {"name": "Diag Age", "value": f"{diag_age_s}s", "inline": True},
+                        ],
+                    )
+                )
+            else:
+                diag_stale = False
+    else:
+        diag_stale = False
+        diag_last_mtime = 0
+
+    update_watchdog_state(
+        serial,
+        delta_key_state=key_state,
+        delta_key_remaining_s=remaining_s,
+        delta_key_renewed_at=renewed_at,
+        delta_key_expires_at=expires_at,
+        delta_key_locked=key_locked,
+        delta_key_source=key_source,
+        script_diag_age_s=diag_age_s,
+        script_diag_stale=diag_stale,
+        script_diag_last_mtime=diag_last_mtime,
+        last_diag_probe_at=ts,
+        last_license_mtime=newest_license_mtime or st.last_license_mtime,
+        last_key_warn_expires_at=last_warn_exp,
+        last_key_expired_expires_at=last_exp_exp,
+        last_script_dead_alert_at=last_dead_alert_at,
+    )
+
+    return {
+        "skipped": False,
+        "slot_idx": slot_idx,
+        "delta_key_state": key_state,
+        "delta_key_remaining_s": remaining_s,
+        "delta_key_renewed_at": renewed_at,
+        "delta_key_expires_at": expires_at,
+        "delta_key_locked": key_locked,
+        "delta_key_source": key_source,
+        "script_diag_age_s": diag_age_s,
+        "script_diag_stale": diag_stale,
+        "script_diag_last_mtime": diag_last_mtime,
+    }
+
+
 async def mumu_game_watchdog_loop() -> None:
     await asyncio.sleep(20)
     while True:
         try:
             mumu_cfg = CONFIG.get("mumu", {})
-            if mumu_cfg.get("auto_reconnect", True):
-                adb = await asyncio.to_thread(find_mumu_adb)
-                if adb:
-                    await asyncio.to_thread(ensure_mumu_adb_connected, adb)
-                    devices = await asyncio.to_thread(get_mumu_adb_devices)
-                    devices = filter_canonical_watchdog_devices(devices)
-                    for enum_idx, serial in enumerate(devices, 1):
-                        await asyncio.to_thread(evaluate_watchdog_device_sync, adb, serial, enum_idx)
-            else:
+            auto_reconnect = bool(mumu_cfg.get("auto_reconnect", True))
+            if not auto_reconnect:
                 _mumu_consecutive_idle.clear()
-                clear_watchdog_state()
+            adb = await asyncio.to_thread(find_mumu_adb)
+            if adb:
+                await asyncio.to_thread(ensure_mumu_adb_connected, adb)
+                devices = await asyncio.to_thread(get_mumu_adb_devices)
+                devices = filter_canonical_watchdog_devices(devices)
+                for enum_idx, serial in enumerate(devices, 1):
+                    if auto_reconnect:
+                        await asyncio.to_thread(evaluate_watchdog_device_sync, adb, serial, enum_idx)
+                    await asyncio.to_thread(
+                        probe_delta_key_and_script_heartbeat_sync, adb, serial, enum_idx
+                    )
             interval = int(mumu_cfg.get("check_interval_seconds", 20))
             await asyncio.sleep(max(15, interval))
         except asyncio.CancelledError:

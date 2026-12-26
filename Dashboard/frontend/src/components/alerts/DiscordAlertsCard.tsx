@@ -63,6 +63,11 @@ const CRITICAL_TOGGLES: readonly ToggleMeta[] = [
     label: 'Network Outage',
     desc: 'Watchdog disconnect and recovery reports',
   },
+  {
+    key: 'notify_on_script_dead',
+    label: 'Script Dead + Screenshot',
+    desc: 'Critical alert with MuMu PNG when spts_diag.json stalls',
+  },
 ];
 
 const OPS_TOGGLES: readonly ToggleMeta[] = [
@@ -70,6 +75,11 @@ const OPS_TOGGLES: readonly ToggleMeta[] = [
     key: 'notify_on_watchdog_recovery',
     label: 'Watchdog Recovery',
     desc: 'Roblox relaunch / disconnect recovery',
+  },
+  {
+    key: 'notify_on_delta_key_alert',
+    label: 'Delta Key Expiry',
+    desc: 'Warning at <=45m and critical alert at expiry',
   },
   {
     key: 'notify_on_drift',
@@ -254,6 +264,8 @@ const DiscordAlertsForm: React.FC<DiscordAlertsCardProps> = ({
       notify_on_tunnel_change: getToggleValue('notify_on_tunnel_change'),
       notify_on_net_outage: getToggleValue('notify_on_net_outage'),
       notify_on_auto_clean: getToggleValue('notify_on_auto_clean'),
+      notify_on_delta_key_alert: getToggleValue('notify_on_delta_key_alert'),
+      notify_on_script_dead: getToggleValue('notify_on_script_dead'),
     };
 
     if (trimmedWebhook) payload.discord_webhook_url = trimmedWebhook;

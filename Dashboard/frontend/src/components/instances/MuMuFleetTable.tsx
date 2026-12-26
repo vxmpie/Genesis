@@ -65,6 +65,68 @@ function renderServerModeBadge(mode?: ServerJoinMode): React.ReactNode {
   );
 }
 
+function formatCompactDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  if (hours > 0) return `${hours}h${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${safe}s`;
+}
+
+function renderDeltaKeyBadge(ws?: WatchdogStatus): React.ReactNode {
+  const dk = ws?.delta_key;
+  if (!dk || dk.state === 'untracked') return null;
+
+  const title = `Delta Key (${dk.source || 'tracked'})`;
+  if (dk.state === 'expired' || (dk.remaining_s !== null && dk.remaining_s <= 0)) {
+    return (
+      <StatusBadge tone="danger" title={title}>
+        Key Expired
+      </StatusBadge>
+    );
+  }
+  const remText = dk.remaining_s !== null ? formatCompactDuration(dk.remaining_s) : '--';
+  if (dk.state === 'locked' || dk.locked) {
+    return (
+      <StatusBadge tone="warn" title={`${title} | Key-Lock Fortress active`}>
+        {`Key-Lock ${remText}`}
+      </StatusBadge>
+    );
+  }
+  if (dk.state === 'warning') {
+    return (
+      <StatusBadge tone="warn" title={`${title} | Expiring soon`}>
+        {`Key ${remText}`}
+      </StatusBadge>
+    );
+  }
+  return (
+    <StatusBadge tone="ok" title={title}>
+      {`Key ${remText}`}
+    </StatusBadge>
+  );
+}
+
+function renderScriptHeartbeatBadge(ws?: WatchdogStatus): React.ReactNode {
+  const hb = ws?.script_heartbeat;
+  if (!hb || hb.age_s === null || hb.age_s === undefined) return null;
+
+  if (hb.stale) {
+    return (
+      <StatusBadge tone="danger" title={`spts_diag.json stale (${hb.age_s}s)`}>
+        {`Script Stale ${formatCompactDuration(hb.age_s)}`}
+      </StatusBadge>
+    );
+  }
+  const ageText = hb.age_s < 60 ? `${hb.age_s}s` : formatCompactDuration(hb.age_s);
+  return (
+    <StatusBadge tone={hb.age_s <= 120 ? 'ok' : 'muted'} title={`spts_diag.json age ${hb.age_s}s`}>
+      {`Diag ${ageText}`}
+    </StatusBadge>
+  );
+}
+
 function renderWatchdogBadge(ws?: WatchdogStatus): React.ReactNode {
   if (!ws) return null;
   switch (ws.state) {
@@ -165,7 +227,7 @@ export const MuMuFleetTable: React.FC<MuMuFleetTableProps> = ({
             }`}
           />
           <div className="min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
+            <div className="flex items-center flex-wrap gap-1.5 min-w-0">
               <span
                 className={`text-xs font-sans font-medium truncate ${
                   rejoinOff ? 'opacity-70' : ''
@@ -178,6 +240,8 @@ export const MuMuFleetTable: React.FC<MuMuFleetTableProps> = ({
               </StatusBadge>
               {renderServerModeBadge(dev.server_mode)}
               {!rejoinOff && renderWatchdogBadge(dev.watchdog_status)}
+              {renderDeltaKeyBadge(dev.watchdog_status)}
+              {renderScriptHeartbeatBadge(dev.watchdog_status)}
               {rejoinOff && <StatusBadge tone="muted">Rejoin off</StatusBadge>}
             </div>
             <div className="flex items-center flex-wrap gap-2 text-[10px] font-mono text-ops-muted mt-0.5">

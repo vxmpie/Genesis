@@ -5,6 +5,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -31,6 +32,8 @@ EVENT_ICON_SHORTCODES: dict[str, str] = {
     "drift": ":shield:",
     "net_outage": ":white_check_mark:",
     "auto_clean": ":broom:",
+    "delta_key_alert": ":key:",
+    "script_dead": ":rotating_light:",
     "test": ":wrench:",
 }
 
@@ -44,6 +47,8 @@ EVENT_TOGGLE_MAP: dict[str, str] = {
     "tunnel_change": "notify_on_tunnel_change",
     "net_outage": "notify_on_net_outage",
     "auto_clean": "notify_on_auto_clean",
+    "delta_key_alert": "notify_on_delta_key_alert",
+    "script_dead": "notify_on_script_dead",
 }
 
 
@@ -79,6 +84,8 @@ class NotificationEvent:
     bypass_cooldown: bool = False
     bypass_toggle: bool = False
     timestamp_utc: str = field(default_factory=_utc_iso_now)
+    attachment_png: bytes | None = None
+    attachment_filename: str = ""
 
 
 def build_embed_payload(event: NotificationEvent) -> dict:
@@ -94,19 +101,79 @@ def build_embed_payload(event: NotificationEvent) -> dict:
     formatted_title = base_title if base_title.startswith(":") else f"{icon} {base_title}"
 
     host_label = socket.gethostname()
-    return {
-        "username": "Genesis Operations Core",
-        "embeds": [
-            {
-                "title": formatted_title,
-                "description": event.description,
-                "color": color,
-                "fields": event.fields,
-                "footer": {"text": f"Genesis Core | Host: {host_label}"},
-                "timestamp": event.timestamp_utc,
-            }
-        ],
+    embed: dict = {
+        "title": formatted_title,
+        "description": event.description,
+        "color": color,
+        "fields": event.fields,
+        "footer": {"text": f"Genesis Core | Host: {host_label}"},
+        "timestamp": event.timestamp_utc,
     }
+    payload: dict = {
+        "username": "Genesis Operations Core",
+        "embeds": [embed],
+    }
+    if event.attachment_png:
+        fname = (event.attachment_filename or "mumu_alert.png").replace('"', "").replace("\r", "").replace("\n", "")
+        embed["image"] = {"url": f"attachment://{fname}"}
+        payload["attachments"] = [{"id": 0, "filename": fname}]
+    return payload
+
+
+def encode_webhook_multipart(payload: dict, file_bytes: bytes, filename: str) -> tuple[bytes, str]:
+    safe_name = (filename or "mumu_alert.png").replace('"', "").replace("\r", "").replace("\n", "")
+    boundary = f"----GenesisWebhook{uuid.uuid4().hex}"
+    parts: list[bytes] = []
+    parts.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="payload_json"\r\n'
+            f"Content-Type: application/json\r\n\r\n"
+        ).encode("utf-8")
+        + json.dumps(payload).encode("utf-8")
+        + b"\r\n"
+    )
+    parts.append(
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="files[0]"; filename="{safe_name}"\r\n'
+            f"Content-Type: image/png\r\n\r\n"
+        ).encode("utf-8")
+        + file_bytes
+        + b"\r\n"
+    )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _default_multipart_http_sender(
+    webhook_url: str,
+    payload: dict,
+    file_bytes: bytes,
+    filename: str,
+) -> tuple[int, dict[str, str], str]:
+    body, content_type = encode_webhook_multipart(payload, file_bytes, filename)
+    req = urllib.request.Request(
+        webhook_url,
+        data=body,
+        headers={
+            "Content-Type": content_type,
+            "User-Agent": "Genesis-Operations-Core/3.1",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            headers = {k.lower(): v for k, v in resp.headers.items()}
+            resp_body = resp.read().decode("utf-8", errors="ignore")
+            return resp.status, headers, resp_body
+    except urllib.error.HTTPError as http_err:
+        headers = {k.lower(): v for k, v in http_err.headers.items()} if http_err.headers else {}
+        resp_body = http_err.read().decode("utf-8", errors="ignore") if http_err.fp else ""
+        return http_err.code, headers, resp_body
+    except Exception as exc:
+        return 0, {}, str(exc)
 
 
 def _default_http_sender(webhook_url: str, payload: dict) -> tuple[int, dict[str, str], str]:
@@ -161,9 +228,11 @@ class DiscordNotifier:
         sleep_fn: Callable[[float], Awaitable[None]] | None = None,
         retry_base_delay: float = 1.0,
         max_attempts: int = 3,
+        multipart_sender: Callable[[str, dict, bytes, str], tuple[int, dict[str, str], str]] | None = None,
     ) -> None:
         self._config_provider = config_provider or (lambda: CONFIG)
         self._http_sender = http_sender or _default_http_sender
+        self._multipart_sender = multipart_sender or _default_multipart_http_sender
         self._event_logger = event_logger or add_event
         self._broadcaster = broadcaster or broadcast_payload_threadsafe
         self._clock = clock or time.time
@@ -312,11 +381,19 @@ class DiscordNotifier:
         payload = build_embed_payload(event)
         last_status = 0
         last_error = ""
+        has_png = bool(event.attachment_png)
+        fname = (event.attachment_filename or "mumu_alert.png").replace('"', "").replace("\r", "").replace("\n", "")
 
         for attempt in range(1, self._max_attempts + 1):
-            status_code, headers, body = await asyncio.to_thread(
-                self._http_sender, webhook_url, payload
-            )
+            if has_png:
+                assert event.attachment_png is not None
+                status_code, headers, body = await asyncio.to_thread(
+                    self._multipart_sender, webhook_url, payload, event.attachment_png, fname
+                )
+            else:
+                status_code, headers, body = await asyncio.to_thread(
+                    self._http_sender, webhook_url, payload
+                )
             last_status = status_code
 
             if 200 <= status_code < 300:

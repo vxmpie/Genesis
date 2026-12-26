@@ -118,6 +118,21 @@ export interface GamePreset {
   name: string;
 }
 
+export interface DeltaKeyTelemetry {
+  state: 'untracked' | 'armed' | 'warning' | 'locked' | 'expired' | string;
+  remaining_s: number | null;
+  renewed_at: number;
+  expires_at: number;
+  locked: boolean;
+  source: string;
+}
+
+export interface ScriptHeartbeatTelemetry {
+  age_s: number | null;
+  stale: boolean;
+  last_mtime: number;
+}
+
 export interface WatchdogStatus {
   state:
     | 'healthy'
@@ -137,6 +152,8 @@ export interface WatchdogStatus {
   consecutive_failures?: number;
   last_recovery_reason?: string;
   last_recovery_at?: number;
+  delta_key?: DeltaKeyTelemetry;
+  script_heartbeat?: ScriptHeartbeatTelemetry;
 }
 
 export interface MuMuDevice {
@@ -581,7 +598,9 @@ export type AlertToggleKey =
   | 'notify_on_drift'
   | 'notify_on_tunnel_change'
   | 'notify_on_net_outage'
-  | 'notify_on_auto_clean';
+  | 'notify_on_auto_clean'
+  | 'notify_on_delta_key_alert'
+  | 'notify_on_script_dead';
 
 export interface AlertsStatus {
   discord_webhook_configured: boolean;
@@ -606,6 +625,8 @@ export interface AlertsStatus {
   notify_on_tunnel_change: boolean;
   notify_on_net_outage: boolean;
   notify_on_auto_clean: boolean;
+  notify_on_delta_key_alert: boolean;
+  notify_on_script_dead: boolean;
   queue_size: number;
   delivered_count: number;
   failed_count: number;
@@ -666,6 +687,8 @@ export interface AlertsConfigUpdatePayload {
   notify_on_tunnel_change?: boolean;
   notify_on_net_outage?: boolean;
   notify_on_auto_clean?: boolean;
+  notify_on_delta_key_alert?: boolean;
+  notify_on_script_dead?: boolean;
 }
 
 export type TunnelStatusCode =
@@ -778,6 +801,8 @@ export interface ClientConfig {
     notify_on_tunnel_change: boolean;
     notify_on_net_outage: boolean;
     notify_on_auto_clean: boolean;
+    notify_on_delta_key_alert: boolean;
+    notify_on_script_dead: boolean;
   };
   tunnel: {
     provider: string;

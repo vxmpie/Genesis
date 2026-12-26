@@ -1,7 +1,9 @@
 import copy
 import json
 import os
+import posixpath
 import re
+import shlex
 import subprocess
 import tempfile
 import threading
@@ -16,6 +18,13 @@ from typing import Callable
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _PRESENCE_STALE_SECONDS = 60.0
 _NET_STALL_DELTA_BYTES = 4096
+
+DELTA_LICENSE_PATHS: tuple[str, ...] = (
+    "/storage/emulated/0/Delta/Internals/Cache/.license",
+    "/storage/emulated/0/Delta/Internals/Cache/license",
+)
+DELTA_KEY_STATE_REMOTE_PATH = "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/delta_key_state.json"
+SPTS_DIAG_REMOTE_PATH = "/storage/emulated/0/Delta/Workspace/GenesisHub/diagnostics/spts_diag.json"
 
 VALID_SERVER_MODES: tuple[str, ...] = ("normal", "low_pop", "high_pop", "low_ping")
 _JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
@@ -139,6 +148,20 @@ class WatchdogInstanceState:
     last_recovery_reason: str = ""
     ticks_since_ocr: int = 0
     ocr_excerpt: str = ""
+    delta_key_state: str = "untracked"
+    delta_key_remaining_s: int | None = None
+    delta_key_renewed_at: int = 0
+    delta_key_expires_at: int = 0
+    delta_key_locked: bool = False
+    delta_key_source: str = "untracked"
+    script_diag_age_s: int | None = None
+    script_diag_stale: bool = False
+    script_diag_last_mtime: int = 0
+    last_diag_probe_at: float = 0.0
+    last_license_mtime: int = 0
+    last_key_warn_expires_at: int = 0
+    last_key_expired_expires_at: int = 0
+    last_script_dead_alert_at: float = 0.0
 
 
 _watchdog_states: dict[str, WatchdogInstanceState] = {}
@@ -182,6 +205,19 @@ def get_watchdog_status_for_slot(
                 "consecutive_failures": 0,
                 "last_recovery_reason": "",
                 "last_recovery_at": 0.0,
+                "delta_key": {
+                    "state": "untracked",
+                    "remaining_s": None,
+                    "renewed_at": 0,
+                    "expires_at": 0,
+                    "locked": False,
+                    "source": "untracked",
+                },
+                "script_heartbeat": {
+                    "age_s": None,
+                    "stale": False,
+                    "last_mtime": 0,
+                },
             }
         grace_rem = max(0, int(round(st.grace_until - ts))) if st.grace_until > ts else 0
         return {
@@ -192,6 +228,19 @@ def get_watchdog_status_for_slot(
             "consecutive_failures": st.consecutive_failures,
             "last_recovery_reason": st.last_recovery_reason,
             "last_recovery_at": st.last_recovery_at,
+            "delta_key": {
+                "state": st.delta_key_state,
+                "remaining_s": st.delta_key_remaining_s,
+                "renewed_at": st.delta_key_renewed_at,
+                "expires_at": st.delta_key_expires_at,
+                "locked": st.delta_key_locked,
+                "source": st.delta_key_source,
+            },
+            "script_heartbeat": {
+                "age_s": st.script_diag_age_s,
+                "stale": st.script_diag_stale,
+                "last_mtime": st.script_diag_last_mtime,
+            },
         }
 
 
@@ -636,6 +685,153 @@ def probe_screen_ocr_error(
     if not fallback_png:
         return (False, None, "")
     return parse_ocr_disconnect_text(_run_winrt_ocr_on_png(fallback_png))
+
+
+# --- Delta Key & Script Heartbeat ADB Helpers ---
+def probe_adb_file_stat(
+    adb: Path,
+    serial: str,
+    remote_path: str,
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> tuple[int | None, int | None]:
+    exec_fn = runner or subprocess.run
+    quoted_path = shlex.quote(remote_path)
+    try:
+        res = exec_fn(
+            [str(adb), "-s", serial, "shell", f"stat -c '%Y %s' {quoted_path}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return (None, None)
+
+    if res.returncode != 0 or not res.stdout:
+        return (None, None)
+
+    parts = res.stdout.strip().split()
+    if len(parts) < 2:
+        return (None, None)
+    try:
+        epoch_mtime = int(parts[0])
+        byte_size = int(parts[1])
+    except ValueError:
+        return (None, None)
+    if epoch_mtime <= 0 or byte_size < 0:
+        return (None, None)
+    return (epoch_mtime, byte_size)
+
+
+def read_adb_json_file(
+    adb: Path,
+    serial: str,
+    remote_path: str,
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> dict | None:
+    exec_fn = runner or subprocess.run
+    quoted_path = shlex.quote(remote_path)
+    try:
+        res = exec_fn(
+            [str(adb), "-s", serial, "shell", f"cat {quoted_path}"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+
+    if res.returncode != 0 or not res.stdout or not res.stdout.strip():
+        return None
+
+    try:
+        parsed = json.loads(res.stdout)
+    except (ValueError, json.JSONDecodeError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def sync_delta_key_state_to_device(
+    adb: Path,
+    serial: str,
+    renewed_at: int,
+    duration_sec: int = 86400,
+    source: str = "adb_license_mtime",
+    now: float | None = None,
+    runner: Callable[..., subprocess.CompletedProcess] | None = None,
+) -> tuple[bool, dict]:
+    exec_fn = runner or subprocess.run
+    ts_int = int(now if now is not None else time.time())
+    renewed_int = int(renewed_at)
+    dur_int = max(3600, min(86400 * 7, int(duration_sec)))
+    payload = {
+        "version": 1,
+        "renewedAt": renewed_int,
+        "expiresAt": renewed_int + dur_int,
+        "durationSec": dur_int,
+        "source": str(source or "adb_license_mtime"),
+        "updatedAt": ts_int,
+    }
+    remote_dir = posixpath.dirname(DELTA_KEY_STATE_REMOTE_PATH)
+    tmp_path: Path | None = None
+    try:
+        exec_fn(
+            [str(adb), "-s", serial, "shell", f"mkdir -p {shlex.quote(remote_dir)}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            suffix=".json",
+            delete=False,
+        ) as tf:
+            json.dump(payload, tf, indent=2, ensure_ascii=True)
+            tf.write("\n")
+            tmp_path = Path(tf.name)
+
+        res = exec_fn(
+            [str(adb), "-s", serial, "push", str(tmp_path), DELTA_KEY_STATE_REMOTE_PATH],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        return (res.returncode == 0, payload)
+    except (subprocess.SubprocessError, OSError):
+        return (False, payload)
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def capture_device_screenshot_png(
+    adb: Path,
+    serial: str,
+    display_id: int | None = None,
+) -> bytes | None:
+    if display_id is not None:
+        sf_id = resolve_surfaceflinger_display_id(adb, serial, display_id)
+        if sf_id:
+            targeted = _capture_screencap_png(adb, serial, sf_id=sf_id)
+            if targeted and targeted.startswith(b"\x89PNG"):
+                return targeted
+
+    fallback = _capture_screencap_png(adb, serial, sf_id=None)
+    if fallback and fallback.startswith(b"\x89PNG"):
+        return fallback
+    return None
 
 
 # --- Server Join Mode & Deeplink Helpers ---

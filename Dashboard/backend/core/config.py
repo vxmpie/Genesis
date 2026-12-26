@@ -41,6 +41,8 @@ DEFAULT_ALERTS_CONFIG: dict = {
     "notify_on_tunnel_change": True,
     "notify_on_net_outage": True,
     "notify_on_auto_clean": True,
+    "notify_on_delta_key_alert": True,
+    "notify_on_script_dead": True,
 }
 
 ALERT_TOGGLE_KEYS = (
@@ -53,6 +55,8 @@ ALERT_TOGGLE_KEYS = (
     "notify_on_tunnel_change",
     "notify_on_net_outage",
     "notify_on_auto_clean",
+    "notify_on_delta_key_alert",
+    "notify_on_script_dead",
 )
 
 DEFAULT_CONFIG: dict = {
@@ -94,6 +98,10 @@ DEFAULT_CONFIG: dict = {
         "ocr_safety_interval_ticks": 4,
         "max_consecutive_failures": 3,
         "repeated_failure_backoff_seconds": 180,
+        "delta_key_duration_seconds": 86400,
+        "delta_key_warn_minutes": 45,
+        "script_dead_timeout_seconds": 180,
+        "script_diag_check_interval_seconds": 60,
     },
     "metrics": {"update_interval_ms": 1000, "history_length": 60},
     "maintenance": {
