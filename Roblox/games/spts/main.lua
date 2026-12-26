@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.6",
-    commit = "b3dee3e",
-    builtAt = "2026-12-26 09:38",
+    version = "v7.9.7",
+    commit = "bc31f12",
+    builtAt = "2026-12-27 02:01",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "bc31f12", date = "2026-12-27", message = "feat(spts): v7.9.7 Update 1.37 support, Auto Christmas Event, Zone 10 sniper fix & weight/hop purge" },
+        { hash = "ab6cb06", date = "2026-12-26", message = "build(spts): bundle v7.9.6 main.lua (b3dee3e)" },
         { hash = "b3dee3e", date = "2026-12-26", message = "fix(spts): v7.9.6 zero automated SafeZone traps, instant direct hop, and full MaxHP baseline" },
         { hash = "301ff36", date = "2026-12-25", message = "fix(watchdog): guard non-elevated startup and surface ADB WinError 740" },
         { hash = "058d46f", date = "2026-12-24", message = "chore(spts): rebuild main.lua for v7.9.5 (8d5998b)" },
         { hash = "8d5998b", date = "2026-12-24", message = "fix(spts): fix Special NPC Talk truthy-0 bug and bump to v7.9.5" },
         { hash = "de1275d", date = "2026-12-22", message = "chore(spts): rebuild v7.9.4 bundle" },
         { hash = "2a15c21", date = "2026-12-22", message = "fix(spts): v7.9.4 active-tier smart ROI, special-quest longTerm, clipped bars and next-x2 ETA" },
-        { hash = "badaf86", date = "2026-12-21", message = "chore(spts): rebuild main.lua bundle for v7.9.3" },
-        { hash = "ba337f8", date = "2026-12-21", message = "fix(spts): v7.9.3 wake guard, bidirectional respawn, phantom sidestep & soft-dead fixes" },
     },
 }
 end
@@ -10786,6 +10786,8 @@ local DEFAULTS = {
     event_auto_accept_enabled = true,
     event_auto_claim_enabled = true,
     event_min_readiness_pct = 1,
+    event_xmas_auto_enabled = false,
+    event_xmas_farm_armor = true,
     up_auto_multi = false,
     up_auto_buy_x2_skill_speed = false,
     up_buy_mode = "Match Active Training",
@@ -10821,6 +10823,7 @@ local DEFAULTS = {
     _prox_profiles_migrated = false,
     _v7_blitz_prune_migrated = false,
     _v796_no_safezone_trap_migrated = true,
+    _v797_hp_retreat_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -10976,6 +10979,14 @@ function Config.load()
             values.surv_prox_farm_action = "Server Hop"
         end
         values._v796_no_safezone_trap_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v797_hp_retreat_migrated ~= true then
+        if values.cb_hp_retreat_mode == "SafeZone" then
+            values.cb_hp_retreat_mode = "Sky Perch (In-Bounds)"
+        end
+        values._v797_hp_retreat_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -11163,7 +11174,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.6 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.7 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -11255,34 +11266,41 @@ task.spawn(function()
                     end
                     wasHandlingRep = handledRep
                     if not handledRep then
-                        State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
-                        local trMode = Config.get("tr_mode")
-                        local questOverrideActive = Config.get("tr_enabled") == true
-                            and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-                            and Config.get("cb_quest_override") == true
-                            and CombatService.getQuestMobZoneId() ~= nil
-                        local mobTakesPriority = (Config.get("tr_enabled") ~= true)
-                            or (Config.get("cb_prioritize_mob_over_train") == true)
-                            or questOverrideActive
-                            or (State.isDumbbellMobSync == true)
-                        local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
-                        if runningCombat then
-                            local okCb, handledCb = profileCall("combat", CombatService.step)
-                            if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
-                                profileCall("train", TrainService.step)
-                            end
-                        else
-                            CombatService.cleanupIfIdle()
-                            if Config.get("tr_enabled") == true then
-                                profileCall("train", TrainService.step)
-                            else
-                                if not TrainService.shouldCombatDumbbellFallback() then
-                                    TrainService.cleanupIfIdle()
-                                end
-                                State.setDoing("Idle", "Idle")
-                            end
+                        local handledXmas = false
+                        if Config.get("event_xmas_auto_enabled") == true then
+                            local okEv, evBusy = profileCall("combat", CombatService.stepChristmasEventPilot)
+                            handledXmas = okEv and evBusy == true
                         end
-                        profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                        if not handledXmas then
+                            State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
+                            local trMode = Config.get("tr_mode")
+                            local questOverrideActive = Config.get("tr_enabled") == true
+                                and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+                                and Config.get("cb_quest_override") == true
+                                and CombatService.getQuestMobZoneId() ~= nil
+                            local mobTakesPriority = (Config.get("tr_enabled") ~= true)
+                                or (Config.get("cb_prioritize_mob_over_train") == true)
+                                or questOverrideActive
+                                or (State.isDumbbellMobSync == true)
+                            local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
+                            if runningCombat then
+                                local okCb, handledCb = profileCall("combat", CombatService.step)
+                                if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
+                                    profileCall("train", TrainService.step)
+                                end
+                            else
+                                CombatService.cleanupIfIdle()
+                                if Config.get("tr_enabled") == true then
+                                    profileCall("train", TrainService.step)
+                                else
+                                    if not TrainService.shouldCombatDumbbellFallback() then
+                                        TrainService.cleanupIfIdle()
+                                    end
+                                    State.setDoing("Idle", "Idle")
+                                end
+                            end
+                            profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                        end
                     end
                 end
             end
@@ -11849,6 +11867,14 @@ function Registry.getSpecialNpcConfig()
     end)
 end
 
+function Registry.getEventHub()
+    return safeRequire("EventHub", function()
+        local mods = ReplicatedStorage:FindFirstChild("Modules")
+        return (mods and mods:FindFirstChild("EventHub"))
+            or ReplicatedStorage:FindFirstChild("EventHub", true)
+    end)
+end
+
 function Registry.getRemoteController()
     return safeRequire("RemoteController", function()
         local ps = LocalPlayer and LocalPlayer:FindFirstChild("PlayerScripts")
@@ -12115,7 +12141,7 @@ function Registry.getTrainingAreas(statKey)
                 local give = tonumber(entry.Give or entry.GiveMulti or entry.Multi) or 0
                 local dmg = tonumber(entry.Damage or entry.Dmg) or 0
                 local numIdx = tonumber(idx) or 0
-                local baseName = tostring(entry.Name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
+                local baseName = tostring(entry.Name or entry.name or entry.AreaName or friendlyMap[numIdx] or (part and part.Name) or (statKey .. " #" .. tostring(idx)))
                 local label = formatAreaLabel(statKey, baseName, statReq, give)
                 loadedCdsCount = loadedCdsCount + 1
                 table.insert(list, {
@@ -12494,6 +12520,8 @@ function Registry.getMonsterZones()
     local cds = Registry.getCDS()
     local areaInfo = cds and cds.NPC_Area_INFO or {}
     local setInfo = cds and cds.Set_INFO or {}
+    local evHub = Registry.getEventHub()
+    local evSets = type(evHub) == "table" and type(evHub.Sets) == "table" and evHub.Sets or nil
 
     if spawns then
         for _, zoneFolder in ipairs(spawns:GetChildren()) do
@@ -12502,6 +12530,7 @@ function Registry.getMonsterZones()
             if id and center and center:IsA("BasePart") then
                 local info = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
                 local sInfo = type(setInfo) == "table" and (setInfo[id] or setInfo[tostring(id)]) or nil
+                local evSet = evSets and (evSets[id] or evSets[tostring(id)]) or nil
                 local bt = tonumber(center:GetAttribute("BT")) or (type(info) == "table" and tonumber(info.BT)) or 0
                 local pp = tonumber(center:GetAttribute("PP")) or (type(info) == "table" and tonumber(info.PP)) or 0
                 local tp = tonumber(center:GetAttribute("TP")) or (type(info) == "table" and tonumber(info.TP)) or 0
@@ -12509,8 +12538,10 @@ function Registry.getMonsterZones()
                 local hp = tonumber(center:GetAttribute("HP")) or (type(info) == "table" and tonumber(info.HP)) or 0
                 local rawRh = tonumber(center:GetAttribute("RH"))
                 local rh = (rawRh and rawRh >= 1) and rawRh or 5
-                local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or ("Zone " .. tostring(id))
-                local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or areaName
+                local areaName = (type(info) == "table" and (info.Name or info.NPCName)) or (type(evSet) == "table" and evSet.Location) or ("Zone " .. tostring(id))
+                local monsterName = (type(sInfo) == "table" and (sInfo.Name or sInfo.Title)) or (type(evSet) == "table" and evSet.Name) or areaName
+                local isEventZone = (evSet ~= nil) or (id >= 100)
+                local eventName = (type(evSet) == "table" and evSet.Event) and tostring(evSet.Event) or nil
                 local displayName = (tostring(monsterName) ~= tostring(areaName))
                     and (tostring(monsterName) .. " - " .. tostring(areaName))
                     or tostring(monsterName)
@@ -12553,6 +12584,8 @@ function Registry.getMonsterZones()
                     fs = fs,
                     hp = hp,
                     rh = rh,
+                    isEventZone = isEventZone,
+                    eventName = eventName,
                     folder = zoneFolder,
                 })
             end
@@ -12569,7 +12602,9 @@ end
 function Registry.getHuntIndexStatus()
     local cds = Registry.getCDS()
     local setInfo = cds and cds.Set_INFO or nil
-    if type(setInfo) ~= "table" then
+    local evHub = Registry.getEventHub()
+    local evSets = type(evHub) == "table" and type(evHub.Sets) == "table" and evHub.Sets or nil
+    if type(setInfo) ~= "table" and type(evSets) ~= "table" then
         return {}
     end
     local areaInfo = cds and cds.NPC_Area_INFO or {}
@@ -12578,40 +12613,59 @@ function Registry.getHuntIndexStatus()
     local ownedItems = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
 
     local list = {}
-    for rawId, meta in pairs(setInfo) do
+    local seenIds = {}
+
+    local function pushSetEntry(rawId, meta, isEventSet)
         local id = tonumber(rawId)
-        if id and type(meta) == "table" then
-            local aInfo = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
-            local areaName = (type(aInfo) == "table" and (aInfo.Name or aInfo.NPCName)) or ("Zone " .. tostring(id))
-            local setName = tostring(meta.Name or meta.Title or areaName)
-            local reqItems = meta.Items or meta.SetItems or meta.Req
-            local total = 0
-            local owned = 0
-            local missingPieces = {}
-            if type(reqItems) == "table" then
-                for _, reqKey in pairs(reqItems) do
-                    total = total + 1
-                    if (tonumber(ownedItems[reqKey]) or 0) > 0 then
-                        owned = owned + 1
-                    else
-                        table.insert(missingPieces, tostring(reqKey))
-                    end
+        if not id or seenIds[id] or type(meta) ~= "table" then
+            return
+        end
+        if isEventSet and meta.Show == false then
+            return
+        end
+        seenIds[id] = true
+        local aInfo = type(areaInfo) == "table" and (areaInfo[id] or areaInfo[tostring(id)]) or nil
+        local areaName = (type(aInfo) == "table" and (aInfo.Name or aInfo.NPCName)) or meta.Location or ("Zone " .. tostring(id))
+        local setName = tostring(meta.Name or meta.Title or areaName)
+        local reqItems = meta.SetItems or meta.Items or meta.Req
+        local total = 0
+        local owned = 0
+        local missingPieces = {}
+        if type(reqItems) == "table" then
+            for _, reqKey in pairs(reqItems) do
+                total = total + 1
+                if (tonumber(ownedItems[reqKey]) or 0) > 0 then
+                    owned = owned + 1
+                else
+                    table.insert(missingPieces, tostring(reqKey))
                 end
             end
-            local claimed = type(claimedSets) == "table"
-                and (claimedSets[id] == true or claimedSets[tostring(id)] == true)
-                or false
-            local complete = claimed
-            table.insert(list, {
-                id = id,
-                name = setName,
-                areaName = tostring(areaName),
-                owned = owned,
-                total = total,
-                claimed = claimed,
-                complete = complete,
-                missingPieces = missingPieces,
-            })
+        end
+        local claimed = type(claimedSets) == "table"
+            and (claimedSets[tostring(id)] == true or claimedSets[id] == true)
+            or false
+        table.insert(list, {
+            id = id,
+            name = setName,
+            areaName = tostring(areaName),
+            owned = owned,
+            total = total,
+            claimed = claimed,
+            complete = claimed,
+            missingPieces = missingPieces,
+            isEventSet = isEventSet == true,
+            eventName = isEventSet and tostring(meta.Event or "") or nil,
+        })
+    end
+
+    if type(setInfo) == "table" then
+        for rawId, meta in pairs(setInfo) do
+            pushSetEntry(rawId, meta, false)
+        end
+    end
+    if type(evSets) == "table" then
+        for rawId, meta in pairs(evSets) do
+            pushSetEntry(rawId, meta, true)
         end
     end
 
@@ -12949,6 +13003,8 @@ function Registry.getSpecialSkillMeta(skillId)
         ratio = 1000,
         clickRange = 200,
         isAoe = false,
+        powerStat = "PP",
+        powerVersus = "PP",
     }
     local sCfg = Registry.getSpecialSkillConfig()
     if type(sCfg) ~= "table" then
@@ -13057,6 +13113,8 @@ function Registry.getSpecialSkillMeta(skillId)
     meta.ratio = tonumber(override.Ratio or override.KillRatio or override.FullAtRatio or base.Ratio or base.KillRatio or base.FullAtRatio) or 1000
     meta.clickRange = tonumber(override.ClickRange or override.Range or base.ClickRange or base.Range) or 200
     meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or meta.aimPoint == true)
+    meta.powerStat = tostring((type(override) == "table" and override.PowerStat) or (type(base) == "table" and base.PowerStat) or (type(entry) == "table" and entry.PowerStat) or "PP")
+    meta.powerVersus = tostring((type(override) == "table" and override.PowerVersus) or (type(base) == "table" and base.PowerVersus) or (type(entry) == "table" and entry.PowerVersus) or "PP")
 
     local cdVal = type(override.Cooldown) == "number" and override.Cooldown
         or (type(base.Cooldown) == "number" and base.Cooldown or nil)
@@ -13478,9 +13536,44 @@ function Registry.getLiveEventsSnapshot()
     local setsMod = Registry.getSpecialSets()
     local npcCfg = Registry.getSpecialNpcConfig()
     local sqCfg = Registry.getSpecialQuestConfig()
+    local evHub = Registry.getEventHub()
+    local evShopCfg = type(evHub) == "table" and type(evHub.Shop) == "table" and evHub.Shop or {}
+    local allZones = Registry.getMonsterZones()
     local data = State.getClientData()
     local qd = type(data) == "table" and type(data.QuestData) == "table" and data.QuestData or nil
     local sqData = qd and type(qd.SpecialQuest) == "table" and qd.SpecialQuest or {}
+    local ownedItems = type(data) == "table" and type(data.Items) == "table" and data.Items or {}
+    local inv = type(data) == "table" and type(data.Inventory) == "table" and data.Inventory or {}
+
+    local function findOwningSet(bucketName, entryId)
+        if type(setsMod) ~= "table" or type(setsMod.Sets) ~= "table" then
+            return nil, nil
+        end
+        if type(setsMod.Owner) == "function" then
+            local okOw, setKey = pcall(setsMod.Owner, bucketName, entryId)
+            if okOw and setKey ~= nil and type(setsMod.Sets[setKey]) == "table" then
+                return setKey, setsMod.Sets[setKey]
+            end
+        end
+        for setKey, setTbl in pairs(setsMod.Sets) do
+            if type(setTbl) == "table" and type(setTbl[bucketName]) == "table" and setTbl[bucketName][entryId] ~= nil then
+                return setKey, setTbl
+            end
+        end
+        return nil, nil
+    end
+
+    local function resolveMonsterZoneId(monKey, monName)
+        local keyLow = string.lower(tostring(monKey or ""))
+        local nameLow = string.lower(tostring(monName or ""))
+        for _, z in ipairs(allZones) do
+            local zNameLow = string.lower(tostring(z.monsterName or z.name or ""))
+            if #zNameLow > 0 and (zNameLow == keyLow or zNameLow == nameLow or (keyLow ~= "" and string.find(zNameLow, keyLow, 1, true)) or (nameLow ~= "" and string.find(zNameLow, nameLow, 1, true))) then
+                return z.id
+            end
+        end
+        return nil
+    end
 
     local activeEvents = {}
     if type(liveLock) == "table" and type(liveLock.Events) == "table" then
@@ -13545,6 +13638,18 @@ function Registry.getLiveEventsSnapshot()
                 released = okR and resR == true
             end
             if released then
+                local _, ownerSet = findOwningSet("Quests", qId)
+                local price = type(ownerSet) == "table" and (tonumber(ownerSet.Price) or 0) or 0
+                local devProduct = type(ownerSet) == "table" and (tonumber(ownerSet.DevProduct) or 0) or 0
+                local isPaid = (price > 0) or (devProduct > 0)
+                local evName = type(ownerSet) == "table" and tostring(ownerSet.Event or "") or ""
+                local ownerNpcKey = nil
+                if type(ownerSet) == "table" and type(ownerSet.Npcs) == "table" then
+                    for nk in pairs(ownerSet.Npcs) do
+                        ownerNpcKey = tostring(nk)
+                        break
+                    end
+                end
                 local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
                 local no = tonumber(qEntry.No) or 0
                 local started = (no == 1)
@@ -13599,9 +13704,13 @@ function Registry.getLiveEventsSnapshot()
                     elseif type(g) == "table" then
                         local req = tonumber(g.Amount or g.Req) or 0
                         if req > 0 or g.Type ~= nil then
-                            local goalKey = g.Key or g.Stat or g.Type
+                            local goalKey = g.Monster or g.Key or g.Stat or g.Type
                             local rawCur = 0
-                            if goalKey ~= nil and qEntry[goalKey] ~= nil then
+                            if g.Type == "Monster" and g.Monster ~= nil then
+                                if type(qEntry.Defeats) == "table" then
+                                    rawCur = tonumber(qEntry.Defeats[tostring(g.Monster)]) or 0
+                                end
+                            elseif goalKey ~= nil and qEntry[goalKey] ~= nil then
                                 rawCur = tonumber(qEntry[goalKey]) or 0
                             elseif qEntry.Progress ~= nil then
                                 rawCur = tonumber(qEntry.Progress) or 0
@@ -13615,10 +13724,16 @@ function Registry.getLiveEventsSnapshot()
                             if pct < minPct then
                                 minPct = pct
                             end
+                            local monStr = g.Monster and tostring(g.Monster) or nil
+                            local monName = tostring(g.Name or g.Monster or "")
+                            local zId = (g.Type == "Monster") and resolveMonsterZoneId(monStr, monName) or nil
                             table.insert(goals, {
                                 statField = tostring(goalKey or g.Type or "Extra"),
                                 statCode = nil,
                                 kind = tostring(g.Type or "Extra"),
+                                monster = monStr,
+                                monsterName = (#monName > 0) and monName or nil,
+                                zoneId = zId,
                                 current = cur,
                                 req = req,
                                 pct = pct,
@@ -13648,6 +13763,11 @@ function Registry.getLiveEventsSnapshot()
                     statReadinessPct = (readyToClaim or claimed) and 100 or (math.floor(rawMinPct * 100) / 100),
                     goals = goals,
                     reward = qMeta.Reward,
+                    price = price,
+                    devProduct = devProduct,
+                    isPaid = isPaid,
+                    event = evName,
+                    npcKey = ownerNpcKey,
                 })
             end
         end
@@ -13656,11 +13776,137 @@ function Registry.getLiveEventsSnapshot()
         return a.id < b.id
     end)
 
+    local eventShop = {}
+    local seenShopNpc = {}
+    local function pushShopItem(npcKey, ownerSet, shopMeta, npcMeta)
+        local keyStr = tostring(npcKey or "")
+        if #keyStr == 0 or seenShopNpc[keyStr] then
+            return
+        end
+        if type(ownerSet) ~= "table" or ownerSet.Released == false then
+            return
+        end
+        local price = tonumber(ownerSet.Price) or 0
+        local devProduct = tonumber(ownerSet.DevProduct) or 0
+        if price <= 0 and devProduct <= 0 then
+            return
+        end
+        seenShopNpc[keyStr] = true
+        local qId = (type(npcMeta) == "table" and npcMeta.Quest) and tostring(npcMeta.Quest) or nil
+        if (not qId) and type(ownerSet.Quests) == "table" then
+            for k in pairs(ownerSet.Quests) do
+                qId = tostring(k)
+                break
+            end
+        end
+        local owned = false
+        local started = false
+        if qId then
+            local qEntry = type(sqData[qId]) == "table" and sqData[qId] or {}
+            local no = tonumber(qEntry.No) or 0
+            started = (no == 1)
+            owned = (no >= 2)
+        end
+        if not owned and type(ownerSet.ItemSets) == "table" then
+            local foundAny = false
+            local allOwned = true
+            for _, iset in pairs(ownerSet.ItemSets) do
+                if type(iset) == "table" then
+                    if iset.InventoryItem then
+                        foundAny = true
+                        local ik = tostring(iset.InventoryItem)
+                        if not ((tonumber(ownedItems[ik]) or 0) > 0 or inv[ik] == true) then
+                            allOwned = false
+                        end
+                    end
+                    if type(iset.InventoryItems) == "table" then
+                        for _, rawIk in pairs(iset.InventoryItems) do
+                            foundAny = true
+                            local ik = tostring(rawIk)
+                            if not ((tonumber(ownedItems[ik]) or 0) > 0 or inv[ik] == true) then
+                                allOwned = false
+                            end
+                        end
+                    end
+                end
+            end
+            if foundAny and allOwned then
+                owned = true
+            end
+        end
+        if not owned and type(ownerSet.Skills) == "table" then
+            for skId in pairs(ownerSet.Skills) do
+                if inv[tostring(skId)] == true then
+                    owned = true
+                    break
+                end
+            end
+        end
+        local name = (type(shopMeta) == "table" and shopMeta.Name)
+            or (type(npcMeta) == "table" and npcMeta.Name)
+            or keyStr
+        local line = (type(shopMeta) == "table" and shopMeta.Line) or ""
+        local goalsText = (type(shopMeta) == "table" and shopMeta.Goals) or ""
+        if qId and type(goalsText) == "string" and string.find(goalsText, "{goals}", 1, true) then
+            local qMeta = rawQuests[qId]
+            local gParts = {}
+            if type(qMeta) == "table" and type(qMeta.Goals) == "table" then
+                for _, g in ipairs(qMeta.Goals) do
+                    if type(g) == "table" then
+                        if g.Type == "Monster" then
+                            table.insert(gParts, 1, tostring(g.Amount or 0) .. " " .. tostring(g.Name or g.Monster or "Mob") .. " kills")
+                        elseif g.Type == "Stat" and g.Stat then
+                            table.insert(gParts, State.formatNumber(g.Amount) .. " " .. tostring(STAT_FIELD_TO_CODE[g.Stat] or g.Stat))
+                        end
+                    end
+                end
+            end
+            goalsText = string.gsub(goalsText, "{goals}", table.concat(gParts, ", "))
+        end
+        local kind = qId and "Quest"
+            or ((type(ownerSet.Skills) == "table" and next(ownerSet.Skills) ~= nil) and "Skill" or "Cosmetic")
+        table.insert(eventShop, {
+            npcKey = keyStr,
+            name = tostring(name),
+            line = tostring(line),
+            goalsText = tostring(goalsText),
+            kind = kind,
+            price = price,
+            devProduct = devProduct,
+            event = tostring(ownerSet.Event or ""),
+            owned = owned,
+            started = started,
+            questId = qId,
+        })
+    end
+
+    if type(setsMod) == "table" and type(setsMod.Sets) == "table" then
+        for npcKey, shopMeta in pairs(evShopCfg) do
+            local _, ownerSet = findOwningSet("Npcs", npcKey)
+            local npcMeta = (type(ownerSet) == "table" and type(ownerSet.Npcs) == "table" and ownerSet.Npcs[npcKey]) or rawNpcs[npcKey]
+            pushShopItem(npcKey, ownerSet, shopMeta, npcMeta)
+        end
+        for _, setTbl in pairs(setsMod.Sets) do
+            if type(setTbl) == "table" and type(setTbl.Npcs) == "table" then
+                for npcKey, npcMeta in pairs(setTbl.Npcs) do
+                    pushShopItem(npcKey, setTbl, evShopCfg[npcKey], npcMeta)
+                end
+            end
+        end
+    end
+    table.sort(eventShop, function(a, b)
+        if a.price ~= b.price then
+            return a.price < b.price
+        end
+        return a.name < b.name
+    end)
+
     local snap = {
         activeEvents = activeEvents,
         activeSets = activeSets,
         npcs = npcs,
         quests = quests,
+        eventShop = eventShop,
         weekendStatus = Registry.detectWeekendStatsStatus(),
     }
     cache.liveEvents = snap
@@ -14161,8 +14407,21 @@ local v3State = {
         skillId = nil,
         lastStrikeAt = 0,
         lastInvisAt = 0,
+        probeStartedAt = 0,
         strikes = 0,
         retreats = 0,
+    },
+    xmasPilot = {
+        active = false,
+        status = "Idle",
+        trace = "Christmas Krampus",
+        kills = 0,
+        killsReq = 0,
+        armorOwned = 0,
+        armorTotal = 5,
+        lastClaimAt = 0,
+        lastQuestCheckAt = 0,
+        lastIndexClaimAt = 0,
     },
 }
 local tracker = {
@@ -15281,14 +15540,20 @@ local function hasUsableSpecialSkillForZone(zone, unlocked, isManual, pp)
     if type(zone) ~= "table" or type(unlocked) ~= "table" or not isSkillAllowed("SpecialSkills", unlocked) then
         return false, false
     end
-    local zonePp = tonumber(zone.pp) or 0
+    local fs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or State.getStat("FS")
+    local bt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or State.getStat("BT")
     local usable = false
     local canOneShot = false
     for _, skillId in ipairs(unlocked.SpecialSkills) do
         local meta = Registry.getSpecialSkillMeta(skillId)
         if meta.monsters == true then
+            local pStat = tostring(meta.powerStat or "PP")
+            local pVersus = tostring(meta.powerVersus or "PP")
+            local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
+            local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
             local ratio = tonumber(meta.monsterRatio) or 100
-            if isManual or zonePp <= 0 or pp > (zonePp * ratio) then
+            if isManual or zoneReq <= 0 or myStat > (zoneReq * ratio) then
                 usable = true
                 if meta.mode == "Reap" or meta.mode == "Burn" then
                     canOneShot = true
@@ -15396,14 +15661,21 @@ local function findBestSniperSkill(zone, unlocked, pp)
     local bestMeta = nil
     local bestRange = -1
     local bestOneShot = false
+    local fs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or State.getStat("FS")
+    local bt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or State.getStat("BT")
     if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             local meta = Registry.getSpecialSkillMeta(skillId)
             if type(meta) == "table" and meta.monsters ~= false then
                 local clickRange = tonumber(meta.clickRange) or 0
                 local monsterRatio = tonumber(meta.monsterRatio) or 100
-                if clickRange >= 200 and pp > (zonePp * monsterRatio) then
-                    local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (pp > (zonePp * monsterRatio))
+                local pStat = tostring(meta.powerStat or "PP")
+                local pVersus = tostring(meta.powerVersus or "PP")
+                local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
+                local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                    or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or zonePp)
+                if clickRange >= 200 and zoneReq > 0 and myStat > (zoneReq * monsterRatio) then
+                    local isOneShot = (meta.mode == "Reap" or meta.mode == "Burn") or (myStat > (zoneReq * monsterRatio))
                     if clickRange > bestRange or (clickRange == bestRange and isOneShot and not bestOneShot) then
                         bestSkillId = skillId
                         bestMeta = meta
@@ -15421,11 +15693,13 @@ local function findBestSniperSkill(zone, unlocked, pp)
         return "SwordRain", {
             isSwordRain = true,
             mode = "SwordRain",
-            clickRange = 220,
+            clickRange = 560,
             monsterRatio = 1,
             cooldown = Registry.getSkillCooldown("SwordRain"),
             aimPoint = false,
             monsters = true,
+            powerStat = "PP",
+            powerVersus = "PP",
         }
     end
     return nil, nil
@@ -15959,7 +16233,7 @@ function CombatService.selectTargetZone(readOnly)
         local safeZones = {}
         for i = #zones, 1, -1 do
             local z = zones[i]
-            if z.id >= minZone and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, now) then
+            if z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and z.id >= minZone and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, now) then
                 table.insert(safeZones, z)
             end
         end
@@ -16382,7 +16656,7 @@ function CombatService.selectTargetZone(readOnly)
     local best = nil
     for i = #zones, 1, -1 do
         local z = zones[i]
-        if isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, nowAuto) then
+        if z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and isZoneSelectable(z, readOnly) and not isZoneSidestepped(z.id, nowAuto) then
             best = z
             break
         end
@@ -16555,11 +16829,20 @@ function v3State.hasAnyRangedKillSkillReady(zone, unlocked, pp, now)
         end
     end
     if isSkillAllowed("SpecialSkills", unlocked) and type(unlocked.SpecialSkills) == "table" then
+        local curFs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or tonumber(State.getStat("FS")) or 0
+        local curBt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or tonumber(State.getStat("BT")) or 0
         for _, skillId in ipairs(unlocked.SpecialSkills) do
             local meta = Registry.getSpecialSkillMeta(skillId)
             if type(meta) == "table" and meta.monsters ~= false then
                 local monsterRatio = tonumber(meta.monsterRatio) or 100
-                if (zonePp <= 0 or curPp > (zonePp * monsterRatio)) then
+                local pStat = tostring(meta.powerStat or "PP")
+                local pVersus = tostring(meta.powerVersus or "PP")
+                local myStat = (pStat == "FS") and curFs or ((pStat == "BT") and curBt or curPp)
+                local zoneReq = zone and (
+                    (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                    or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
+                ) or 0
+                if (zoneReq <= 0 or myStat > (zoneReq * monsterRatio)) then
                     hasEligibleNonSoul = true
                     if v3State.isSniperSkillReady(skillId, meta, t) then
                         return true
@@ -17438,7 +17721,12 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
             end
             local meta = Registry.getSpecialSkillMeta(skillId)
             local monsterRatio = tonumber(meta.monsterRatio) or 100
-            local canTargetMonster = (meta.monsters ~= false) and (isManual or (zonePp <= 0) or (pp > zonePp * monsterRatio))
+            local pStat = tostring(meta.powerStat or "PP")
+            local pVersus = tostring(meta.powerVersus or "PP")
+            local myStat = (pStat == "FS") and fs or ((pStat == "BT") and bt or pp)
+            local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
+            local canTargetMonster = (meta.monsters ~= false) and (isManual or (zoneReq <= 0) or (myStat > zoneReq * monsterRatio))
             local isAoe = (meta.isAoe == true)
             local skillPart = isAoe and aoEPart or targetPart
             local hazardOk = (not isAoe) or aoESafe
@@ -17459,7 +17747,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
                         v3State.lastSpecialCastAt = nowSp
                         v3State.lastSpecialKey = srvKey
                         local canOneShotSpecial = (meta.mode == "Reap" or meta.mode == "Burn")
-                            or (zonePp > 0 and pp > zonePp * monsterRatio)
+                            or (zoneReq > 0 and myStat > zoneReq * monsterRatio)
                         if canOneShotSpecial then
                             if isAoe then
                                 markAoeSoftDead(liveMobs, skillPart.Position, 20, nowSp)
@@ -17584,14 +17872,15 @@ function CombatService.getNextLockedZoneInfo()
     end
     local highestSafeId = 0
     for _, z in ipairs(zones) do
-        if CombatService.isZoneSafe(z) and (tonumber(z.id) or 0) > highestSafeId then
-            highestSafeId = tonumber(z.id) or 0
+        local zid = tonumber(z.id) or 0
+        if z.isEventZone ~= true and zid < 100 and CombatService.isZoneSafe(z) and zid > highestSafeId then
+            highestSafeId = zid
         end
     end
     local nextZone = nil
     for _, z in ipairs(zones) do
         local zid = tonumber(z.id) or 0
-        if zid > highestSafeId and not CombatService.isZoneSafe(z) then
+        if z.isEventZone ~= true and zid < 100 and zid > highestSafeId and not CombatService.isZoneSafe(z) then
             if not nextZone or zid < (tonumber(nextZone.id) or math.huge) then
                 nextZone = z
             end
@@ -18363,17 +18652,25 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     local mobs = liveMobs or getActiveZoneLiveMonsters(zone)
     if #mobs == 0 then
-        if isStreamingEnabled() and zone and zone.position then
-            sniper.phase = "Probing"
-            local probePos = zone.position + Vector3.new(0, 95, 0)
-            if type(Movement.clampToWorldBounds) == "function" then
-                probePos = Movement.clampToWorldBounds(CFrame.new(probePos)).Position
+        if zone and zone.position then
+            if (sniper.probeStartedAt or 0) == 0 then
+                sniper.probeStartedAt = now
             end
-            Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
-            State.setCurrentZone(zone.label)
-            State.setCombatTarget("Sniper Probing " .. tostring(zone.name))
-            State.setDoing("Sniper: Probing " .. zone.label, "Combat")
-            return true
+            if (now - (sniper.probeStartedAt or 0)) <= 1.6 then
+                sniper.phase = "Probing"
+                local probePos = zone.position + Vector3.new(0, 155, 0)
+                if type(Movement.clampToWorldBounds) == "function" then
+                    probePos = Movement.clampToWorldBounds(CFrame.new(probePos)).Position
+                end
+                Movement.tpTo(CFrame.new(probePos), { skyPlatform = true })
+                State.setCurrentZone(zone.label)
+                State.setCombatTarget("Sniper Probing " .. tostring(zone.name))
+                State.setDoing("Sniper: Probing " .. zone.label, "Combat")
+                return true
+            end
+            if (now - (sniper.probeStartedAt or 0)) >= 4.0 then
+                sniper.probeStartedAt = now
+            end
         end
         sniper.phase = "WaitRespawn"
         Movement.tpToSkyPerch()
@@ -18382,6 +18679,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
         return true
     end
+    sniper.probeStartedAt = 0
 
     local freshMobs = filterPreferNonSoftDead(mobs, now)
     local allSoftDead = true
@@ -18408,8 +18706,10 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         return true
     end
 
-    local maxHoriz = math.min(math.max(40, (tonumber(meta.clickRange) or 180) - 20), 560)
-    local standOffset = Vector3.new(0, (meta.isSwordRain == true) and 65 or 85, 0)
+    local clickRange = tonumber(meta.clickRange) or 180
+    local maxHoriz = math.min(math.max(40, clickRange - 20), 560)
+    local perchAlt = math.min(clickRange * 0.78, 460)
+    local standOffset = Vector3.new(0, math.min(perchAlt, (meta.isSwordRain == true) and 460 or 260), 0)
     local rawDir = (hazards and hazards.hasHazard and (getNearestHazardDir(targetMob.hrp.Position, hazards) or hazards.nearestVec)) or nil
     local lateral = rawDir and Vector3.new(-rawDir.X, 0, -rawDir.Z) or Vector3.new(1, 0, 0)
     if lateral.Magnitude < 0.05 then
@@ -18417,7 +18717,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     else
         lateral = lateral.Unit
     end
-    local horizDist = math.min(math.max(40, maxHoriz * 0.45), 240)
+    local horizDist = math.min(math.max(40, maxHoriz * 0.35), 220)
     local vantagePos = targetMob.hrp.Position + lateral * horizDist + standOffset
     if (vantagePos - targetMob.hrp.Position).Magnitude > maxHoriz then
         local dirVec = (vantagePos - targetMob.hrp.Position).Unit
@@ -18511,7 +18811,7 @@ function CombatService.getSniperCatalog()
     local specialList = type(unlocked.SpecialSkills) == "table" and unlocked.SpecialSkills or {}
     local rows = {}
     for _, z in ipairs(zones) do
-        if not CombatService.isZoneSafe(z) then
+        if z.isEventZone ~= true and (tonumber(z.id) or 0) < 100 and not CombatService.isZoneSafe(z) then
             local zonePp = tonumber(z.pp) or 0
             local skillId, meta = findBestSniperSkill(z, unlocked, curPp)
             local kind = nil
@@ -18528,6 +18828,8 @@ function CombatService.getSniperCatalog()
                 kind = kind,
                 clickRange = type(meta) == "table" and tonumber(meta.clickRange) or nil,
                 monsterRatio = type(meta) == "table" and tonumber(meta.monsterRatio) or nil,
+                powerStat = type(meta) == "table" and tostring(meta.powerStat or "PP") or nil,
+                powerVersus = type(meta) == "table" and tostring(meta.powerVersus or "PP") or nil,
                 eligible = CombatService.isZoneSniperEligible(z, true),
                 huntSetIncomplete = v3State.isHuntSetIncomplete(z.id),
             })
@@ -19408,6 +19710,186 @@ function CombatService.getBlitzYieldSummary()
     return summary
 end
 
+function CombatService.getChristmasEventPilotStatus()
+    local xp = v3State.xmasPilot or {}
+    return {
+        active = xp.active == true,
+        status = tostring(xp.status or "Idle"),
+        trace = tostring(xp.trace or "Christmas Krampus"),
+        kills = tonumber(xp.kills) or 0,
+        killsReq = tonumber(xp.killsReq) or 0,
+        armorOwned = tonumber(xp.armorOwned) or 0,
+        armorTotal = tonumber(xp.armorTotal) or 5,
+    }
+end
+
+function CombatService.stepChristmasEventPilot()
+    local xp = v3State.xmasPilot
+    if not xp then
+        xp = { active = false, status = "Idle", trace = "Christmas Krampus", kills = 0, killsReq = 0, armorOwned = 0, armorTotal = 5, lastClaimAt = 0, lastQuestCheckAt = 0, lastIndexClaimAt = 0 }
+        v3State.xmasPilot = xp
+    end
+    if Config.get("event_xmas_auto_enabled") ~= true then
+        xp.active = false
+        xp.status = "Idle"
+        return false
+    end
+
+    local now = os.clock()
+    local evSnap = Registry.getLiveEventsSnapshot() or {}
+    local krampusQuest = nil
+    for _, q in ipairs(evSnap.quests or {}) do
+        if q.id == "Xmas2026Step3Quest" or string.find(string.lower(tostring(q.name or "")), "krampus", 1, true) then
+            krampusQuest = q
+            break
+        end
+    end
+
+    local kills = 0
+    local killsReq = 0
+    if krampusQuest and type(krampusQuest.goals) == "table" then
+        for _, g in ipairs(krampusQuest.goals) do
+            if g.kind == "Monster" or string.upper(tostring(g.monster or "")) == "KRAMPUS" then
+                kills = tonumber(g.current) or 0
+                killsReq = tonumber(g.req) or 0
+                break
+            end
+        end
+    end
+
+    local set101 = nil
+    for _, s in ipairs(Registry.getHuntIndexStatus() or {}) do
+        if tonumber(s.id) == 101 then
+            set101 = s
+            break
+        end
+    end
+    local armorOwned = set101 and (tonumber(set101.owned) or 0) or 0
+    local armorTotal = set101 and (tonumber(set101.total) or 5) or 5
+    local armorClaimed = set101 and set101.claimed == true or false
+
+    xp.active = true
+    xp.kills = kills
+    xp.killsReq = killsReq
+    xp.armorOwned = armorOwned
+    xp.armorTotal = armorTotal
+
+    if krampusQuest and krampusQuest.started == true and krampusQuest.claimed ~= true and (krampusQuest.readyToClaim == true or krampusQuest.allMet == true) then
+        if (now - (xp.lastClaimAt or 0)) >= 5.0 then
+            xp.lastClaimAt = now
+            pcall(QuestService.claimSpecialQuestNow, krampusQuest.id)
+        end
+        xp.status = "Claiming Krampus Quest"
+        xp.trace = "Claiming Nutcracker / Tokens"
+        State.setDoing("Christmas Event: Claiming Krampus Quest", "Combat")
+        return true
+    end
+
+    if set101 and armorTotal > 0 and armorOwned >= armorTotal and not armorClaimed then
+        if (now - (xp.lastIndexClaimAt or 0)) >= 2.0 then
+            xp.lastIndexClaimAt = now
+            pcall(QuestService.claimIndexSetsNow)
+            pcall(QuestService.claimCollectionsNow)
+        end
+        xp.status = string.format("Claiming Set 101 (%d/%d)", armorOwned, armorTotal)
+        xp.trace = "Claiming Krampus Armor Set 101"
+        State.setDoing("Christmas Event: Claiming Set 101", "Combat")
+        return true
+    end
+
+    local needKills = (krampusQuest ~= nil and krampusQuest.started == true and krampusQuest.claimed ~= true and krampusQuest.readyToClaim ~= true and krampusQuest.allMet ~= true and (killsReq == 0 or kills < killsReq))
+    local needArmor = (Config.get("event_xmas_farm_armor") == true and set101 ~= nil and (not armorClaimed or armorOwned < armorTotal))
+
+    if (not needKills) and (not needArmor) then
+        xp.active = false
+        xp.status = "Complete"
+        xp.trace = "Complete (Returned)"
+        setConfigAndSync("event_xmas_auto_enabled", false)
+        CombatService.cleanupIfIdle()
+        Watcher.recordAction("EVENT", "Christmas Event Pilot complete! Returning to Frost Wraith / Training")
+        if type(notifier) == "function" then
+            pcall(notifier, "Christmas Event", "Krampus tasks complete! Returned to Frost Wraith / Training", 4, "check")
+        end
+        return false
+    end
+
+    local zones = Registry.getMonsterZones() or {}
+    local zone101 = findZoneById(zones, 101)
+    if not zone101 then
+        xp.status = "Waiting for Zone 101"
+        xp.trace = "Zone 101 not found"
+        State.setDoing("Christmas Event: Waiting for Zone 101", "Combat")
+        return false
+    end
+
+    local parts = {}
+    if needKills then
+        table.insert(parts, string.format("Kills %d/%d", kills, killsReq))
+    end
+    if needArmor then
+        table.insert(parts, string.format("Armor %d/%d", armorOwned, armorTotal))
+    end
+    local summary = table.concat(parts, " | ")
+    xp.status = summary
+    xp.trace = "Krampus (" .. summary .. ")"
+
+    local snap = beginTickSnapshot()
+    local okRun, errRun = pcall(function()
+        if not CombatService.isZoneSafe(zone101) then
+            xp.status = "Zone 101 Unsafe"
+            State.setDoing("Christmas Event: Zone 101 unsafe (training?)", "Combat")
+            return
+        end
+        if currentZoneId ~= 101 then
+            endSoulAttack()
+            endKillingIntent()
+            activeMob = nil
+            currentZoneId = 101
+            zoneArrivedAt = 0
+            v3State.emptyConfirmSinceAt = 0
+        end
+        local unlocked = (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}
+        local isManual = Config.get("cb_skill_mode") == "Manual"
+        local fs = (snap and snap.fs) or State.getStat("FS")
+        local bt = (snap and snap.bt) or State.getStat("BT")
+        local pp = (snap and snap.pp) or State.getStat("PP")
+        local stance = resolveEffectiveStance(zone101, unlocked, isManual, fs, pp)
+        local hazards = getUnsafeNeighborHazards(zone101)
+        local mobs = getActiveZoneLiveMonsters(zone101)
+        local mob = pickBestSafeMob(mobs, State.getHRP(), now, hazards, hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true)
+        if not mob then
+            endSoulAttack()
+            endKillingIntent()
+            State.isCombatEngaged = false
+            State.combatStance = "Idle"
+            positionNearTarget(zone101.position, nil, stance, hazards, false, false)
+            State.setCurrentZone(zone101.label)
+            State.setCombatTarget("Krampus Respawn")
+            State.setDoing("Christmas Event: Krampus (" .. summary .. ")", "Combat")
+            return
+        end
+        activeMob = mob
+        State.isCombatEngaged = true
+        State.combatStance = stance
+        TrainService.unequipTrainingLocks()
+        TrainService.unequipChainIfNeeded()
+        maintainCombatDumbbell()
+        local clusterPos = pickBestClusterPos(mobs, 30)
+        positionNearTarget(mob.hrp.Position, mob, stance, hazards, false, false)
+        local liveHp = (mob.humanoid and mob.humanoid.Health) or mob.health or 0
+        local liveMaxHp = (mob.humanoid and mob.humanoid.MaxHealth) or mob.maxHealth or 0
+        State.setCurrentZone(zone101.label)
+        State.setCombatTarget(string.format("%s (%s/%s)", tostring(mob.displayName), State.formatNumber(liveHp), State.formatNumber(liveMaxHp)))
+        State.setDoing("Christmas Event: Krampus (" .. summary .. ")", "Combat")
+        attackMob(mob, zone101, clusterPos, stance, mobs, hazards)
+    end)
+    endTickSnapshot()
+    if not okRun then
+        Watcher.recordRuntimeError("xmas_pilot", errRun)
+    end
+    return true
+end
+
 function CombatService.resetBlitzYield()
     zoneYield = {}
     lastBlitzPrunedCount = 0
@@ -19515,8 +19997,21 @@ function CombatService.destroy()
         skillId = nil,
         lastStrikeAt = 0,
         lastInvisAt = 0,
+        probeStartedAt = 0,
         strikes = 0,
         retreats = 0,
+    }
+    v3State.xmasPilot = {
+        active = false,
+        status = "Idle",
+        trace = "Christmas Krampus",
+        kills = 0,
+        killsReq = 0,
+        armorOwned = 0,
+        armorTotal = 5,
+        lastClaimAt = 0,
+        lastQuestCheckAt = 0,
+        lastIndexClaimAt = 0,
     }
     v3State.dualPerch = {
         pairKey = nil,
@@ -25564,9 +26059,25 @@ function QuestService.getSpecialQuestTargets()
     end
     local hasActiveEvent = #(snap.activeEvents or {}) > 0
     local minReady = tonumber(Config.get("event_min_readiness_pct")) or 1
+    local orderedQuests = {}
     for _, q in ipairs(snap.quests or {}) do
+        table.insert(orderedQuests, q)
+    end
+    table.sort(orderedQuests, function(a, b)
+        local aStartedStat = (a.started == true and a.isPaid ~= true)
+        local bStartedStat = (b.started == true and b.isPaid ~= true)
+        if aStartedStat ~= bStartedStat then
+            return aStartedStat
+        end
+        if (a.isPaid == true) ~= (b.isPaid == true) then
+            return a.isPaid ~= true
+        end
+        return tostring(a.id or "") < tostring(b.id or "")
+    end)
+    for _, q in ipairs(orderedQuests) do
+        local skipUnacceptedPaid = (q.isPaid == true and q.started ~= true)
         local readyPct = (q.started == true) and (q.readinessPct or 0) or (q.statReadinessPct or q.readinessPct or 0)
-        if q.claimed ~= true and q.done ~= true and q.readyToClaim ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
+        if (not skipUnacceptedPaid) and q.claimed ~= true and q.done ~= true and q.readyToClaim ~= true and (q.started == true or hasActiveEvent) and readyPct >= minReady then
             for _, g in ipairs(q.goals or {}) do
                 if g.met ~= true then
                     local isUnacceptedFromStart = (g.fromStart == true and q.started ~= true)
@@ -26000,6 +26511,46 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
     return true
 end
 
+function QuestService.purchaseSpecialNpcWithTimeCoins(npcKey)
+    local keyStr = tostring(npcKey or "")
+    if #keyStr == 0 then
+        return false, "Invalid NPC key"
+    end
+    local snap = Registry.getLiveEventsSnapshot() or {}
+    local item = nil
+    for _, entry in ipairs(snap.eventShop or {}) do
+        if entry.npcKey == keyStr then
+            item = entry
+            break
+        end
+    end
+    if not item then
+        return false, "Item not found in Event Shop: " .. keyStr
+    end
+    if item.owned == true or item.started == true then
+        return false, tostring(item.name or keyStr) .. " is already unlocked/started"
+    end
+    local tc = State.getTimeCoinInfo() or {}
+    local coins = tonumber(tc.coins) or 0
+    local price = tonumber(item.price) or 0
+    if price > 0 and coins < price then
+        return false, string.format("Need %d Time Coins (have %d)", price, coins)
+    end
+    local rem = getSpecialNpcRemote()
+    if not rem then
+        return false, "SpecialNpcRemote not found"
+    end
+    local okFire, errFire = pcall(function()
+        rem:FireServer({ "Buy", keyStr })
+    end)
+    if not okFire then
+        return false, "Purchase remote error: " .. tostring(errFire)
+    end
+    State.remoteCount = State.remoteCount + 1
+    Watcher.recordAction("EVENT_SHOP", string.format("Manual purchase requested: %s (%d TC)", tostring(item.name or keyStr), price))
+    return true, string.format("Requested unlock for %s (%d TC)", tostring(item.name or keyStr), price)
+end
+
 function QuestService.acceptSpecialQuestNow()
     local now = os.clock()
     if isAcceptingSpecial or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
@@ -26013,7 +26564,7 @@ function QuestService.acceptSpecialQuestNow()
     local targetQuest = nil
     local targetNpc = nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.claimed ~= true and q.done ~= true and q.started ~= true and q.readyToClaim ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
+        if q.isPaid ~= true and q.claimed ~= true and q.done ~= true and q.started ~= true and q.readyToClaim ~= true and (specialAcceptBackoffUntil[q.id] or 0) <= now then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id and (specialAcceptBackoffUntil[npc.key] or 0) <= now then
                     targetQuest = q
@@ -26065,7 +26616,7 @@ function QuestService.acceptSpecialQuestNow()
     return false
 end
 
-function QuestService.claimSpecialQuestNow()
+function QuestService.claimSpecialQuestNow(targetQuestId)
     local now = os.clock()
     if (now - lastSpecialClaimAt) < 10.0 or State.isQuestTalking == true or State.isCombatEngaged == true or isSurvivalBusy() then
         return false
@@ -26074,8 +26625,10 @@ function QuestService.claimSpecialQuestNow()
     local snap = Registry.getLiveEventsSnapshot()
     local readyNpc = nil
     local readyQuestId = nil
+    local filterId = targetQuestId and tostring(targetQuestId) or nil
     for _, q in ipairs(snap.quests or {}) do
-        if q.claimed ~= true and q.done ~= true and (q.readyToClaim == true or (q.started == true and q.allMet == true)) and (specialClaimBackoffUntil[q.id] or 0) <= now then
+        local matchesFilter = (filterId == nil) or (tostring(q.id) == filterId)
+        if matchesFilter and q.claimed ~= true and q.done ~= true and (q.readyToClaim == true or (q.started == true and q.allMet == true)) and (specialClaimBackoffUntil[q.id] or 0) <= now then
             for _, npc in ipairs(snap.npcs or {}) do
                 if npc.questId == q.id and (specialClaimBackoffUntil[npc.key] or 0) <= now then
                     readyNpc = npc
@@ -26169,7 +26722,9 @@ function QuestService.claimIndexSetsNow()
     end
     local data = State.getClientData()
     local setInfo = Registry.getSetInfo()
-    if type(data) ~= "table" or type(setInfo) ~= "table" then
+    local evHub = Registry.getEventHub()
+    local evSets = type(evHub) == "table" and type(evHub.Sets) == "table" and evHub.Sets or nil
+    if type(data) ~= "table" or (type(setInfo) ~= "table" and type(evSets) ~= "table") then
         return 0
     end
     isClaimingIndex = true
@@ -26177,35 +26732,48 @@ function QuestService.claimIndexSetsNow()
     local okRun, errRun = pcall(function()
         local claimedSets = type(data.UnlocksLog) == "table" and data.UnlocksLog.SetItemLog or {}
         local ownedItems = type(data.Items) == "table" and data.Items or {}
+        local seenSetIds = {}
 
-        for setId, meta in pairs(setInfo) do
-            local already = type(claimedSets) == "table" and (claimedSets[setId] == true or claimedSets[tostring(setId)] == true)
-            if not already and type(meta) == "table" then
-                local reqItems = meta.Items or meta.SetItems or meta.Req
-                if type(reqItems) == "table" then
-                    local allOwned = true
-                    local count = 0
-                    for _, reqKey in pairs(reqItems) do
-                        count = count + 1
-                        if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
-                            allOwned = false
-                            break
-                        end
-                    end
-                    if count > 0 and allOwned then
-                        if claimed > 0 then
-                            task.wait(0.15)
-                        end
-                        local payloadSetId = tonumber(setId) or setId
-                        State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
-                        claimed = claimed + 1
-                        if claimed >= 3 then
-                            break
+        local function tryClaimSetTable(tbl, isEventSet)
+            if type(tbl) ~= "table" then
+                return
+            end
+            for setId, meta in pairs(tbl) do
+                if claimed >= 3 then
+                    break
+                end
+                local idKey = tostring(setId)
+                if not seenSetIds[idKey] and type(meta) == "table" and (not isEventSet or meta.Show ~= false) then
+                    seenSetIds[idKey] = true
+                    local already = type(claimedSets) == "table" and (claimedSets[idKey] == true or claimedSets[setId] == true)
+                    if not already then
+                        local reqItems = meta.SetItems or meta.Items or meta.Req
+                        if type(reqItems) == "table" then
+                            local allOwned = true
+                            local count = 0
+                            for _, reqKey in pairs(reqItems) do
+                                count = count + 1
+                                if (tonumber(ownedItems[reqKey]) or 0) <= 0 then
+                                    allOwned = false
+                                    break
+                                end
+                            end
+                            if count > 0 and allOwned then
+                                if claimed > 0 then
+                                    task.wait(0.15)
+                                end
+                                local payloadSetId = tonumber(setId) or setId
+                                State.fireRemote({ "Claim_SetItem_Reward", payloadSetId })
+                                claimed = claimed + 1
+                            end
                         end
                     end
                 end
             end
         end
+
+        tryClaimSetTable(setInfo, false)
+        tryClaimSetTable(evSets, true)
     end)
     isClaimingIndex = false
     if not okRun then
@@ -28231,6 +28799,10 @@ local function verifyPendingLegWeight()
     if not weightVerifyPending then
         return
     end
+    local liveWeight, ws, jp = State.getServerMovementStats()
+    if liveWeight == weightVerifyPending.tier then
+        appliedWeightIdx = liveWeight
+    end
     if isLegWeightCheckBlocked() then
         return
     end
@@ -28239,7 +28811,6 @@ local function verifyPendingLegWeight()
     end
     local pending = weightVerifyPending
     weightVerifyPending = nil
-    local liveWeight, ws, jp = State.getServerMovementStats()
     appliedWeightIdx = liveWeight
     local tooHeavyMS = pending.needMS and ws <= 9
     local tooHeavyJF = pending.needJF and jp <= 9
@@ -28303,7 +28874,9 @@ function TrainService.applyLegWeightNow(idx, verifyOpts)
     end
     local forceZeroUnequip = target == 0
         and ((ws and ws <= 9) or (jp and jp <= 9) or verifyOpts == true or (type(verifyOpts) == "table" and verifyOpts.force == true))
-    if (not forceZeroUnequip) and appliedWeightIdx == target and liveWeight == target then
+    if (not forceZeroUnequip) and liveWeight == target then
+        appliedWeightIdx = liveWeight
+        weightVerifyPending = nil
         return true
     end
     local now = os.clock()
@@ -30689,7 +31262,9 @@ local function checkProximityThreat()
                         isThreat = (not hasSafeShield) and (theirMaxHp <= 0 or myMaxHp <= 0 or theirMaxHp >= (myMaxHp * 0.5) or (State.getPlayerPowerRatio(plr) or 0) >= 0.5)
                     elseif prof.smartOnly then
                         if not isHostile then
-                            if isFarming and (not hasSafeShield) and distExact <= 100 then
+                            if State.getPlayerReputation(plr) >= 0 and theirMaxHp <= 0 and State.getPlayerPowerRatio(plr) == nil then
+                                isThreat = false
+                            elseif isFarming and (not hasSafeShield) and distExact <= 100 then
                                 isThreat = true
                             elseif theirMaxHp <= 0 or myMaxHp <= 0 then
                                 isThreat = true
@@ -32831,7 +33406,7 @@ local steadyTokenEvents = {}
 local lastSteadyTokenVal = nil
 local steadyTokenWindowStartAt = 0
 local STEADY_TOKEN_WINDOW_SEC = 300
-local STEADY_TOKEN_BURST_CAP = 500
+local STEADY_TOKEN_BURST_CAP = 2500
 local timeCoinState = {
     coins = 0,
     perCoin = 3600,
@@ -32844,7 +33419,8 @@ local powerIntelCache = {
     lbMap = {},
     fsMap = {},
     btMap = {},
-    boardCounts = { tp = 0, fs = 0, bt = 0 },
+    ppMap = {},
+    boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 },
     lbRefreshedAt = 0,
     lbCount = 0,
     lbIntervalSec = 45,
@@ -33258,6 +33834,7 @@ local function refreshTotalPowerLeaderboard(now)
     local tpMap, tpCount = {}, 0
     local fsMap, fsCount = {}, 0
     local btMap, btCount = {}, 0
+    local ppMap, ppCount = {}, 0
     pcall(function()
         local ws = game:GetService("Workspace")
         local lbFolder = ws and ws:FindFirstChild("Leaderboards")
@@ -33295,7 +33872,10 @@ local function refreshTotalPowerLeaderboard(now)
             if not part then
                 for _, child in ipairs(lbFolder:GetChildren()) do
                     local n = string.lower(tostring(child.Name or ""))
-                    if (kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true)) then
+                    local isExcluded = string.find(n, "truegrinder", 1, true)
+                        or string.find(n, "puregrind", 1, true)
+                        or string.find(n, "f2p", 1, true)
+                    if not isExcluded and ((kwA and string.find(n, kwA, 1, true)) or (kwB and string.find(n, kwB, 1, true))) then
                         part = child
                         break
                     end
@@ -33378,8 +33958,9 @@ local function refreshTotalPowerLeaderboard(now)
         tpMap, tpCount = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
         fsMap, fsCount = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
         btMap, btCount = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
+        ppMap, ppCount = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
     end)
-    local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0 }
+    local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
     if tpCount > 0 or (powerIntelCache.lbCount or 0) == 0 then
         powerIntelCache.lbMap = tpMap
         powerIntelCache.lbCount = tpCount
@@ -33390,10 +33971,14 @@ local function refreshTotalPowerLeaderboard(now)
     if btCount > 0 or (prevCounts.bt or 0) == 0 then
         powerIntelCache.btMap = btMap
     end
+    if ppCount > 0 or (prevCounts.pp or 0) == 0 then
+        powerIntelCache.ppMap = ppMap
+    end
     powerIntelCache.boardCounts = {
         tp = powerIntelCache.lbCount or 0,
         fs = (fsCount > 0) and fsCount or (prevCounts.fs or 0),
         bt = (btCount > 0) and btCount or (prevCounts.bt or 0),
+        pp = (ppCount > 0) and ppCount or (prevCounts.pp or 0),
     }
 end
 
@@ -33403,6 +33988,7 @@ function State.getLeaderboardBoardCounts()
         tp = tonumber(bc.tp) or tonumber(powerIntelCache.lbCount) or 0,
         fs = tonumber(bc.fs) or 0,
         bt = tonumber(bc.bt) or 0,
+        pp = tonumber(bc.pp) or 0,
     }
 end
 
@@ -33426,13 +34012,15 @@ function State.getLeaderboardStats(plr)
     local tp = lookup(powerIntelCache.lbMap)
     local fs = lookup(powerIntelCache.fsMap)
     local bt = lookup(powerIntelCache.btMap)
-    if tp == nil and fs == nil and bt == nil then
+    local pp = lookup(powerIntelCache.ppMap)
+    if tp == nil and fs == nil and bt == nil and pp == nil then
         return nil
     end
     return {
         tp = tp,
         fs = fs,
         bt = bt,
+        pp = pp,
     }
 end
 
@@ -33551,13 +34139,14 @@ function State.getPlayerDecodedPower(plrOrChar)
     end
     if plr then
         refreshTotalPowerLeaderboard(os.clock())
-        local lbTp, lbFs, lbBt = nil, nil, nil
+        local lbTp, lbFs, lbBt, lbPp = nil, nil, nil, nil
         local lowerName = normalizeLeaderboardName(plr.Name)
         local lowerDisplay = normalizeLeaderboardName(plr.DisplayName)
         if #lowerName > 0 then
             lbTp = powerIntelCache.lbMap[lowerName]
             lbFs = powerIntelCache.fsMap and powerIntelCache.fsMap[lowerName] or nil
             lbBt = powerIntelCache.btMap and powerIntelCache.btMap[lowerName] or nil
+            lbPp = powerIntelCache.ppMap and powerIntelCache.ppMap[lowerName] or nil
         end
         if lbTp == nil and #lowerDisplay > 0 then
             lbTp = powerIntelCache.lbMap[lowerDisplay]
@@ -33568,6 +34157,9 @@ function State.getPlayerDecodedPower(plrOrChar)
         if lbBt == nil and #lowerDisplay > 0 and powerIntelCache.btMap then
             lbBt = powerIntelCache.btMap[lowerDisplay]
         end
+        if lbPp == nil and #lowerDisplay > 0 and powerIntelCache.ppMap then
+            lbPp = powerIntelCache.ppMap[lowerDisplay]
+        end
         if lbTp ~= nil and lbTp > 0 and lbTp == lbTp and lbTp ~= math.huge then
             return lbTp, math.log10(math.max(lbTp, 1)), "Leaderboard"
         end
@@ -33575,10 +34167,10 @@ function State.getPlayerDecodedPower(plrOrChar)
             return plr:GetAttribute("SPTS_Invisible")
         end)
         local invisPP = (okInv and type(invisAttr) == "number" and invisAttr > 0 and invisAttr == invisAttr and invisAttr ~= math.huge) and invisAttr or nil
-        if lbFs ~= nil or lbBt ~= nil then
+        if lbFs ~= nil or lbBt ~= nil or lbPp ~= nil then
             local realMaxHp = State.getPlayerRealMaxHp(char or plr)
             local estBT = (lbBt ~= nil and lbBt > 0) and lbBt or State.estimatePlayerBTFromMaxHp(char or plr, realMaxHp)
-            local estTP = (lbFs or 0) + (estBT or 0) + (invisPP or 0)
+            local estTP = (lbFs or 0) + (estBT or 0) + math.max(lbPp or 0, invisPP or 0)
             if estTP > 0 and estTP == estTP and estTP ~= math.huge then
                 return estTP, math.log10(math.max(estTP, 1)), "Leaderboard(Partial)"
             end
@@ -35026,7 +35618,8 @@ function State.destroy()
     powerIntelCache.lbMap = {}
     powerIntelCache.fsMap = {}
     powerIntelCache.btMap = {}
-    powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0 }
+    powerIntelCache.ppMap = {}
+    powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0
     State.resetRollingSamples()
@@ -35324,7 +35917,7 @@ local function buildSafetySubTab(ctx, box)
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
     hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {
-        Values = { "Safe Train (No-Dmg)", "SafeZone", "Sky Perch (In-Bounds)" },
+        Values = { "Safe Train (No-Dmg)", "Sky Perch (In-Bounds)" },
         Default = Config.get("cb_hp_retreat_mode") or "Safe Train (No-Dmg)",
         Text = "While Regenerating HP",
         Tooltip = "Safe Train (No-Dmg) trains at zero-damage spots while regenerating HP (with <=15% emergency SafeZone override) and returns automatically at Return HP Threshold",
@@ -35487,6 +36080,10 @@ function TabCommand.resolveDecisionTrace()
     end
     if State.isRollingPack == true then
         return "Rolling Gear Pack"
+    end
+    if Config.get("event_xmas_auto_enabled") == true then
+        local pilot = CombatService.getChristmasEventPilotStatus()
+        return "Event Pilot > " .. tostring((type(pilot) == "table" and pilot.trace) or "Christmas Krampus")
     end
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "")
@@ -36322,6 +36919,28 @@ local PRESET_PATCHES = {
             q_auto_index = true,
         },
     },
+    christmas_event = {
+        label = "Christmas Event",
+        icon = "flame",
+        patch = {
+            pause_all = false,
+            event_xmas_auto_enabled = true,
+            event_xmas_farm_armor = true,
+        },
+    },
+    zone10_sniper = {
+        label = "Zone 10 Sniper",
+        icon = "crosshair",
+        patch = {
+            pause_all = false,
+            tr_enabled = false,
+            cb_hunt_index_enabled = true,
+            cb_hunt_index_target = "Zone 10",
+            cb_glass_cannon_sniper = true,
+            cb_mob_auto_dodge = true,
+            surv_auto_invis = true,
+        },
+    },
     potato_stealth = {
         label = "Potato Stealth",
         icon = "cpu",
@@ -36371,6 +36990,8 @@ local function buildPresetSwitcher(ctx, tab)
         { id = "shard_blitz", label = "Shard Blitz", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "shard_blitz") end },
         { id = "bt_death", label = "BT Death-Train", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "bt_death") end },
         { id = "hunt_index", label = "Hunt Index", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "hunt_index") end },
+        { id = "christmas_event", label = "Christmas Event", accent = "blitz", onClick = function() TabCommand.applyPreset(hub, ctx, "christmas_event") end },
+        { id = "zone10_sniper", label = "Zone 10 Sniper", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "zone10_sniper") end },
         { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
     }
     ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
@@ -36535,6 +37156,7 @@ local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
+local CombatService = require("services/combat_service")
 local GearService = require("services/gear_service")
 local QuestService = require("services/quest_service")
 local TrainService = require("services/train_service")
@@ -36576,10 +37198,37 @@ function TabProgression.formatLiveEventsRichText()
     local snap = Registry.getLiveEventsSnapshot()
     local evList = snap.activeEvents or {}
     local evBanner = #evList > 0 and (table.concat(evList, ", ") .. " Event: LIVE") or "No Active Live Events"
+    local hasChristmas = false
+    for _, evName in ipairs(evList) do
+        if string.find(string.lower(tostring(evName)), "christmas", 1, true) then
+            hasChristmas = true
+            break
+        end
+    end
     local lines = {
         string.format('<font color="#F87171"><b>%s</b></font>', Theme.escapeRichText(evBanner)),
-        string.format("Weekend x2 Stats: %s", Theme.escapeRichText(snap.weekendStatus or "Unknown")),
+        string.format("Weekend x2 Stats: %s%s", Theme.escapeRichText(snap.weekendStatus or "Unknown"), hasChristmas and " | Double Tokens: 1,000/min" or ""),
     }
+    local pilot = CombatService.getChristmasEventPilotStatus()
+    if type(pilot) == "table" and pilot.active == true then
+        table.insert(lines, string.format('<font color="#F5B82E"><b>Event Pilot:</b> %s</font>', Theme.escapeRichText(pilot.status or "Running")))
+    end
+    local set101 = nil
+    for _, s in ipairs(Registry.getHuntIndexStatus() or {}) do
+        if tonumber(s.id) == 101 then
+            set101 = s
+            break
+        end
+    end
+    if set101 then
+        local sTag = set101.claimed and "Claimed" or "Farming"
+        table.insert(lines, string.format(
+            "Krampus Armor Set 101: %d/%d [%s]",
+            tonumber(set101.owned) or 0,
+            tonumber(set101.total) or 5,
+            sTag
+        ))
+    end
     local npcs = snap.npcs or {}
     if #npcs > 0 then
         local npcNames = {}
@@ -36590,16 +37239,28 @@ function TabProgression.formatLiveEventsRichText()
     end
     for _, q in ipairs(snap.quests or {}) do
         local _, statusTxt = QuestService.getSpecialQuestStatus(q)
+        local badge = "[FREE]"
+        if q.claimed == true or q.done == true then
+            badge = "[DONE]"
+        elseif q.readyToClaim == true or (q.started == true and q.allMet == true) then
+            badge = "[READY]"
+        elseif q.started == true then
+            badge = "[Active]"
+        elseif q.isPaid == true then
+            badge = string.format("[%d TC]", tonumber(q.price) or 0)
+        end
         table.insert(lines, string.format(
-            "<b>%s</b> [%s] (Readiness: %.2f%%)",
+            "<b>%s</b> %s [%s] (Readiness: %.2f%%)",
             Theme.escapeRichText(q.name),
+            Theme.escapeRichText(badge),
             Theme.escapeRichText(statusTxt),
             tonumber(q.readinessPct) or 0
         ))
         for _, g in ipairs(q.goals or {}) do
+            local goalName = g.monsterName or g.statCode or g.kind or "Goal"
             table.insert(lines, string.format(
                 "  %s: %s / %s (%.2f%%)",
-                Theme.escapeRichText(g.statCode or g.kind or "Goal"),
+                Theme.escapeRichText(goalName),
                 State.formatNumber(g.current),
                 State.formatNumber(g.req),
                 tonumber(g.pct) or 0
@@ -36607,6 +37268,35 @@ function TabProgression.formatLiveEventsRichText()
         end
     end
     return table.concat(lines, "\n")
+end
+
+function TabProgression.formatChristmasShopRichText()
+    local snap = Registry.getLiveEventsSnapshot() or {}
+    local shop = snap.eventShop or {}
+    if #shop == 0 then
+        return "No Event Shop items discovered yet."
+    end
+    local autoLines = { '<font color="#34D399"><b>AUTO-COMPLETABLE (FREE / PILOT)</b></font>' }
+    table.insert(autoLines, "  Krampus Armor Set 101 (Zone 101): 5 pieces (+5% MaxHP)")
+    local manualLines = { '<font color="#F5B82E"><b>MANUAL TIME COINS / ROBUX SHOP</b></font>' }
+    for _, item in ipairs(shop) do
+        local status = item.owned and "[OWNED]" or (item.started and "[STARTED]" or "[MANUAL]")
+        local priceStr = (tonumber(item.price) or 0) > 0 and (tostring(item.price) .. " TC") or "FREE"
+        local effectStr = (item.line and #item.line > 0) and item.line or tostring(item.kind or "Item")
+        local row = string.format(
+            "  <b>%s</b> | %s | %s | %s",
+            Theme.escapeRichText(item.name or item.npcKey),
+            Theme.escapeRichText(priceStr),
+            status,
+            Theme.escapeRichText(effectStr)
+        )
+        if item.questId ~= nil then
+            table.insert(autoLines, row .. " (Pilot farms kills after unlock)")
+        else
+            table.insert(manualLines, row)
+        end
+    end
+    return table.concat(autoLines, "\n") .. "\n\n" .. table.concat(manualLines, "\n")
 end
 
 function TabProgression.formatRankProgressRichText()
@@ -36742,6 +37432,52 @@ local function buildLiveEventsSubTab(ctx, box)
         Text = TabProgression.formatLiveEventsRichText(),
         DoesWrap = true,
     }))
+    hub:addSectionHeader(box, "CHRISTMAS EVENT 1-CLICK PILOT")
+    Theme.addToggle(box, "event_xmas_auto_enabled", "Auto Christmas Event (1-Click)", "Farm Krampus kills + 5/5 Armor Set, auto-claim Nutcracker/Tokens/Index, then auto-return to Frost Wraith / Training")
+    Theme.addToggle(box, "event_xmas_farm_armor", "Also Farm Free 5/5 Krampus Armor", "Complete Set 101 (+5% MaxHP) before returning to training")
+    hub:addPairedButtons(box, {
+        Text = "Start Xmas",
+        Tooltip = "Start Xmas Auto: Enable 1-click Christmas Event Pilot without touching Auto-Train or Quest Priority",
+        Func = function()
+            Config.set("event_xmas_auto_enabled", true)
+            local tog = hub.Toggles and hub.Toggles.event_xmas_auto_enabled
+            if tog and type(tog.SetValue) == "function" then
+                pcall(tog.SetValue, tog, true)
+            end
+            local snap = Registry.getLiveEventsSnapshot() or {}
+            local qState = "Quest locked (49 TC) - farming free armor if enabled"
+            for _, q in ipairs(snap.quests or {}) do
+                if q.id == "Xmas2026Step3Quest" then
+                    if q.claimed == true then
+                        qState = "Krampus Quest complete - checking Set 101"
+                    elseif q.started == true then
+                        qState = "Krampus Quest active - farming kills + Set 101"
+                    end
+                    break
+                end
+            end
+            hub:notify("Christmas Event", qState, 4, "flame")
+        end,
+    }, {
+        Text = "Unlock 49 TC",
+        Tooltip = "Unlock Krampus (49 TC) - Manual purchase ONLY: spend 49 Time Coins to unlock Krampus King's Hunt",
+        Func = function()
+            local ok, msg = QuestService.purchaseSpecialNpcWithTimeCoins("KrampusKing")
+            hub:notify("Event Shop", tostring(msg), 4, ok and "check" or "alert-triangle")
+        end,
+    })
+    local showShopTog = box:AddToggle("event_show_xmas_shop", {
+        Text = "Show Christmas 8-NPC Shop (Manual)",
+        Default = false,
+        Tooltip = "Expand or collapse the manual 8-NPC Christmas Event Shop checklist",
+    })
+    local shopDep = hub:addDependencyBox(box)
+    ctx.xmasShopLabel = Theme.enableRichText(shopDep:AddLabel({
+        Text = TabProgression.formatChristmasShopRichText(),
+        DoesWrap = true,
+    }))
+    Theme.bindDependency(hub, shopDep, { { showShopTog or "event_show_xmas_shop", true } })
+    hub:addSectionHeader(box, "SPECIAL QUEST ROUTING")
     Theme.addToggle(box, "event_auto_farm_enabled", "Auto-Farm Event Quest (When Eligible)", "Allow Quest Priority Router to train Special Event goals once readiness meets minimum")
     Theme.addSlider(box, "event_min_readiness_pct", "Min Readiness % to Auto-Farm", 0, 100, 0, "%")
     Theme.addToggle(box, "event_auto_accept_enabled", "Auto-Accept Special Quests", "Automatically talk to released Special Event NPCs to start unaccepted quests")
@@ -37363,6 +38099,12 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
                     local qName = q and tostring(q.name or "Event") or "No Active Event"
                     pcall(ctx.liveEventsBar.setProgress, ctx.liveEventsBar, pct, qName, string.format("%.1f%%", pct), pct >= 100 and "active" or "blitz")
                 end
+            end
+        end
+        if ctx.xmasShopLabel and Theme.isLabelVisible(ctx.xmasShopLabel) then
+            local okS, shopTxt = pcall(TabProgression.formatChristmasShopRichText)
+            if okS and type(shopTxt) == "string" then
+                ctx.setLabelIfChanged("xmasShop", ctx.xmasShopLabel, shopTxt)
             end
         end
         if ctx.rankLabel and Theme.isLabelVisible(ctx.rankLabel) then
@@ -38124,7 +38866,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.6"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.7"
 end
 
 function TabSystem.formatHealthRichText()
@@ -38305,10 +39047,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.6",
-        Tooltip = "Run automated non-destructive v7.9.6 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
+        Text = "Verify v7.9.7",
+        Tooltip = "Run automated non-destructive v7.9.7 Update 1.37 + Auto Christmas Event live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.6", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.7", "Running automated Update 1.37 + Christmas Event probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -38329,10 +39071,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.6", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.7", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.6", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.7", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -40584,7 +41326,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -40924,7 +41666,7 @@ local function collectV750Audit(phase3, phase4, combatSvc, upgradeSvc, meta)
             table.insert(visitedZoneIds, row.zoneId)
         end
     end
-    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0 }
+    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0, pp = 0 }
     return {
         proximityWake = {
             visitedZoneCount = #visitedZoneIds,
@@ -41184,7 +41926,7 @@ local function collectV760Audit(phase3, phase4, combatSvc, meta, health)
     if lastDeathReport then
         lastDeathKiller = lastDeathReport.reason or lastDeathReport.killer or lastDeathReport.cause
     end
-    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0 }
+    local boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = tonumber(spa.leaderboardCacheCount) or 0, fs = 0, bt = 0, pp = 0 }
     return {
         immortalShield = {
             skySiegeActive = sniperStats and sniperStats.skySiegeActive == true or false,
@@ -41228,7 +41970,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.6 already running", nil
+        return false, "Verify v7.9.7 already running", nil
     end
     verifyState.running = true
 
@@ -41248,7 +41990,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -41308,6 +42050,41 @@ function VerifyV135.run(services)
             lastDeathReport = lastDeathReport,
         }
 
+        local evSnap = safeCall(Registry.getLiveEventsSnapshot) or {}
+        local allZones = safeCall(Registry.getMonsterZones) or {}
+        local eventZones = {}
+        for _, z in ipairs(allZones) do
+            if type(z) == "table" and (z.isEventZone == true or (tonumber(z.id) or 0) >= 100) then
+                table.insert(eventZones, {
+                    id = tonumber(z.id) or 0,
+                    name = tostring(z.name or ""),
+                    isEventZone = z.isEventZone == true,
+                    eventName = z.eventName,
+                })
+            end
+        end
+        local paidQuestsSkipped = {}
+        for _, q in ipairs(evSnap.quests or {}) do
+            if type(q) == "table" and q.isPaid == true then
+                table.insert(paidQuestsSkipped, {
+                    id = tostring(q.id or ""),
+                    name = tostring(q.name or ""),
+                    price = tonumber(q.price) or 0,
+                    isPaid = true,
+                    started = q.started == true,
+                })
+            end
+        end
+        local nextLocked = combatSvc and safeCall(combatSvc.getNextLockedZoneInfo) or nil
+        local v137Audit = {
+            boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = 0, fs = 0, bt = 0, pp = 0 },
+            nextLockedZone = nextLocked and { zoneId = nextLocked.zoneId, summary = nextLocked.summary } or nil,
+            eventZones = eventZones,
+            paidQuestsSkipped = paidQuestsSkipped,
+            eventShopCount = type(evSnap.eventShop) == "table" and #evSnap.eventShop or 0,
+            xmasPilot = combatSvc and safeCall(combatSvc.getChristmasEventPilotStatus) or nil,
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -41323,6 +42100,7 @@ function VerifyV135.run(services)
             v770 = collectV770Audit(phase3, combatSvc, meta, health),
             v780 = collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
             v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
+            v137 = v137Audit,
             health = health,
         }
 
@@ -41346,20 +42124,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.6: %d/%d passed (%d failed)%s",
+            "Verify v7.9.7: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V796", summary)
+        Watcher.recordAction("VERIFY_V797", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.6 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V796_ERR", errMsg)
+        local errMsg = "Verify v7.9.7 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V797_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -42157,7 +42935,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -42621,7 +43399,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
