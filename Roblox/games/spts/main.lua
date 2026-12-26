@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.7",
-    commit = "bc31f12",
-    builtAt = "2026-12-27 02:01",
+    version = "v7.9.8",
+    commit = "aa3a7ef",
+    builtAt = "2026-12-27 02:08",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "aa3a7ef", date = "2026-12-27", message = "feat(spts): implement v7.9.8 Delta Key-Lock Fortress and shared delta_key_state contract" },
+        { hash = "4cdb201", date = "2026-12-27", message = "chore(spts): rebuild main.lua v7.9.7 (bc31f12)" },
         { hash = "bc31f12", date = "2026-12-27", message = "feat(spts): v7.9.7 Update 1.37 support, Auto Christmas Event, Zone 10 sniper fix & weight/hop purge" },
         { hash = "ab6cb06", date = "2026-12-26", message = "build(spts): bundle v7.9.6 main.lua (b3dee3e)" },
         { hash = "b3dee3e", date = "2026-12-26", message = "fix(spts): v7.9.6 zero automated SafeZone traps, instant direct hop, and full MaxHP baseline" },
         { hash = "301ff36", date = "2026-12-25", message = "fix(watchdog): guard non-elevated startup and surface ADB WinError 740" },
         { hash = "058d46f", date = "2026-12-24", message = "chore(spts): rebuild main.lua for v7.9.5 (8d5998b)" },
         { hash = "8d5998b", date = "2026-12-24", message = "fix(spts): fix Special NPC Talk truthy-0 bug and bump to v7.9.5" },
-        { hash = "de1275d", date = "2026-12-22", message = "chore(spts): rebuild v7.9.4 bundle" },
-        { hash = "2a15c21", date = "2026-12-22", message = "fix(spts): v7.9.4 active-tier smart ROI, special-quest longTerm, clipped bars and next-x2 ETA" },
     },
 }
 end
@@ -10662,6 +10662,8 @@ local DEFAULTS = {
     surv_private_auto_rejoin = true,
     surv_private_suppress_hops = true,
     surv_private_auto_fortress = false,
+    surv_delta_key_lock_enabled = true,
+    surv_delta_key_lock_min = 30,
     surv_return_spot = true,
     surv_auto_invis = true,
     surv_auto_conceal_aura = true,
@@ -11174,7 +11176,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.7 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.8 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -20536,7 +20538,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop")
+    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop") and (not State.isDeltaKeyLocked())
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
@@ -21429,7 +21431,7 @@ function DodgeService.step()
             trackedThreatPart = nil
             local isFarmCamp = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
             local campProxAction = tostring(Config.get(isFarmCamp and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
-            if campProxAction == "Server Hop" then
+            if campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) then
                 State.uiDodgeHopRequested = true
                 State.uiDodgeHopReason = "UI Dodge Spot Camped"
             else
@@ -21437,7 +21439,7 @@ function DodgeService.step()
                     Movement.tpToSkyPerch()
                 end
                 if type(campHoldHandler) == "function" then
-                    pcall(campHoldHandler, 6.0, "UI Dodge Camp Hold")
+                    pcall(campHoldHandler, 6.0, State.isDeltaKeyLocked() and "UI Dodge Key-Lock Sky Hold" or "UI Dodge Camp Hold")
                 end
             end
             Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")
@@ -28284,6 +28286,7 @@ local tsState = {
     respawnWalkedChar = nil,
     respawnWalkUntil = 0,
     respawnWalkCount = 0,
+    lastKeyLockLogAt = 0,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -30980,13 +30983,24 @@ end
 function TrainService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
     local label = tostring(reason or "Server Hop")
-    local isAdminHop = string.find(string.lower(label), "admin", 1, true) ~= nil
+    local lowerLabel = string.lower(label)
+    local isAdminHop = string.find(lowerLabel, "admin", 1, true) ~= nil
+    local isManualHop = (opts.forceBypassKeyLock == true) or (string.find(lowerLabel, "manual", 1, true) ~= nil)
     if (not isAdminHop) and Config.get("surv_private_suppress_hops") == true then
         local psInfo = TrainService.getPrivateServerInfo()
         if psInfo.isReserved then
             Watcher.recordAction("HOP", "Suppressed in Reserved Private Server: " .. label)
             return false
         end
+    end
+    if (not isAdminHop) and (not isManualHop) and State.isDeltaKeyLocked() then
+        local nowKl = os.clock()
+        if (nowKl - (tsState.lastKeyLockLogAt or 0)) >= 30.0 then
+            tsState.lastKeyLockLogAt = nowKl
+            local dk = State.getDeltaKeyStatus(false)
+            Watcher.recordAction("KEYLOCK", "Blocked hop (" .. label .. ") - Delta Key-Lock active (" .. tostring(dk.shortText) .. ")")
+        end
+        return false
     end
     local now = os.clock()
     if isHopping or (tsState.lastHopAt > 0 and (now - tsState.lastHopAt) < 15) then
@@ -31758,6 +31772,10 @@ local function checkAdminGuard()
 end
 
 local function stepCrowdAutoHop()
+    if State.isDeltaKeyLocked() then
+        tsState.crowdOverSince = 0
+        return false
+    end
     if Config.get("surv_crowd_hop_enabled") ~= true then
         tsState.crowdOverSince = 0
         return false
@@ -31790,7 +31808,7 @@ local function ensureRejoinBlocker()
     rejoinBlockerInstalled = true
     _G.GenesisSptsRejoinGuard = {
         shouldBlock = function()
-            return State.running and Config.get("surv_block_game_rejoin") == true
+            return State.running and (Config.get("surv_block_game_rejoin") == true or State.isDeltaKeyLocked() == true)
         end,
         onBlocked = function()
             local now = os.clock()
@@ -31873,6 +31891,9 @@ local function checkKillLogThreat()
     end
 
     local action = tostring(Config.get("surv_threat_alert_action") or "Alert Only")
+    if action == "Server Hop" and State.isDeltaKeyLocked() then
+        action = "Evade"
+    end
     local now = os.clock()
     local detail = string.format(
         "BL=%d Enemy=%d Revenge=%d",
@@ -32048,10 +32069,17 @@ function TrainService.stepSurvival()
                 local isFarmRespawn = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
                 local respawnProxAction = tostring(Config.get(isFarmRespawn and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
                 if respawnProxAction == "Server Hop" then
-                    TrainService.triggerServerHop("Respawn Spot Occupied", {
+                    local hopped = TrainService.triggerServerHop("Respawn Spot Occupied", {
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
                     })
+                    if hopped ~= true then
+                        if not Movement.isAtSkyPerch(80) then
+                            Movement.tpToSkyPerch()
+                        end
+                        proxDodgeUntil = os.clock() + 4.0
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                    end
                 else
                     if not Movement.isAtSkyPerch(80) then
                         Movement.tpToSkyPerch()
@@ -32149,6 +32177,15 @@ function TrainService.stepSurvival()
                 local waitedSec = nowProx - (proxWaitStartedAt > 0 and proxWaitStartedAt or nowProx)
                 if waitedSec >= 10.0 or proxLoopCount >= 2 then
                     local camperName = tsState.proxLastThreatPlr.Name
+                    if State.isDeltaKeyLocked() then
+                        proxDodgeUntil = nowProx + 6.0
+                        proxWaitStartedAt = nowProx
+                        if not Movement.isAtSkyPerch(80) then
+                            Movement.tpToSkyPerch()
+                        end
+                        State.setDoing("Key-Lock Sky Hold (" .. camperName .. ")", "Evade")
+                        return true
+                    end
                     proxLoopCount = 0
                     proxDodgeUntil = 0
                     proxWaitStartedAt = 0
@@ -32598,6 +32635,7 @@ function TrainService.destroy()
     tsState.lastF2pGuardApplied = nil
     tsState.respawnWalkedChar = nil
     tsState.respawnWalkUntil = 0
+    tsState.lastKeyLockLogAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = { lastFireAt = 0, attempts = {} }
     State.setActiveTrainStats(nil, nil, nil, nil)
@@ -33424,6 +33462,17 @@ local powerIntelCache = {
     lbRefreshedAt = 0,
     lbCount = 0,
     lbIntervalSec = 45,
+}
+local DELTA_KEY_STATE_PATH = "GenesisHub/diagnostics/delta_key_state.json"
+local DELTA_KEY_DEFAULT_DURATION_SEC = 86400
+local deltaKeyState = {
+    loaded = false,
+    lastReloadAt = 0,
+    renewedAt = 0,
+    expiresAt = 0,
+    durationSec = 86400,
+    source = "untracked",
+    updatedAt = 0,
 }
 
 local function getVisitedCachePath()
@@ -35473,6 +35522,175 @@ local function onTimeCoinClientEvent(ev, payload)
     end
 end
 
+-- --- Delta Key-Lock State ---
+local function ensureDiagnosticsDir()
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+            makefolder("GenesisHub")
+        end
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub/diagnostics") then
+            makefolder("GenesisHub/diagnostics")
+        end
+    end)
+end
+
+local function loadDeltaKeyState(forceReload)
+    local nowClock = os.clock()
+    if not forceReload and deltaKeyState.loaded and (nowClock - deltaKeyState.lastReloadAt) < 15.0 then
+        return
+    end
+    deltaKeyState.loaded = true
+    deltaKeyState.lastReloadAt = nowClock
+    local foundValid = false
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, DELTA_KEY_STATE_PATH)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, DELTA_KEY_STATE_PATH)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if not okDec or type(decoded) ~= "table" then
+                return
+            end
+            local dur = tonumber(decoded.durationSec) or DELTA_KEY_DEFAULT_DURATION_SEC
+            if dur <= 0 then
+                dur = DELTA_KEY_DEFAULT_DURATION_SEC
+            end
+            local ren = tonumber(decoded.renewedAt) or 0
+            local exp = tonumber(decoded.expiresAt) or 0
+            if exp <= 0 and ren > 0 then
+                exp = ren + dur
+            end
+            if exp > 0 then
+                deltaKeyState.renewedAt = ren > 0 and ren or math.max(0, exp - dur)
+                deltaKeyState.expiresAt = exp
+                deltaKeyState.durationSec = dur
+                deltaKeyState.source = tostring(decoded.source or "file")
+                deltaKeyState.updatedAt = tonumber(decoded.updatedAt) or 0
+                foundValid = true
+            end
+        end)
+    end
+    if not foundValid then
+        deltaKeyState.renewedAt = 0
+        deltaKeyState.expiresAt = 0
+        deltaKeyState.durationSec = DELTA_KEY_DEFAULT_DURATION_SEC
+        deltaKeyState.source = "untracked"
+        deltaKeyState.updatedAt = 0
+    end
+end
+
+function State.getDeltaKeyStatus(forceReload, enabledOverride, lockMinOverride)
+    loadDeltaKeyState(forceReload == true)
+    local enabled = enabledOverride
+    local lockMin = lockMinOverride
+    if enabled == nil or lockMin == nil then
+        local okCfg, cfgMod = pcall(require, "config")
+        if okCfg and type(cfgMod) == "table" and type(cfgMod.get) == "function" then
+            if enabled == nil then
+                local cfgEn = cfgMod.get("surv_delta_key_lock_enabled")
+                enabled = (cfgEn == nil) and true or (cfgEn == true)
+            end
+            if lockMin == nil then
+                lockMin = tonumber(cfgMod.get("surv_delta_key_lock_min")) or 30
+            end
+        end
+    end
+    if enabled == nil then
+        enabled = true
+    end
+    if lockMin == nil then
+        lockMin = 30
+    end
+    local tracked = (tonumber(deltaKeyState.expiresAt) or 0) > 0
+    local nowSec = os.time()
+    local remainingSec = tracked and (deltaKeyState.expiresAt - nowSec) or nil
+    local lockBufferSec = math.clamp(tonumber(lockMin) or 30, 5, 360) * 60
+    local locked = tracked and (enabled == true) and (remainingSec <= lockBufferSec)
+    local keyState
+    if not tracked then
+        keyState = "UNTRACKED"
+    elseif not enabled then
+        keyState = "DISABLED"
+    elseif remainingSec <= 0 then
+        keyState = "EXPIRED_LOCKED"
+    elseif locked then
+        keyState = "LOCKED"
+    elseif remainingSec <= (lockBufferSec * 2) then
+        keyState = "WARNING"
+    else
+        keyState = "ARMED"
+    end
+    local shortText
+    if not tracked then
+        shortText = "Untracked"
+    elseif remainingSec <= 0 then
+        shortText = "EXPIRED (" .. State.formatDuration(math.abs(remainingSec)) .. " ago)"
+    else
+        shortText = State.formatDuration(remainingSec) .. " left"
+    end
+    return {
+        tracked = tracked,
+        enabled = enabled == true,
+        locked = locked == true,
+        state = keyState,
+        remainingSec = remainingSec,
+        lockBufferSec = lockBufferSec,
+        renewedAt = deltaKeyState.renewedAt,
+        expiresAt = deltaKeyState.expiresAt,
+        durationSec = deltaKeyState.durationSec,
+        source = deltaKeyState.source,
+        updatedAt = deltaKeyState.updatedAt,
+        shortText = shortText,
+    }
+end
+
+function State.isDeltaKeyLocked()
+    return State.getDeltaKeyStatus(false).locked == true
+end
+
+function State.resetDeltaKeyTimer(durationSec, source)
+    local nowSec = os.time()
+    local dur = math.clamp(tonumber(durationSec) or DELTA_KEY_DEFAULT_DURATION_SEC, 3600, 86400 * 7)
+    local src = tostring(source or "manual_reset")
+    deltaKeyState.loaded = true
+    deltaKeyState.lastReloadAt = os.clock()
+    deltaKeyState.renewedAt = nowSec
+    deltaKeyState.expiresAt = nowSec + dur
+    deltaKeyState.durationSec = dur
+    deltaKeyState.source = src
+    deltaKeyState.updatedAt = nowSec
+    local payload = {
+        version = 1,
+        renewedAt = nowSec,
+        expiresAt = nowSec + dur,
+        durationSec = dur,
+        source = src,
+        updatedAt = nowSec,
+    }
+    local wroteOk = false
+    if type(writefile) == "function" then
+        ensureDiagnosticsDir()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(payload)
+        end)
+        if okEnc and type(json) == "string" then
+            local okWr = pcall(writefile, DELTA_KEY_STATE_PATH, json)
+            wroteOk = okWr == true
+        end
+    end
+    return wroteOk or (type(writefile) ~= "function"), State.getDeltaKeyStatus(false)
+end
+
 -- --- Lifecycle ---
 function State.init()
     State.running = true
@@ -36065,7 +36283,7 @@ local function applyConfigPatch(hub, patch)
     Config.flushIfDirty(true)
 end
 
-function TabCommand.resolveDecisionTrace()
+local function resolveDecisionTraceBase()
     if State.updateGuardPaused == true then
         return "Update Guard Paused"
     end
@@ -36127,6 +36345,14 @@ function TabCommand.resolveDecisionTrace()
         return "Idle (No Active Loops)"
     end
     return "Standby / Routing"
+end
+
+function TabCommand.resolveDecisionTrace()
+    local trace = resolveDecisionTraceBase()
+    if State.isDeltaKeyLocked() == true then
+        trace = trace .. " | KEY-LOCK"
+    end
+    return trace
 end
 
 local function resolveAnchoredRoiStat(activeStat)
@@ -38295,6 +38521,30 @@ local function buildProximitySubTab(ctx, box)
     end
 end
 
+local function formatDeltaKeySummary()
+    local dk = State.getDeltaKeyStatus(false)
+    local st = tostring(dk and dk.state or "UNTRACKED")
+    local col = "#94A3B8"
+    if st == "ARMED" then
+        col = "#34D399"
+    elseif st == "WARNING" then
+        col = "#F59E0B"
+    elseif st == "LOCKED" or st == "EXPIRED_LOCKED" then
+        col = "#EF4444"
+    end
+    local bufMin = math.floor((tonumber(dk and dk.lockBufferSec) or 1800) / 60)
+    local src = tostring(dk and dk.source or "untracked")
+    local shortTxt = tostring(dk and dk.shortText or "Untracked")
+    return string.format(
+        '<font color="%s"><b>[%s]</b></font> %s | Lock %dm | %s',
+        col,
+        Theme.escapeRichText(st),
+        Theme.escapeRichText(shortTxt),
+        bufMin,
+        Theme.escapeRichText(src)
+    )
+end
+
 local function buildServerHopBox(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
@@ -38346,6 +38596,47 @@ local function buildServerHopBox(ctx, box)
             else
                 hub:notify("Private Fortress", "Unavailable: " .. tostring(res or "not owner"), 3, "alert-triangle")
             end
+        end,
+    })
+
+    hub:addSectionHeader(box, "DELTA KEY ARMOR")
+    ctx.deltaKeyLabel = Theme.enableRichText(box:AddLabel({
+        Text = formatDeltaKeySummary(),
+        DoesWrap = true,
+    }))
+    local dkTog = Theme.addToggle(box, "surv_delta_key_lock_enabled", "Delta Key-Lock Fortress", "Block automated Server Hops and SPTS 15m auto-rejoin before Delta key expires (Admin and Manual Hop still work)")
+    local dkDep = hub:addDependencyBox(box)
+    Theme.addSlider(dkDep, "surv_delta_key_lock_min", "Lock Before Expiry", 15, 180, 0, " min")
+    Theme.bindDependency(hub, dkDep, { { dkTog or "surv_delta_key_lock_enabled", true } })
+    hub:addPairedButtons(box, {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            local ok, status = State.resetDeltaKeyTimer(86400, "manual_reset")
+            if ctx.deltaKeyLabel then
+                ctx.setLabelIfChanged("deltaKey", ctx.deltaKeyLabel, formatDeltaKeySummary())
+            end
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Reset 24h timer (" .. tostring(status and status.shortText or "24h left") .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk (synced by PC Watchdog ADB)",
+        Func = function()
+            local status = State.getDeltaKeyStatus(true)
+            if ctx.deltaKeyLabel then
+                ctx.setLabelIfChanged("deltaKey", ctx.deltaKeyLabel, formatDeltaKeySummary())
+            end
+            hub:notify(
+                "Delta Key Armor",
+                string.format("[%s] %s (%s)", tostring(status.state), tostring(status.shortText), tostring(status.source)),
+                3,
+                status.locked and "alert-triangle" or "check"
+            )
         end,
     })
 
@@ -38826,6 +39117,12 @@ function TabSurvival.refresh(ctx, now, lastRefreshAt)
                 ctx.setLabelIfChanged("killlog", ctx.killLogLabel, txt)
             end
         end
+        if ctx.deltaKeyLabel and Theme.isLabelVisible(ctx.deltaKeyLabel) then
+            local okDk, dkTxt = pcall(formatDeltaKeySummary)
+            if okDk and type(dkTxt) == "string" then
+                ctx.setLabelIfChanged("deltaKey", ctx.deltaKeyLabel, dkTxt)
+            end
+        end
     end
 
     if (now - (lastRefreshAt["survTier3"] or 0)) >= 4.0 then
@@ -38866,7 +39163,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.7"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.8"
 end
 
 function TabSystem.formatHealthRichText()
@@ -39047,10 +39344,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.7",
-        Tooltip = "Run automated non-destructive v7.9.7 Update 1.37 + Auto Christmas Event live verification probe (~8s)",
+        Text = "Verify v7.9.8",
+        Tooltip = "Run automated non-destructive v7.9.8 Delta Key-Lock Fortress + Update 1.37 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.7", "Running automated Update 1.37 + Christmas Event probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.8", "Running automated Delta Key-Lock + Update 1.37 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -39071,10 +39368,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.7", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.8", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.7", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.8", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -41326,7 +41623,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -41780,6 +42077,7 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             deaths = tonumber(health and health.deaths) or 0,
             griefDeaths = tonumber(health and health.griefDeaths) or 0,
             respawnWalkCount = trainSvc and tonumber(safeCall(trainSvc.getRespawnWalkCount)) or 0,
+            deltaKey = safeCall(State.getDeltaKeyStatus, true),
             zeroSafeZoneTraps = {
                 survEvadeDest = Config.get("surv_evade_dest"),
                 proxTrainAction = Config.get("surv_prox_train_action"),
@@ -41846,6 +42144,7 @@ local function collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             deaths = tonumber(health and health.deaths) or 0,
             griefDeaths = tonumber(health and health.griefDeaths) or 0,
             respawnWalkCount = trainSvc and tonumber(safeCall(trainSvc.getRespawnWalkCount)) or 0,
+            deltaKey = safeCall(State.getDeltaKeyStatus, true),
             zeroSafeZoneTraps = {
                 survEvadeDest = Config.get("surv_evade_dest"),
                 proxTrainAction = Config.get("surv_prox_train_action"),
@@ -41970,7 +42269,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.7 already running", nil
+        return false, "Verify v7.9.8 already running", nil
     end
     verifyState.running = true
 
@@ -41990,7 +42289,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -42124,20 +42423,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.7: %d/%d passed (%d failed)%s",
+            "Verify v7.9.8: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V797", summary)
+        Watcher.recordAction("VERIFY_V798", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.7 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V797_ERR", errMsg)
+        local errMsg = "Verify v7.9.8 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V798_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -42796,7 +43095,9 @@ function Watcher.stepRateWatchdog()
                     rateWatchdog.softHealAttemptedAt = now
                     rateWatchdog.hopRecoveryGraceUntil = now + 60
                     Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
-                    if recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
+                    if State.isDeltaKeyLocked() == true then
+                        Watcher.recordAction("KEYLOCK", "Skipped Stage-2 Watchdog hop (Delta Key-Lock active)")
+                    elseif recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
                         task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
                     end
                 end
@@ -42935,7 +43236,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -42970,6 +43271,7 @@ function Watcher.dumpNow()
         evading = State.isEvading,
         hpPct = State.getHpPercent(),
         isDead = State.isDead == true,
+        deltaKey = State.getDeltaKeyStatus(false),
         updateGuard = {
             paused = State.updateGuardPaused == true,
             placeVersion = tonumber(game.PlaceVersion) or 0,
@@ -43399,7 +43701,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
