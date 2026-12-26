@@ -63,15 +63,16 @@ local function buildEvadeCounterSubTab(ctx, box)
         end,
     })
 
-    local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
+    local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to Sky Perch when HP drops below threshold")
     local lowHpDep = hub:addDependencyBox(box)
     Theme.addSlider(lowHpDep, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
     Theme.bindDependency(hub, lowHpDep, { { lowHpTog or "surv_low_hp_evade", true } })
 
     box:AddDropdown("surv_evade_dest", {
-        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
+        Values = { "Sky Perch (In-Bounds)" },
         Default = Config.get("surv_evade_dest"),
         Text = "Evade Destination",
+        Tooltip = "Sky Perch (In-Bounds) avoids SafeZone stalls during automated evasion",
         Callback = function(val)
             Config.set("surv_evade_dest", tostring(val))
         end,
@@ -102,10 +103,10 @@ local function buildProximitySubTab(ctx, box)
         local pDep = hub:addDependencyBox(box)
         Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 500, 0, " studs")
         pDep:AddDropdown(proxProf.prefix .. "action", {
-            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
+            Values = { "Server Hop", "Sky Perch (In-Bounds)" },
             Default = Config.get(proxProf.prefix .. "action"),
             Text = "When Player In Radius",
-            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server; Sky Perch (In-Bounds) = evade upward in-bounds",
+            Tooltip = "Server Hop = instantly hop to a lower-population server; Sky Perch (In-Bounds) = evade upward in-bounds without SafeZone stalls",
             Callback = function(val)
                 Config.set(proxProf.prefix .. "action", tostring(val))
             end,

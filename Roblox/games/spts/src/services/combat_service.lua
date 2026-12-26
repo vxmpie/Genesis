@@ -4299,8 +4299,8 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         sniper.phase = "Bailout"
         combatRetreating = true
         State.isCombatRetreating = true
-        Movement.tpToSafeZone()
-        State.setCombatTarget("Sniper Bailout SafeZone")
+        Movement.tpToSkyPerch()
+        State.setCombatTarget("Sniper Bailout Sky Perch")
         State.setDoing(string.format("Sniper: Bailout HP %.0f%% < 85%%", hpPct), "Combat")
         Watcher.recordAction("SNIPER", string.format("Safety bailout on Zone %s (HP %.0f%% < 85%%)", tostring(zone and zone.id), hpPct))
         return true
@@ -4610,17 +4610,11 @@ function CombatService.step()
                     return true
                 end
             end
-            if retreatMode == "Sky Perch (In-Bounds)"
-                or (retreatMode ~= "SafeZone" and hpPct > safeTrainFloor and nowHp >= (v3State.burstShieldUntil or 0) and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)")
-            then
+            if not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch()
-                State.setCombatTarget("Sky Perch Regen")
-                State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
-            else
-                Movement.tpToSafeZone()
-                State.setCombatTarget((hpPct <= emergencyPct or nowHp < (v3State.burstShieldUntil or 0)) and "Emergency SafeZone" or "SafeZone Regen")
-                State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             end
+            State.setCombatTarget((hpPct <= emergencyPct or nowHp < (v3State.burstShieldUntil or 0)) and "Emergency Sky Perch" or "Sky Perch Regen")
+            State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             return true
         end
     else

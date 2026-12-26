@@ -60,10 +60,10 @@ local DEFAULTS = {
     surv_auto_conceal_aura = true,
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
-    surv_evade_dest = "SafeZone",
+    surv_evade_dest = "Sky Perch (In-Bounds)",
     surv_prox_train_enabled = true,
     surv_prox_train_radius = 140,
-    surv_prox_train_action = "SafeZone",
+    surv_prox_train_action = "Server Hop",
     surv_prox_train_allow_friends = true,
     surv_prox_train_allow_squad = true,
     surv_prox_train_smart_only = true,
@@ -213,6 +213,7 @@ local DEFAULTS = {
     _v125_world_edge_migrated = true,
     _prox_profiles_migrated = false,
     _v7_blitz_prune_migrated = false,
+    _v796_no_safezone_trap_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -354,6 +355,20 @@ function Config.load()
     if decoded._v7_blitz_prune_migrated ~= true then
         values.cb_blitz_prune_low_yield = true
         values._v7_blitz_prune_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v796_no_safezone_trap_migrated ~= true then
+        if values.surv_evade_dest == "SafeZone" then
+            values.surv_evade_dest = "Sky Perch (In-Bounds)"
+        end
+        if values.surv_prox_train_action == "SafeZone" then
+            values.surv_prox_train_action = "Server Hop"
+        end
+        if values.surv_prox_farm_action == "SafeZone" then
+            values.surv_prox_farm_action = "Server Hop"
+        end
+        values._v796_no_safezone_trap_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

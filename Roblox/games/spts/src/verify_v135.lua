@@ -6,6 +6,7 @@ local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -466,7 +467,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -920,6 +921,12 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             deaths = tonumber(health and health.deaths) or 0,
             griefDeaths = tonumber(health and health.griefDeaths) or 0,
             respawnWalkCount = trainSvc and tonumber(safeCall(trainSvc.getRespawnWalkCount)) or 0,
+            zeroSafeZoneTraps = {
+                survEvadeDest = Config.get("surv_evade_dest"),
+                proxTrainAction = Config.get("surv_prox_train_action"),
+                proxFarmAction = Config.get("surv_prox_farm_action"),
+                isInSafeZone = safeCall(Movement.isInSafeZone) == true,
+            },
         },
         blitzCycle = {
             idleBtDipEnabled = sniperStats and sniperStats.idleBtDipEnabled == true or false,
@@ -980,6 +987,12 @@ local function collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             deaths = tonumber(health and health.deaths) or 0,
             griefDeaths = tonumber(health and health.griefDeaths) or 0,
             respawnWalkCount = trainSvc and tonumber(safeCall(trainSvc.getRespawnWalkCount)) or 0,
+            zeroSafeZoneTraps = {
+                survEvadeDest = Config.get("surv_evade_dest"),
+                proxTrainAction = Config.get("surv_prox_train_action"),
+                proxFarmAction = Config.get("surv_prox_farm_action"),
+                isInSafeZone = safeCall(Movement.isInSafeZone) == true,
+            },
         },
         quadFarm = {
             idleBtDipActive = sniperStats and sniperStats.idleBtDipActive == true or false,
@@ -1098,7 +1111,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.5 already running", nil
+        return false, "Verify v7.9.6 already running", nil
     end
     verifyState.running = true
 
@@ -1118,7 +1131,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1216,20 +1229,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.5: %d/%d passed (%d failed)%s",
+            "Verify v7.9.6: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V795", summary)
+        Watcher.recordAction("VERIFY_V796", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.5 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V795_ERR", errMsg)
+        local errMsg = "Verify v7.9.6 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V796_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

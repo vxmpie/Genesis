@@ -333,7 +333,7 @@ function Movement.recoverFromFling()
             hum.PlatformStand = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
         end)
-        Movement.tpToSafeZone()
+        Movement.tpToSkyPerch()
         return true
     end
     return false

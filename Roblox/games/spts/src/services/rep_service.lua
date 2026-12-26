@@ -678,11 +678,7 @@ function RepService.step()
             return false
         elseif State.getHpPercent() <= 30 then
             endCounter(false)
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-                Movement.tpToSkyPerch()
-            else
-                Movement.tpToSafeZone()
-            end
+            Movement.tpToSkyPerch()
             return true
         elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then
             if cHum and cHum.Health <= 0 then

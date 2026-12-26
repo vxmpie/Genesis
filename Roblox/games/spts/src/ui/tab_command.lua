@@ -68,7 +68,7 @@ function TabCommand.resolveDecisionTrace()
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "")
     if mode == "Evade" then
-        return "Proximity Dodge (SafeZone)"
+        return "Evading / Instant Hop"
     end
     if State.isDumbbellMobSync == true then
         return string.find(doing, "Blitz", 1, true)
@@ -796,7 +796,7 @@ local PRESET_PATCHES = {
             event_auto_claim_enabled = true,
             surv_prox_train_enabled = true,
             surv_prox_train_radius = 140,
-            surv_prox_train_action = "SafeZone",
+            surv_prox_train_action = "Server Hop",
             surv_prox_train_smart_only = true,
             surv_prox_train_allow_friends = true,
             surv_prox_train_allow_squad = true,

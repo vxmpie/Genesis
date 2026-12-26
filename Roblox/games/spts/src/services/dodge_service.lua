@@ -195,7 +195,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     end
     local myMaxHp = State.getEffectiveMaxHp()
     local rawBtHp = (tonumber(State.getStat("BT")) or 0) * 10
-    local baselineHp = (rawBtHp > 0 and myMaxHp > 0) and math.min(myMaxHp, rawBtHp) or (myMaxHp > 0 and myMaxHp or rawBtHp)
+    local baselineHp = (myMaxHp > 0) and myMaxHp or rawBtHp
     local theirMaxHp = State.getPlayerRealMaxHp(attackerPlr)
     if theirMaxHp <= 0 or baselineHp <= 0 then
         return false
@@ -519,10 +519,8 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
                 wantHop = wantHop == true,
             })
         end
-        if not wantHop and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+        if not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch()
-        else
-            Movement.tpToSafeZone()
         end
     else
         if threatPart then
@@ -530,8 +528,8 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         end
         if wantHop then
             savedReturnCFrame = nil
-            if not Movement.isInSafeZone() then
-                Movement.tpToSafeZone()
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch()
             end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
@@ -1017,7 +1015,7 @@ local function handleRemoteClientEvent(...)
             end
             if maxHp > 0 and dmgAmt > maxHp * 0.15 then
                 if State.getHpPercent() <= 35 then
-                    Movement.tpToSafeZone()
+                    Movement.tpToSkyPerch()
                 else
                     triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
                 end
@@ -1236,7 +1234,7 @@ local function bindCharacterHealth(char)
         if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
             remoteBindState.lastMobName = tostring(dmgMobName or "Mob")
             if hpPctNow <= 35 then
-                Movement.tpToSafeZone()
+                Movement.tpToSkyPerch()
             else
                 triggerMobMicroBlink(myHrp.Position, "MobBurst", false)
             end
@@ -1267,7 +1265,7 @@ local function bindCharacterHealth(char)
                 Watcher.recordAction("DODGE", preWarpReason)
             end
             if hpPctNow <= 35 then
-                Movement.tpToSafeZone()
+                Movement.tpToSkyPerch()
             else
                 triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
             end
@@ -1359,8 +1357,14 @@ function DodgeService.step()
         return false
     end
     if State.uiDodgeHopRequested == true then
-        if not Movement.isInSafeZone() then
-            Movement.tpToSafeZone()
+        if os.clock() >= dodgeHardCapAt then
+            State.isUltraInstinctDodging = false
+            savedReturnCFrame = nil
+            trackedThreatPart = nil
+            return false
+        end
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
         end
         return true
     end
@@ -1377,19 +1381,26 @@ function DodgeService.step()
         if threatStillCamping then
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
-                if not Movement.isInSafeZone() then
-                    Movement.tpToSafeZone()
+                if not Movement.isAtSkyPerch(80) then
+                    Movement.tpToSkyPerch()
                 end
                 return true
             end
             State.isUltraInstinctDodging = false
             savedReturnCFrame = nil
             trackedThreatPart = nil
-            if not Movement.isInSafeZone() then
-                Movement.tpToSafeZone()
-            end
-            if type(campHoldHandler) == "function" then
-                pcall(campHoldHandler, 10.0, "UI Dodge Camp Hold")
+            local isFarmCamp = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
+            local campProxAction = tostring(Config.get(isFarmCamp and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
+            if campProxAction == "Server Hop" then
+                State.uiDodgeHopRequested = true
+                State.uiDodgeHopReason = "UI Dodge Spot Camped"
+            else
+                if not Movement.isAtSkyPerch(80) then
+                    Movement.tpToSkyPerch()
+                end
+                if type(campHoldHandler) == "function" then
+                    pcall(campHoldHandler, 6.0, "UI Dodge Camp Hold")
+                end
             end
             Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")
             return false
@@ -1422,6 +1433,14 @@ function DodgeService.getStats()
         lastReason = lastReason,
         lastMobName = remoteBindState.lastMobName or "None",
     }
+end
+
+function DodgeService.clearUiDodge()
+    State.isUltraInstinctDodging = false
+    savedReturnCFrame = nil
+    trackedThreatPart = nil
+    dodgeReturnAt = 0
+    dodgeHardCapAt = 0
 end
 
 function DodgeService.destroy()
