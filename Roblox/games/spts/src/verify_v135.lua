@@ -467,7 +467,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.9"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -1113,7 +1113,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.8 already running", nil
+        return false, "Verify v7.9.9 already running", nil
     end
     verifyState.running = true
 
@@ -1133,7 +1133,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.9",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1208,7 +1208,7 @@ function VerifyV135.run(services)
         end
         local paidQuestsSkipped = {}
         for _, q in ipairs(evSnap.quests or {}) do
-            if type(q) == "table" and q.isPaid == true then
+            if type(q) == "table" and q.isPaid == true and q.started ~= true and q.claimed ~= true then
                 table.insert(paidQuestsSkipped, {
                     id = tostring(q.id or ""),
                     name = tostring(q.name or ""),
@@ -1267,20 +1267,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.8: %d/%d passed (%d failed)%s",
+            "Verify v7.9.9: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V798", summary)
+        Watcher.recordAction("VERIFY_V799", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.8 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V798_ERR", errMsg)
+        local errMsg = "Verify v7.9.9 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V799_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

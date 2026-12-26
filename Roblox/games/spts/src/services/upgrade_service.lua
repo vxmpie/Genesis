@@ -64,6 +64,23 @@ local function getPriorityWhitelist()
     return whitelist
 end
 
+local function resolveLongTermFallback()
+    local trMode = tostring(Config.get("tr_mode") or "")
+    if trMode == "Quest Priority Auto" or trMode == "Main Quest Auto" or trMode == "Main Quest Only" then
+        local okQ, qSvc = pcall(require, "services/quest_service")
+        if okQ and type(qSvc) == "table" and type(qSvc.getUnderlyingLongTermStat) == "function" then
+            local okStat, qStat = pcall(qSvc.getUnderlyingLongTermStat)
+            if okStat and VALID_STAT_SET[qStat] then
+                return qStat
+            end
+        end
+    end
+    if VALID_STAT_SET[State.lastLongTermTrainStat] then
+        return State.lastLongTermTrainStat
+    end
+    return nil
+end
+
 -- --- Inspection ---
 function UpgradeService.getUpgradeInfo(statCode)
     local data = State.getClientData()
@@ -102,6 +119,9 @@ function UpgradeService.getAllowedStats()
         local seen = {}
         local whitelist = getPriorityWhitelist()
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        if not VALID_STAT_SET[longTerm] then
+            longTerm = resolveLongTermFallback()
+        end
         local syncLabel = "Idle->Priority"
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
@@ -141,6 +161,19 @@ function UpgradeService.getAllowedStats()
                 syncLabel = primary .. "(Skip)->Priority"
                 appendPriorityStats(allowed, seen)
             end
+        elseif VALID_STAT_SET[longTerm] and whitelist[longTerm] then
+            local ltPrice = UpgradeService.getUpgradeInfo(longTerm)
+            if ltPrice > 0 then
+                seen[longTerm] = true
+                table.insert(allowed, longTerm)
+                syncLabel = "LongTerm->" .. longTerm
+                if Config.get("up_strict_priority") ~= true then
+                    appendPriorityStats(allowed, seen)
+                end
+            else
+                syncLabel = longTerm .. "(MAX)->Priority"
+                appendPriorityStats(allowed, seen)
+            end
         else
             appendPriorityStats(allowed, seen)
         end
@@ -149,11 +182,17 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        if not VALID_STAT_SET[longTerm] then
+            longTerm = resolveLongTermFallback()
+        end
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
         local anchorPrimary = (isShortQuest and VALID_STAT_SET[longTerm]) and longTerm or primary
         local syncLabel = "ROI"
         if isShortQuest and VALID_STAT_SET[longTerm] and longTerm ~= primary and syncLabel == "ROI" then
             syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
+        end
+        if (not VALID_STAT_SET[primary]) and VALID_STAT_SET[longTerm] and syncLabel == "ROI" then
+            syncLabel = "LongTerm->" .. longTerm
         end
         if (trainReason == "zone_push" or trainReason == "breakpoint_push") and VALID_STAT_SET[primary] then
             local pushPrice = UpgradeService.getUpgradeInfo(primary)
@@ -345,7 +384,7 @@ function UpgradeService.getAutoStatusText()
 end
 
 function UpgradeService.getTokenRoiInfo(activeStat, activeEta)
-    local stat = tostring(activeStat or State.activeTrainStat or Config.get("tr_stat") or "PP")
+    local stat = tostring(activeStat or State.activeTrainStat or resolveLongTermFallback() or Config.get("tr_stat") or "PP")
     if not VALID_STAT_SET[stat] then
         stat = "PP"
     end

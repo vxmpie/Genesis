@@ -2435,7 +2435,8 @@ function CombatService.sidestepCurrentZone(durationSec)
         for i = #zones, 1, -1 do
             local cand = zones[i]
             if cand and cand.id ~= zId and cand.position
-                and isZoneSelectable(cand, true)
+                and ((tonumber(zId) or 0) >= 100 or (cand.isEventZone ~= true and (tonumber(cand.id) or 0) < 100))
+                and CombatService.isZoneSafe(cand)
                 and not isZoneSidestepped(cand.id, now)
                 and (cand.position - myPos).Magnitude > 350
             then
@@ -4282,10 +4283,10 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
     local bestScore = -1
     for i = 1, #safeZones do
         local zA = safeZones[i]
-        if zA and zA.position then
+        if zA and zA.position and CombatService.isZoneSafe(zA) then
             for j = i + 1, #safeZones do
                 local zB = safeZones[j]
-                if zB and zB.position and (zA.id == activeZone.id or zB.id == activeZone.id) then
+                if zB and zB.position and CombatService.isZoneSafe(zB) and (zA.id == activeZone.id or zB.id == activeZone.id) then
                     local dist = (zA.position - zB.position).Magnitude
                     if dist <= 260 then
                         local idLo = math.min(zA.id, zB.id)

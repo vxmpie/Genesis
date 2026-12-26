@@ -2070,6 +2070,13 @@ function Registry.getLiveEventsSnapshot()
         if type(ownerSet) ~= "table" or ownerSet.Released == false then
             return
         end
+        local setEv = tostring(ownerSet.Event or "")
+        if setEv ~= "" and type(liveLock) == "table" and type(liveLock.Events) == "table" and liveLock.Events[setEv] ~= true then
+            return
+        end
+        if shopMeta == nil and type(evHub) == "table" and type(evHub.Event) == "string" and #evHub.Event > 0 and setEv ~= evHub.Event then
+            return
+        end
         local price = tonumber(ownerSet.Price) or 0
         local devProduct = tonumber(ownerSet.DevProduct) or 0
         if price <= 0 and devProduct <= 0 then
