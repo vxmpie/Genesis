@@ -28,7 +28,7 @@ _FAKE_PNG = b"\x89PNG\r\n\x1a\n" + (b"\x00" * 128)
 
 def _make_cfg(**alert_overrides) -> dict:
     alerts = copy.deepcopy(DEFAULT_ALERTS_CONFIG)
-    alerts["discord_webhook_url"] = "https://discord.com/api/webhooks/111222/fake_token_9999"
+    alerts["discord_webhook_url"] = "https://example.invalid/unit-test-hook"
     alerts.update(alert_overrides)
     return {"alerts": alerts}
 
