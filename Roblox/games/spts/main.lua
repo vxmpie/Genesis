@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v7.9.5",
-    commit = "8d5998b",
-    builtAt = "2026-12-24 00:46",
+    version = "v7.9.6",
+    commit = "b3dee3e",
+    builtAt = "2026-12-26 09:38",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "b3dee3e", date = "2026-12-26", message = "fix(spts): v7.9.6 zero automated SafeZone traps, instant direct hop, and full MaxHP baseline" },
+        { hash = "301ff36", date = "2026-12-25", message = "fix(watchdog): guard non-elevated startup and surface ADB WinError 740" },
+        { hash = "058d46f", date = "2026-12-24", message = "chore(spts): rebuild main.lua for v7.9.5 (8d5998b)" },
         { hash = "8d5998b", date = "2026-12-24", message = "fix(spts): fix Special NPC Talk truthy-0 bug and bump to v7.9.5" },
         { hash = "de1275d", date = "2026-12-22", message = "chore(spts): rebuild v7.9.4 bundle" },
         { hash = "2a15c21", date = "2026-12-22", message = "fix(spts): v7.9.4 active-tier smart ROI, special-quest longTerm, clipped bars and next-x2 ETA" },
         { hash = "badaf86", date = "2026-12-21", message = "chore(spts): rebuild main.lua bundle for v7.9.3" },
         { hash = "ba337f8", date = "2026-12-21", message = "fix(spts): v7.9.3 wake guard, bidirectional respawn, phantom sidestep & soft-dead fixes" },
-        { hash = "a125ccb", date = "2026-12-21", message = "build(spts): rebuild v7.9.2 bundle (e1a3e7c)" },
-        { hash = "e1a3e7c", date = "2026-12-21", message = "feat(spts): v7.9.2 0-hit sky perch, self-tuning wake cadence, split hide XP popups" },
-        { hash = "cf6173b", date = "2026-12-21", message = "build(spts): rebuild main.lua bundle for v7.9.1" },
     },
 }
 end
@@ -10667,10 +10667,10 @@ local DEFAULTS = {
     surv_auto_conceal_aura = true,
     surv_low_hp_evade = true,
     surv_low_hp_pct = 35,
-    surv_evade_dest = "SafeZone",
+    surv_evade_dest = "Sky Perch (In-Bounds)",
     surv_prox_train_enabled = true,
     surv_prox_train_radius = 140,
-    surv_prox_train_action = "SafeZone",
+    surv_prox_train_action = "Server Hop",
     surv_prox_train_allow_friends = true,
     surv_prox_train_allow_squad = true,
     surv_prox_train_smart_only = true,
@@ -10820,6 +10820,7 @@ local DEFAULTS = {
     _v125_world_edge_migrated = true,
     _prox_profiles_migrated = false,
     _v7_blitz_prune_migrated = false,
+    _v796_no_safezone_trap_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -10961,6 +10962,20 @@ function Config.load()
     if decoded._v7_blitz_prune_migrated ~= true then
         values.cb_blitz_prune_low_yield = true
         values._v7_blitz_prune_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v796_no_safezone_trap_migrated ~= true then
+        if values.surv_evade_dest == "SafeZone" then
+            values.surv_evade_dest = "Sky Perch (In-Bounds)"
+        end
+        if values.surv_prox_train_action == "SafeZone" then
+            values.surv_prox_train_action = "Server Hop"
+        end
+        if values.surv_prox_farm_action == "SafeZone" then
+            values.surv_prox_farm_action = "Server Hop"
+        end
+        values._v796_no_safezone_trap_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -11148,7 +11163,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.5 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v7.9.6 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -11621,7 +11636,7 @@ function Movement.recoverFromFling()
             hum.PlatformStand = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
         end)
-        Movement.tpToSafeZone()
+        Movement.tpToSkyPerch()
         return true
     end
     return false
@@ -18305,8 +18320,8 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
         sniper.phase = "Bailout"
         combatRetreating = true
         State.isCombatRetreating = true
-        Movement.tpToSafeZone()
-        State.setCombatTarget("Sniper Bailout SafeZone")
+        Movement.tpToSkyPerch()
+        State.setCombatTarget("Sniper Bailout Sky Perch")
         State.setDoing(string.format("Sniper: Bailout HP %.0f%% < 85%%", hpPct), "Combat")
         Watcher.recordAction("SNIPER", string.format("Safety bailout on Zone %s (HP %.0f%% < 85%%)", tostring(zone and zone.id), hpPct))
         return true
@@ -18616,17 +18631,11 @@ function CombatService.step()
                     return true
                 end
             end
-            if retreatMode == "Sky Perch (In-Bounds)"
-                or (retreatMode ~= "SafeZone" and hpPct > safeTrainFloor and nowHp >= (v3State.burstShieldUntil or 0) and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)")
-            then
+            if not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch()
-                State.setCombatTarget("Sky Perch Regen")
-                State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
-            else
-                Movement.tpToSafeZone()
-                State.setCombatTarget((hpPct <= emergencyPct or nowHp < (v3State.burstShieldUntil or 0)) and "Emergency SafeZone" or "SafeZone Regen")
-                State.setDoing(string.format("Combat: SafeZone Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             end
+            State.setCombatTarget((hpPct <= emergencyPct or nowHp < (v3State.burstShieldUntil or 0)) and "Emergency Sky Perch" or "Sky Perch Regen")
+            State.setDoing(string.format("Combat: Sky Perch Regen (HP %.0f%%/%d%%)", hpPct, returnPct), "Combat")
             return true
         end
     else
@@ -19729,7 +19738,7 @@ local function canEndurePlayerAttack(attackerPlr, projSizeMag, reason)
     end
     local myMaxHp = State.getEffectiveMaxHp()
     local rawBtHp = (tonumber(State.getStat("BT")) or 0) * 10
-    local baselineHp = (rawBtHp > 0 and myMaxHp > 0) and math.min(myMaxHp, rawBtHp) or (myMaxHp > 0 and myMaxHp or rawBtHp)
+    local baselineHp = (myMaxHp > 0) and myMaxHp or rawBtHp
     local theirMaxHp = State.getPlayerRealMaxHp(attackerPlr)
     if theirMaxHp <= 0 or baselineHp <= 0 then
         return false
@@ -20053,10 +20062,8 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
                 wantHop = wantHop == true,
             })
         end
-        if not wantHop and Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
+        if not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch()
-        else
-            Movement.tpToSafeZone()
         end
     else
         if threatPart then
@@ -20064,8 +20071,8 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         end
         if wantHop then
             savedReturnCFrame = nil
-            if not Movement.isInSafeZone() then
-                Movement.tpToSafeZone()
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch()
             end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
@@ -20551,7 +20558,7 @@ local function handleRemoteClientEvent(...)
             end
             if maxHp > 0 and dmgAmt > maxHp * 0.15 then
                 if State.getHpPercent() <= 35 then
-                    Movement.tpToSafeZone()
+                    Movement.tpToSkyPerch()
                 else
                     triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
                 end
@@ -20770,7 +20777,7 @@ local function bindCharacterHealth(char)
         if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
             remoteBindState.lastMobName = tostring(dmgMobName or "Mob")
             if hpPctNow <= 35 then
-                Movement.tpToSafeZone()
+                Movement.tpToSkyPerch()
             else
                 triggerMobMicroBlink(myHrp.Position, "MobBurst", false)
             end
@@ -20801,7 +20808,7 @@ local function bindCharacterHealth(char)
                 Watcher.recordAction("DODGE", preWarpReason)
             end
             if hpPctNow <= 35 then
-                Movement.tpToSafeZone()
+                Movement.tpToSkyPerch()
             else
                 triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
             end
@@ -20893,8 +20900,14 @@ function DodgeService.step()
         return false
     end
     if State.uiDodgeHopRequested == true then
-        if not Movement.isInSafeZone() then
-            Movement.tpToSafeZone()
+        if os.clock() >= dodgeHardCapAt then
+            State.isUltraInstinctDodging = false
+            savedReturnCFrame = nil
+            trackedThreatPart = nil
+            return false
+        end
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
         end
         return true
     end
@@ -20911,19 +20924,26 @@ function DodgeService.step()
         if threatStillCamping then
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
-                if not Movement.isInSafeZone() then
-                    Movement.tpToSafeZone()
+                if not Movement.isAtSkyPerch(80) then
+                    Movement.tpToSkyPerch()
                 end
                 return true
             end
             State.isUltraInstinctDodging = false
             savedReturnCFrame = nil
             trackedThreatPart = nil
-            if not Movement.isInSafeZone() then
-                Movement.tpToSafeZone()
-            end
-            if type(campHoldHandler) == "function" then
-                pcall(campHoldHandler, 10.0, "UI Dodge Camp Hold")
+            local isFarmCamp = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
+            local campProxAction = tostring(Config.get(isFarmCamp and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
+            if campProxAction == "Server Hop" then
+                State.uiDodgeHopRequested = true
+                State.uiDodgeHopReason = "UI Dodge Spot Camped"
+            else
+                if not Movement.isAtSkyPerch(80) then
+                    Movement.tpToSkyPerch()
+                end
+                if type(campHoldHandler) == "function" then
+                    pcall(campHoldHandler, 6.0, "UI Dodge Camp Hold")
+                end
             end
             Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")
             return false
@@ -20956,6 +20976,14 @@ function DodgeService.getStats()
         lastReason = lastReason,
         lastMobName = remoteBindState.lastMobName or "None",
     }
+end
+
+function DodgeService.clearUiDodge()
+    State.isUltraInstinctDodging = false
+    savedReturnCFrame = nil
+    trackedThreatPart = nil
+    dodgeReturnAt = 0
+    dodgeHardCapAt = 0
 end
 
 function DodgeService.destroy()
@@ -27442,11 +27470,7 @@ function RepService.step()
             return false
         elseif State.getHpPercent() <= 30 then
             endCounter(false)
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-                Movement.tpToSkyPerch()
-            else
-                Movement.tpToSafeZone()
-            end
+            Movement.tpToSkyPerch()
             return true
         elseif (not cTarget.Parent) or (not cChar) or (not cHum) or cHum.Health <= 0 then
             if cHum and cHum.Health <= 0 then
@@ -27678,6 +27702,7 @@ local tsState = {
     lastRejoinBlockLogAt = 0,
     lastWarpLogAt = 0,
     lastWarpStatKey = "",
+    lastCrowdScanAt = 0,
     btWarpSuppressedCount = 0,
     adminAlertedUserIds = {},
     warnConn = nil,
@@ -27737,6 +27762,7 @@ local BT_WARP_LOG_COOLDOWN = 90.0
 local evadeState = {
     reason = nil,
     killLogUntil = 0,
+    lowHpUntil = 0,
 }
 local zonePushState = {
     provider = nil,
@@ -29330,21 +29356,14 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 
     if isHpRetreat == true then
         State.setActiveTrainStats("FS", nil)
-        if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-            if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
-            end
-            TrainService.ensureCombatDumbbellNonBlocking()
-            State.setCurrentZone("Sky Perch (FS Regen)")
-            State.setDoing("Dumbbell FS: Sky Perch Regen", "Train FS")
-        else
-            Movement.tpToSafeZone()
-            if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
-                TrainService.ensureCombatDumbbellNonBlocking()
-            end
-            State.setCurrentZone("SafeZone (FS Regen)")
-            State.setDoing("Dumbbell FS: SafeZone Regen", "Train FS")
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
         end
+        if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
+            TrainService.ensureCombatDumbbellNonBlocking()
+        end
+        State.setCurrentZone("Sky Perch (FS Regen)")
+        State.setDoing("Dumbbell FS: Sky Perch Regen", "Train FS")
         return true
     end
 
@@ -29695,16 +29714,11 @@ local function trainBT()
                     ensureInsideArea(baseArea, "BT")
                     State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
                 else
-                    if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-                        if not Movement.isAtSkyPerch(80) then
-                            Movement.tpToSkyPerch()
-                        end
-                        State.setCurrentZone("Sky Perch (BT Regen)")
-                    else
-                        Movement.tpToSafeZone()
-                        State.setCurrentZone("SafeZone (BT Regen)")
+                    if not Movement.isAtSkyPerch(80) then
+                        Movement.tpToSkyPerch()
                     end
-                    State.setDoing(tierLabel .. " (Safe Regen)", "Train BT")
+                    State.setCurrentZone("Sky Perch (BT Regen)")
+                    State.setDoing(tierLabel .. " (Sky Perch Regen)", "Train BT")
                 end
             end
             local floorIdx = activeTargetIdx
@@ -30105,9 +30119,10 @@ local function ensureHopInitFailedListener()
                 tsState.activeHopCandidates = nil
                 tsState.activeHopIndex = 0
                 hopShieldUntil = 0
+                proxDodgeUntil = 0
+                proxWaitStartedAt = 0
                 if not tsState.activeHopIsCrowd then
-                    proxDodgeUntil = math.max(proxDodgeUntil, os.clock() + 10.0)
-                    Watcher.recordAction("HOP", "Fallback hop failed, holding SafeZone 10s")
+                    Watcher.recordAction("HOP", "Fallback hop failed, resuming farm")
                 end
                 return
             end
@@ -30121,7 +30136,7 @@ local function ensureHopInitFailedListener()
                 local nextSrv = tsState.activeHopCandidates[tsState.activeHopIndex]
                 if nextSrv and nextSrv.id then
                     State.markServerVisited(nextSrv.id)
-                    hopShieldUntil = os.clock() + 14.0
+                    hopShieldUntil = os.clock() + 6.0
                     _G.GenesisIntentionalTeleportAt = os.clock()
                     pcall(function()
                         TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSrv.id, LocalPlayer)
@@ -30134,8 +30149,8 @@ local function ensureHopInitFailedListener()
             if not tsState.activeHopIsCrowd then
                 tsState.activeHopFallbackAttempted = true
                 tsState.activeHopFallbackJobId = tostring(game.JobId or "")
-                tsState.activeHopFallbackUntil = os.clock() + 14.0
-                hopShieldUntil = os.clock() + 14.0
+                tsState.activeHopFallbackUntil = os.clock() + 6.0
+                hopShieldUntil = os.clock() + 6.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 Watcher.recordAction("HOP", "Candidates exhausted, trying random fallback Teleport")
                 pcall(function()
@@ -30401,7 +30416,7 @@ function TrainService.triggerServerHop(reason, opts)
         end
     end
     local now = os.clock()
-    if isHopping or (now - tsState.lastHopAt) < 15 then
+    if isHopping or (tsState.lastHopAt > 0 and (now - tsState.lastHopAt) < 15) then
         return false
     end
     if opts.isCrowdHop and now < tsState.hopScanCooldownUntil then
@@ -30410,12 +30425,15 @@ function TrainService.triggerServerHop(reason, opts)
     if isBadServerReason(label) then
         recordBadServer(game.JobId, label)
     end
-    tsState.lastHopAt = now
+    tsState.activeHopIsCrowd = opts.isCrowdHop == true
+    if opts.isCrowdHop == true then
+        tsState.lastCrowdScanAt = now
+    end
     isHopping = true
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
-    if not State.isDead and not Movement.isInSafeZone() then
-        Movement.tpToSafeZone()
+    if opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
+        Movement.tpToSkyPerch()
     end
 
     task.spawn(function()
@@ -30536,7 +30554,8 @@ function TrainService.triggerServerHop(reason, opts)
                 tsState.activeHopFallbackUntil = 0
                 ensureHopInitFailedListener()
                 initiatedTeleport = true
-                hopShieldUntil = os.clock() + 14.0
+                tsState.lastHopAt = os.clock()
+                hopShieldUntil = os.clock() + 6.0
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 State.recordHop()
                 pcall(function()
@@ -30555,12 +30574,13 @@ function TrainService.triggerServerHop(reason, opts)
                 })
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 initiatedTeleport = true
+                tsState.lastHopAt = os.clock()
                 tsState.activeHopIsCrowd = false
                 tsState.activeHopFallbackAttempted = true
                 tsState.activeHopFallbackJobId = tostring(game.JobId or "")
-                tsState.activeHopFallbackUntil = os.clock() + 14.0
+                tsState.activeHopFallbackUntil = os.clock() + 6.0
                 ensureHopInitFailedListener()
-                hopShieldUntil = os.clock() + 14.0
+                hopShieldUntil = os.clock() + 6.0
                 State.recordHop()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
@@ -30624,16 +30644,10 @@ local function checkProximityThreat()
     if not prof.enabled then
         return false
     end
-    if prof.action == "High Sky" then
-        prof.action = "SafeZone"
+    if prof.action == "High Sky" or prof.action == "SafeZone" then
+        prof.action = "Sky Perch (In-Bounds)"
     end
     local myMaxHp = prof.smartOnly and State.getEffectiveMaxHp() or 0
-    if prof.smartOnly then
-        local rawBtHp = (tonumber(State.getStat("BT")) or 0) * 10
-        if rawBtHp > 0 and myMaxHp > 0 then
-            myMaxHp = math.min(myMaxHp, rawBtHp)
-        end
-    end
     local stealthActive = isFarming and Config.get("cb_stealth_mode") == true
     local witnessRadius = tonumber(Config.get("cb_stealth_witness_radius")) or 450
     local villainRadius = stealthActive
@@ -30708,37 +30722,25 @@ local function checkProximityThreat()
                         proxLoopCount = proxLoopCount + 1
                         tsState.proxLastThreatPlr = plr
                         State.recordProxDodge()
-                        local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
-                        local sinceJoin = now - (tonumber(State.startedAt) or now)
-                        local sinceHop = (tsState.lastHopAt > 0) and (now - tsState.lastHopAt) or sinceJoin
-                        local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
-                        if prof.action == "Server Hop" and inHopGrace and (not isHostile) then
-                            local remGrace = math.max(1, math.ceil(graceSec - math.min(sinceJoin, sinceHop)))
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> SafeZone (Hop grace %ds)", prof.tag, plr.Name, dist, remGrace))
-                            Movement.tpToSafeZone()
-                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
-                        elseif prof.action == "Server Hop" then
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                            Movement.tpToSafeZone()
-                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                        if prof.action == "Server Hop" then
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Instant %s", prof.tag, plr.Name, dist, prof.action))
                             local hopped = TrainService.triggerServerHop("Witness Hop (" .. plr.Name .. ")", {
-                                isCrowdHop = true,
-                                fallbackMode = "Smart (Lower Only)",
+                                isCrowdHop = false,
+                                fallbackMode = "Any Low-Pop",
                             })
-                            if not hopped then
-                                Movement.tpToSafeZone()
-                                proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
+                            if hopped == true then
+                                proxDodgeUntil = 0
+                                proxWaitStartedAt = 0
+                            else
+                                if not Movement.isAtSkyPerch(80) then
+                                    Movement.tpToSkyPerch()
+                                end
+                                proxDodgeUntil = os.clock() + 4.0
+                                if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                             end
-                        elseif prof.action == "Sky Perch (In-Bounds)" then
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                            Movement.tpToSkyPerch()
-                            proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-                            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         else
-                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> %s", prof.tag, plr.Name, dist, prof.action))
-                            Movement.tpToSafeZone()
+                            Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Sky Perch (In-Bounds)", prof.tag, plr.Name, dist))
+                            Movement.tpToSkyPerch()
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                             if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         end
@@ -31316,13 +31318,9 @@ local function checkKillLogThreat()
         if not State.isEvading and (now - tsState.lastThreatEvadeAt) >= 12.0 then
             tsState.lastThreatEvadeAt = now
             evadeState.reason = "KillLogThreat"
-            evadeState.killLogUntil = now + 12.0
+            evadeState.killLogUntil = now + 8.0
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-                Movement.tpToSkyPerch()
-            else
-                Movement.tpToSafeZone()
-            end
+            Movement.tpToSkyPerch()
             State.setDoing("Evading KillLog Threat", "Evade")
             Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
             notify("Threat Alert", "Evading (" .. detail .. ")", 4)
@@ -31342,9 +31340,9 @@ local flingRecoverUntil = 0
 
 local function stepFlingRecovery()
     if Movement.recoverFromFling() then
-        Watcher.recordAction("SURV", "World-Edge / Fling recovered -> SafeZone")
+        Watcher.recordAction("SURV", "World-Edge / Fling recovered -> Sky Perch")
         flingRecoverUntil = os.clock() + 1.5
-        State.setDoing("Recovered from Fling -> SafeZone", "Surv")
+        State.setDoing("Recovered from Fling -> Sky Perch", "Surv")
         return true
     end
     if flingRecoverUntil > os.clock() then
@@ -31472,8 +31470,19 @@ function TrainService.stepSurvival()
         lastAuraChar = State.getCharacter()
         if Config.get("surv_return_spot") == true and State.lastFarmAnchor and State.lastFarmAnchor.cframe then
             if not currentDeathTrainActive and select(1, KillLogService.hasNearbyThreatPlayer(State.lastFarmAnchor.cframe.Position, 160)) then
-                if not Movement.isInSafeZone() then
-                    Movement.tpToSafeZone()
+                local isFarmRespawn = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
+                local respawnProxAction = tostring(Config.get(isFarmRespawn and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
+                if respawnProxAction == "Server Hop" then
+                    TrainService.triggerServerHop("Respawn Spot Occupied", {
+                        isCrowdHop = false,
+                        fallbackMode = "Any Low-Pop",
+                    })
+                else
+                    if not Movement.isAtSkyPerch(80) then
+                        Movement.tpToSkyPerch()
+                    end
+                    proxDodgeUntil = os.clock() + 4.0
+                    if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                 end
                 Watcher.recordAction("RESPAWN", "Skipped return spot (player nearby)")
             else
@@ -31499,19 +31508,23 @@ function TrainService.stepSurvival()
         end
     end
 
-    if isHopping == true or os.clock() < hopShieldUntil then
-        if not Movement.isInSafeZone() then
-            Movement.tpToSafeZone()
+    local activeHopHold = (os.clock() < hopShieldUntil) or (isHopping == true and tsState.activeHopIsCrowd ~= true)
+    if activeHopHold then
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
         end
-        State.setDoing("Server Hopping (SafeZone Shield)", "Evade")
+        State.setDoing("Server Hopping (Instant)", "Evade")
         return true
     end
     if tsState.activeHopFallbackUntil and tsState.activeHopFallbackUntil > 0 and os.clock() >= tsState.activeHopFallbackUntil then
         tsState.activeHopFallbackUntil = 0
         tsState.activeHopFallbackAttempted = false
+        hopShieldUntil = 0
+        isHopping = false
+        proxDodgeUntil = 0
+        proxWaitStartedAt = 0
         if tsState.activeHopFallbackJobId ~= "" and tostring(game.JobId or "") == tsState.activeHopFallbackJobId then
-            proxDodgeUntil = math.max(proxDodgeUntil, os.clock() + 10.0)
-            Watcher.recordAction("HOP", "Still on same server after fallback expiry, holding SafeZone 10s")
+            Watcher.recordAction("HOP", "Hop did not complete within 6s, resuming farm")
         end
         tsState.activeHopFallbackJobId = ""
     end
@@ -31520,12 +31533,18 @@ function TrainService.stepSurvival()
         local hopReason = tostring(State.uiDodgeHopReason or "UI Dodge Hop")
         State.uiDodgeHopRequested = false
         State.uiDodgeHopReason = nil
-        Movement.tpToSafeZone()
-        proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
-        TrainService.triggerServerHop(hopReason, {
+        State.isUltraInstinctDodging = false
+        if not Movement.isAtSkyPerch(80) then
+            Movement.tpToSkyPerch()
+        end
+        local hopped = TrainService.triggerServerHop(hopReason, {
             isCrowdHop = false,
             fallbackMode = "Any Low-Pop",
         })
+        if hopped ~= true then
+            proxDodgeUntil = os.clock() + 4.0
+            if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+        end
         return true
     end
 
@@ -31533,9 +31552,8 @@ function TrainService.stepSurvival()
         local nowProx = os.clock()
         local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
         if nowProx < proxDodgeUntil then
-            local activeProxAction = tostring(Config.get(isFarmHold and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-            if activeProxAction ~= "Sky Perch (In-Bounds)" and not Movement.isInSafeZone() then
-                Movement.tpToSafeZone()
+            if not Movement.isAtSkyPerch(80) then
+                Movement.tpToSkyPerch()
             end
             State.setDoing("Proximity Dodge Hold", "Evade")
             return true
@@ -31554,15 +31572,12 @@ function TrainService.stepSurvival()
             local proxRadius = tonumber(Config.get(isFarmHold and "surv_prox_farm_radius" or "surv_prox_train_radius")) or (isFarmHold and 120 or 80)
             if tHrp and (tHrp.Position - State.lastFarmAnchor.cframe.Position).Magnitude <= proxRadius then
                 local waitedSec = nowProx - (proxWaitStartedAt > 0 and proxWaitStartedAt or nowProx)
-                local graceSec = math.max(0, tonumber(Config.get("surv_prox_hop_grace_sec")) or 30)
-                local sinceJoin = nowProx - (tonumber(State.startedAt) or nowProx)
-                local sinceHop = (tsState.lastHopAt > 0) and (nowProx - tsState.lastHopAt) or sinceJoin
-                local inHopGrace = (sinceJoin < graceSec) or (sinceHop < graceSec)
-                if (waitedSec >= 12.0 or proxLoopCount >= 3) and (not inHopGrace) then
+                if waitedSec >= 10.0 or proxLoopCount >= 2 then
                     local camperName = tsState.proxLastThreatPlr.Name
                     proxLoopCount = 0
                     proxDodgeUntil = 0
                     proxWaitStartedAt = 0
+                    tsState.proxLastThreatPlr = nil
                     Watcher.recordAction("PROX", string.format("[CampHop] %s camped spot for %ds -> hopping Any Low-Pop", camperName, math.floor(waitedSec)))
                     TrainService.triggerServerHop("Spot Camped (" .. camperName .. ")", {
                         isCrowdHop = false,
@@ -31616,11 +31631,10 @@ function TrainService.stepSurvival()
             and Config.get("cb_hp_retreat_mode") == "Safe Train (No-Dmg)"
         if not State.isEvading and (hpPct <= lowHpThresh or criticalBackstop) then
             evadeState.reason = "LowHP"
+            evadeState.lowHpUntil = os.clock() + 12.0
             State.isEvading = true
-            if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" and not criticalBackstop then
+            if not Movement.isAtSkyPerch(80) then
                 Movement.tpToSkyPerch()
-            else
-                Movement.tpToSafeZone()
             end
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
@@ -31628,10 +31642,12 @@ function TrainService.stepSurvival()
         elseif State.isEvading and evadeState.reason == "LowHP" then
             if safeTrainRelease and hpPct >= math.min(55, math.max(45, lowHpThresh + 15)) then
                 evadeState.reason = nil
+                evadeState.lowHpUntil = 0
                 State.isEvading = false
                 Watcher.recordAction("EVADE", "LowHP handoff to Safe Train")
-            elseif hpPct >= 90 then
+            elseif hpPct >= 90 or os.clock() >= (evadeState.lowHpUntil or 0) then
                 evadeState.reason = nil
+                evadeState.lowHpUntil = 0
                 State.isEvading = false
                 if State.lastFarmAnchor and State.lastFarmAnchor.cframe then
                     Movement.tpTo(State.lastFarmAnchor.cframe, { skyPlatform = true, allowNativeSkillTp = true })
@@ -35475,7 +35491,7 @@ function TabCommand.resolveDecisionTrace()
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "")
     if mode == "Evade" then
-        return "Proximity Dodge (SafeZone)"
+        return "Evading / Instant Hop"
     end
     if State.isDumbbellMobSync == true then
         return string.find(doing, "Blitz", 1, true)
@@ -36203,7 +36219,7 @@ local PRESET_PATCHES = {
             event_auto_claim_enabled = true,
             surv_prox_train_enabled = true,
             surv_prox_train_radius = 140,
-            surv_prox_train_action = "SafeZone",
+            surv_prox_train_action = "Server Hop",
             surv_prox_train_smart_only = true,
             surv_prox_train_allow_friends = true,
             surv_prox_train_allow_squad = true,
@@ -37479,15 +37495,16 @@ local function buildEvadeCounterSubTab(ctx, box)
         end,
     })
 
-    local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to SafeZone or Sky Perch when HP drops below threshold")
+    local lowHpTog = Theme.addToggle(box, "surv_low_hp_evade", "Low-HP Evade", "Evade to Sky Perch when HP drops below threshold")
     local lowHpDep = hub:addDependencyBox(box)
     Theme.addSlider(lowHpDep, "surv_low_hp_pct", "Evade HP Threshold", 10, 80, 0, "%")
     Theme.bindDependency(hub, lowHpDep, { { lowHpTog or "surv_low_hp_evade", true } })
 
     box:AddDropdown("surv_evade_dest", {
-        Values = { "SafeZone", "Sky Perch (In-Bounds)" },
+        Values = { "Sky Perch (In-Bounds)" },
         Default = Config.get("surv_evade_dest"),
         Text = "Evade Destination",
+        Tooltip = "Sky Perch (In-Bounds) avoids SafeZone stalls during automated evasion",
         Callback = function(val)
             Config.set("surv_evade_dest", tostring(val))
         end,
@@ -37518,10 +37535,10 @@ local function buildProximitySubTab(ctx, box)
         local pDep = hub:addDependencyBox(box)
         Theme.addSlider(pDep, proxProf.prefix .. "radius", "Proximity Radius", 40, 500, 0, " studs")
         pDep:AddDropdown(proxProf.prefix .. "action", {
-            Values = { "SafeZone", "Server Hop", "Sky Perch (In-Bounds)" },
+            Values = { "Server Hop", "Sky Perch (In-Bounds)" },
             Default = Config.get(proxProf.prefix .. "action"),
             Text = "When Player In Radius",
-            Tooltip = "SafeZone = teleport to safe zone; Server Hop = instantly hop to a lower-population server; Sky Perch (In-Bounds) = evade upward in-bounds",
+            Tooltip = "Server Hop = instantly hop to a lower-population server; Sky Perch (In-Bounds) = evade upward in-bounds without SafeZone stalls",
             Callback = function(val)
                 Config.set(proxProf.prefix .. "action", tostring(val))
             end,
@@ -38107,7 +38124,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.5"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.6"
 end
 
 function TabSystem.formatHealthRichText()
@@ -38288,10 +38305,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.5",
-        Tooltip = "Run automated non-destructive v7.9.5 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
+        Text = "Verify v7.9.6",
+        Tooltip = "Run automated non-destructive v7.9.6 Atomic Apex + Phase 1-3 + v1.36 live verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.5", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v7.9.6", "Running automated Atomic Apex + Phase 1-3 + v1.36 probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -38312,10 +38329,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.5", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v7.9.6", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.5", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v7.9.6", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -40106,6 +40123,7 @@ local Workspace = game:GetService("Workspace")
 
 -- --- Modules ---
 local Config = require("config")
+local Movement = require("movement")
 local Registry = require("registry")
 local State = require("state")
 local Watcher = require("watcher")
@@ -40566,7 +40584,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -41020,6 +41038,12 @@ local function collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             deaths = tonumber(health and health.deaths) or 0,
             griefDeaths = tonumber(health and health.griefDeaths) or 0,
             respawnWalkCount = trainSvc and tonumber(safeCall(trainSvc.getRespawnWalkCount)) or 0,
+            zeroSafeZoneTraps = {
+                survEvadeDest = Config.get("surv_evade_dest"),
+                proxTrainAction = Config.get("surv_prox_train_action"),
+                proxFarmAction = Config.get("surv_prox_farm_action"),
+                isInSafeZone = safeCall(Movement.isInSafeZone) == true,
+            },
         },
         blitzCycle = {
             idleBtDipEnabled = sniperStats and sniperStats.idleBtDipEnabled == true or false,
@@ -41080,6 +41104,12 @@ local function collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, hea
             deaths = tonumber(health and health.deaths) or 0,
             griefDeaths = tonumber(health and health.griefDeaths) or 0,
             respawnWalkCount = trainSvc and tonumber(safeCall(trainSvc.getRespawnWalkCount)) or 0,
+            zeroSafeZoneTraps = {
+                survEvadeDest = Config.get("surv_evade_dest"),
+                proxTrainAction = Config.get("surv_prox_train_action"),
+                proxFarmAction = Config.get("surv_prox_farm_action"),
+                isInSafeZone = safeCall(Movement.isInSafeZone) == true,
+            },
         },
         quadFarm = {
             idleBtDipActive = sniperStats and sniperStats.idleBtDipActive == true or false,
@@ -41198,7 +41228,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v7.9.5 already running", nil
+        return false, "Verify v7.9.6 already running", nil
     end
     verifyState.running = true
 
@@ -41218,7 +41248,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -41316,20 +41346,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v7.9.5: %d/%d passed (%d failed)%s",
+            "Verify v7.9.6: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V795", summary)
+        Watcher.recordAction("VERIFY_V796", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v7.9.5 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V795_ERR", errMsg)
+        local errMsg = "Verify v7.9.6 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V796_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -42127,7 +42157,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -42591,7 +42621,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.6",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
