@@ -498,7 +498,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
 
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
-    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop")
+    local wantHop = (not isRepOrCounterActive()) and (proxAction == "Server Hop") and (not State.isDeltaKeyLocked())
     if wantHop then
         State.uiDodgeHopRequested = true
         State.uiDodgeHopReason = "UI Dodge Hop (" .. tostring(attackerName or "Unknown") .. ")"
@@ -1391,7 +1391,7 @@ function DodgeService.step()
             trackedThreatPart = nil
             local isFarmCamp = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
             local campProxAction = tostring(Config.get(isFarmCamp and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
-            if campProxAction == "Server Hop" then
+            if campProxAction == "Server Hop" and (not State.isDeltaKeyLocked()) then
                 State.uiDodgeHopRequested = true
                 State.uiDodgeHopReason = "UI Dodge Spot Camped"
             else
@@ -1399,7 +1399,7 @@ function DodgeService.step()
                     Movement.tpToSkyPerch()
                 end
                 if type(campHoldHandler) == "function" then
-                    pcall(campHoldHandler, 6.0, "UI Dodge Camp Hold")
+                    pcall(campHoldHandler, 6.0, State.isDeltaKeyLocked() and "UI Dodge Key-Lock Sky Hold" or "UI Dodge Camp Hold")
                 end
             end
             Watcher.recordAction("UI_DODGE", "Cancelled return (threat still camping)")

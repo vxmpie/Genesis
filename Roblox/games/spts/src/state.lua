@@ -118,6 +118,17 @@ local powerIntelCache = {
     lbCount = 0,
     lbIntervalSec = 45,
 }
+local DELTA_KEY_STATE_PATH = "GenesisHub/diagnostics/delta_key_state.json"
+local DELTA_KEY_DEFAULT_DURATION_SEC = 86400
+local deltaKeyState = {
+    loaded = false,
+    lastReloadAt = 0,
+    renewedAt = 0,
+    expiresAt = 0,
+    durationSec = 86400,
+    source = "untracked",
+    updatedAt = 0,
+}
 
 local function getVisitedCachePath()
     return string.format("GenesisHub/cache/visited_servers_%d.json", tonumber(game.PlaceId) or 0)
@@ -2164,6 +2175,175 @@ local function onTimeCoinClientEvent(ev, payload)
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
     end
+end
+
+-- --- Delta Key-Lock State ---
+local function ensureDiagnosticsDir()
+    if type(makefolder) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+            makefolder("GenesisHub")
+        end
+        if type(isfolder) ~= "function" or not isfolder("GenesisHub/diagnostics") then
+            makefolder("GenesisHub/diagnostics")
+        end
+    end)
+end
+
+local function loadDeltaKeyState(forceReload)
+    local nowClock = os.clock()
+    if not forceReload and deltaKeyState.loaded and (nowClock - deltaKeyState.lastReloadAt) < 15.0 then
+        return
+    end
+    deltaKeyState.loaded = true
+    deltaKeyState.lastReloadAt = nowClock
+    local foundValid = false
+    if type(isfile) == "function" and type(readfile) == "function" then
+        pcall(function()
+            local okEx, exists = pcall(isfile, DELTA_KEY_STATE_PATH)
+            if not okEx or not exists then
+                return
+            end
+            local okRd, raw = pcall(readfile, DELTA_KEY_STATE_PATH)
+            if not okRd or type(raw) ~= "string" or #raw == 0 then
+                return
+            end
+            local okDec, decoded = pcall(function()
+                return HttpService:JSONDecode(raw)
+            end)
+            if not okDec or type(decoded) ~= "table" then
+                return
+            end
+            local dur = tonumber(decoded.durationSec) or DELTA_KEY_DEFAULT_DURATION_SEC
+            if dur <= 0 then
+                dur = DELTA_KEY_DEFAULT_DURATION_SEC
+            end
+            local ren = tonumber(decoded.renewedAt) or 0
+            local exp = tonumber(decoded.expiresAt) or 0
+            if exp <= 0 and ren > 0 then
+                exp = ren + dur
+            end
+            if exp > 0 then
+                deltaKeyState.renewedAt = ren > 0 and ren or math.max(0, exp - dur)
+                deltaKeyState.expiresAt = exp
+                deltaKeyState.durationSec = dur
+                deltaKeyState.source = tostring(decoded.source or "file")
+                deltaKeyState.updatedAt = tonumber(decoded.updatedAt) or 0
+                foundValid = true
+            end
+        end)
+    end
+    if not foundValid then
+        deltaKeyState.renewedAt = 0
+        deltaKeyState.expiresAt = 0
+        deltaKeyState.durationSec = DELTA_KEY_DEFAULT_DURATION_SEC
+        deltaKeyState.source = "untracked"
+        deltaKeyState.updatedAt = 0
+    end
+end
+
+function State.getDeltaKeyStatus(forceReload, enabledOverride, lockMinOverride)
+    loadDeltaKeyState(forceReload == true)
+    local enabled = enabledOverride
+    local lockMin = lockMinOverride
+    if enabled == nil or lockMin == nil then
+        local okCfg, cfgMod = pcall(require, "config")
+        if okCfg and type(cfgMod) == "table" and type(cfgMod.get) == "function" then
+            if enabled == nil then
+                local cfgEn = cfgMod.get("surv_delta_key_lock_enabled")
+                enabled = (cfgEn == nil) and true or (cfgEn == true)
+            end
+            if lockMin == nil then
+                lockMin = tonumber(cfgMod.get("surv_delta_key_lock_min")) or 30
+            end
+        end
+    end
+    if enabled == nil then
+        enabled = true
+    end
+    if lockMin == nil then
+        lockMin = 30
+    end
+    local tracked = (tonumber(deltaKeyState.expiresAt) or 0) > 0
+    local nowSec = os.time()
+    local remainingSec = tracked and (deltaKeyState.expiresAt - nowSec) or nil
+    local lockBufferSec = math.clamp(tonumber(lockMin) or 30, 5, 360) * 60
+    local locked = tracked and (enabled == true) and (remainingSec <= lockBufferSec)
+    local keyState
+    if not tracked then
+        keyState = "UNTRACKED"
+    elseif not enabled then
+        keyState = "DISABLED"
+    elseif remainingSec <= 0 then
+        keyState = "EXPIRED_LOCKED"
+    elseif locked then
+        keyState = "LOCKED"
+    elseif remainingSec <= (lockBufferSec * 2) then
+        keyState = "WARNING"
+    else
+        keyState = "ARMED"
+    end
+    local shortText
+    if not tracked then
+        shortText = "Untracked"
+    elseif remainingSec <= 0 then
+        shortText = "EXPIRED (" .. State.formatDuration(math.abs(remainingSec)) .. " ago)"
+    else
+        shortText = State.formatDuration(remainingSec) .. " left"
+    end
+    return {
+        tracked = tracked,
+        enabled = enabled == true,
+        locked = locked == true,
+        state = keyState,
+        remainingSec = remainingSec,
+        lockBufferSec = lockBufferSec,
+        renewedAt = deltaKeyState.renewedAt,
+        expiresAt = deltaKeyState.expiresAt,
+        durationSec = deltaKeyState.durationSec,
+        source = deltaKeyState.source,
+        updatedAt = deltaKeyState.updatedAt,
+        shortText = shortText,
+    }
+end
+
+function State.isDeltaKeyLocked()
+    return State.getDeltaKeyStatus(false).locked == true
+end
+
+function State.resetDeltaKeyTimer(durationSec, source)
+    local nowSec = os.time()
+    local dur = math.clamp(tonumber(durationSec) or DELTA_KEY_DEFAULT_DURATION_SEC, 3600, 86400 * 7)
+    local src = tostring(source or "manual_reset")
+    deltaKeyState.loaded = true
+    deltaKeyState.lastReloadAt = os.clock()
+    deltaKeyState.renewedAt = nowSec
+    deltaKeyState.expiresAt = nowSec + dur
+    deltaKeyState.durationSec = dur
+    deltaKeyState.source = src
+    deltaKeyState.updatedAt = nowSec
+    local payload = {
+        version = 1,
+        renewedAt = nowSec,
+        expiresAt = nowSec + dur,
+        durationSec = dur,
+        source = src,
+        updatedAt = nowSec,
+    }
+    local wroteOk = false
+    if type(writefile) == "function" then
+        ensureDiagnosticsDir()
+        local okEnc, json = pcall(function()
+            return HttpService:JSONEncode(payload)
+        end)
+        if okEnc and type(json) == "string" then
+            local okWr = pcall(writefile, DELTA_KEY_STATE_PATH, json)
+            wroteOk = okWr == true
+        end
+    end
+    return wroteOk or (type(writefile) ~= "function"), State.getDeltaKeyStatus(false)
 end
 
 -- --- Lifecycle ---

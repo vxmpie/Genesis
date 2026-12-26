@@ -106,6 +106,7 @@ local tsState = {
     respawnWalkedChar = nil,
     respawnWalkUntil = 0,
     respawnWalkCount = 0,
+    lastKeyLockLogAt = 0,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -2802,13 +2803,24 @@ end
 function TrainService.triggerServerHop(reason, opts)
     opts = type(opts) == "table" and opts or {}
     local label = tostring(reason or "Server Hop")
-    local isAdminHop = string.find(string.lower(label), "admin", 1, true) ~= nil
+    local lowerLabel = string.lower(label)
+    local isAdminHop = string.find(lowerLabel, "admin", 1, true) ~= nil
+    local isManualHop = (opts.forceBypassKeyLock == true) or (string.find(lowerLabel, "manual", 1, true) ~= nil)
     if (not isAdminHop) and Config.get("surv_private_suppress_hops") == true then
         local psInfo = TrainService.getPrivateServerInfo()
         if psInfo.isReserved then
             Watcher.recordAction("HOP", "Suppressed in Reserved Private Server: " .. label)
             return false
         end
+    end
+    if (not isAdminHop) and (not isManualHop) and State.isDeltaKeyLocked() then
+        local nowKl = os.clock()
+        if (nowKl - (tsState.lastKeyLockLogAt or 0)) >= 30.0 then
+            tsState.lastKeyLockLogAt = nowKl
+            local dk = State.getDeltaKeyStatus(false)
+            Watcher.recordAction("KEYLOCK", "Blocked hop (" .. label .. ") - Delta Key-Lock active (" .. tostring(dk.shortText) .. ")")
+        end
+        return false
     end
     local now = os.clock()
     if isHopping or (tsState.lastHopAt > 0 and (now - tsState.lastHopAt) < 15) then
@@ -3580,6 +3592,10 @@ local function checkAdminGuard()
 end
 
 local function stepCrowdAutoHop()
+    if State.isDeltaKeyLocked() then
+        tsState.crowdOverSince = 0
+        return false
+    end
     if Config.get("surv_crowd_hop_enabled") ~= true then
         tsState.crowdOverSince = 0
         return false
@@ -3612,7 +3628,7 @@ local function ensureRejoinBlocker()
     rejoinBlockerInstalled = true
     _G.GenesisSptsRejoinGuard = {
         shouldBlock = function()
-            return State.running and Config.get("surv_block_game_rejoin") == true
+            return State.running and (Config.get("surv_block_game_rejoin") == true or State.isDeltaKeyLocked() == true)
         end,
         onBlocked = function()
             local now = os.clock()
@@ -3695,6 +3711,9 @@ local function checkKillLogThreat()
     end
 
     local action = tostring(Config.get("surv_threat_alert_action") or "Alert Only")
+    if action == "Server Hop" and State.isDeltaKeyLocked() then
+        action = "Evade"
+    end
     local now = os.clock()
     local detail = string.format(
         "BL=%d Enemy=%d Revenge=%d",
@@ -3870,10 +3889,17 @@ function TrainService.stepSurvival()
                 local isFarmRespawn = (State.isCombatEngaged == true) or (State.activeMode == "Combat")
                 local respawnProxAction = tostring(Config.get(isFarmRespawn and "surv_prox_farm_action" or "surv_prox_train_action") or "Server Hop")
                 if respawnProxAction == "Server Hop" then
-                    TrainService.triggerServerHop("Respawn Spot Occupied", {
+                    local hopped = TrainService.triggerServerHop("Respawn Spot Occupied", {
                         isCrowdHop = false,
                         fallbackMode = "Any Low-Pop",
                     })
+                    if hopped ~= true then
+                        if not Movement.isAtSkyPerch(80) then
+                            Movement.tpToSkyPerch()
+                        end
+                        proxDodgeUntil = os.clock() + 4.0
+                        if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
+                    end
                 else
                     if not Movement.isAtSkyPerch(80) then
                         Movement.tpToSkyPerch()
@@ -3971,6 +3997,15 @@ function TrainService.stepSurvival()
                 local waitedSec = nowProx - (proxWaitStartedAt > 0 and proxWaitStartedAt or nowProx)
                 if waitedSec >= 10.0 or proxLoopCount >= 2 then
                     local camperName = tsState.proxLastThreatPlr.Name
+                    if State.isDeltaKeyLocked() then
+                        proxDodgeUntil = nowProx + 6.0
+                        proxWaitStartedAt = nowProx
+                        if not Movement.isAtSkyPerch(80) then
+                            Movement.tpToSkyPerch()
+                        end
+                        State.setDoing("Key-Lock Sky Hold (" .. camperName .. ")", "Evade")
+                        return true
+                    end
                     proxLoopCount = 0
                     proxDodgeUntil = 0
                     proxWaitStartedAt = 0
@@ -4420,6 +4455,7 @@ function TrainService.destroy()
     tsState.lastF2pGuardApplied = nil
     tsState.respawnWalkedChar = nil
     tsState.respawnWalkUntil = 0
+    tsState.lastKeyLockLogAt = 0
     v7State.weekendPivotActive = false
     v7State.skillLvl = { lastFireAt = 0, attempts = {} }
     State.setActiveTrainStats(nil, nil, nil, nil)

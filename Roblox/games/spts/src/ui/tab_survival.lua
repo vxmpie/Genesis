@@ -121,6 +121,30 @@ local function buildProximitySubTab(ctx, box)
     end
 end
 
+local function formatDeltaKeySummary()
+    local dk = State.getDeltaKeyStatus(false)
+    local st = tostring(dk and dk.state or "UNTRACKED")
+    local col = "#94A3B8"
+    if st == "ARMED" then
+        col = "#34D399"
+    elseif st == "WARNING" then
+        col = "#F59E0B"
+    elseif st == "LOCKED" or st == "EXPIRED_LOCKED" then
+        col = "#EF4444"
+    end
+    local bufMin = math.floor((tonumber(dk and dk.lockBufferSec) or 1800) / 60)
+    local src = tostring(dk and dk.source or "untracked")
+    local shortTxt = tostring(dk and dk.shortText or "Untracked")
+    return string.format(
+        '<font color="%s"><b>[%s]</b></font> %s | Lock %dm | %s',
+        col,
+        Theme.escapeRichText(st),
+        Theme.escapeRichText(shortTxt),
+        bufMin,
+        Theme.escapeRichText(src)
+    )
+end
+
 local function buildServerHopBox(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
@@ -172,6 +196,47 @@ local function buildServerHopBox(ctx, box)
             else
                 hub:notify("Private Fortress", "Unavailable: " .. tostring(res or "not owner"), 3, "alert-triangle")
             end
+        end,
+    })
+
+    hub:addSectionHeader(box, "DELTA KEY ARMOR")
+    ctx.deltaKeyLabel = Theme.enableRichText(box:AddLabel({
+        Text = formatDeltaKeySummary(),
+        DoesWrap = true,
+    }))
+    local dkTog = Theme.addToggle(box, "surv_delta_key_lock_enabled", "Delta Key-Lock Fortress", "Block automated Server Hops and SPTS 15m auto-rejoin before Delta key expires (Admin and Manual Hop still work)")
+    local dkDep = hub:addDependencyBox(box)
+    Theme.addSlider(dkDep, "surv_delta_key_lock_min", "Lock Before Expiry", 15, 180, 0, " min")
+    Theme.bindDependency(hub, dkDep, { { dkTog or "surv_delta_key_lock_enabled", true } })
+    hub:addPairedButtons(box, {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            local ok, status = State.resetDeltaKeyTimer(86400, "manual_reset")
+            if ctx.deltaKeyLabel then
+                ctx.setLabelIfChanged("deltaKey", ctx.deltaKeyLabel, formatDeltaKeySummary())
+            end
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Reset 24h timer (" .. tostring(status and status.shortText or "24h left") .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk (synced by PC Watchdog ADB)",
+        Func = function()
+            local status = State.getDeltaKeyStatus(true)
+            if ctx.deltaKeyLabel then
+                ctx.setLabelIfChanged("deltaKey", ctx.deltaKeyLabel, formatDeltaKeySummary())
+            end
+            hub:notify(
+                "Delta Key Armor",
+                string.format("[%s] %s (%s)", tostring(status.state), tostring(status.shortText), tostring(status.source)),
+                3,
+                status.locked and "alert-triangle" or "check"
+            )
         end,
     })
 
@@ -650,6 +715,12 @@ function TabSurvival.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(KillLogService.getSummaryText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("killlog", ctx.killLogLabel, txt)
+            end
+        end
+        if ctx.deltaKeyLabel and Theme.isLabelVisible(ctx.deltaKeyLabel) then
+            local okDk, dkTxt = pcall(formatDeltaKeySummary)
+            if okDk and type(dkTxt) == "string" then
+                ctx.setLabelIfChanged("deltaKey", ctx.deltaKeyLabel, dkTxt)
             end
         end
     end

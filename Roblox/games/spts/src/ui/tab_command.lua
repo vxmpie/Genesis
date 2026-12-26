@@ -49,7 +49,7 @@ local function applyConfigPatch(hub, patch)
     Config.flushIfDirty(true)
 end
 
-function TabCommand.resolveDecisionTrace()
+local function resolveDecisionTraceBase()
     if State.updateGuardPaused == true then
         return "Update Guard Paused"
     end
@@ -111,6 +111,14 @@ function TabCommand.resolveDecisionTrace()
         return "Idle (No Active Loops)"
     end
     return "Standby / Routing"
+end
+
+function TabCommand.resolveDecisionTrace()
+    local trace = resolveDecisionTraceBase()
+    if State.isDeltaKeyLocked() == true then
+        trace = trace .. " | KEY-LOCK"
+    end
+    return trace
 end
 
 local function resolveAnchoredRoiStat(activeStat)

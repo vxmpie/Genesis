@@ -646,7 +646,9 @@ function Watcher.stepRateWatchdog()
                     rateWatchdog.softHealAttemptedAt = now
                     rateWatchdog.hopRecoveryGraceUntil = now + 60
                     Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
-                    if recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
+                    if State.isDeltaKeyLocked() == true then
+                        Watcher.recordAction("KEYLOCK", "Skipped Stage-2 Watchdog hop (Delta Key-Lock active)")
+                    elseif recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
                         task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
                     end
                 end
@@ -785,7 +787,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -820,6 +822,7 @@ function Watcher.dumpNow()
         evading = State.isEvading,
         hpPct = State.getHpPercent(),
         isDead = State.isDead == true,
+        deltaKey = State.getDeltaKeyStatus(false),
         updateGuard = {
             paused = State.updateGuardPaused == true,
             placeVersion = tonumber(game.PlaceVersion) or 0,
@@ -1249,7 +1252,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.7",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v7.9.8",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
