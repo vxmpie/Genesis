@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.9.9",
-    commit = "b4a2e55",
-    builtAt = "2026-12-27 11:20",
+    commit = "66d132e",
+    builtAt = "2026-12-27 11:31",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "66d132e", date = "2026-12-27", message = "fix(spts): v8.0 wave 2.1 audit blockers (reap ban, 0-truthy lead, sniper parity, wake/bypass guards)" },
+        { hash = "3d688eb", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 2" },
         { hash = "b4a2e55", date = "2026-12-27", message = "feat(spts): v8.0 wave 2 combat v5, zero-risk max-speed sniper, dual perch, and pre-warp ema" },
         { hash = "60901df", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 1.1" },
         { hash = "7ff60ba", date = "2026-12-27", message = "fix(spts): v8.0 wave 1.1 audit blockers (nutcracker self-dodge, fly sync, retreat chain safety, staff role match)" },
         { hash = "c4a8faa", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 1" },
         { hash = "6c5c70b", date = "2026-12-27", message = "feat(spts): v8.0 wave 1 anti-ban, survival fixes, and 24/7 stability" },
         { hash = "864e9fa", date = "2026-12-27", message = "fix(frontend): remove raw Discord webhook URL placeholder to avoid Drive scanner false positive" },
-        { hash = "40106f8", date = "2026-12-27", message = "fix(tests): use example.invalid webhook URL to avoid Drive scanner false positive" },
-        { hash = "7f5085a", date = "2026-12-27", message = "build(spts): rebuild v7.9.9 bundle (commit 80daeb6)" },
     },
 }
 end
@@ -14701,6 +14701,8 @@ function CombatService.resetTransientState()
     endKillingIntent()
     resetBlitzYieldSnapshot()
     resetZoneVisitState()
+    v3State.pendingPreWarpYield = nil
+    v3State.preWarpBypassSwitch = false
 end
 
 local function snapshotBlitzZoneArrival(zoneId, now)
@@ -15014,9 +15016,9 @@ function CombatService.hasLiveTarget()
     return activeMob ~= nil and activeMob.humanoid ~= nil and activeMob.humanoid.Health > 0
 end
 
-local function canSwitchZone()
+local function canSwitchZone(now)
     local cd = (Config.get("cb_zone_mode") == "Shard Blitz (All Safe)") and BLITZ_ZONE_SWITCH_COOLDOWN or ZONE_SWITCH_COOLDOWN
-    return (os.clock() - lastZoneSwitchAt) >= (cd + zoneSwitchJitter)
+    return ((now or os.clock()) - lastZoneSwitchAt) >= (cd + zoneSwitchJitter)
 end
 
 local function hasNonAllyPlayerInServer()
@@ -15128,11 +15130,11 @@ local function isMobSoftDead(mobModel, now)
     return untilAt ~= nil and now < untilAt
 end
 
-local function markSoftDead(mobModel, now)
+local function markSoftDead(mobModel, now, lockSec)
     if Config.get("cb_predictive_combat") ~= true or not mobModel then
         return
     end
-    v3State.softDeadUntil[mobModel] = (now or os.clock()) + (v3State.softDeadLockSec or 0.65)
+    v3State.softDeadUntil[mobModel] = (now or os.clock()) + (tonumber(lockSec) or v3State.softDeadLockSec or 0.65)
 end
 
 local function markAoeSoftDead(liveMobs, centerPos, radius, now)
@@ -15880,7 +15882,7 @@ function v3State.findBestRangedKillSkill(zone, unlocked, pp, opts)
     local forSniper = type(opts) == "table" and opts.forSniper == true
     local now = (type(opts) == "table" and tonumber(opts.now)) or os.clock()
     local zonePp = tonumber(zone.pp) or 0
-    local zoneSafe = forSniper and CombatService.isZoneSafe(zone) or true
+    local zoneSafe = (not forSniper) or (CombatService.isZoneSafe(zone) == true)
     local fs = (v3State.tickSnapshot and v3State.tickSnapshot.fs) or State.getStat("FS")
     local bt = (v3State.tickSnapshot and v3State.tickSnapshot.bt) or State.getStat("BT")
     local candidates = {}
@@ -16523,7 +16525,8 @@ function CombatService.selectTargetZone(readOnly)
                         break
                     end
                 end
-                if (not sniperExitOk) and (v3State.sniper.phase == "CooldownPerch" or (now - (v3State.lastGlobalWakeAt or 0)) >= 0.85) then
+                local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 0.85
+                if (not sniperExitOk) and v3State.sniper.phase == "CooldownPerch" and globalWakeReady and (canSwitchZone(now) or v3State.preWarpBypassSwitch == true) then
                     for _, z in ipairs(safeZones) do
                         if CombatService.isZoneSafe(z) and (not isZoneSidestepped(z.id, now)) then
                             local yEntry = zoneYield[z.id]
@@ -16567,7 +16570,13 @@ function CombatService.selectTargetZone(readOnly)
                 local preWarpTargetFound = false
                 if (not neighborStillFresh) and v3State.areAllMobsSoftDead(curMobs, now) then
                     for _, z in ipairs(safeZones) do
-                        if z.id ~= currentZone.id and v3State.hasFreshLiveMobsInZone(z, now) then
+                        local isSniperCand = (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, readOnly)
+                        local candReady = true
+                        if isSniperCand then
+                            local sId, sMeta = findBestSniperSkill(z, (snap and snap.unlocked) or Registry.getUnlockedSkills() or {}, (snap and snap.pp) or State.getStat("PP"))
+                            candReady = (State.getHpPercent() >= 85) and v3State.isSniperSkillReady(sId, sMeta, now)
+                        end
+                        if candReady and z.id ~= currentZone.id and v3State.hasFreshLiveMobsInZone(z, now) then
                             preWarpTargetFound = true
                             break
                         end
@@ -16802,7 +16811,7 @@ function CombatService.selectTargetZone(readOnly)
 
         local wakePick = bestDiscovery or bestReady
         if wakePick then
-            if not readOnly then
+            if not readOnly and (canSwitchZone(now) or v3State.preWarpBypassSwitch == true) then
                 v3State.wakeProbeZoneId = wakePick.id
                 v3State.wakeProbeStartedAt = now
                 v3State.lastWakeProbedAt[wakePick.id] = now
@@ -18047,9 +18056,11 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
                         aimArg = nil
                     elseif meta.mode == "Nutcracker" then
                         local dist = (myHrp.Position - skillPart.Position).Magnitude
-                        local projSpeed = math.max(1, tonumber(meta.projectileSpeed) or 110)
-                        local startAfter = tonumber(meta.startAfter) or 0.31
-                        local travelSec = startAfter + (dist / projSpeed)
+                        local rawSpeed = tonumber(meta.projectileSpeed)
+                        local projSpeed = (rawSpeed and rawSpeed > 0) and rawSpeed or 110
+                        local rawStart = tonumber(meta.startAfter)
+                        local startAfter = (rawStart and rawStart > 0) and rawStart or 0.31
+                        local travelSec = math.clamp(startAfter + (dist / projSpeed), 0.1, 2.0)
                         local okVel, rawVel = pcall(function()
                             return skillPart.AssemblyLinearVelocity
                         end)
@@ -18941,7 +18952,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     if not isLocalInvisible() then
         sniper.phase = "Cloaking"
-        local invisCadence = State.hasFastSkillSpeed() and 0.28 or 0.55
+        local invisCadence = State.hasFastSkillSpeed() and 0.65 or 0.90
         if (now - (sniper.lastInvisAt or 0)) >= invisCadence then
             sniper.lastInvisAt = now
             State.fireRemote({ "Skill_Invisible" })
@@ -19066,7 +19077,37 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     else
         local cdKey = "Special_" .. tostring(sniperSkillId)
         local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
-        local aimArg = (meta.aimPoint == true) and targetMob.hrp.Position or targetMob.hrp
+        local myHrp = State.getHRP()
+        if meta.faceTarget == true and myHrp and myHrp.Parent then
+            local lookAt = Vector3.new(targetMob.hrp.Position.X, myHrp.Position.Y, targetMob.hrp.Position.Z)
+            if (lookAt - myHrp.Position).Magnitude > 0.1 then
+                myHrp.CFrame = CFrame.lookAt(myHrp.Position, lookAt)
+            end
+        end
+        local rawSpeed = tonumber(meta.projectileSpeed)
+        local aimArg
+        local lockSec = nil
+        if meta.mode == "Cookie" then
+            aimArg = nil
+        elseif meta.mode == "Nutcracker" or (rawSpeed and rawSpeed > 0) then
+            local dist = myHrp and (myHrp.Position - targetMob.hrp.Position).Magnitude or 0
+            local projSpeed = (rawSpeed and rawSpeed > 0) and rawSpeed or 110
+            local rawStart = tonumber(meta.startAfter)
+            local startAfter = (rawStart and rawStart > 0) and rawStart or 0.31
+            local travelSec = math.clamp(startAfter + (dist / projSpeed), 0.1, 2.0)
+            local okVel, rawVel = pcall(function()
+                return targetMob.hrp.AssemblyLinearVelocity
+            end)
+            local horizVel = (okVel and typeof(rawVel) == "Vector3")
+                and Vector3.new(rawVel.X, 0, rawVel.Z)
+                or Vector3.zero
+            aimArg = targetMob.hrp.Position + (horizVel * travelSec)
+            lockSec = math.clamp(travelSec + 0.35, 0.65, 2.1)
+        elseif meta.aimPoint == true then
+            aimArg = targetMob.hrp.Position
+        else
+            aimArg = targetMob.hrp
+        end
         fired = fireCombatSkillRemote({ "Skill_Special", sniperSkillId, aimArg })
         if fired then
             State.lastSelfProjectileAt = now
@@ -19076,7 +19117,21 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             v3State.recentEngagedMobs[targetMob.model] = now
             sniper.lastStrikeAt = now
             sniper.strikes = (sniper.strikes or 0) + 1
-            markSoftDead(targetMob.model, now)
+            local pStat = tostring(meta.powerStat or "PP")
+            local pVersus = tostring(meta.powerVersus or "PP")
+            local myStat = (pStat == "FS") and State.getStat("FS") or ((pStat == "BT") and State.getStat("BT") or State.getStat("PP"))
+            local zoneReq = (pVersus == "BT") and (tonumber(zone.bt) or 0)
+                or ((pVersus == "FS") and (tonumber(zone.fs) or 0) or (tonumber(zone.pp) or 0))
+            local fullKillRatio = tonumber(meta.fullKillRatio or meta.monsterRatio) or 100
+            local canOneShotSpecial = (meta.isDot ~= true)
+                and (zoneReq > 0 and myStat > zoneReq * fullKillRatio)
+            if canOneShotSpecial then
+                if meta.isAoe == true then
+                    markAoeSoftDead(mobs, targetMob.hrp.Position, 20, now)
+                else
+                    markSoftDead(targetMob.model, now, lockSec)
+                end
+            end
         end
     end
     Movement.tpToSkyPerch()
@@ -19178,6 +19233,8 @@ function CombatService.step()
         zoneArrivedAt = 0
         zoneClearedAt = {}
         weekendHuntDeferredLogged = false
+        v3State.pendingPreWarpYield = nil
+        v3State.preWarpBypassSwitch = false
         return false
     end
 
@@ -19272,6 +19329,8 @@ function CombatService.step()
     end
 
     local zone, reason = CombatService.selectTargetZone()
+    local bypassSwitch = (reason == "pre_warp") or (v3State.preWarpBypassSwitch == true)
+    v3State.preWarpBypassSwitch = false
     if reason == "index_train_wait" and zone then
         endSoulAttack()
         endKillingIntent()
@@ -19439,8 +19498,6 @@ function CombatService.step()
 
     local mobs = nil
     local primaryMobs = nil
-    local bypassSwitch = (reason == "pre_warp") or (v3State.preWarpBypassSwitch == true)
-    v3State.preWarpBypassSwitch = false
     local isBlitzMode = (reason == "shard_blitz" or reason == "shard_blitz_fill" or reason == "shard_blitz_idle" or reason == "shard_blitz_wake")
     if isBlitzMode then
         sweepZoneId = nil
@@ -19924,6 +19981,11 @@ function CombatService.step()
             end
             if activeMob and activeMob.zoneId == neighborZone.id then
                 zone = neighborZone
+                hazards = getUnsafeNeighborHazards(zone)
+                hasUnsafeNeighbor = hazards.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true
+                v3State.skySiegeActive = v3State.isSkySiegeZone(zone, bt)
+                v3State.skySiegeZoneId = v3State.skySiegeActive and zone.id or nil
+                stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)
             end
             local dmgMultDual = (v3State.tickSnapshot and v3State.tickSnapshot.dmgMult) or State.getDamageMultiplier()
             local rangedOneShotPair = v3State.canRangedOneShotZone(activeDualPair.zoneA, unlocked, isManual, fs, pp, dmgMultDual)
