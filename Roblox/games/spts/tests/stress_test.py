@@ -7363,6 +7363,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
 
     # 2. State rate tracker, action lock mutex, & rejoinHookActive
     fire_fn = state_src.split("function State.fireRemote(", 1)[1].split("function State.fireRemoteThrottled(", 1)[0]
+    rel_fn = state_src.split("function State.releaseActionLock(", 1)[1].split("function State.isActionLockedByOther(", 1)[0]
     check(
         "v8.0 Wave 1 State: rolling 24/s rate tracker w/ priority bypass, action lock, & rejoinHookActive",
         "maxPerSec = 24" in state_src
@@ -7371,11 +7372,21 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "Skill_Teleport = true" in state_src
         and "BTWeight_Request = true" in state_src
         and "EquipWeight_Request = true" in state_src
+        and "ConcealRevealAura = true" in state_src
+        and "Respawn = true" in state_src
+        and "Skill_SoulAttack_End = true" in state_src
+        and "Skill_KillingIntent_End = true" in state_src
+        and "Meditation_Request = true" in state_src
+        and "FistWeight_Request = true" in state_src
+        and "Update_Flying_Status = true" in state_src
         and "function State.fireRemote(payload, opts)" in state_src
         and "opts.priority == true" in fire_fn
         and '"rate_limited"' in fire_fn
+        and "if not isPriority then\n            table.insert(timestamps, now)" in fire_fn
         and "function State.acquireActionLock(" in state_src
         and "function State.releaseActionLock(" in state_src
+        and 'type(owner) ~= "string" or #owner == 0' in rel_fn
+        and "or #key == 0" not in rel_fn
         and "function State.isActionLockedByOther(" in state_src
         and "rejoinHookActive = false" in state_src,
     )
@@ -7400,6 +7411,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and '{ "Skill_Teleport", safeCf.Position, true }' in tp_fn
         and '{ "Skill_Teleport", safeCf.Position }' in tp_fn
         and "function Movement.setAirborneFlySyncHandler(fn)" in mov_src
+        and "lastAirborneFlyActive = false" in mov_src.split("function Movement.setAirborneFlySyncHandler(fn)", 1)[1].split("end", 1)[0]
         and "notifyAirborneFlySync(true)" in tp_fn
         and "notifyAirborneFlySync(false)" in mov_src,
         f"minY={min_y_val}",
@@ -7424,11 +7436,16 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "payload.Dir" in vfx_block
         and "payload.Reach" in vfx_block
         and "<= 24" in vfx_block
+        and "(fromPos - myHrp.Position).Magnitude <= 16" in vfx_block
+        and "distToMe <= 14 or movingAway" in dodge_src
+        and "(attacker ~= nil and attacker ~= LocalPlayer) or approachingMe" in dodge_src
         and '"XMAS_Nutcracker_FX"' in dodge_src
         and "remoteBindState.nutcrackerConn:Disconnect()" in dodge_destroy_fn
         and "targetMatchesMe and (casterPlr == nil or isHostileCaster)" in vfx_block
         and "typeof(rawAt) == \"CFrame\"" in vfx_block
         and "dist <= 240 or isThreatHistory or aimedAtMe" in vfx_block
+        and 'casterHrp:IsA("BasePart")' in vfx_block
+        and "local mag = toMe.Magnitude" in vfx_block
         and "0.819" in vfx_block
         and "campCheckRadius = 620" in dodge_step_fn
         and '"Nutcracker"' in dodge_step_fn
@@ -7457,11 +7474,18 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "(hum.Health / hum.MaxHealth) * 100" not in train_bt_fn
         and "State.getHpPercent()" in train_bt_fn
         and "local function findSafeRetreatStep(startIdx)" in train_bt_fn
+        and "tonumber(cand.safeReqBT or cand.reqBT) or 0" in train_bt_fn
+        and "bt >= safeReq" in train_bt_fn
         and "deepStep and deepStep.area and (not deepStep.isDeath)" in train_bt_fn
         and "retreatStep and retreatStep.area and (not retreatStep.isDeath)" in train_bt_fn
         and "game.CreatorType == Enum.CreatorType.User and uid == game.CreatorId" in staff_fn
         and "rank >= 150" in staff_fn
         and "GetRoleInGroup" in staff_fn
+        and 'string.gmatch(rLow, "[%a]+")' in staff_fn
+        and "headadmin = true" in staff_fn
+        and "if okRank or okRole then" in staff_fn
+        and "tsState.staffRetryAt[uid] = os.clock() + 30.0" in staff_fn
+        and 'Config.get("surv_admin_guard") ~= true' in train_src.split("tsState.ensureStaffPrewarm = function()", 1)[1].split("local function checkAdminGuard()", 1)[0]
         and "Players.PlayerAdded:Connect" in staff_fn
         and "State.rejoinHookActive = okHook == true" in rejoin_fn
         and "State.rejoinHookActive ~= true and VirtualInputManager" in reset_timer_fn
@@ -7473,11 +7497,15 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "activeHopCreatedAt > 0 and (os.clock() - tsState.activeHopCreatedAt) > 15.0" in init_fail_fn
         and "proxDodgeUntil = os.clock() + 15.0" in surv_fn
         and "Movement.setAirborneFlySyncHandler(tsState.syncAirborneFly)" in train_src
-        and '"Update_Flying_Status"' in train_src,
+        and "renv._G.Flying = val" not in train_src.split("tsState.syncAirborneFly = function(active)", 1)[1].split("isBodyChainActive =", 1)[0]
+        and "tsState.lastSyncedFlyVal" in train_src
+        and "tsState.syncAirborneFly(false)" in train_src
+        and '"Update_Flying_Status"' in train_src
+        and train_src.count("tsState.activeHopCreatedAt = os.clock()") >= 2,
         f"train_top_locals={train_top_locals}",
     )
 
-    # 6. PerfService weak-key tables, PlayerRemoving prune, aura container guard, & <= 99 top-level locals
+    # 6. PerfService strong-table pruning, player-aura guard, & <= 99 top-level locals
     perf_top_locals = sum(
         1 for line in perf_src.splitlines()
         if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
@@ -7485,13 +7513,15 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
     sweep_fn = perf_src.split("local function sweepEffectExpiryQueue(now)", 1)[1].split("local function sweepDropConnQueue(", 1)[0]
     purge_fn = perf_src.split("function PerfService.purgeRuntimeGarbage()", 1)[1].split("function PerfService.init()", 1)[0]
     check(
-        "v8.0 Wave 1 PerfService: weak-key tables, prune hooks, player-aura guard, & <= 99 locals",
+        "v8.0 Wave 1 PerfService: strong-table pruning hooks, cpuKillState.isActivePlayerAuraOrSkill, & <= 99 locals",
         perf_top_locals <= 99
-        and 'disabledRankFx = setmetatable({}, { __mode = "k" })' in perf_src
-        and 'disabledGradients = setmetatable({}, { __mode = "k" })' in perf_src
+        and "disabledRankFx = {}," in perf_src
+        and "disabledGradients = {}," in perf_src
         and "for fx in pairs(cpuKillState.disabledRankFx) do" in purge_fn
         and "for grad in pairs(cpuKillState.disabledGradients) do" in purge_fn
-        and "isActivePlayerAuraOrSkill(" in sweep_fn,
+        and "function cpuKillState.isActivePlayerAuraOrSkill(" in perf_src
+        and "cpuKillState.isActivePlayerAuraOrSkill(" in sweep_fn
+        and "not cpuKillState.isActivePlayerAuraOrSkill(child)" in purge_fn,
         f"perf_top_locals={perf_top_locals}",
     )
 
@@ -7505,7 +7535,7 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         "movement": re.findall(r'^local\s+\w+\s*=\s*require\(["\']([^"\']+)["\']\)', mov_src, re.M),
     }
     check(
-        "v8.0 Wave 1 Watcher & init: stall pauses, Key-Lock non-overwrite, async dumpNow, action locks, & acyclic requires",
+        "v8.0 Wave 1 Watcher & init: stall pauses, Key-Lock non-overwrite, async dumpNow w/ backoff, action locks, & acyclic requires",
         "State.isDead == true" in wd_fn
         and "State.isProxDodgeActive == true" in wd_fn
         and "State.isHopShieldActive == true" in wd_fn
@@ -7518,6 +7548,8 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and 'strictStealth = Config.get("surv_strict_stealth") == true' in dump_fn
         and "autoDumpInFlight" in auto_dump_fn
         and "task.spawn(" in auto_dump_fn
+        and "AUTO_DUMP_INTERVAL + 15" in auto_dump_fn
+        and 'Watcher.recordRuntimeError("auto_dump"' in auto_dump_fn
         and 'State.acquireActionLock("soft_heal"' in init_src
         and 'State.isActionLockedByOther("quest_auto")' in init_src
         and 'State.acquireActionLock("quest_auto"' in init_src

@@ -976,7 +976,11 @@ function Watcher.stepAutoDump()
     if (not autoDumpInFlight) and (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         autoDumpInFlight = true
         task.spawn(function()
-            pcall(Watcher.dumpNow)
+            local okCall, okDump, dumpErr = pcall(Watcher.dumpNow)
+            if (not okCall) or okDump == false then
+                lastDumpAt = os.clock() - AUTO_DUMP_INTERVAL + 15
+                Watcher.recordRuntimeError("auto_dump", okCall and tostring(dumpErr or "dumpNow returned false") or tostring(okDump))
+            end
             autoDumpInFlight = false
         end)
     end

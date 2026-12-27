@@ -77,6 +77,7 @@ end
 
 function Movement.setAirborneFlySyncHandler(fn)
     airborneFlySyncHandler = type(fn) == "function" and fn or nil
+    lastAirborneFlyActive = false
 end
 
 -- --- Noclip Management ---

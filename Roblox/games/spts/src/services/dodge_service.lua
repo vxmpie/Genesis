@@ -838,19 +838,26 @@ function remoteBindState.hookNutcrackerFolder(folder)
             end
             local now = os.clock()
             local distToMe = (part.Position - myHrp.Position).Magnitude
-            local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
-            if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 and not hasEnemyNearby then
+            local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
+            local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
+            local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
+            local toMe = myHrp.Position - part.Position
+            local movingAway = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) < -0.2
+            local approachingMe = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) > 0.2
+            if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 and (distToMe <= 14 or movingAway) then
                 return
             end
+            local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
             if distToMe <= 24 and hasEnemyNearby then
                 local attacker = resolveProjectileAttacker(part.Position, nil)
-                if attacker ~= LocalPlayer then
+                if attacker == LocalPlayer then
+                    return
+                end
+                if (attacker ~= nil and attacker ~= LocalPlayer) or approachingMe then
                     tryCounterOrDodgePlayer(attacker, part, "Nutcracker:FX", part.Size.Magnitude)
                     return
                 end
             end
-            local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
-            local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
             table.insert(trackedProjectiles, {
                 obj = obj,
                 part = part,
@@ -1177,10 +1184,14 @@ local function handleRemoteClientEvent(...)
                             or KillLogService.isRevengeTarget(casterPlr)
                         local aimedAtMe = false
                         local casterHrp = casterPlr.Character and casterPlr.Character:FindFirstChild("HumanoidRootPart")
-                        if casterHrp and dist > 0.01 then
-                            local toMeUnit = (myHrp.Position - casterHrp.Position).Unit
-                            if casterHrp.CFrame.LookVector:Dot(toMeUnit) >= 0.819 then
-                                aimedAtMe = true
+                        if casterHrp and casterHrp:IsA("BasePart") then
+                            local toMe = myHrp.Position - casterHrp.Position
+                            local mag = toMe.Magnitude
+                            if mag > 0.01 then
+                                local toMeUnit = toMe / mag
+                                if casterHrp.CFrame.LookVector:Dot(toMeUnit) >= 0.819 then
+                                    aimedAtMe = true
+                                end
                             end
                         end
                         if dist <= 240 or isThreatHistory or aimedAtMe then
@@ -1213,6 +1224,12 @@ local function handleRemoteClientEvent(...)
                 local dir = payload.Dir
                 local reach = tonumber(payload.Reach) or 120
                 if fromPos and typeof(dir) == "Vector3" and dir.Magnitude > 0.01 and reach > 0 then
+                    if casterPlr == nil
+                        and (os.clock() - (State.lastSelfProjectileAt or 0)) <= 0.85
+                        and (fromPos - myHrp.Position).Magnitude <= 16
+                    then
+                        return
+                    end
                     local seg = dir.Unit * reach
                     local lenSq = seg:Dot(seg)
                     local t = lenSq > 0 and math.clamp((myHrp.Position - fromPos):Dot(seg) / lenSq, 0, 1) or 0

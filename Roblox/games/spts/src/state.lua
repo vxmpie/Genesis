@@ -96,6 +96,13 @@ local remoteRateState = {
         Skill_Teleport = true,
         BTWeight_Request = true,
         EquipWeight_Request = true,
+        ConcealRevealAura = true,
+        Respawn = true,
+        Skill_SoulAttack_End = true,
+        Skill_KillingIntent_End = true,
+        Meditation_Request = true,
+        FistWeight_Request = true,
+        Update_Flying_Status = true,
     },
 }
 local actionLockState = {
@@ -1645,8 +1652,10 @@ function State.acquireActionLock(owner, ttlSec)
 end
 
 function State.releaseActionLock(owner)
-    local key = tostring(owner or "")
-    if actionLockState.owner == key or #key == 0 then
+    if type(owner) ~= "string" or #owner == 0 then
+        return false
+    end
+    if actionLockState.owner == owner then
         actionLockState.owner = nil
         actionLockState.expiresAt = 0
         return true
@@ -1698,7 +1707,9 @@ function State.fireRemote(payload, opts)
     end)
     if ok then
         State.remoteCount = State.remoteCount + 1
-        table.insert(timestamps, now)
+        if not isPriority then
+            table.insert(timestamps, now)
+        end
     end
     return ok, err
 end

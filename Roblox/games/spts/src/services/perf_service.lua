@@ -79,8 +79,8 @@ local lastGcStepAt = 0
 local lastChainPurgeAt = 0
 local cpuKillState = {
     parkedTextures = {},
-    disabledRankFx = setmetatable({}, { __mode = "k" }),
-    disabledGradients = setmetatable({}, { __mode = "k" }),
+    disabledRankFx = {},
+    disabledGradients = {},
     playerAddedConn = nil,
     playerRemovingConn = nil,
     playerConns = {},
@@ -264,34 +264,35 @@ local function pushBoundedQueue(queue, entry, maxLen, onEvict)
     table.insert(queue, entry)
 end
 
-local function sweepEffectExpiryQueue(now)
-    local effects = Workspace:FindFirstChild("Effects")
-    local function isActivePlayerAuraOrSkill(inst)
-        if not inst or not inst.Parent then
-            return false
-        end
-        if SKILL_DEBRIS_NAMES[inst.Name] then
-            return false
-        end
-        if inst:IsA("Folder") or inst:IsA("Model") or inst:IsA("Attachment") or inst:IsA("BillboardGui") then
-            local low = string.lower(inst.Name)
-            if string.find(low, "aura", 1, true) ~= nil
-                or string.find(low, "shield", 1, true) ~= nil
-                or string.find(low, "wings", 1, true) ~= nil
-            then
-                return true
-            end
-            if Players:FindFirstChild(inst.Name) ~= nil
-                or inst:GetAttribute("Owner") ~= nil
-                or inst:GetAttribute("Player") ~= nil
-                or inst:FindFirstChild("Owner") ~= nil
-                or inst:FindFirstChild("Player") ~= nil
-            then
-                return true
-            end
-        end
+function cpuKillState.isActivePlayerAuraOrSkill(inst)
+    if not inst or not inst.Parent then
         return false
     end
+    if SKILL_DEBRIS_NAMES[inst.Name] then
+        return false
+    end
+    if inst:IsA("Folder") or inst:IsA("Model") or inst:IsA("Attachment") or inst:IsA("BillboardGui") then
+        local low = string.lower(inst.Name)
+        if string.find(low, "aura", 1, true) ~= nil
+            or string.find(low, "shield", 1, true) ~= nil
+            or string.find(low, "wings", 1, true) ~= nil
+        then
+            return true
+        end
+        if Players:FindFirstChild(inst.Name) ~= nil
+            or inst:GetAttribute("Owner") ~= nil
+            or inst:GetAttribute("Player") ~= nil
+            or inst:FindFirstChild("Owner") ~= nil
+            or inst:FindFirstChild("Player") ~= nil
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function sweepEffectExpiryQueue(now)
+    local effects = Workspace:FindFirstChild("Effects")
     local writeIdx = 1
     local count = 0
     for readIdx = 1, #effectExpiryQueue do
@@ -300,17 +301,20 @@ local function sweepEffectExpiryQueue(now)
         if (not inst) or (not inst.Parent) then
             count = count + 1
         elseif now >= entry.expireAt then
-            if isActivePlayerAuraOrSkill(inst) then
-                effectExpiryQueue[writeIdx] = { inst = inst, expireAt = now + PHASE2_LIMITS.EFFECT_QUEUE_TTL_SEC }
-                writeIdx = writeIdx + 1
-            else
-                if effects and inst.Parent == effects then
+            if effects and inst.Parent == effects then
+                if cpuKillState.isActivePlayerAuraOrSkill(inst) then
+                    effectExpiryQueue[writeIdx] = { inst = inst, expireAt = now + PHASE2_LIMITS.EFFECT_QUEUE_TTL_SEC }
+                    writeIdx = writeIdx + 1
+                else
                     pcall(function()
                         inst:Destroy()
                     end)
                     nukedCount = nukedCount + 1
                     cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    cpuKillState.effectFirstSeenAt[inst] = nil
+                    count = count + 1
                 end
+            else
                 cpuKillState.effectFirstSeenAt[inst] = nil
                 count = count + 1
             end
@@ -324,7 +328,7 @@ local function sweepEffectExpiryQueue(now)
     end
     if effects and isDodgeTrackingActive() then
         for _, child in ipairs(effects:GetChildren()) do
-            if not isActivePlayerAuraOrSkill(child) then
+            if not cpuKillState.isActivePlayerAuraOrSkill(child) then
                 local seenAt = cpuKillState.effectFirstSeenAt[child]
                 if seenAt == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
@@ -1525,7 +1529,7 @@ function PerfService.purgeRuntimeGarbage()
                 if not suppressedEffects[child] then
                     suppressEffectVisuals(child)
                 end
-            else
+            elseif not cpuKillState.isActivePlayerAuraOrSkill(child) then
                 pcall(function()
                     child:Destroy()
                     nukedCount = nukedCount + 1
