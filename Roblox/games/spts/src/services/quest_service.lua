@@ -573,15 +573,17 @@ function QuestService.claimMainNow(force)
             local refPos = (sathPart and sathPart:IsA("BasePart")) and sathPart.Position or sathNpc.position
             local distOk = (curHrp ~= nil and refPos ~= nil and (curHrp.Position - refPos).Magnitude <= 18)
             local touchOk = true
-            local cds = Registry.getCDS()
-            if type(cds) == "table" and cds.TouchingQuestPart ~= nil then
-                touchOk = (cds.TouchingQuestPart == true)
+            local rc = (type(Registry.getRC) == "function") and Registry.getRC() or nil
+            local rcStorage = (type(rc) == "table" and type(rc.Storage) == "table") and rc.Storage or nil
+            if rcStorage and rcStorage.TouchingQuestPart ~= nil then
+                touchOk = (rcStorage.TouchingQuestPart == true)
             end
             if not touchOk then
                 local touchDeadline = os.clock() + 0.50
                 while os.clock() < touchDeadline and State.running and (not isSurvivalBusy()) do
-                    local liveCds = Registry.getCDS()
-                    if type(liveCds) == "table" and liveCds.TouchingQuestPart == true then
+                    local liveRc = (type(Registry.getRC) == "function") and Registry.getRC() or nil
+                    local liveStorage = (type(liveRc) == "table" and type(liveRc.Storage) == "table") and liveRc.Storage or nil
+                    if liveStorage and liveStorage.TouchingQuestPart == true then
                         touchOk = true
                         break
                     end
@@ -1383,10 +1385,14 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
                     break
                 end
                 if not frame then
-                    if pageCount >= 1 then
+                    if pageCount >= 1 and State.running then
+                        local maxWait = (pageCount < 10) and 16.0 or 2.0
+                        if os.clock() >= (talkDeadline - 1.0) then
+                            talkDeadline = os.clock() + maxWait + 4.0
+                        end
                         local showWaitStart = os.clock()
-                        local showDeadline = showWaitStart + 16.0
-                        while os.clock() < showDeadline do
+                        local showDeadline = showWaitStart + maxWait
+                        while State.running and os.clock() < showDeadline do
                             if isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
                                 break
                             end
@@ -1398,7 +1404,7 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
                             task.wait(0.20)
                         end
                     end
-                    if (not frame) or isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                    if (not State.running) or (not frame) or isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
                         break
                     end
                 end

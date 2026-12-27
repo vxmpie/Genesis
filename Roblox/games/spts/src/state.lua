@@ -137,6 +137,7 @@ local timeCoinState = {
     rows = {},
     sells = {},
     offers = {},
+    lastOfferAt = 0,
 }
 local powerIntelCache = {
     lbMap = {},
@@ -2069,6 +2070,7 @@ function State.getTimeCoinShopSnapshot()
         rows = copyMapOrArray(timeCoinState.rows),
         sells = copyMapOrArray(timeCoinState.sells),
         offers = copyMapOrArray(timeCoinState.offers),
+        lastOfferAt = tonumber(timeCoinState.lastOfferAt) or 0,
     }
 end
 
@@ -2307,6 +2309,7 @@ local function onTimeCoinClientEvent(ev, payload)
         else
             timeCoinState.offers = copyNested(payload)
         end
+        timeCoinState.lastOfferAt = os.clock()
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
     elseif ev == "Result" and type(payload) == "table" and payload.Result == "Done" then

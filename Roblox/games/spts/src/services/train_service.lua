@@ -228,6 +228,8 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
     if type(ladder) ~= "table" or #ladder == 0 or bestStepIdx <= 0 or not ladder[bestStepIdx] then
         btDutyState.state = "OFF"
         btDutyState.wasRetreating = false
+        btDutyState.baselineSampleKey = nil
+        btDutyState.baselineSampleUntil = 0
         clearBtDutyActiveWindow()
         btDutyState.currentStepLabel = "None"
         State.activeBtStepLabel = "None"
@@ -253,6 +255,8 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
             btDutyState.gatedSteps = {}
             btDutyState.stepRates = {}
         end
+        btDutyState.baselineSampleKey = nil
+        btDutyState.baselineSampleUntil = 0
         clearBtDutyActiveWindow()
         btDutyState.baseStepIdx = bestStepIdx
     end
@@ -263,6 +267,8 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
     if btMode ~= "Death-Train" then
         btDutyState.state = "SAFE"
         btDutyState.wasRetreating = false
+        btDutyState.baselineSampleKey = nil
+        btDutyState.baselineSampleUntil = 0
         clearBtDutyActiveWindow()
         btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
         State.activeBtStepLabel = btDutyState.currentStepLabel
@@ -1020,6 +1026,7 @@ function TrainService.applyDumbbellNow(idx, force)
         if gearState.dumbbellBackoffTier == target and now < gearState.dumbbellBackoffUntil then
             return false
         end
+        gearState.chainWarpUnequipAt = 0
         if (now - State.lastSwapAt) < SWAP_COOLDOWN then
             return false
         end
@@ -1148,6 +1155,9 @@ function TrainService.applyBodyChainNow(idx, force)
     end
 
     local isWarpUnequip = (force == "warp")
+    if force == true then
+        gearState.chainWarpUnequipAt = 0
+    end
     local minWait = (force == true or isWarpUnequip) and 0.50 or SWAP_COOLDOWN
     if (os.clock() - State.lastSwapAt) < minWait then
         return false
@@ -1238,20 +1248,28 @@ local function pickBestLegWeight(targetStat)
     TrainService.ensureWarnWatcher()
     local ms = State.getStat("MS")
     local jf = State.getStat("JF")
-    local effStat = tostring(targetStat or tsState.weightCapTargetStat or State.activeTrainStat or "")
-    local curCapVal
-    if effStat == "MS" then
-        curCapVal = ms
-    elseif effStat == "JF" then
-        curCapVal = jf
-    else
-        curCapVal = math.max(ms, jf)
-    end
-
-    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curCapVal >= (sessionCapStatLevel * 1.20) then
-        sessionMaxWeightTier = nil
-        sessionCapStatLevel = 0
-        tsState.weightCapTargetStat = nil
+    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 then
+        local capStat = tsState.weightCapTargetStat
+        local curCapVal
+        if capStat == "MS" then
+            curCapVal = ms
+        elseif capStat == "JF" then
+            curCapVal = jf
+        else
+            local effStat = tostring(targetStat or State.activeTrainStat or "")
+            if effStat == "MS" then
+                curCapVal = ms
+            elseif effStat == "JF" then
+                curCapVal = jf
+            else
+                curCapVal = math.max(ms, jf)
+            end
+        end
+        if curCapVal >= (sessionCapStatLevel * 1.20) then
+            sessionMaxWeightTier = nil
+            sessionCapStatLevel = 0
+            tsState.weightCapTargetStat = nil
+        end
     end
 
     local weights = Registry.getLegWeights()

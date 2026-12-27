@@ -237,7 +237,7 @@ function UpgradeService.getAllowedStats()
             end
             if lazyQuestSvc then
                 local okEta, etaInfo = pcall(lazyQuestSvc.getActiveTrainingEta, statCode)
-                if okEta and type(etaInfo) == "table" then
+                if okEta and type(etaInfo) == "table" and tostring(etaInfo.stat or "") == tostring(statCode) then
                     local etaVal = tonumber(etaInfo.etaSec) or 0
                     if etaVal > 0 and etaVal == etaVal and etaVal ~= math.huge then
                         return etaVal
@@ -706,13 +706,46 @@ local function checkTimeCoinItemDebounce(debounceKey)
     return true
 end
 
+local function getSpecialNpcRemote()
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local sn = mods and mods:FindFirstChild("SpecialNpc")
+    local rem = sn and sn:FindFirstChild("SpecialNpcRemote")
+    if rem and rem:IsA("RemoteEvent") then
+        return rem
+    end
+    local fallback = ReplicatedStorage:FindFirstChild("SpecialNpcRemote")
+    if fallback and fallback:IsA("RemoteEvent") then
+        return fallback
+    end
+    return nil
+end
+
+local function isRestrictedTimeCoinPayload(entry)
+    if type(entry) ~= "table" then
+        return false
+    end
+    for _, field in ipairs({ entry.Kind, entry.Name, entry.Title, entry.Id, entry.Pass }) do
+        if field ~= nil then
+            local low = string.lower(tostring(field))
+            if string.find(low, "vip", 1, true) or string.find(low, "token", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 function UpgradeService.buyTimeCoinRow(rowIdx, allowNonF2p)
     local idx = tonumber(rowIdx)
     if not idx or idx <= 0 then
         return false, "invalid_row"
     end
-    if Config.get("surv_f2p_guard") == true and (not allowNonF2p) and idx >= 1 and idx <= 9 then
-        return false, "f2p_guard_blocked"
+    local shopSnap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or nil
+    local rowEntry = (type(shopSnap) == "table" and type(shopSnap.rows) == "table") and (shopSnap.rows[idx] or shopSnap.rows[tostring(idx)]) or nil
+    if Config.get("surv_f2p_guard") == true and (not allowNonF2p) then
+        if (idx >= 1 and idx <= 9) or isRestrictedTimeCoinPayload(rowEntry) then
+            return false, "f2p_guard_blocked"
+        end
     end
     local debounceKey = "row:" .. tostring(idx)
     if not checkTimeCoinItemDebounce(debounceKey) then
@@ -737,9 +770,12 @@ function UpgradeService.buyTimeCoinOffer(offerId, allowNonF2p)
     if offerId == nil or tostring(offerId) == "" then
         return false, "invalid_offer"
     end
+    local shopSnap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or nil
+    local offers = (type(shopSnap) == "table" and type(shopSnap.offers) == "table") and shopSnap.offers or {}
+    local offerEntry = offers[offerId] or offers[tostring(offerId)] or offers
     if Config.get("surv_f2p_guard") == true and (not allowNonF2p) then
         local idLower = string.lower(tostring(offerId))
-        if string.find(idLower, "vip", 1, true) or string.find(idLower, "token", 1, true) then
+        if string.find(idLower, "vip", 1, true) or string.find(idLower, "token", 1, true) or isRestrictedTimeCoinPayload(offerEntry) then
             return false, "f2p_guard_blocked"
         end
     end
@@ -752,11 +788,11 @@ function UpgradeService.buyTimeCoinOffer(offerId, allowNonF2p)
         return false, "TimeCoinRemote unavailable"
     end
     local okFire, err = pcall(function()
-        tcRemote:FireServer("SetBuy", offerId)
+        tcRemote:FireServer("SetBuy")
     end)
     if okFire then
         State.remoteCount = (State.remoteCount or 0) + 1
-        Watcher.recordAction("UPGRADE", "Fired TimeCoinRemote SetBuy offer " .. tostring(offerId))
+        Watcher.recordAction("UPGRADE", "Fired TimeCoinRemote SetBuy")
         return true, "SetBuy sent"
     end
     return false, tostring(err)
@@ -797,17 +833,47 @@ function UpgradeService.buyEventNpcWithTimeCoins(npcKey)
     if price > 0 and coins < price then
         return false, string.format("need_%d_tc", price - coins)
     end
-    local rem = ReplicatedStorage:FindFirstChild("SpecialNpcRemote")
-    if not (rem and rem:IsA("RemoteEvent")) then
+    local rem = getSpecialNpcRemote()
+    if not rem then
         return false, "SpecialNpcRemote unavailable"
     end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    local preSnap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or {}
+    local preOfferAt = tonumber(preSnap.lastOfferAt) or 0
     local okFire, err = pcall(function()
         rem:FireServer({ "Buy", keyStr })
     end)
     if okFire then
         State.remoteCount = (State.remoteCount or 0) + 1
-        Watcher.recordAction("EVENT_SHOP", string.format("TimeCoin unlock requested: %s (%d TC)", keyStr, price))
-        return true, "Buy sent"
+        Watcher.recordAction("EVENT_SHOP", string.format("TimeCoin unlock requested: %s (%d TC), awaiting Offer", keyStr, price))
+        task.spawn(function()
+            local deadline = os.clock() + 3.0
+            while os.clock() < deadline do
+                task.wait(0.15)
+                local liveSnap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or nil
+                local curOfferAt = (type(liveSnap) == "table" and tonumber(liveSnap.lastOfferAt)) or 0
+                if curOfferAt > preOfferAt then
+                    local liveOffers = type(liveSnap.offers) == "table" and liveSnap.offers or {}
+                    local liveCoins = tonumber(liveSnap.coins) or coins
+                    local offerPrice = tonumber(liveOffers.Price or liveOffers.Cost or liveOffers.Coins) or price
+                    local f2pBlocked = (Config.get("surv_f2p_guard") == true) and isRestrictedTimeCoinPayload(liveOffers)
+                    if (not f2pBlocked) and liveCoins >= offerPrice then
+                        local okSet = pcall(function()
+                            tcRemote:FireServer("SetBuy")
+                        end)
+                        if okSet then
+                            State.remoteCount = (State.remoteCount or 0) + 1
+                            Watcher.recordAction("EVENT_SHOP", string.format("Confirmed SetBuy for %s (%d TC)", keyStr, offerPrice))
+                        end
+                    end
+                    return
+                end
+            end
+        end)
+        return true, "Offer requested"
     end
     return false, tostring(err)
 end
