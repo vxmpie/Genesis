@@ -562,7 +562,7 @@ def test_spts_contracts() -> None:
         and "State.isSoulAttacking" in train_src
         and "State.isCombatEngaged" in train_src
         and "_G.GenesisSptsRejoinGuard" in train_src
-        and train_src.count("local function ensureDesiredLegWeight()") == 1
+        and train_src.count("local function ensureDesiredLegWeight(") == 1
         and "activeDiedConn" in state_src,
     )
     check(
@@ -7685,6 +7685,111 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
     )
 
 
+def test_v8_0_0_wave3_training_economy_and_timecoins() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    gear_src = (SPTS_SRC / "services" / "gear_service.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    up_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+
+    # 1. Config default
+    check(
+        "v8.0 Wave 3 Config: up_auto_buy_event_gear defaults to false",
+        "up_auto_buy_event_gear = false," in cfg_src,
+    )
+
+    # 2. train_service.lua locals budget & BT dead-window / cold prevRate / asymmetric leg weight
+    top_locals = sum(1 for ln in train_src.splitlines() if re.match(r"^local\s+", ln))
+    apply_chain_fn = train_src.split("function TrainService.applyBodyChainNow(", 1)[1].split("function TrainService.unequipChainIfNeeded()", 1)[0]
+    ensure_unequip_fn = train_src.split("local function ensureChainUnequippedBeforeWarp(", 1)[1].split("local function applyLadderStep(", 1)[0]
+    duty_fn = train_src.split("local function resolveBtDutyCycleStep(", 1)[1].split("local wasDead = false", 1)[0]
+    step_down_fn = train_src.split("local function stepDownWeight(", 1)[1].split("local function verifyPendingLegWeight()", 1)[0]
+    pick_lw_fn = train_src.split("local function pickBestLegWeight(", 1)[1].split("local function ensureDesiredLegWeight(", 1)[0]
+    ensure_lw_fn = train_src.split("local function ensureDesiredLegWeight(", 1)[1].split("local function pickBestDumbbell()", 1)[0]
+    check(
+        "v8.0 Wave 3 Train Continuity: <=141 locals, warp unequip 0.55s debounce & bool gate, cold prevRate 15s sample, asymmetric leg weight",
+        top_locals <= 141
+        and "chainWarpUnequipAt = 0," in train_src
+        and "0.55 or SWAP_COOLDOWN" in apply_chain_fn
+        and 'local isWarpUnequip = (force == "warp")' in apply_chain_fn
+        and "and not firedRemote then" in apply_chain_fn
+        and 'TrainService.applyBodyChainNow(0, "warp") == true' in ensure_unequip_fn
+        and "if not ensureChainUnequippedBeforeWarp(" in train_src
+        and "btDutyState.baselineSampleKey = prevKey" in duty_fn
+        and "btDutyState.baselineSampleUntil = nowClock + 15.0" in duty_fn
+        and 'btDutyState.state = "BASELINE-SAMPLE"' in duty_fn
+        and "needMS = (targetStat ~= \"JF\")" in ensure_lw_fn
+        and "needJF = (targetStat ~= \"MS\")" in ensure_lw_fn
+        and "math.max(State.getStat(\"MS\"), State.getStat(\"JF\"))" in step_down_fn
+        and "tsState.weightCapTargetStat" in pick_lw_fn,
+    )
+
+    # 3. registry.lua & gear_service.lua real lootbox odds & Presence tiebreaker
+    pack_items_fn = reg_src.split("function Registry.getPackItems(", 1)[1].split("function Registry.getPackShardWeight(", 1)[0]
+    shard_w_fn = reg_src.split("function Registry.getPackShardWeight(", 1)[1].split("function Registry.getShopItems()", 1)[0]
+    presence_fn = gear_src.split("local function findBestPresenceAuraForStat(", 1)[1].split("local function equipBestPresenceForStat(", 1)[0]
+    miss_prob_fn = gear_src.split("local function computePackMissProb(", 1)[1].split("function GearService.stepAuto()", 1)[0]
+    check(
+        "v8.0 Wave 3 Lootbox Odds & Presence: real .chance, getPackShardWeight, and MS/JF/Damage/MaxHealth tiebreaker",
+        "chance = chanceVal," in pack_items_fn
+        and "v.chance or v.Chance or v.weight or v.Weight" in pack_items_fn
+        and "lootInfo" in shard_w_fn
+        and 'cand == "Shard" or cand == "Shards"' in shard_w_fn
+        and "Registry.getPackShardWeight(packId)" in miss_prob_fn
+        and "local hasRealOdds = (shardWeight > 0)" in miss_prob_fn
+        and "st.MovementSpeed" in presence_fn
+        and "st.JumpForce" in presence_fn
+        and "st.Damage" in presence_fn
+        and "st.MaxHealth" in presence_fn,
+    )
+
+    # 4. quest_service.lua {show} showcase wait, Sath <= 18 studs + TouchingQuestPart, StarterPack dismiss
+    talk_seq_fn = quest_src.split("local function runSpecialNpcTalkSequence(", 1)[1].split("function QuestService.purchaseSpecialNpcWithTimeCoins(", 1)[0]
+    claim_main_fn = quest_src.split("function QuestService.claimMainNow(", 1)[1].split("local function claimDailyOrWeekly(", 1)[0] if "local function claimDailyOrWeekly(" in quest_src else quest_src.split("function QuestService.claimMainNow(", 1)[1][:4000]
+    q_step_fn = quest_src.split("function QuestService.stepAuto()", 1)[1].split("function QuestService.destroy()", 1)[0]
+    check(
+        "v8.0 Wave 3 Quests: {show} 16s showcase wait, Sath <= 18 stud check + 0.35s delay + TouchingQuestPart, StarterPackFrame.Popup dismiss",
+        "local showDeadline = showWaitStart + 16.0" in talk_seq_fn
+        and "task.wait(0.20)" in talk_seq_fn
+        and "isSpecialQuestStateSatisfied(questId, expectClaim)" in talk_seq_fn
+        and "task.wait(0.35 + (math.random() * 0.20))" in claim_main_fn
+        and ".Magnitude <= 18" in claim_main_fn
+        and "TouchingQuestPart" in claim_main_fn
+        and "dismissStarterPackPopupIfVisible(now)" in q_step_fn
+        and "StarterPackFrame" in quest_src,
+    )
+
+    # 5. state.lua & upgrade_service.lua TimeCoin mirror, Smart ROI, and F2P-safe Hybrid Manager
+    tc_ev_fn = state_src.split("local function onTimeCoinClientEvent(", 1)[1].split("-- --- Delta Key-Lock State ---", 1)[0]
+    tc_snap_fn = state_src.split("function State.getTimeCoinShopSnapshot()", 1)[1].split("function State.captureBaseline()", 1)[0]
+    allowed_fn = up_src.split("function UpgradeService.getAllowedStats()", 1)[1].split("function UpgradeService.upgradeStat(", 1)[0] if "function UpgradeService.upgradeStat(" in up_src else up_src.split("function UpgradeService.getAllowedStats()", 1)[1][:6500]
+    buy_row_fn = up_src.split("function UpgradeService.buyTimeCoinRow(", 1)[1].split("function UpgradeService.buyTimeCoinOffer(", 1)[0]
+    buy_offer_fn = up_src.split("function UpgradeService.buyTimeCoinOffer(", 1)[1].split("function UpgradeService.buyEventNpcWithTimeCoins(", 1)[0]
+    buy_npc_fn = up_src.split("function UpgradeService.buyEventNpcWithTimeCoins(", 1)[1].split("local function stepAutoTimeCoinPass(", 1)[0]
+    auto_tc_fn = up_src.split("local function stepAutoTimeCoinPass(", 1)[1].split("function UpgradeService.stepAuto()", 1)[0]
+    check(
+        "v8.0 Wave 3 State & Economy: TimeCoin shop mirror, Smart ROI active stat + Quest ETA, and F2P-safe Hybrid TimeCoin Manager",
+        'ev == "Offer"' in tc_ev_fn
+        and "timeCoinState.rows" in tc_ev_fn
+        and "timeCoinState.sells" in tc_ev_fn
+        and "timeCoinState.offers" in tc_ev_fn
+        and "coinsPerHour" in tc_snap_fn
+        and "State.activeTrainStat, State.activeTrainDualStat" in allowed_fn
+        and "getActiveTrainingEta" in allowed_fn
+        and "idx >= 1 and idx <= 9" in buy_row_fn
+        and '"f2p_guard_blocked"' in buy_row_fn
+        and '"SetBuy", offerId' in buy_offer_fn
+        and '"f2p_guard_blocked"' in buy_offer_fn
+        and 'rem:FireServer({ "Buy", keyStr })' in buy_npc_fn
+        and "up_auto_buy_event_gear" in auto_tc_fn
+        and "EVENT_GEAR_PRIORITY" in auto_tc_fn
+        and all(k in up_src for k in ('"MerryYeti"', '"KrampusKing"', '"MrFlurry"', '"CandyReaper"'))
+        and 'require("services/quest_service")' not in up_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.9.9 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -7780,6 +7885,7 @@ def main() -> int:
     test_v7_9_9_safe_dual_perch_and_upgrade_anchor()
     test_v8_0_0_wave1_antiban_survival_and_stability()
     test_v8_0_0_wave2_combat_sniper_and_blitz()
+    test_v8_0_0_wave3_training_economy_and_timecoins()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

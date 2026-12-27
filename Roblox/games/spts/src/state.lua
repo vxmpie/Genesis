@@ -134,6 +134,9 @@ local timeCoinState = {
     updatedAt = 0,
     loaded = false,
     passes = {},
+    rows = {},
+    sells = {},
+    offers = {},
 }
 local powerIntelCache = {
     lbMap = {},
@@ -2034,6 +2037,41 @@ function State.getTimeCoinInfo()
     }
 end
 
+function State.getTimeCoinShopSnapshot()
+    local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
+    local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local seconds = tonumber(timeCoinState.seconds) or 0
+    local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
+    local function copyMapOrArray(src)
+        local out = {}
+        if type(src) == "table" then
+            for k, v in pairs(src) do
+                if type(v) == "table" then
+                    local inner = {}
+                    for ik, iv in pairs(v) do
+                        inner[ik] = iv
+                    end
+                    out[k] = inner
+                else
+                    out[k] = v
+                end
+            end
+        end
+        return out
+    end
+    return {
+        coins = coins,
+        perCoin = perCoin,
+        seconds = seconds,
+        coinsPerHour = coinsPerHour,
+        loaded = timeCoinState.loaded == true,
+        passes = copyMapOrArray(timeCoinState.passes),
+        rows = copyMapOrArray(timeCoinState.rows),
+        sells = copyMapOrArray(timeCoinState.sells),
+        offers = copyMapOrArray(timeCoinState.offers),
+    }
+end
+
 function State.captureBaseline()
     State.startedAt = os.clock()
     State.baseline = State.getAllStats()
@@ -2230,20 +2268,44 @@ local function onMirroredClientEvent(...)
 end
 
 local function onTimeCoinClientEvent(ev, payload)
+    local function copyNested(tbl)
+        local copied = {}
+        for k, v in pairs(tbl) do
+            if type(v) == "table" then
+                copied[k] = shallowCopyTable(v)
+            else
+                copied[k] = v
+            end
+        end
+        return copied
+    end
     if ev == "State" and type(payload) == "table" then
         timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
         timeCoinState.perCoin = math.max(1, tonumber(payload.PerCoin) or timeCoinState.perCoin or 3600)
         timeCoinState.seconds = tonumber(payload.Seconds) or 0
         if type(payload.Passes) == "table" then
-            local copied = {}
-            for k, v in pairs(payload.Passes) do
-                if type(v) == "table" then
-                    copied[k] = shallowCopyTable(v)
-                else
-                    copied[k] = v
-                end
-            end
-            timeCoinState.passes = copied
+            timeCoinState.passes = copyNested(payload.Passes)
+        end
+        if type(payload.Rows) == "table" then
+            timeCoinState.rows = copyNested(payload.Rows)
+        end
+        if type(payload.Sells) == "table" then
+            timeCoinState.sells = copyNested(payload.Sells)
+        end
+        if type(payload.Offers) == "table" then
+            timeCoinState.offers = copyNested(payload.Offers)
+        elseif type(payload.Offer) == "table" then
+            timeCoinState.offers = copyNested(payload.Offer)
+        end
+        timeCoinState.updatedAt = os.clock()
+        timeCoinState.loaded = true
+    elseif ev == "Offer" and type(payload) == "table" then
+        if type(payload.Offers) == "table" then
+            timeCoinState.offers = copyNested(payload.Offers)
+        elseif type(payload.Offer) == "table" then
+            timeCoinState.offers = copyNested(payload.Offer)
+        else
+            timeCoinState.offers = copyNested(payload)
         end
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
@@ -2252,15 +2314,18 @@ local function onTimeCoinClientEvent(ev, payload)
             timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
         end
         if type(payload.Passes) == "table" then
-            local copied = {}
-            for k, v in pairs(payload.Passes) do
-                if type(v) == "table" then
-                    copied[k] = shallowCopyTable(v)
-                else
-                    copied[k] = v
-                end
-            end
-            timeCoinState.passes = copied
+            timeCoinState.passes = copyNested(payload.Passes)
+        end
+        if type(payload.Rows) == "table" then
+            timeCoinState.rows = copyNested(payload.Rows)
+        end
+        if type(payload.Sells) == "table" then
+            timeCoinState.sells = copyNested(payload.Sells)
+        end
+        if type(payload.Offers) == "table" then
+            timeCoinState.offers = copyNested(payload.Offers)
+        elseif type(payload.Offer) == "table" then
+            timeCoinState.offers = copyNested(payload.Offer)
         end
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true

@@ -44,6 +44,7 @@ local lastSpecialClaimAt = 0
 local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
+local lastStarterPackDismissAt = 0
 
 local function isSurvivalBusy()
     return State.isDead == true
@@ -566,8 +567,28 @@ function QuestService.claimMainNow(force)
         task.wait(0.25)
 
         if walkToSathNatural(sathNpc.position) then
-            task.wait(0.25 + (math.random() * 0.20))
-            local talkBtn = getSathTalkButton()
+            task.wait(0.35 + (math.random() * 0.20))
+            local curHrp = State.getHRP()
+            local sathPart = Workspace:FindFirstChild("SathPart", true)
+            local refPos = (sathPart and sathPart:IsA("BasePart")) and sathPart.Position or sathNpc.position
+            local distOk = (curHrp ~= nil and refPos ~= nil and (curHrp.Position - refPos).Magnitude <= 18)
+            local touchOk = true
+            local cds = Registry.getCDS()
+            if type(cds) == "table" and cds.TouchingQuestPart ~= nil then
+                touchOk = (cds.TouchingQuestPart == true)
+            end
+            if not touchOk then
+                local touchDeadline = os.clock() + 0.50
+                while os.clock() < touchDeadline and State.running and (not isSurvivalBusy()) do
+                    local liveCds = Registry.getCDS()
+                    if type(liveCds) == "table" and liveCds.TouchingQuestPart == true then
+                        touchOk = true
+                        break
+                    end
+                    task.wait(0.10)
+                end
+            end
+            local talkBtn = (distOk and touchOk) and getSathTalkButton() or nil
             if talkBtn then
                 clickGuiButton(talkBtn)
             end
@@ -1358,8 +1379,28 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
                     break
                 end
                 frame = getSpecialNpcMsgFrame()
-                if (not frame) or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                if isSpecialQuestStateSatisfied(questId, expectClaim) then
                     break
+                end
+                if not frame then
+                    if pageCount >= 1 then
+                        local showWaitStart = os.clock()
+                        local showDeadline = showWaitStart + 16.0
+                        while os.clock() < showDeadline do
+                            if isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                                break
+                            end
+                            frame = getSpecialNpcMsgFrame()
+                            if frame then
+                                talkDeadline = math.max(talkDeadline, os.clock() + 12.0)
+                                break
+                            end
+                            task.wait(0.20)
+                        end
+                    end
+                    if (not frame) or isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                        break
+                    end
                 end
                 pageCount = pageCount + 1
                 local btn = frame:FindFirstChild("Btn")
@@ -1783,8 +1824,28 @@ function QuestService.stepTutorial()
 end
 
 -- --- Auto Step ---
+local function dismissStarterPackPopupIfVisible(now)
+    if (now - lastStarterPackDismissAt) < 5.0 then
+        return
+    end
+    lastStarterPackDismissAt = now
+    pcall(function()
+        local sg = getQuestScreenGui()
+        local spFrame = sg and sg:FindFirstChild("StarterPackFrame") or nil
+        if not spFrame then
+            local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+            spFrame = pg and pg:FindFirstChild("StarterPackFrame", true) or nil
+        end
+        local popup = spFrame and spFrame:FindFirstChild("Popup") or nil
+        if popup and popup:IsA("GuiObject") and popup.Visible == true then
+            popup.Visible = false
+        end
+    end)
+end
+
 function QuestService.stepAuto()
     local now = os.clock()
+    dismissStarterPackPopupIfVisible(now)
     if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then

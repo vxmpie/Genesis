@@ -656,6 +656,10 @@ local function findBestPresenceAuraForStat(statCode, items, cfgItems, dualStatCo
                 local totalBonus = (tonumber(st.FistStrength) or 0)
                     + (tonumber(st.BodyToughness) or 0)
                     + (tonumber(st.PsychicPower) or 0)
+                    + (tonumber(st.MovementSpeed) or 0)
+                    + (tonumber(st.JumpForce) or 0)
+                    + (tonumber(st.Damage) or 0)
+                    + (tonumber(st.MaxHealth) or 0)
                 if score > bestScore or (score == bestScore and primaryBonus > bestPrimary) or (score == bestScore and primaryBonus == bestPrimary and totalBonus > bestTotal) then
                     bestScore = score
                     bestPrimary = primaryBonus
@@ -786,14 +790,24 @@ local function computePackMissProb(packId, ownedGroups)
     if type(packItems) ~= "table" or #packItems == 0 then
         return 0.50
     end
+    local shardWeight = (type(Registry.getPackShardWeight) == "function")
+        and math.max(0, tonumber(Registry.getPackShardWeight(packId)) or 0)
+        or 0
+    local hasRealOdds = (shardWeight > 0)
+    for _, entry in ipairs(packItems) do
+        local rawW = tonumber(entry.chance or entry.Chance or entry.weight or entry.Weight or entry.Rate or entry.rate) or 0
+        if rawW > 0 then
+            hasRealOdds = true
+            break
+        end
+    end
     local missWeight = 0
-    local totalWeight = 0
+    local totalWeight = hasRealOdds and shardWeight or 0
     local missingCount = 0
     for _, entry in ipairs(packItems) do
-        local w = tonumber(entry.weight or entry.chance or entry.Chance or entry.Rate or entry.rate) or 0
-        if w <= 0 then
-            w = 1
-        end
+        local w = hasRealOdds
+            and math.max(0, tonumber(entry.chance or entry.Chance or entry.weight or entry.Weight or entry.Rate or entry.rate) or 0)
+            or 1
         totalWeight = totalWeight + w
         if not (ownedGroups[entry.groupKey] or ownedGroups[entry.key]) then
             missWeight = missWeight + w

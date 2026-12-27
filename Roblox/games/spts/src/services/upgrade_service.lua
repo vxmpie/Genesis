@@ -21,7 +21,15 @@ local upgradeBackoffUntil = {}
 local tcBuyState = {
     lastBuyAttemptAt = 0,
     lastStateRefreshAt = 0,
+    lastEventGearAttemptAt = 0,
+    lastItemBuyAt = {},
     buyInFlight = false,
+}
+local EVENT_GEAR_PRIORITY = {
+    { key = "MerryYeti", price = 19 },
+    { key = "KrampusKing", price = 49 },
+    { key = "MrFlurry", price = 99 },
+    { key = "CandyReaper", price = 499 },
 }
 
 -- --- Helpers ---
@@ -202,9 +210,44 @@ function UpgradeService.getAllowedStats()
                 syncLabel = (trainReason == "breakpoint_push" and "Breakpoint->" or "ZonePush->") .. primary
             end
         end
-        local scored = {}
-        for idx, pKey in ipairs(PRIORITY_KEYS) do
+        local candidates = {}
+        local candSeen = {}
+        for _, pKey in ipairs(PRIORITY_KEYS) do
             local code = tostring(Config.get(pKey) or "None")
+            if VALID_STAT_SET[code] and not candSeen[code] then
+                candSeen[code] = true
+                table.insert(candidates, code)
+            end
+        end
+        for _, activeCode in ipairs({ State.activeTrainStat, State.activeTrainDualStat }) do
+            if VALID_STAT_SET[activeCode] and not candSeen[activeCode] then
+                candSeen[activeCode] = true
+                table.insert(candidates, activeCode)
+            end
+        end
+        local lazyQuestSvc = nil
+        local questSvcChecked = false
+        local function getQuestEtaSec(statCode)
+            if not questSvcChecked then
+                questSvcChecked = true
+                local okQ, qSvc = pcall(require, "services/quest_service")
+                if okQ and type(qSvc) == "table" and type(qSvc.getActiveTrainingEta) == "function" then
+                    lazyQuestSvc = qSvc
+                end
+            end
+            if lazyQuestSvc then
+                local okEta, etaInfo = pcall(lazyQuestSvc.getActiveTrainingEta, statCode)
+                if okEta and type(etaInfo) == "table" then
+                    local etaVal = tonumber(etaInfo.etaSec) or 0
+                    if etaVal > 0 and etaVal == etaVal and etaVal ~= math.huge then
+                        return etaVal
+                    end
+                end
+            end
+            return nil
+        end
+        local scored = {}
+        for idx, code in ipairs(candidates) do
             if VALID_STAT_SET[code] and not seen[code] then
                 seen[code] = true
                 local price, nextMulti = UpgradeService.getUpgradeInfo(code)
@@ -230,8 +273,15 @@ function UpgradeService.getAllowedStats()
                         and Registry.getNextTrainingBreakpoint(code)
                         or nil
                     local baseEtaSec = 3600
+                    local hasHigherBp = (type(bp) == "table" and (tonumber(bp.jumpMult) or 1) >= 2)
+                    if not hasHigherBp then
+                        local questEta = getQuestEtaSec(code)
+                        if questEta and questEta > 0 then
+                            baseEtaSec = math.min(questEta, 86400 * 14)
+                        end
+                    end
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
-                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 then
+                    if hasHigherBp then
                         local usedPiecewise = false
                         if activeTier >= 2 then
                             local liveRate = (type(State.getRollingRatePerSec) == "function")
@@ -646,13 +696,132 @@ function UpgradeService.buyX2SkillSpeedNow()
     return false, tostring(err)
 end
 
+local function checkTimeCoinItemDebounce(debounceKey)
+    local now = os.clock()
+    local lastAt = tonumber(tcBuyState.lastItemBuyAt[debounceKey]) or 0
+    if (now - lastAt) < 3.0 then
+        return false
+    end
+    tcBuyState.lastItemBuyAt[debounceKey] = now
+    return true
+end
+
+function UpgradeService.buyTimeCoinRow(rowIdx, allowNonF2p)
+    local idx = tonumber(rowIdx)
+    if not idx or idx <= 0 then
+        return false, "invalid_row"
+    end
+    if Config.get("surv_f2p_guard") == true and (not allowNonF2p) and idx >= 1 and idx <= 9 then
+        return false, "f2p_guard_blocked"
+    end
+    local debounceKey = "row:" .. tostring(idx)
+    if not checkTimeCoinItemDebounce(debounceKey) then
+        return false, "debounced"
+    end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    local okFire, err = pcall(function()
+        tcRemote:FireServer("Buy", idx)
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("UPGRADE", "Fired TimeCoinRemote Buy row " .. tostring(idx))
+        return true, "Buy sent"
+    end
+    return false, tostring(err)
+end
+
+function UpgradeService.buyTimeCoinOffer(offerId, allowNonF2p)
+    if offerId == nil or tostring(offerId) == "" then
+        return false, "invalid_offer"
+    end
+    if Config.get("surv_f2p_guard") == true and (not allowNonF2p) then
+        local idLower = string.lower(tostring(offerId))
+        if string.find(idLower, "vip", 1, true) or string.find(idLower, "token", 1, true) then
+            return false, "f2p_guard_blocked"
+        end
+    end
+    local debounceKey = "offer:" .. tostring(offerId)
+    if not checkTimeCoinItemDebounce(debounceKey) then
+        return false, "debounced"
+    end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    local okFire, err = pcall(function()
+        tcRemote:FireServer("SetBuy", offerId)
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("UPGRADE", "Fired TimeCoinRemote SetBuy offer " .. tostring(offerId))
+        return true, "SetBuy sent"
+    end
+    return false, tostring(err)
+end
+
+function UpgradeService.buyEventNpcWithTimeCoins(npcKey)
+    local keyStr = tostring(npcKey or "")
+    if #keyStr == 0 then
+        return false, "invalid_npc"
+    end
+    local debounceKey = "npc:" .. keyStr
+    if not checkTimeCoinItemDebounce(debounceKey) then
+        return false, "debounced"
+    end
+    local snap = (type(Registry.getLiveEventsSnapshot) == "function") and Registry.getLiveEventsSnapshot() or nil
+    if type(snap) ~= "table" or type(snap.eventShop) ~= "table" then
+        return false, "event_unavailable"
+    end
+    local entry = nil
+    for _, item in ipairs(snap.eventShop) do
+        if item.npcKey == keyStr then
+            entry = item
+            break
+        end
+    end
+    if not entry then
+        return false, "npc_not_in_live_event"
+    end
+    if entry.owned == true or entry.started == true then
+        return false, "already_owned"
+    end
+    local tc = State.getTimeCoinInfo() or {}
+    local coins = tonumber(tc.coins) or 0
+    local price = tonumber(entry.price) or 0
+    if tc.loaded ~= true then
+        return false, "timecoin_not_loaded"
+    end
+    if price > 0 and coins < price then
+        return false, string.format("need_%d_tc", price - coins)
+    end
+    local rem = ReplicatedStorage:FindFirstChild("SpecialNpcRemote")
+    if not (rem and rem:IsA("RemoteEvent")) then
+        return false, "SpecialNpcRemote unavailable"
+    end
+    local okFire, err = pcall(function()
+        rem:FireServer({ "Buy", keyStr })
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("EVENT_SHOP", string.format("TimeCoin unlock requested: %s (%d TC)", keyStr, price))
+        return true, "Buy sent"
+    end
+    return false, tostring(err)
+end
+
 local function stepAutoTimeCoinPass(now)
-    if Config.get("up_auto_buy_x2_skill_speed") ~= true or State.hasFastSkillSpeed() then
+    local wantX2 = (Config.get("up_auto_buy_x2_skill_speed") == true and (not State.hasFastSkillSpeed()))
+    local wantEventGear = (Config.get("up_auto_buy_event_gear") == true)
+    if (not wantX2) and (not wantEventGear) then
         return
     end
     local tc = State.getTimeCoinInfo()
     local x2 = type(tc) == "table" and tc.x2SkillSpeed or nil
-    if x2 and x2.owned == true then
+    local needX2 = wantX2 and (not (x2 and x2.owned == true))
+    if (not needX2) and (not wantEventGear) then
         return
     end
     local refreshInterval = (type(tc) == "table" and tc.loaded == true) and 60.0 or 15.0
@@ -665,12 +834,38 @@ local function stepAutoTimeCoinPass(now)
             end)
         end
     end
-    if type(tc) == "table" and tc.loaded == true and (not (x2 and x2.owned)) then
+    if needX2 and type(tc) == "table" and tc.loaded == true then
         local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
         if (tonumber(tc.coins) or 0) >= price and (now - tcBuyState.lastBuyAttemptAt) >= 30.0 and (not tcBuyState.buyInFlight) then
             task.spawn(function()
                 pcall(UpgradeService.buyX2SkillSpeedNow)
             end)
+            return
+        end
+    end
+    if wantEventGear and type(tc) == "table" and tc.loaded == true and (now - tcBuyState.lastEventGearAttemptAt) >= 30.0 then
+        local snap = (type(Registry.getLiveEventsSnapshot) == "function") and Registry.getLiveEventsSnapshot() or nil
+        if type(snap) == "table" and type(snap.eventShop) == "table" and #snap.eventShop > 0 then
+            local shopByKey = {}
+            for _, item in ipairs(snap.eventShop) do
+                if type(item) == "table" and item.npcKey then
+                    shopByKey[tostring(item.npcKey)] = item
+                end
+            end
+            local coins = tonumber(tc.coins) or 0
+            for _, target in ipairs(EVENT_GEAR_PRIORITY) do
+                local item = shopByKey[target.key]
+                if item and item.owned ~= true and item.started ~= true then
+                    local price = (tonumber(item.price) and item.price > 0) and item.price or target.price
+                    if coins >= price then
+                        tcBuyState.lastEventGearAttemptAt = now
+                        task.spawn(function()
+                            pcall(UpgradeService.buyEventNpcWithTimeCoins, target.key)
+                        end)
+                        break
+                    end
+                end
+            end
         end
     end
 end

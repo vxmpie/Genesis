@@ -186,6 +186,7 @@ local DEFAULTS = {
     event_xmas_farm_armor = true,
     up_auto_multi = false,
     up_auto_buy_x2_skill_speed = false,
+    up_auto_buy_event_gear = false,
     up_buy_mode = "Match Active Training",
     up_strict_priority = true,
     up_priority_1 = "PP",

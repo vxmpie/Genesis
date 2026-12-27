@@ -127,6 +127,7 @@ local gearState = {
     lastDumbbellFireAt = 0,
     combatEquipAt = 0,
     chainEquipAt = 0,
+    chainWarpUnequipAt = 0,
     dumbbellEquipAt = 0,
     pendingDumbbellTier = 0,
     pendingDumbbellCheckAt = 0,
@@ -291,6 +292,37 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         baseGated = nil
     end
 
+    if (not baseGated) and btDutyState.baselineSampleKey and nowClock < (btDutyState.baselineSampleUntil or 0) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+        local prevStep = ladder[bestStepIdx - 1]
+        local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
+        if btDutyState.baselineSampleKey == prevKey then
+            if btDutyState.activeStepKey ~= prevKey or btDutyState.activeWindowStartAt <= 0 then
+                btDutyState.activeStepKey = prevKey
+                btDutyState.activeWindowStartAt = nowClock
+                btDutyState.activeWindowStartBT = bt
+            else
+                local sElapsed = nowClock - btDutyState.activeWindowStartAt
+                if sElapsed >= 3.0 then
+                    local dSample = bt - btDutyState.activeWindowStartBT
+                    if dSample > 0 then
+                        btDutyState.stepRates[prevKey] = dSample / sElapsed
+                        btDutyState.activeNetRatePerSec = dSample / sElapsed
+                    end
+                end
+            end
+            btDutyState.state = "BASELINE-SAMPLE"
+            btDutyState.currentStepLabel = formatBtStepLabel(prevStep)
+            State.activeBtStepLabel = btDutyState.currentStepLabel
+            btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
+            btDutyState.selfHealStepLabel = btDutyState.currentStepLabel
+            setNextStepNeed(bestStepIdx - 1)
+            return bestStepIdx - 1
+        end
+    elseif btDutyState.baselineSampleKey and nowClock >= (btDutyState.baselineSampleUntil or 0) then
+        btDutyState.baselineSampleKey = nil
+        btDutyState.baselineSampleUntil = 0
+    end
+
     if (not baseGated) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
         if btDutyState.activeStepKey ~= baseKey or btDutyState.activeWindowStartAt <= 0 then
             btDutyState.activeStepKey = baseKey
@@ -309,7 +341,22 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
                 local prevStep = ladder[bestStepIdx - 1]
                 local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
                 local prevRate = tonumber(btDutyState.stepRates[prevKey]) or 0
-                if retreatBurst and (netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03))) then
+                if retreatBurst and prevRate <= 0 and btDutyState.baselineSampleKey ~= prevKey then
+                    btDutyState.baselineSampleKey = prevKey
+                    btDutyState.baselineSampleUntil = nowClock + 15.0
+                    btDutyState.activeStepKey = prevKey
+                    btDutyState.activeWindowStartAt = nowClock
+                    btDutyState.activeWindowStartBT = bt
+                    btDutyState.state = "BASELINE-SAMPLE"
+                    local prevLabel = formatBtStepLabel(prevStep)
+                    btDutyState.currentStepLabel = prevLabel
+                    State.activeBtStepLabel = prevLabel
+                    btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
+                    btDutyState.selfHealStepLabel = prevLabel
+                    setNextStepNeed(bestStepIdx - 1)
+                    Watcher.recordAction("BT_DUTY", string.format("Cold prevRate for %s during retreat burst; sampling baseline for 15s", prevLabel))
+                    return bestStepIdx - 1
+                elseif retreatBurst and (netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03))) then
                     btDutyState.gatedSteps[baseKey] = { btAtGate = bt, unlockMult = 1.15 }
                     baseGated = btDutyState.gatedSteps[baseKey]
                     clearBtDutyActiveWindow()
@@ -606,10 +653,11 @@ end
 function TrainService.resetWeightSessionCap()
     sessionMaxWeightTier = nil
     sessionCapStatLevel = 0
+    tsState.weightCapTargetStat = nil
     weightVerifyPending = nil
 end
 
-local function stepDownWeight(currentTier, reason)
+local function stepDownWeight(currentTier, reason, targetStat)
     local reqMS, reqJF = Registry.getLegWeightReq(currentTier)
     if reason == "WarnTxt 'too heavy'"
         and reqMS and reqJF
@@ -620,7 +668,17 @@ local function stepDownWeight(currentTier, reason)
     end
     local steppedDown = math.max(0, (tonumber(currentTier) or 1) - 1)
     sessionMaxWeightTier = steppedDown
-    sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
+    local effStat = tostring(targetStat or State.activeTrainStat or "")
+    if effStat == "MS" then
+        sessionCapStatLevel = State.getStat("MS")
+        tsState.weightCapTargetStat = "MS"
+    elseif effStat == "JF" then
+        sessionCapStatLevel = State.getStat("JF")
+        tsState.weightCapTargetStat = "JF"
+    else
+        sessionCapStatLevel = math.max(State.getStat("MS"), State.getStat("JF"))
+        tsState.weightCapTargetStat = nil
+    end
     weightVerifyPending = nil
     appliedWeightIdx = -1
     tsState.lastWeightFireAt = 0
@@ -649,11 +707,14 @@ local function verifyPendingLegWeight()
     local tooHeavyJF = pending.needJF and jp <= 9
     if tooHeavyMS or tooHeavyJF then
         local activeTier = liveWeight > 0 and liveWeight or pending.tier
-        stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)))
+        local capStat = (tooHeavyMS and not tooHeavyJF) and "MS" or ((tooHeavyJF and not tooHeavyMS) and "JF" or nil)
+        stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)), capStat)
     elseif pending.tier > 0 and liveWeight ~= pending.tier then
+        local capStat = (pending.needMS and not pending.needJF) and "MS" or ((pending.needJF and not pending.needMS) and "JF" or nil)
         stepDownWeight(
             pending.tier,
-            string.format("Server rejected Leg Weight Tier %d (live=%d)", pending.tier, math.floor(tonumber(liveWeight) or 0))
+            string.format("Server rejected Leg Weight Tier %d (live=%d)", pending.tier, math.floor(tonumber(liveWeight) or 0)),
+            capStat
         )
     end
 end
@@ -1051,7 +1112,8 @@ function TrainService.applyBodyChainNow(idx, force)
         if gearState.chainBackoffTier == target and now < gearState.chainBackoffUntil then
             return false
         end
-        if (now - State.lastSwapAt) < SWAP_COOLDOWN then
+        local swapWait = (gearState.chainWarpUnequipAt > 0 and (now - gearState.chainWarpUnequipAt) < 10.0) and 0.55 or SWAP_COOLDOWN
+        if (now - State.lastSwapAt) < swapWait then
             return false
         end
         if char:FindFirstChild("BTWeight") == nil then
@@ -1072,6 +1134,7 @@ function TrainService.applyBodyChainNow(idx, force)
             end
             local tNow = os.clock()
             State.lastSwapAt = tNow
+            gearState.chainWarpUnequipAt = 0
             appliedChainIdx = target
             gearState.pendingChainTier = target
             gearState.pendingChainCheckAt = tNow + 0.75
@@ -1084,20 +1147,27 @@ function TrainService.applyBodyChainNow(idx, force)
         return false
     end
 
-    local minWait = force and 0.50 or SWAP_COOLDOWN
+    local isWarpUnequip = (force == "warp")
+    local minWait = (force == true or isWarpUnequip) and 0.50 or SWAP_COOLDOWN
     if (os.clock() - State.lastSwapAt) < minWait then
         return false
     end
     local liveTier = getLiveBTChainTier()
     local firedOk = true
+    local firedRemote = false
     if liveTier > 0 or appliedChainIdx > 0 then
         firedOk = State.fireRemote({ "BTWeight_Request", 0 }) == true
         if firedOk then
-            State.lastSwapAt = os.clock()
+            local tNow = os.clock()
+            State.lastSwapAt = tNow
+            firedRemote = true
+            if isWarpUnequip then
+                gearState.chainWarpUnequipAt = tNow
+            end
             Watcher.recordAction("CHAIN", "Unequipped Body Chain")
         end
     end
-    if char and hum and char:FindFirstChild("BTWeight") ~= nil then
+    if char and hum and char:FindFirstChild("BTWeight") ~= nil and not firedRemote then
         pcall(hum.UnequipTools, hum)
     end
     if firedOk or liveTier == 0 then
@@ -1161,18 +1231,27 @@ function TrainService.getBtLadderTelemetry()
     }
 end
 
-local function pickBestLegWeight()
+local function pickBestLegWeight(targetStat)
     if Config.get("tr_auto_weight") ~= true then
         return tonumber(Config.get("tr_manual_weight")) or 0
     end
     TrainService.ensureWarnWatcher()
     local ms = State.getStat("MS")
     local jf = State.getStat("JF")
-    local curMin = math.min(ms, jf)
+    local effStat = tostring(targetStat or tsState.weightCapTargetStat or State.activeTrainStat or "")
+    local curCapVal
+    if effStat == "MS" then
+        curCapVal = ms
+    elseif effStat == "JF" then
+        curCapVal = jf
+    else
+        curCapVal = math.max(ms, jf)
+    end
 
-    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 1.20) then
+    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curCapVal >= (sessionCapStatLevel * 1.20) then
         sessionMaxWeightTier = nil
         sessionCapStatLevel = 0
+        tsState.weightCapTargetStat = nil
     end
 
     local weights = Registry.getLegWeights()
@@ -1189,12 +1268,12 @@ local function pickBestLegWeight()
     return best
 end
 
-local function ensureDesiredLegWeight()
-    local bestWeight = pickBestLegWeight()
+local function ensureDesiredLegWeight(targetStat)
+    local bestWeight = pickBestLegWeight(targetStat)
     if bestWeight > 0 then
         TrainService.applyLegWeightNow(bestWeight, {
-            needMS = true,
-            needJF = true,
+            needMS = (targetStat ~= "JF"),
+            needJF = (targetStat ~= "MS"),
         })
     elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
         local liveWeight = select(1, State.getServerMovementStats())
@@ -1952,28 +2031,32 @@ local function trainBT()
 
     local function ensureChainUnequippedBeforeWarp(targetArea, targetChainIdx, forceUnequipForDeepRetreat)
         if not targetArea or not targetArea.part then
-            return
+            return true
         end
         local desiredTier = tonumber(targetChainIdx) or 0
         local liveTier = getLiveBTChainTier()
         if desiredTier > 0 and desiredTier == liveTier then
-            return
+            return true
         end
         local hrp = State.getHRP()
         local inside = hrp and Movement.isInsideBox(hrp.Position, targetArea.part, -0.5)
         if (not inside) and (liveTier > 0 or appliedChainIdx > 0) then
-            TrainService.applyBodyChainNow(0, true)
+            return TrainService.applyBodyChainNow(0, "warp") == true
         end
+        return true
     end
 
     local function applyLadderStep(step, isDeepRetreat)
-        ensureChainUnequippedBeforeWarp(step.area, step.chainIdx, isDeepRetreat == true)
+        if not ensureChainUnequippedBeforeWarp(step.area, step.chainIdx, isDeepRetreat == true) then
+            return false
+        end
         ensureInsideArea(step.area, "BT")
         if step.chainIdx > 0 then
             TrainService.applyBodyChainNow(step.chainIdx)
         else
             TrainService.applyBodyChainNow(0, true)
         end
+        return true
     end
 
     if Config.get("tr_zone_mode") == "Manual" then
@@ -2227,7 +2310,9 @@ local function trainBT()
                 end
             end
         else
-            ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)
+            if not ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false) then
+                return nil
+            end
             ensureInsideArea(bestArea, "BT")
             if bestChainIdx > 0 then
                 TrainService.applyBodyChainNow(bestChainIdx)
@@ -2462,7 +2547,7 @@ function TrainService.stepSafeHpRegenTrain()
                 Movement.tpToOutsideSafeZone()
             end
         end
-        ensureDesiredLegWeight()
+        ensureDesiredLegWeight(stat)
         State.setActiveTrainStats(stat, nil)
         State.setDoing("Safe Regen MS/JF", "Train " .. stat)
         return true, "Safe Train MS/JF"
@@ -4478,7 +4563,7 @@ function TrainService.stepConcurrentMsJf()
         return
     end
     verifyPendingLegWeight()
-    ensureDesiredLegWeight()
+    ensureDesiredLegWeight(doMs and "MS" or (doJf and "JF" or nil))
     if doMs then
         State.fireRemote({ "Add_MS_Request" })
     elseif doJf then
@@ -4556,7 +4641,7 @@ function TrainService.step()
         return
     end
 
-    ensureDesiredLegWeight()
+    ensureDesiredLegWeight(stat)
 
     local longTermStat = nil
     if reason == "priority_daily" or reason == "priority_weekly" then

@@ -1623,7 +1623,7 @@ function Registry.getPackItems(packId)
         Order = true,
     }
 
-    local function collectKey(itemKey)
+    local function collectKey(itemKey, rawChance)
         if type(itemKey) ~= "string" or #itemKey == 0 then
             return
         end
@@ -1636,31 +1636,68 @@ function Registry.getPackItems(packId)
         local meta = type(cfgItems) == "table" and cfgItems[itemKey] or nil
         local isWing = type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= ""
         local groupKey = isWing and tostring(meta.ItemGroup) or itemKey
+        local chanceVal = tonumber(rawChance) or 0
         if not seen[groupKey] then
-            seen[groupKey] = true
+            seen[groupKey] = #out + 1
             table.insert(out, {
                 key = itemKey,
                 groupKey = groupKey,
                 isWing = isWing,
+                chance = chanceVal,
             })
+        elseif chanceVal > 0 then
+            local existing = out[seen[groupKey]]
+            if existing then
+                existing.chance = (tonumber(existing.chance) or 0) + chanceVal
+            end
         end
     end
 
     for k, v in pairs(rawPack) do
         if type(v) == "string" then
-            collectKey(v)
+            collectKey(v, 0)
         elseif type(v) == "table" then
+            local rawChance = v.chance or v.Chance or v.weight or v.Weight
             local cand = v.itemName or v.ItemName or v.Item or v.Name or v.ID or v[1]
             if type(cand) == "string" then
-                collectKey(cand)
+                collectKey(cand, rawChance)
             elseif type(k) == "string" and not tonumber(k) then
-                collectKey(k)
+                collectKey(k, rawChance)
             end
         elseif type(k) == "string" and not tonumber(k) then
-            collectKey(k)
+            collectKey(k, type(v) == "number" and v or 0)
         end
     end
     return out
+end
+
+function Registry.getPackShardWeight(packId)
+    local cds = Registry.getCDS()
+    local lootInfo = cds and cds.Lootbox_INFO or nil
+    if type(lootInfo) ~= "table" then
+        return 0
+    end
+    local idNum = tonumber(packId) or packId
+    local rawPack = lootInfo[idNum] or lootInfo[tostring(idNum)]
+    if type(rawPack) ~= "table" then
+        return 0
+    end
+    local total = 0
+    for k, v in pairs(rawPack) do
+        if k == "Shard" or k == "Shards" then
+            if type(v) == "number" then
+                total = total + math.max(0, v)
+            elseif type(v) == "table" then
+                total = total + math.max(0, tonumber(v.chance or v.Chance or v.weight or v.Weight) or 0)
+            end
+        elseif type(v) == "table" then
+            local cand = v.itemName or v.ItemName or v.Item or v.Name or v.ID or v[1]
+            if cand == "Shard" or cand == "Shards" then
+                total = total + math.max(0, tonumber(v.chance or v.Chance or v.weight or v.Weight) or 0)
+            end
+        end
+    end
+    return total
 end
 
 function Registry.getShopItems()
