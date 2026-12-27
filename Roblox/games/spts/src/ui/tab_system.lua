@@ -20,7 +20,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v7.9.9"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.0.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -30,8 +30,10 @@ function TabSystem.formatHealthRichText()
     local perfStats = PerfService.getStats() or {}
     local status = tostring(h.status or "OK")
     local col = (status == "STALLED") and "#F87171" or ((status == "DEGRADED") and "#F5B82E" or "#34D399")
+    local rejoinHookTxt = (State.rejoinHookActive == true) and "Active" or "Fallback"
+    local strictTxt = (Config.get("surv_strict_stealth") == true) and "ON" or "OFF"
     return string.format(
-        '<font color="%s"><b>Watchdog: %s</b></font> | %s %.1f%% (%ds)\nKills: %s/s of %s/s peak (%.1f%%, %ds)\nReason: %s\nDrop %d%% / Min %ds | Runtime Errors: %d (%d buckets) | VFX Nuked: %d',
+        '<font color="%s"><b>Watchdog: %s</b></font> | %s %.1f%% (%ds)\nKills: %s/s of %s/s peak (%.1f%%, %ds)\nReason: %s\nDrop %d%% / Min %ds | Runtime Errors: %d (%d buckets) | VFX Nuked: %d\nRejoin Hook: %s | Strict Stealth: %s',
         col,
         Theme.escapeRichText(status),
         Theme.escapeRichText(tostring(h.stat or "-")),
@@ -46,7 +48,9 @@ function TabSystem.formatHealthRichText()
         tonumber(Config.get("wh_stall_min_sec")) or 300,
         tonumber(errTotal) or 0,
         tonumber(errBuckets) or 0,
-        tonumber(perfStats.nukedCount) or 0
+        tonumber(perfStats.nukedCount) or 0,
+        rejoinHookTxt,
+        strictTxt
     )
 end
 
@@ -201,10 +205,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v7.9.9",
-        Tooltip = "Run automated non-destructive v7.9.9 Safe Dual-Perch + Upgrade Anchor + Update 1.37 live verification probe (~8s)",
+        Text = "Verify v8.0.0",
+        Tooltip = "Run automated non-destructive v8.0.0 Sovereign release verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v7.9.9", "Running automated Safe Dual-Perch + Upgrade Anchor probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.0.0", "Running automated Sovereign v8.0.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -225,10 +229,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v7.9.9", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.0.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v7.9.9", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.0.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })

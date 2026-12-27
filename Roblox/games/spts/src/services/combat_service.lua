@@ -5889,6 +5889,79 @@ function CombatService.stepChristmasEventPilot()
     return true
 end
 
+function CombatService.getSkillCooldownStrip()
+    local now = os.clock()
+    local unlocked = Registry.getUnlockedSkills() or {}
+    local speedMult = State.hasFastSkillSpeed() and 0.5 or 1.0
+    local items = {}
+
+    local function pushSkill(key, label, activeFlag, customCd, customLast)
+        if #items >= 6 then
+            return
+        end
+        local last = tonumber(customLast) or tonumber(lastSkillAt[key]) or 0
+        local cdSec = tonumber(customCd) or (Registry.getSkillCooldown(key) * speedMult)
+        local rem = math.max(0, (last + cdSec) - now)
+        local ready = rem <= 0.05
+        local cdText = activeFlag and "ACT" or (ready and "RDY" or string.format("%.1fs", rem))
+        local color = activeFlag and "blitz" or (ready and "active" or "muted")
+        table.insert(items, {
+            label = label,
+            ready = ready or activeFlag,
+            cdText = cdText,
+            color = color,
+        })
+    end
+
+    if unlocked.SwordRain == true then
+        pushSkill("SwordRain", "SwRain", false)
+    end
+    if unlocked.SlamHammer == true then
+        pushSkill("SlamHammer", "Slam", false)
+    end
+    if unlocked.DragonBreath == true then
+        pushSkill("DragonBreath", "Breath", false)
+    end
+    if unlocked.QuickSlash == true then
+        pushSkill("QuickSlash", "QSlash", false)
+    end
+    if unlocked.PoisonBubble == true then
+        pushSkill("PoisonBubble", "Poison", false)
+    end
+    if unlocked.SoulAttack == true then
+        pushSkill("SoulAttack", "Soul", State.isSoulAttacking == true)
+    end
+    if unlocked.KillingIntent == true then
+        pushSkill("KillingIntent", "KI", State.isKillingIntentActive == true)
+    end
+    if unlocked.Hellfire == true then
+        pushSkill("Hellfire", "Hellf", false)
+    end
+    if unlocked.SpherePunch == true then
+        pushSkill("SpherePunch", "Sphere", false)
+    end
+    if unlocked.BulletPunch == true then
+        pushSkill("BulletPunch", "Bullet", false)
+    end
+    if #items < 6 and type(unlocked.SpecialSkills) == "table" then
+        for _, skillId in ipairs(unlocked.SpecialSkills) do
+            if #items >= 6 then
+                break
+            end
+            local meta = Registry.getSpecialSkillMeta(skillId) or {}
+            local cdKey = "Special_" .. tostring(skillId)
+            local srvKey = tostring(meta.cdKey or "SpecialSkillAt")
+            local cdSec = (tonumber(meta.cooldown) or 3.0) * speedMult
+            local srvUntil = (type(v3State.specialCdUntil) == "table" and tonumber(v3State.specialCdUntil[srvKey])) or 0
+            local lastLocal = tonumber(lastSkillAt[cdKey]) or 0
+            local rem = math.max(0, math.max(lastLocal + cdSec, srvUntil) - now)
+            local shortLbl = string.sub(tostring(skillId), 1, 6)
+            pushSkill(cdKey, shortLbl, false, rem, now)
+        end
+    end
+    return items
+end
+
 function CombatService.resetBlitzYield()
     zoneYield = {}
     lastBlitzPrunedCount = 0

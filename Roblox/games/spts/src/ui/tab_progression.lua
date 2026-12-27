@@ -398,70 +398,6 @@ local function buildLiveEventsSubTab(ctx, box)
             hub:notify("Live Event", string.format("Found %d live event NPC(s)", cnt), 2, "refresh-cw")
         end,
     })
-
-    local modeLookup = {}
-    local function buildSpecialModeOpts()
-        local opts = {}
-        modeLookup = {}
-        local skills = Registry.getUnlockedSkills()
-        local specialList = type(skills) == "table" and skills.SpecialSkills or {}
-        if type(specialList) == "table" and #specialList > 0 then
-            local sCfg = Registry.getSpecialSkillConfig()
-            for _, skillId in ipairs(specialList) do
-                local modes = nil
-                if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
-                    local okM, resM = pcall(sCfg.GetModes, skillId)
-                    if okM and type(resM) == "table" then
-                        modes = resM
-                    end
-                end
-                if type(modes) == "table" then
-                    for k, v in pairs(modes) do
-                        local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
-                        if mName then
-                            local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
-                            table.insert(opts, opt)
-                            modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
-                        end
-                    end
-                end
-            end
-            table.sort(opts)
-        end
-        return opts, specialList
-    end
-
-    local NO_SPECIAL_MODES_OPT = "(No Special Skills Unlocked)"
-    local modeOpts = buildSpecialModeOpts()
-    if #modeOpts == 0 then
-        modeOpts = { NO_SPECIAL_MODES_OPT }
-    end
-    local modeDd = box:AddDropdown("special_skill_mode_dd", {
-        Values = modeOpts,
-        Default = modeOpts[1],
-        Text = "Special Skill Mode",
-        Callback = function(val)
-            if tostring(val) == NO_SPECIAL_MODES_OPT then
-                return
-            end
-            local item = modeLookup[tostring(val)]
-            if item then
-                State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
-            end
-        end,
-    })
-    if type(ctx.dynamicRefreshers) == "table" then
-        table.insert(ctx.dynamicRefreshers, function()
-            local fresh = buildSpecialModeOpts()
-            if #fresh == 0 then
-                fresh = { NO_SPECIAL_MODES_OPT }
-            end
-            local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
-            if dd and type(dd.SetValues) == "function" then
-                pcall(dd.SetValues, dd, fresh)
-            end
-        end)
-    end
 end
 
 local function buildRankSquadSubTab(ctx, box)
@@ -633,6 +569,9 @@ local function buildGearSkinsSubTab(ctx, box)
         Default = skinOpts[1],
         Text = "Select Skin Item",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             selectedSkinOpt = tostring(val)
         end,
     })
@@ -696,14 +635,36 @@ local function buildGearSkinsSubTab(ctx, box)
     Theme.bindDependency(hub, skinDep, { { showSkinsTog or "gear_show_skins_ui", true } })
     if type(ctx.dynamicRefreshers) == "table" then
         table.insert(ctx.dynamicRefreshers, function()
-            local fresh = buildSkinOpts()
-            selectedSkinOpt = fresh[1]
-            if skinDd and type(skinDd.SetValues) == "function" then
-                pcall(skinDd.SetValues, skinDd, fresh)
-                pcall(skinDd.SetValue, skinDd, fresh[1])
-            end
+            local prevSup = ctx.suppressDynamicCallback
+            ctx.suppressDynamicCallback = true
+            pcall(function()
+                local fresh = buildSkinOpts()
+                selectedSkinOpt = fresh[1]
+                if skinDd and type(skinDd.SetValues) == "function" then
+                    pcall(skinDd.SetValues, skinDd, fresh)
+                    pcall(skinDd.SetValue, skinDd, fresh[1])
+                end
+            end)
+            ctx.suppressDynamicCallback = prevSup == true
         end)
     end
+end
+
+local function formatTimeCoinShopSummary()
+    local snap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or {}
+    local coins = tonumber(snap.coins) or 0
+    local loaded = snap.loaded == true
+    local offerCount = 0
+    if type(snap.offers) == "table" then
+        for _ in pairs(snap.offers) do
+            offerCount = offerCount + 1
+        end
+    end
+    local f2pText = (Config.get("surv_f2p_guard") == true) and "F2P Guard ON" or "F2P Guard OFF"
+    if not loaded then
+        return string.format("TimeCoin Shop: Syncing... | %s", f2pText)
+    end
+    return string.format("Time Coins: %s | Offers: %d | %s", State.formatNumber(coins), offerCount, f2pText)
 end
 
 local function buildPacksShopSubTab(ctx, box)
@@ -835,21 +796,29 @@ local function buildPacksShopSubTab(ctx, box)
         Default = shopOpts[1],
         Text = "Exclusive Shop Item",
         Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
             selectedShopLabel = tostring(val)
         end,
     })
     if type(ctx.dynamicRefreshers) == "table" then
         table.insert(ctx.dynamicRefreshers, function()
-            local fresh = buildShopOpts()
-            ctx.shopOpts = fresh
-            if not shopLookup[selectedShopLabel] then
-                selectedShopLabel = fresh[1]
-            end
-            local dd = shopDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.shop_item_dd)
-            if dd and type(dd.SetValues) == "function" then
-                pcall(dd.SetValues, dd, fresh)
-                pcall(dd.SetValue, dd, selectedShopLabel)
-            end
+            local prevSup = ctx.suppressDynamicCallback
+            ctx.suppressDynamicCallback = true
+            pcall(function()
+                local fresh = buildShopOpts()
+                ctx.shopOpts = fresh
+                if not shopLookup[selectedShopLabel] then
+                    selectedShopLabel = fresh[1]
+                end
+                local dd = shopDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.shop_item_dd)
+                if dd and type(dd.SetValues) == "function" then
+                    pcall(dd.SetValues, dd, fresh)
+                    pcall(dd.SetValue, dd, selectedShopLabel)
+                end
+            end)
+            ctx.suppressDynamicCallback = prevSup == true
         end)
     end
     box:AddButton({
@@ -862,6 +831,41 @@ local function buildPacksShopSubTab(ctx, box)
             else
                 hub:notify("Shop", "No valid shop item selected", 2, "alert-triangle")
             end
+        end,
+    })
+
+    hub:addSectionHeader(box, "TIMECOIN SHOP (F2P-SAFE)")
+    ctx.tcShopStatusLabel = box:AddLabel({
+        Text = formatTimeCoinShopSummary(),
+        DoesWrap = true,
+    })
+    Theme.addToggle(box, "up_auto_buy_event_gear", "Auto-Buy Event DMG Gear", "Automatically purchase event DMG gear NPCs with Time Coins when affordable")
+    local function makeNpcBuySpec(npcKey)
+        return {
+            Text = npcKey,
+            Tooltip = "Buy " .. npcKey .. " using Time Coins (F2P-safe)",
+            Func = function()
+                local ok, msg = UpgradeService.buyEventNpcWithTimeCoins(npcKey)
+                hub:notify("TimeCoin Shop", ok and ("Purchased " .. npcKey) or (npcKey .. ": " .. tostring(msg)), 3, ok and "check" or "alert-triangle")
+            end,
+        }
+    end
+    hub:addPairedButtons(box, makeNpcBuySpec("MerryYeti"), makeNpcBuySpec("KrampusKing"))
+    hub:addPairedButtons(box, makeNpcBuySpec("MrFlurry"), makeNpcBuySpec("CandyReaper"))
+    box:AddButton({
+        Text = "Buy Offer",
+        Tooltip = "Trigger F2P-safe SetBuy for the current active TimeCoin Offer",
+        Func = function()
+            local snap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or {}
+            local offerKey = "active_offer"
+            if type(snap.offers) == "table" then
+                for k in pairs(snap.offers) do
+                    offerKey = tostring(k)
+                    break
+                end
+            end
+            local ok, msg = UpgradeService.buyTimeCoinOffer(offerKey, false)
+            hub:notify("TimeCoin Offer", ok and "Offer purchase sent!" or ("Blocked: " .. tostring(msg)), 3, ok and "check" or "alert-triangle")
         end,
     })
 end
@@ -971,6 +975,12 @@ function TabProgression.refresh(ctx, now, lastRefreshAt)
             local ok, txt = pcall(UpgradeService.getTimeCoinStatusText)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("timeCoinStatus", ctx.timeCoinStatusLabel, txt)
+            end
+        end
+        if ctx.tcShopStatusLabel and Theme.isLabelVisible(ctx.tcShopStatusLabel) then
+            local okTc, tcTxt = pcall(formatTimeCoinShopSummary)
+            if okTc and type(tcTxt) == "string" then
+                ctx.setLabelIfChanged("tcShopStatus", ctx.tcShopStatusLabel, tcTxt)
             end
         end
     end

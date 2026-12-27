@@ -1,6 +1,7 @@
 -- --- Modules ---
 local Config = require("config")
 local Registry = require("registry")
+local State = require("state")
 local Watcher = require("watcher")
 local CombatService = require("services/combat_service")
 local QuestService = require("services/quest_service")
@@ -258,6 +259,87 @@ local function buildStanceSkillsSubTab(ctx, box)
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
     Theme.addToggle(box, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
 
+    local modeLookup = {}
+    local function buildSpecialModeOpts()
+        local opts = {}
+        modeLookup = {}
+        local skills = Registry.getUnlockedSkills()
+        local specialList = type(skills) == "table" and skills.SpecialSkills or {}
+        if type(specialList) == "table" and #specialList > 0 then
+            local sCfg = Registry.getSpecialSkillConfig()
+            for _, skillId in ipairs(specialList) do
+                local modes = nil
+                if type(sCfg) == "table" and type(sCfg.GetModes) == "function" then
+                    local okM, resM = pcall(sCfg.GetModes, skillId)
+                    if okM and type(resM) == "table" then
+                        modes = resM
+                    end
+                end
+                if type(modes) == "table" then
+                    for k, v in pairs(modes) do
+                        local mName = (type(v) == "string" and #v > 0 and v) or (type(k) == "string" and v == true and k) or nil
+                        if mName then
+                            local opt = string.format("%s: %s", tostring(skillId), tostring(mName))
+                            table.insert(opts, opt)
+                            modeLookup[opt] = { skillId = tostring(skillId), mode = tostring(mName) }
+                        end
+                    end
+                end
+            end
+            table.sort(opts)
+        end
+        return opts, specialList
+    end
+
+    local NO_SPECIAL_MODES_OPT = "(No Special Skills Unlocked)"
+    local modeOpts = buildSpecialModeOpts()
+    if #modeOpts == 0 then
+        modeOpts = { NO_SPECIAL_MODES_OPT }
+    end
+    local modeDd = box:AddDropdown("special_skill_mode_dd", {
+        Values = modeOpts,
+        Default = modeOpts[1],
+        Text = "Special Skill Mode",
+        Callback = function(val)
+            if ctx.suppressDynamicCallback then
+                return
+            end
+            if tostring(val) == NO_SPECIAL_MODES_OPT then
+                return
+            end
+            local item = modeLookup[tostring(val)]
+            if item then
+                State.fireRemote({ "Setting", item.skillId .. "Mode", item.mode })
+            end
+        end,
+    })
+    if type(ctx.dynamicRefreshers) == "table" then
+        table.insert(ctx.dynamicRefreshers, function()
+            local prevSup = ctx.suppressDynamicCallback
+            ctx.suppressDynamicCallback = true
+            pcall(function()
+                local fresh = buildSpecialModeOpts()
+                if #fresh == 0 then
+                    fresh = { NO_SPECIAL_MODES_OPT }
+                end
+                local dd = modeDd or (ctx.hub and ctx.hub.Options and ctx.hub.Options.special_skill_mode_dd)
+                if dd and type(dd.SetValues) == "function" then
+                    pcall(dd.SetValues, dd, fresh)
+                end
+            end)
+            ctx.suppressDynamicCallback = prevSup == true
+        end)
+    end
+
+    hub:addSectionHeader(box, "LIVE COOLDOWNS")
+    if type(hub.addSkillCdStrip) == "function" then
+        ctx.skillCdStrip = hub:addSkillCdStrip(box, { maxSkills = 6 })
+        local okCd, cdItems = pcall(CombatService.getSkillCooldownStrip)
+        if okCd and type(cdItems) == "table" then
+            pcall(ctx.skillCdStrip.setSkills, ctx.skillCdStrip, cdItems)
+        end
+    end
+
     local okStrat, stratInitText = pcall(CombatService.getStrategySummary)
     if hub and type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
@@ -336,6 +418,12 @@ function TabCombat.build(ctx)
 end
 
 function TabCombat.refresh(ctx, now, lastRefreshAt)
+    if ctx.skillCdStrip and type(ctx.skillCdStrip.setSkills) == "function" then
+        local okCd, cdItems = pcall(CombatService.getSkillCooldownStrip)
+        if okCd and type(cdItems) == "table" then
+            pcall(ctx.skillCdStrip.setSkills, ctx.skillCdStrip, cdItems)
+        end
+    end
     if (now - (lastRefreshAt["combatTier2"] or 0)) < 2.0 then
         return
     end

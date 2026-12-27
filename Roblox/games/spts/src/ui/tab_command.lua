@@ -15,33 +15,49 @@ local Theme = require("ui/theme")
 local TabCommand = {}
 
 -- --- Helpers ---
-local function applyConfigPatch(hub, patch)
-    for k, v in pairs(patch) do
-        Config.set(k, v)
-        if type(v) == "boolean" then
-            local tog = hub and hub.Toggles and hub.Toggles[k]
-            if tog and type(tog.SetValue) == "function" then
-                pcall(tog.SetValue, tog, v)
-            end
-        elseif type(v) == "number" then
-            local opt = hub and hub.Options and hub.Options[k]
-            if opt and type(opt.SetValue) == "function" then
-                pcall(opt.SetValue, opt, v)
-            end
-        else
-            local opt = hub and hub.Options and hub.Options[k]
-            if opt and type(opt.SetValue) == "function" then
-                pcall(opt.SetValue, opt, tostring(v))
-            end
-        end
+local function applyConfigPatch(hub, patch, ctx)
+    local prevSup = ctx and ctx.suppressDynamicCallback
+    if ctx then
+        ctx.suppressDynamicCallback = true
     end
-    if hub and hub.Toggles then
-        if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
-            pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+    pcall(function()
+        for k, v in pairs(patch) do
+            Config.set(k, v)
+            if type(v) == "boolean" then
+                local tog = hub and hub.Toggles and hub.Toggles[k]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, v)
+                end
+            elseif type(v) == "number" then
+                local opt = hub and hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, v)
+                end
+            elseif k == "cb_hunt_index_target" then
+                local opt = hub and hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    local zoneNum = tonumber(string.match(tostring(v), "Zone (%d+)"))
+                    local targetOpt = zoneNum and Theme.findOptionByPattern(ctx and ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+                    pcall(opt.SetValue, opt, targetOpt or tostring(v))
+                end
+            else
+                local opt = hub and hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, tostring(v))
+                end
+            end
         end
-        if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
-            pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
+        if hub and hub.Toggles then
+            if patch.tr_enabled ~= nil and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, patch.tr_enabled == true)
+            end
+            if patch.cb_enabled ~= nil and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, patch.cb_enabled == true)
+            end
         end
+    end)
+    if ctx then
+        ctx.suppressDynamicCallback = prevSup == true
     end
     if patch.pause_all ~= nil then
         State.setPaused(patch.pause_all == true or State.updateGuardPaused == true)
@@ -303,13 +319,27 @@ local function resolveHeroState(sharedSnap)
         + (tonumber(State.uiDodgeCount) or 0)
         + (tonumber(State.mobDodgeCount) or 0)
     local traceTxt = Theme.escapeRichText(TabCommand.resolveDecisionTrace())
+    local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+    local dkLine = ""
+    if type(dk) == "table" then
+        if dk.locked == true then
+            dkLine = ' | <font color="#EF4444"><b>KEY-LOCK</b></font>'
+        elseif dk.state == "WARNING" then
+            local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+            dkLine = string.format(' | <font color="#F59E0B"><b>WARN %dm</b></font>', wm)
+        elseif dk.state == "ARMED" then
+            dkLine = ' | <font color="#34D399"><b>KEY OK</b></font>'
+        end
+    end
+
     local metrics = string.format(
-        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d\n<font color=\"#F5B82E\">Trace: %s</font>",
+        "%s\n<font color=\"%s\">HP %d%%</font> | Deaths %d | Dodges %d%s\n<font color=\"#F5B82E\">Trace: %s</font>",
         zoneLine,
         hpColor,
         hpPct,
         deaths,
         dodges,
+        dkLine,
         traceTxt
     )
     local heroTitle = mode
@@ -519,7 +549,7 @@ function TabCommand.formatCharacterRichText()
     local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
     local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
-        '<font color="#94A3B8"><b>POWER</b></font>\n<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS: %s | BT: %s | PP: %s\nMS: %s | JF: %s\n\n<font color="#94A3B8"><b>ECONOMY &amp; ROI</b></font>\nTokens: %s | Shards: %s\n%s\n%s\n%s\n\n<font color="#94A3B8"><b>BOOSTS</b></font>\n<font color="#94A3B8">%s\n%s</font>',
+        '<font color="#94A3B8"><b>POWER &amp; RANK</b></font>\n<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS %s | BT %s | PP %s\nMS %s | JF %s\n\n<font color="#94A3B8"><b>WALLET &amp; ROI</b></font>\nTokens %s | Shards %s\n%s\n%s\n%s\n\n<font color="#94A3B8"><b>BOOSTS</b></font>\n<font color="#94A3B8">%s | %s</font>',
         State.formatNumber(s.TP),
         Theme.escapeRichText(s.Rank or "Unknown"),
         State.formatNumber(dmgMult),
@@ -767,6 +797,9 @@ local PRESET_PATCHES = {
             cb_enabled = false,
             cb_zone_mode = "Shard Blitz (All Safe)",
             cb_hunt_index_enabled = false,
+            cb_glass_cannon_sniper = false,
+            event_xmas_auto_enabled = false,
+            event_xmas_farm_armor = false,
             tr_mode = "Quest Priority Auto",
             tr_bt_mode = "Death-Train",
             tr_auto_chain = true,
@@ -851,6 +884,9 @@ local PRESET_PATCHES = {
             tr_enabled = true,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
+            cb_glass_cannon_sniper = false,
+            event_xmas_auto_enabled = false,
+            event_xmas_farm_armor = false,
             tr_mode = "Quest Priority Auto",
             tr_bt_mode = "Safe AFK",
             tr_bt_hp_retreat = true,
@@ -870,6 +906,9 @@ local PRESET_PATCHES = {
             cb_enabled = true,
             tr_enabled = false,
             cb_hunt_index_enabled = false,
+            cb_glass_cannon_sniper = false,
+            event_xmas_auto_enabled = false,
+            event_xmas_farm_armor = false,
             cb_zone_mode = "Shard Blitz (All Safe)",
             cb_prioritize_mob_over_train = true,
             cb_hold_dumbbell = true,
@@ -890,6 +929,9 @@ local PRESET_PATCHES = {
             tr_enabled = true,
             cb_enabled = false,
             cb_hunt_index_enabled = false,
+            cb_glass_cannon_sniper = false,
+            event_xmas_auto_enabled = false,
+            event_xmas_farm_armor = false,
             tr_mode = "Single Stat",
             tr_stat = "BT",
             tr_bt_mode = "Death-Train",
@@ -905,6 +947,10 @@ local PRESET_PATCHES = {
         patch = {
             pause_all = false,
             tr_enabled = false,
+            cb_enabled = false,
+            cb_glass_cannon_sniper = false,
+            event_xmas_auto_enabled = false,
+            event_xmas_farm_armor = false,
             cb_hunt_index_enabled = true,
             cb_hunt_index_target = "Auto Lowest",
             cb_hunt_index_after = "Continue Next Index",
@@ -916,6 +962,10 @@ local PRESET_PATCHES = {
         icon = "flame",
         patch = {
             pause_all = false,
+            tr_enabled = false,
+            cb_enabled = false,
+            cb_hunt_index_enabled = false,
+            cb_glass_cannon_sniper = false,
             event_xmas_auto_enabled = true,
             event_xmas_farm_armor = true,
         },
@@ -926,6 +976,9 @@ local PRESET_PATCHES = {
         patch = {
             pause_all = false,
             tr_enabled = false,
+            cb_enabled = false,
+            event_xmas_auto_enabled = false,
+            event_xmas_farm_armor = false,
             cb_hunt_index_enabled = true,
             cb_hunt_index_target = "Zone 10",
             cb_glass_cannon_sniper = true,
@@ -936,6 +989,7 @@ local PRESET_PATCHES = {
     potato_stealth = {
         label = "Potato Stealth",
         icon = "cpu",
+        overlay = true,
         extra = function()
             pcall(TrainService.applyOptimalGameSettings)
         end,
@@ -954,21 +1008,52 @@ local PRESET_PATCHES = {
     },
 }
 
+local function detectActiveBasePreset()
+    if Config.get("event_xmas_auto_enabled") == true then
+        return "christmas_event"
+    end
+    if Config.get("cb_hunt_index_enabled") == true then
+        local tgt = tostring(Config.get("cb_hunt_index_target") or "")
+        if Config.get("cb_glass_cannon_sniper") == true and string.find(tgt, "Zone 10", 1, true) then
+            return "zone10_sniper"
+        end
+        return "hunt_index"
+    end
+    if Config.get("cb_enabled") == true and Config.get("tr_enabled") ~= true then
+        return "shard_blitz"
+    end
+    if Config.get("tr_enabled") == true then
+        if tostring(Config.get("tr_mode") or "") == "Single Stat"
+            and tostring(Config.get("tr_stat") or "") == "BT"
+            and tostring(Config.get("tr_bt_mode") or "") == "Death-Train"
+        then
+            return "bt_death"
+        end
+        if tostring(Config.get("tr_mode") or "") == "Quest Priority Auto" then
+            if tostring(Config.get("tr_bt_mode") or "") == "Death-Train" then
+                return "best_afk_farm"
+            end
+            return "quest_pilot"
+        end
+    end
+    return nil
+end
+
 function TabCommand.applyPreset(hub, ctx, presetId)
     local def = PRESET_PATCHES[presetId]
     if not def then
         return false
     end
-    applyConfigPatch(hub, def.patch)
+    applyConfigPatch(hub, def.patch, ctx)
     if type(def.extra) == "function" then
         def.extra()
     end
-    if ctx and ctx.cmdPresetGrid then
+    if ctx and ctx.cmdPresetGrid and def.overlay ~= true then
         ctx.cmdPresetGrid:setActive(presetId)
     end
-    Watcher.recordAction("PRESET", "Activated " .. def.label)
+    Watcher.recordAction("PRESET", (def.overlay == true and "Applied Overlay " or "Activated ") .. def.label)
     if hub and type(hub.notify) == "function" then
-        hub:notify("Preset", "Mode: " .. def.label .. " activated", 2, def.icon)
+        hub:notify("Preset", (def.overlay == true and "Overlay: " or "Mode: ") .. def.label .. " applied", 2, def.icon)
     end
     return true
 end
@@ -986,7 +1071,7 @@ local function buildPresetSwitcher(ctx, tab)
         { id = "zone10_sniper", label = "Zone 10 Sniper", accent = "gold", onClick = function() TabCommand.applyPreset(hub, ctx, "zone10_sniper") end },
         { id = "potato_stealth", label = "Potato Stealth", accent = "muted", onClick = function() TabCommand.applyPreset(hub, ctx, "potato_stealth") end },
     }
-    ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2 })
+    ctx.cmdPresetGrid = hub:addPresetGrid(presetBox, presets, { columns = 2, activeId = detectActiveBasePreset() })
 end
 
 local function buildGoalAndTelemetry(ctx, tab)

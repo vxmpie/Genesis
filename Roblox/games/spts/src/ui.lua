@@ -90,7 +90,18 @@ local function updateMiniHud(ctx, perf, sharedSnap)
             pill:setStatus(snap.statusState)
         end
 
-        local line1 = string.format("%s | HP %d%% | %d FPS", activeLabel, snap.hpPct, fps)
+        local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+        local dkTag = ""
+        if type(dk) == "table" then
+            if dk.locked == true then
+                dkTag = " | KEY-LOCK"
+            elseif dk.state == "WARNING" then
+                local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+                dkTag = string.format(" | WARN %dm", wm)
+            end
+        end
+
+        local line1 = string.format("%s | HP %d%% | %d FPS%s", activeLabel, snap.hpPct, fps, dkTag)
         local line2
         local pct = snap.progressPct
         if snap.isCombat then
@@ -143,6 +154,7 @@ local function setupMiniHud(hub)
             {
                 label = "Panic",
                 accent = "danger",
+                confirm = true,
                 onClick = function()
                     TrainService.panicSafeZone()
                     Config.set("pause_all", true)
@@ -224,6 +236,21 @@ local function updateAfkOverlay(ctx, perf, sharedSnap)
             fps,
             ram
         )
+        if type(ov.setKeyBadge) == "function" then
+            local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+            if type(dk) == "table" then
+                if dk.locked == true then
+                    ov:setKeyBadge("KEY-LOCK", "danger")
+                elseif dk.state == "WARNING" then
+                    local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+                    ov:setKeyBadge(string.format("WARN %dm", wm), "gold")
+                elseif dk.state == "ARMED" then
+                    ov:setKeyBadge("KEY OK", "active")
+                else
+                    ov:setKeyBadge("", "muted")
+                end
+            end
+        end
         ov:update({
             statusTag = snap.statusTag,
             statusState = snap.statusState,
@@ -331,6 +358,11 @@ local function bindServices(hub)
             if tog and type(tog.SetValue) == "function" then
                 pcall(tog.SetValue, tog, val == true)
             end
+            if key == "tr_enabled" and hub.Toggles and hub.Toggles.dash_tr_enabled and type(hub.Toggles.dash_tr_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_tr_enabled.SetValue, hub.Toggles.dash_tr_enabled, val == true)
+            elseif key == "cb_enabled" and hub.Toggles and hub.Toggles.dash_cb_enabled and type(hub.Toggles.dash_cb_enabled.SetValue) == "function" then
+                pcall(hub.Toggles.dash_cb_enabled.SetValue, hub.Toggles.dash_cb_enabled, val == true)
+            end
         end
     end
     PerfService.setToggleSync(makeToggleSync())
@@ -424,73 +456,88 @@ local function syncUiToConfig(hub, ctx, cfgTable)
     if not hub or type(cfgTable) ~= "table" then
         return
     end
-    for k, v in pairs(cfgTable) do
-        if type(v) == "boolean" then
-            local tog = hub.Toggles and hub.Toggles[k]
-            if tog and type(tog.SetValue) == "function" then
-                pcall(tog.SetValue, tog, v)
-            end
-        elseif k == "up_multi_stats" or k == "cb_manual_skills" then
-            local opt = hub.Options and hub.Options[k]
-            if opt and type(opt.SetValue) == "function" then
-                pcall(opt.SetValue, opt, Theme.cleanMultiMap(v))
-            end
-        elseif k == "tr_manual_zone_fs" or k == "tr_manual_zone_bt" or k == "tr_manual_zone_pp" then
-            local opt = hub.Options and hub.Options[k]
-            if opt and type(opt.SetValue) == "function" then
-                local str = tostring(v or "")
-                pcall(opt.SetValue, opt, (#str > 0) and str or "(Auto)")
-            end
-        elseif type(v) == "number" or type(v) == "string" then
-            local opt = hub.Options and hub.Options[k]
-            if opt and type(opt.SetValue) == "function" then
-                if opt.Type == "Input" then
-                    pcall(opt.SetValue, opt, tostring(v))
-                else
-                    pcall(opt.SetValue, opt, v)
+    local prevSup = ctx and ctx.suppressDynamicCallback
+    if ctx then
+        ctx.suppressDynamicCallback = true
+    end
+    local okSync, syncErr = pcall(function()
+        for k, v in pairs(cfgTable) do
+            if type(v) == "boolean" then
+                local tog = hub.Toggles and hub.Toggles[k]
+                if tog and type(tog.SetValue) == "function" then
+                    pcall(tog.SetValue, tog, v)
+                end
+            elseif k == "up_multi_stats" or k == "cb_manual_skills" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    pcall(opt.SetValue, opt, Theme.cleanMultiMap(v))
+                end
+            elseif k == "tr_manual_zone_fs" or k == "tr_manual_zone_bt" or k == "tr_manual_zone_pp" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    local str = tostring(v or "")
+                    pcall(opt.SetValue, opt, (#str > 0) and str or "(Auto)")
+                end
+            elseif type(v) == "number" or type(v) == "string" then
+                local opt = hub.Options and hub.Options[k]
+                if opt and type(opt.SetValue) == "function" then
+                    if opt.Type == "Input" then
+                        pcall(opt.SetValue, opt, tostring(v))
+                    else
+                        pcall(opt.SetValue, opt, v)
+                    end
                 end
             end
         end
-    end
-    if hub.Options then
-        local ddSpecs = {
-            { id = "cb_manual_zone_dd", opts = ctx and ctx.combatZoneOpts, val = cfgTable.cb_manual_zone, pat = "Zone (%d+)" },
-            { id = "tr_manual_weight_dd", opts = ctx and ctx.legWeightOpts, val = cfgTable.tr_manual_weight, pat = "^(%d+)" },
-            { id = "tr_manual_db_dd", opts = ctx and ctx.dumbbellOpts, val = cfgTable.tr_manual_dumbbell, pat = "^(%d+)" },
-            { id = "tr_manual_chain_dd", opts = ctx and ctx.chainOpts, val = cfgTable.tr_manual_chain, pat = "^(%d+)" },
-            { id = "pack_select_dd", opts = ctx and ctx.packOpts, val = cfgTable.pack_id, pat = "^#(%d+)" },
-        }
-        for _, spec in ipairs(ddSpecs) do
-            local dd = hub.Options[spec.id]
-            local matched = Theme.findOptionByPattern(spec.opts, spec.val, spec.pat)
-            if dd and matched and type(dd.SetValue) == "function" then
-                pcall(dd.SetValue, dd, matched)
+        if hub.Options then
+            local ddSpecs = {
+                { id = "cb_manual_zone_dd", opts = ctx and ctx.combatZoneOpts, val = cfgTable.cb_manual_zone, pat = "Zone (%d+)" },
+                { id = "tr_manual_weight_dd", opts = ctx and ctx.legWeightOpts, val = cfgTable.tr_manual_weight, pat = "^(%d+)" },
+                { id = "tr_manual_db_dd", opts = ctx and ctx.dumbbellOpts, val = cfgTable.tr_manual_dumbbell, pat = "^(%d+)" },
+                { id = "tr_manual_chain_dd", opts = ctx and ctx.chainOpts, val = cfgTable.tr_manual_chain, pat = "^(%d+)" },
+                { id = "pack_select_dd", opts = ctx and ctx.packOpts, val = cfgTable.pack_id, pat = "^#(%d+)" },
+            }
+            for _, spec in ipairs(ddSpecs) do
+                local dd = hub.Options[spec.id]
+                local matched = Theme.findOptionByPattern(spec.opts, spec.val, spec.pat)
+                if dd and matched and type(dd.SetValue) == "function" then
+                    pcall(dd.SetValue, dd, matched)
+                end
+            end
+            local rollDd = hub.Options.pack_roll_count_dd
+            if rollDd and type(rollDd.SetValue) == "function" then
+                pcall(rollDd.SetValue, rollDd, tostring(cfgTable.pack_roll_count or 1))
+            end
+            local idxDd = hub.Options.cb_hunt_index_target
+            if idxDd and type(idxDd.SetValue) == "function" then
+                local savedIdx = tostring(cfgTable.cb_hunt_index_target or "Auto Lowest")
+                local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
+                local targetOpt = zoneNum and Theme.findOptionByPattern(ctx and ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
+                pcall(idxDd.SetValue, idxDd, targetOpt)
             end
         end
-        local rollDd = hub.Options.pack_roll_count_dd
-        if rollDd and type(rollDd.SetValue) == "function" then
-            pcall(rollDd.SetValue, rollDd, tostring(cfgTable.pack_roll_count or 1))
+        if hub.Toggles then
+            local dashTr = hub.Toggles.dash_tr_enabled
+            if dashTr and type(dashTr.SetValue) == "function" then
+                pcall(dashTr.SetValue, dashTr, cfgTable.tr_enabled == true)
+            end
+            local dashCb = hub.Toggles.dash_cb_enabled
+            if dashCb and type(dashCb.SetValue) == "function" then
+                pcall(dashCb.SetValue, dashCb, cfgTable.cb_enabled == true)
+            end
         end
-        local idxDd = hub.Options.cb_hunt_index_target
-        if idxDd and type(idxDd.SetValue) == "function" then
-            local savedIdx = tostring(cfgTable.cb_hunt_index_target or "Auto Lowest")
-            local zoneNum = tonumber(string.match(savedIdx, "Zone (%d+)"))
-            local targetOpt = zoneNum and Theme.findOptionByPattern(ctx and ctx.huntIndexTargetOpts, zoneNum, "Zone (%d+)") or "Auto Lowest"
-            pcall(idxDd.SetValue, idxDd, targetOpt)
+        if cfgTable.perf_3d_disabled == false and ctx and ctx.afkOverlay and type(ctx.afkOverlay.setVisible) == "function" then
+            pcall(ctx.afkOverlay.setVisible, ctx.afkOverlay, false)
         end
+        if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
+            pcall(UI.universalCtrl.setAutoRejoin, cfgTable.surv_auto_rejoin == true)
+        end
+    end)
+    if ctx then
+        ctx.suppressDynamicCallback = prevSup == true
     end
-    if hub.Toggles then
-        local dashTr = hub.Toggles.dash_tr_enabled
-        if dashTr and type(dashTr.SetValue) == "function" then
-            pcall(dashTr.SetValue, dashTr, cfgTable.tr_enabled == true)
-        end
-        local dashCb = hub.Toggles.dash_cb_enabled
-        if dashCb and type(dashCb.SetValue) == "function" then
-            pcall(dashCb.SetValue, dashCb, cfgTable.cb_enabled == true)
-        end
-    end
-    if UI.universalCtrl and type(UI.universalCtrl.setAutoRejoin) == "function" then
-        pcall(UI.universalCtrl.setAutoRejoin, cfgTable.surv_auto_rejoin == true)
+    if not okSync then
+        Watcher.recordRuntimeError("syncUiToConfig", syncErr)
     end
 end
 
@@ -532,6 +579,10 @@ local function attachSettingsTab(hub, ctx, onUnload)
         "u_update_guard_autopause",
         "u_fps_cap_slider",
         "u_hide_players",
+        "up_show_prio_ui",
+        "gear_show_skins_ui",
+        "event_show_xmas_shop",
+        "surv_show_boot_ui",
     }) do
         addIgnore(proxyKey)
     end
@@ -543,7 +594,8 @@ local function attachSettingsTab(hub, ctx, onUnload)
         if UI.universalCtrl and type(UI.universalCtrl.setHidePlayers) == "function" then
             pcall(UI.universalCtrl.setHidePlayers, Config.get("perf_extreme_afk") == true)
         end
-        if Config.get("perf_3d_disabled") ~= true and UI.universalCtrl and type(UI.universalCtrl.setFpsCap) == "function" then
+        local pStats = (type(PerfService.getStats) == "function") and PerfService.getStats() or nil
+        if Config.get("perf_3d_disabled") ~= true and (type(pStats) == "table" and pStats.renderDisabled == true) and UI.universalCtrl and type(UI.universalCtrl.setFpsCap) == "function" then
             local meta = type(UI.universalCtrl.getPerfMeta) == "function" and UI.universalCtrl.getPerfMeta() or nil
             local targetCap = (type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15") and tostring(meta.fpsCap) or "60"
             pcall(UI.universalCtrl.setFpsCap, targetCap)

@@ -564,6 +564,63 @@ local function findWindowTitleLabel(mainFrame, titleText)
     return fallbackCandidate
 end
 
+local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
+    if not Library or not mainFrame or type(Library._genesisOnCmdClick) ~= "function" then
+        return
+    end
+    local existing = Library._genesisCmdButton
+    if existing and existing.Parent then
+        return
+    end
+    local header = (titleInst and titleInst.Parent) or mainFrame:FindFirstChild("Topbar") or mainFrame
+    if not header then
+        return
+    end
+    local found = header:FindFirstChild("GenesisHeaderCmdBtn")
+    if found then
+        Library._genesisCmdButton = found
+        return
+    end
+    local btn = Instance.new("TextButton")
+    btn.Name = "GenesisHeaderCmdBtn"
+    btn.Size = UDim2.fromOffset(0, 20)
+    btn.AutomaticSize = Enum.AutomaticSize.X
+    btn.BackgroundColor3 = Color3.fromHex("161923")
+    btn.BorderSizePixel = 0
+    btn.AutoButtonColor = false
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 10
+    btn.TextColor3 = Color3.fromHex("F5B82E")
+    btn.Text = "Cmd"
+    btn.ZIndex = 10
+    if header:FindFirstChildOfClass("UIListLayout") then
+        btn.LayoutOrder = 90
+    else
+        btn.AnchorPoint = Vector2.new(1, 0.5)
+        btn.Position = UDim2.new(1, -78, 0.5, 0)
+    end
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 7)
+    pad.PaddingRight = UDim.new(0, 7)
+    pad.Parent = btn
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 5)
+    corner.Parent = btn
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromHex("F5B82E")
+    stroke.Thickness = 1
+    stroke.Transparency = 0.4
+    stroke.Parent = btn
+    btn.Parent = header
+    btn.MouseButton1Click:Connect(function()
+        local cb = Library._genesisOnCmdClick
+        if type(cb) == "function" then
+            pcall(cb)
+        end
+    end)
+    Library._genesisCmdButton = btn
+end
+
 local function fixWindowHeaderTitle(Library, titleText)
     local mainFrame = resolveMainFrame(Library)
     if not mainFrame then
@@ -579,10 +636,15 @@ local function fixWindowHeaderTitle(Library, titleText)
     Library._genesisFixingTitle = true
     pcall(function()
         elevateIdentity()
-        local inst = findWindowTitleLabel(mainFrame, wanted)
+        local inst = Library._genesisTitleLabel
+        if not inst or not inst.Parent then
+            inst = findWindowTitleLabel(mainFrame, wanted)
+            Library._genesisTitleLabel = inst
+        end
         if not inst then
             return
         end
+        ensureHeaderCmdButton(Library, mainFrame, inst)
         inst:SetAttribute("GenesisWindowTitle", true)
         inst.Text = wanted
         inst.TextSize = 14
@@ -1384,15 +1446,28 @@ local function buildHeroCard(box, opts)
     applyStatus(opts.statusTag or "ACTIVE", opts.statusState or "active")
     resizeGroupContainer(box)
 
+    local lastTitleSig = tostring(opts.title or "GENESIS STATUS")
+    local lastStatusSig = tostring(opts.statusTag or "ACTIVE") .. "|" .. tostring(opts.statusState or "active")
+    local lastAccentSig = tostring(opts.accent or "active")
     local lastMetricsSig = tostring(opts.metrics or "")
     local ctrl = {}
     function ctrl:setTitle(text)
+        local sig = tostring(text or "")
+        if sig == lastTitleSig then
+            return
+        end
+        lastTitleSig = sig
         elevateIdentity()
         pcall(function()
-            titleLabel.Text = tostring(text or "")
+            titleLabel.Text = sig
         end)
     end
     function ctrl:setStatus(tag, state)
+        local sig = tostring(tag or "IDLE") .. "|" .. tostring(state or "active")
+        if sig == lastStatusSig then
+            return
+        end
+        lastStatusSig = sig
         elevateIdentity()
         pcall(function()
             applyStatus(tag, state)
@@ -1411,6 +1486,11 @@ local function buildHeroCard(box, opts)
         end)
     end
     function ctrl:setAccent(colorOrState)
+        local sig = tostring(colorOrState or "F5B82E")
+        if sig == lastAccentSig then
+            return
+        end
+        lastAccentSig = sig
         elevateIdentity()
         pcall(function()
             accentBar.BackgroundColor3 = resolveSemanticColor(colorOrState, "F5B82E")
@@ -1773,7 +1853,14 @@ local function buildSparkChart(box, opts)
             redrawBars()
         end)
     end
+    local lastColorKey = tostring(opts.color or "gold")
     function ctrl:setColor(colorOrState)
+        local key = tostring(colorOrState or "gold")
+        if key == lastColorKey then
+            return
+        end
+        lastColorKey = key
+        elevateIdentity()
         pcall(function()
             barColor = resolveSemanticColor(colorOrState, "F5B82E")
             readoutLabel.TextColor3 = barColor
@@ -1935,6 +2022,337 @@ local function buildPresetGrid(box, presets, opts)
     return ctrl
 end
 
+-- ================= POOLED THREAT LIST & SKILL CD STRIP =================
+local function buildThreatList(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxRows = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxRows, 5)), 1, 8)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "Threats: None")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setRows(rows)
+            local list = type(rows) == "table" and rows or {}
+            local parts = {}
+            for i = 1, math.min(maxRows, #list) do
+                local r = list[i]
+                if type(r) == "table" then
+                    table.insert(parts, string.format("%s %s %s %s", tostring(r.tag or ""), tostring(r.name or "?"), tostring(r.verdict or ""), tostring(r.distText or "")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, "\n") or "Threats: None"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local root = Instance.new("Frame")
+    root.Name = "GenesisThreatList"
+    root.Size = UDim2.new(1, 0, 0, 0)
+    root.AutomaticSize = Enum.AutomaticSize.Y
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootCorner = Instance.new("UICorner")
+    rootCorner.CornerRadius = UDim.new(0, 6)
+    rootCorner.Parent = root
+
+    local rootStroke = Instance.new("UIStroke")
+    rootStroke.Color = Color3.fromHex("222633")
+    rootStroke.Thickness = 1
+    rootStroke.Parent = root
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 5)
+    pad.PaddingBottom = UDim.new(0, 5)
+    pad.PaddingLeft = UDim.new(0, 6)
+    pad.PaddingRight = UDim.new(0, 6)
+    pad.Parent = root
+
+    local layout = Instance.new("UIListLayout")
+    layout.FillDirection = Enum.FillDirection.Vertical
+    layout.Padding = UDim.new(0, 3)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = root
+
+    local emptyLbl = Instance.new("TextLabel")
+    emptyLbl.Size = UDim2.new(1, 0, 0, 18)
+    emptyLbl.BackgroundTransparency = 1
+    emptyLbl.Font = Enum.Font.Gotham
+    emptyLbl.TextSize = 11
+    emptyLbl.TextColor3 = Color3.fromHex("64748B")
+    emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
+    emptyLbl.Text = "No nearby players"
+    emptyLbl.LayoutOrder = 0
+    emptyLbl.Parent = root
+
+    local slots = table.create(maxRows)
+    local callbacks = table.create(maxRows)
+    local conns = {}
+
+    for i = 1, maxRows do
+        local btn = Instance.new("TextButton")
+        btn.Name = "ThreatRow_" .. tostring(i)
+        btn.Size = UDim2.new(1, 0, 0, 22)
+        btn.BackgroundColor3 = Color3.fromHex("121520")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Visible = false
+        btn.LayoutOrder = i
+        btn.Parent = root
+
+        local rc = Instance.new("UICorner")
+        rc.CornerRadius = UDim.new(0, 4)
+        rc.Parent = btn
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0, 2, 1, -6)
+        bar.Position = UDim2.fromOffset(0, 3)
+        bar.BackgroundColor3 = Color3.fromHex("64748B")
+        bar.BorderSizePixel = 0
+        bar.Parent = btn
+
+        local nameLbl = Instance.new("TextLabel")
+        nameLbl.Size = UDim2.new(0.66, -8, 1, 0)
+        nameLbl.Position = UDim2.fromOffset(7, 0)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Font = Enum.Font.GothamMedium
+        nameLbl.TextSize = 11
+        nameLbl.TextColor3 = Color3.fromHex("F1F5F9")
+        nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        nameLbl.Parent = btn
+
+        local metaLbl = Instance.new("TextLabel")
+        metaLbl.Size = UDim2.new(0.34, -4, 1, 0)
+        metaLbl.Position = UDim2.new(0.66, 0, 0, 0)
+        metaLbl.BackgroundTransparency = 1
+        metaLbl.Font = Enum.Font.GothamBold
+        metaLbl.TextSize = 10
+        metaLbl.TextColor3 = Color3.fromHex("94A3B8")
+        metaLbl.TextXAlignment = Enum.TextXAlignment.Right
+        metaLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        metaLbl.Parent = btn
+
+        slots[i] = { btn = btn, bar = bar, name = nameLbl, meta = metaLbl }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local cb = callbacks[i]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setRows(rows)
+        local list = type(rows) == "table" and rows or {}
+        local count = math.min(maxRows, #list)
+        local sigParts = { tostring(count) }
+        for i = 1, count do
+            local r = list[i]
+            if type(r) == "table" then
+                table.insert(sigParts, tostring(r.name or "") .. "|" .. tostring(r.tag or "") .. "|" .. tostring(r.verdict or "") .. "|" .. tostring(r.distText or "") .. "|" .. tostring(r.color or ""))
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            for i = 1, count do
+                local r = list[i]
+                callbacks[i] = type(r) == "table" and r.onTap or nil
+            end
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            emptyLbl.Visible = (count == 0)
+            for i = 1, maxRows do
+                local slot = slots[i]
+                local r = (i <= count) and list[i] or nil
+                if type(r) == "table" then
+                    local col = resolveSemanticColor(r.color or "muted", "94A3B8")
+                    local tagStr = tostring(r.tag or "")
+                    local prefix = (#tagStr > 0) and (tagStr .. " ") or ""
+                    slot.name.Text = prefix .. tostring(r.name or "?")
+                    local vStr = tostring(r.verdict or "")
+                    local dStr = tostring(r.distText or "")
+                    slot.meta.Text = (#vStr > 0 and #dStr > 0) and (vStr .. " " .. dStr) or (vStr .. dStr)
+                    slot.meta.TextColor3 = col
+                    slot.bar.BackgroundColor3 = col
+                    callbacks[i] = r.onTap
+                    slot.btn.Visible = true
+                else
+                    callbacks[i] = nil
+                    slot.btn.Visible = false
+                end
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    function ctrl:destroy()
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        callbacks = {}
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildSkillCdStrip(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxSkills = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxSkills, 6)), 1, 6)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "Skills: Ready")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setSkills(items)
+            local list = type(items) == "table" and items or {}
+            local parts = {}
+            for i = 1, math.min(maxSkills, #list) do
+                local it = list[i]
+                if type(it) == "table" then
+                    table.insert(parts, string.format("%s:%s", tostring(it.label or "?"), tostring(it.cdText or "RDY")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " | ") or "Skills: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local root = Instance.new("Frame")
+    root.Name = "GenesisSkillCdStrip"
+    root.Size = UDim2.new(1, 0, 0, 0)
+    root.AutomaticSize = Enum.AutomaticSize.Y
+    root.BackgroundTransparency = 1
+    root.Parent = container
+
+    local grid = Instance.new("UIGridLayout")
+    grid.CellSize = UDim2.new(1 / 3, -4, 0, 26)
+    grid.CellPadding = UDim2.fromOffset(4, 4)
+    grid.SortOrder = Enum.SortOrder.LayoutOrder
+    grid.Parent = root
+
+    local pills = table.create(maxSkills)
+    for i = 1, maxSkills do
+        local cell = Instance.new("Frame")
+        cell.Name = "SkillPill_" .. tostring(i)
+        cell.BackgroundColor3 = Color3.fromHex("10131C")
+        cell.BorderSizePixel = 0
+        cell.Visible = false
+        cell.LayoutOrder = i
+        cell.Parent = root
+
+        local cc = Instance.new("UICorner")
+        cc.CornerRadius = UDim.new(0, 5)
+        cc.Parent = cell
+
+        local cs = Instance.new("UIStroke")
+        cs.Color = Color3.fromHex("222633")
+        cs.Thickness = 1
+        cs.Parent = cell
+
+        local nm = Instance.new("TextLabel")
+        nm.Size = UDim2.new(0.58, -4, 1, 0)
+        nm.Position = UDim2.fromOffset(5, 0)
+        nm.BackgroundTransparency = 1
+        nm.Font = Enum.Font.GothamBold
+        nm.TextSize = 10
+        nm.TextColor3 = Color3.fromHex("E2E8F0")
+        nm.TextXAlignment = Enum.TextXAlignment.Left
+        nm.TextTruncate = Enum.TextTruncate.AtEnd
+        nm.Parent = cell
+
+        local cd = Instance.new("TextLabel")
+        cd.Size = UDim2.new(0.42, -4, 1, 0)
+        cd.Position = UDim2.new(0.58, 0, 0, 0)
+        cd.BackgroundTransparency = 1
+        cd.Font = Enum.Font.GothamBold
+        cd.TextSize = 10
+        cd.TextColor3 = Color3.fromHex("34D399")
+        cd.TextXAlignment = Enum.TextXAlignment.Right
+        cd.Parent = cell
+
+        pills[i] = { frame = cell, stroke = cs, name = nm, cd = cd }
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setSkills(items)
+        local list = type(items) == "table" and items or {}
+        local count = math.min(maxSkills, #list)
+        local sigParts = { tostring(count) }
+        for i = 1, count do
+            local it = list[i]
+            if type(it) == "table" then
+                table.insert(sigParts, tostring(it.label or "") .. "|" .. tostring(it.cdText or "") .. "|" .. tostring(it.ready == true) .. "|" .. tostring(it.color or ""))
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, maxSkills do
+                local p = pills[i]
+                local it = (i <= count) and list[i] or nil
+                if type(it) == "table" then
+                    local ready = it.ready == true
+                    local col = resolveSemanticColor(it.color or (ready and "active" or "muted"), ready and "34D399" or "64748B")
+                    p.name.Text = tostring(it.label or "?")
+                    p.cd.Text = tostring(it.cdText or (ready and "RDY" or "--"))
+                    p.cd.TextColor3 = col
+                    p.stroke.Color = ready and col or Color3.fromHex("222633")
+                    p.frame.Visible = true
+                else
+                    p.frame.Visible = false
+                end
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    function ctrl:destroy()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
 -- ================= TACTICAL MINI-HUD BAR =================
 local function buildMiniHudPill(hub, text, _icon)
     local parentGui = CoreGui
@@ -1962,14 +2380,27 @@ local function buildMiniHudPill(hub, text, _icon)
 
     local bar = Instance.new("Frame")
     bar.Name = "MiniHudBar"
-    bar.Size = UDim2.fromOffset(0, 38)
+    bar.Size = UDim2.fromOffset(0, 44)
     bar.AutomaticSize = Enum.AutomaticSize.X
-    bar.Position = UDim2.new(0.5, -120, 0, 14)
+    bar.AnchorPoint = Vector2.new(0.5, 0)
+    bar.Position = UDim2.new(0.5, 0, 0, 10)
     bar.BackgroundColor3 = Color3.fromHex("0B0C10")
     bar.BorderSizePixel = 0
     bar.Active = true
     bar.ClipsDescendants = true
     bar.Parent = gui
+
+    local barSizeLimit = Instance.new("UISizeConstraint")
+    barSizeLimit.MinSize = Vector2.new(180, 44)
+    local function updateMiniHudMaxWidth()
+        local ws = game:GetService("Workspace")
+        local cam = ws and ws.CurrentCamera
+        local vpX = (cam and cam.ViewportSize and cam.ViewportSize.X) or 960
+        local maxW = math.max(260, math.floor(vpX - 24))
+        barSizeLimit.MaxSize = Vector2.new(maxW, 48)
+    end
+    updateMiniHudMaxWidth()
+    barSizeLimit.Parent = bar
 
     local barCorner = Instance.new("UICorner")
     barCorner.CornerRadius = UDim.new(0, 8)
@@ -2061,7 +2492,7 @@ local function buildMiniHudPill(hub, text, _icon)
     line2Label.Parent = textCol
 
     local actionsFrame = Instance.new("Frame")
-    actionsFrame.Size = UDim2.fromOffset(0, 24)
+    actionsFrame.Size = UDim2.fromOffset(0, 30)
     actionsFrame.AutomaticSize = Enum.AutomaticSize.X
     actionsFrame.BackgroundTransparency = 1
     actionsFrame.Visible = false
@@ -2071,18 +2502,32 @@ local function buildMiniHudPill(hub, text, _icon)
     local actionsLayout = Instance.new("UIListLayout")
     actionsLayout.FillDirection = Enum.FillDirection.Horizontal
     actionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-    actionsLayout.Padding = UDim.new(0, 4)
+    actionsLayout.Padding = UDim.new(0, 6)
     actionsLayout.SortOrder = Enum.SortOrder.LayoutOrder
     actionsLayout.Parent = actionsFrame
 
     local MAX_QUICK_ACTIONS = 4
+    local CONFIRM_WINDOW_SEC = 1.8
     local actionSlots = table.create(MAX_QUICK_ACTIONS)
     local actionCallbacks = table.create(MAX_QUICK_ACTIONS)
+    local actionConfirmFlags = table.create(MAX_QUICK_ACTIONS)
+    local actionBaseLabels = table.create(MAX_QUICK_ACTIONS)
+    local actionBaseColors = table.create(MAX_QUICK_ACTIONS)
+    local actionArmedTokens = table.create(MAX_QUICK_ACTIONS)
     local conns = {}
+    local camConn = nil
+    pcall(function()
+        local ws = game:GetService("Workspace")
+        local cam = ws and ws.CurrentCamera
+        if cam then
+            camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateMiniHudMaxWidth)
+            table.insert(conns, camConn)
+        end
+    end)
 
     for i = 1, MAX_QUICK_ACTIONS do
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.fromOffset(0, 22)
+        btn.Size = UDim2.fromOffset(0, 30)
         btn.AutomaticSize = Enum.AutomaticSize.X
         btn.BackgroundColor3 = Color3.fromHex("161923")
         btn.BorderSizePixel = 0
@@ -2095,8 +2540,8 @@ local function buildMiniHudPill(hub, text, _icon)
         btn.Parent = actionsFrame
 
         local bPad = Instance.new("UIPadding")
-        bPad.PaddingLeft = UDim.new(0, 7)
-        bPad.PaddingRight = UDim.new(0, 7)
+        bPad.PaddingLeft = UDim.new(0, 8)
+        bPad.PaddingRight = UDim.new(0, 8)
         bPad.Parent = btn
 
         local bCorner = Instance.new("UICorner")
@@ -2111,9 +2556,32 @@ local function buildMiniHudPill(hub, text, _icon)
         actionSlots[i] = { button = btn, stroke = bStroke }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
             local cb = actionCallbacks[i]
-            if type(cb) == "function" then
-                pcall(cb)
+            if type(cb) ~= "function" then
+                return
             end
+            if actionConfirmFlags[i] == true then
+                local armedTok = actionArmedTokens[i]
+                if armedTok == nil then
+                    local tok = os.clock()
+                    actionArmedTokens[i] = tok
+                    btn.Text = "Sure?"
+                    bStroke.Color = resolveSemanticColor("gold", "F5B82E")
+                    task.delay(CONFIRM_WINDOW_SEC, function()
+                        if actionArmedTokens[i] == tok then
+                            actionArmedTokens[i] = nil
+                            pcall(function()
+                                btn.Text = tostring(actionBaseLabels[i] or "Act")
+                                bStroke.Color = actionBaseColors[i] or Color3.fromHex("222633")
+                            end)
+                        end
+                    end)
+                    return
+                end
+                actionArmedTokens[i] = nil
+                btn.Text = tostring(actionBaseLabels[i] or "Act")
+                bStroke.Color = actionBaseColors[i] or Color3.fromHex("222633")
+            end
+            pcall(cb)
         end))
     end
 
@@ -2234,8 +2702,13 @@ local function buildMiniHudPill(hub, text, _icon)
                 local spec = list[i]
                 local slot = actionSlots[i]
                 if type(spec) == "table" then
-                    slot.button.Text = tostring(spec.label or "Act")
+                    local baseLbl = tostring(spec.label or "Act")
                     local col = spec.accent and resolveSemanticColor(spec.accent, "222633") or Color3.fromHex("222633")
+                    actionBaseLabels[i] = baseLbl
+                    actionBaseColors[i] = col
+                    actionConfirmFlags[i] = spec.confirm == true
+                    actionArmedTokens[i] = nil
+                    slot.button.Text = baseLbl
                     slot.stroke.Color = col
                     actionCallbacks[i] = spec.onClick
                     slot.button.Visible = true
@@ -2243,6 +2716,8 @@ local function buildMiniHudPill(hub, text, _icon)
                 else
                     slot.button.Visible = false
                     actionCallbacks[i] = nil
+                    actionConfirmFlags[i] = false
+                    actionArmedTokens[i] = nil
                 end
             end
             actionsFrame.Visible = anyVisible
@@ -2310,13 +2785,18 @@ local function buildAfkOverlay(hub, opts)
 
     local card = Instance.new("Frame")
     card.Name = "SovereignCard"
-    card.Size = UDim2.fromOffset(480, 290)
+    card.Size = UDim2.new(0.92, 0, 0, 326)
     card.AnchorPoint = Vector2.new(0.5, 0.5)
     card.Position = UDim2.fromScale(0.5, 0.5)
     card.BackgroundColor3 = Color3.fromHex("0B0D14")
     card.BorderSizePixel = 0
     card.ClipsDescendants = true
     card.Parent = bg
+
+    local cardLimit = Instance.new("UISizeConstraint")
+    cardLimit.MinSize = Vector2.new(280, 280)
+    cardLimit.MaxSize = Vector2.new(520, 440)
+    cardLimit.Parent = card
 
     local cardCorner = Instance.new("UICorner")
     cardCorner.CornerRadius = UDim.new(0, 12)
@@ -2367,15 +2847,47 @@ local function buildAfkOverlay(hub, opts)
     end
 
     local brandLabel = Instance.new("TextLabel")
-    brandLabel.Size = UDim2.new(1, -130, 1, 0)
+    brandLabel.Size = UDim2.new(1, -206, 1, 0)
     brandLabel.Position = UDim2.fromOffset(titleOffset, 0)
     brandLabel.BackgroundTransparency = 1
     brandLabel.Font = Enum.Font.GothamBold
     brandLabel.TextSize = 15
     brandLabel.TextColor3 = Color3.fromHex("F1F5F9")
     brandLabel.TextXAlignment = Enum.TextXAlignment.Left
+    brandLabel.TextTruncate = Enum.TextTruncate.AtEnd
     brandLabel.Text = tostring(opts.title or "GENESIS HUB")
     brandLabel.Parent = topRow
+
+    local keyBadgeFrame = Instance.new("Frame")
+    keyBadgeFrame.Size = UDim2.fromOffset(0, 22)
+    keyBadgeFrame.AutomaticSize = Enum.AutomaticSize.X
+    keyBadgeFrame.AnchorPoint = Vector2.new(1, 0.5)
+    keyBadgeFrame.Position = UDim2.new(1, -98, 0.5, 0)
+    keyBadgeFrame.BackgroundColor3 = Color3.fromHex("151924")
+    keyBadgeFrame.BorderSizePixel = 0
+    keyBadgeFrame.Visible = false
+    keyBadgeFrame.Parent = topRow
+    local keyBadgePad = Instance.new("UIPadding")
+    keyBadgePad.PaddingLeft = UDim.new(0, 6)
+    keyBadgePad.PaddingRight = UDim.new(0, 6)
+    keyBadgePad.Parent = keyBadgeFrame
+    local keyBadgeCorner = Instance.new("UICorner")
+    keyBadgeCorner.CornerRadius = UDim.new(0, 5)
+    keyBadgeCorner.Parent = keyBadgeFrame
+    local keyBadgeStroke = Instance.new("UIStroke")
+    keyBadgeStroke.Color = Color3.fromHex("34D399")
+    keyBadgeStroke.Thickness = 1
+    keyBadgeStroke.Transparency = 0.25
+    keyBadgeStroke.Parent = keyBadgeFrame
+    local keyBadgeLabel = Instance.new("TextLabel")
+    keyBadgeLabel.Size = UDim2.fromOffset(0, 22)
+    keyBadgeLabel.AutomaticSize = Enum.AutomaticSize.X
+    keyBadgeLabel.BackgroundTransparency = 1
+    keyBadgeLabel.Font = Enum.Font.GothamBold
+    keyBadgeLabel.TextSize = 10
+    keyBadgeLabel.TextColor3 = Color3.fromHex("34D399")
+    keyBadgeLabel.Text = ""
+    keyBadgeLabel.Parent = keyBadgeFrame
 
     local badgeFrame = Instance.new("Frame")
     badgeFrame.Size = UDim2.fromOffset(92, 22)
@@ -2498,14 +3010,16 @@ local function buildAfkOverlay(hub, opts)
     fillGrad.Parent = fill
 
     local kpiRow = Instance.new("Frame")
-    kpiRow.Size = UDim2.new(1, 0, 0, 56)
+    kpiRow.Size = UDim2.new(1, 0, 0, 0)
+    kpiRow.AutomaticSize = Enum.AutomaticSize.Y
     kpiRow.Position = UDim2.fromOffset(0, 152)
     kpiRow.BackgroundTransparency = 1
     kpiRow.Parent = body
 
     local function makeKpiCol(titleStr, colIdx)
         local box = Instance.new("Frame")
-        box.Size = UDim2.new(1 / 3, -6, 1, 0)
+        box.Size = UDim2.new(1 / 3, -6, 0, 0)
+        box.AutomaticSize = Enum.AutomaticSize.Y
         box.Position = UDim2.new((colIdx - 1) / 3, (colIdx - 1) * 3, 0, 0)
         box.BackgroundColor3 = Color3.fromHex("10131C")
         box.BorderSizePixel = 0
@@ -2517,19 +3031,30 @@ local function buildAfkOverlay(hub, opts)
         s.Color = Color3.fromHex("1E2433")
         s.Thickness = 1
         s.Parent = box
+        local p = Instance.new("UIPadding")
+        p.PaddingTop = UDim.new(0, 6)
+        p.PaddingBottom = UDim.new(0, 6)
+        p.PaddingLeft = UDim.new(0, 6)
+        p.PaddingRight = UDim.new(0, 6)
+        p.Parent = box
+        local lay = Instance.new("UIListLayout")
+        lay.FillDirection = Enum.FillDirection.Vertical
+        lay.Padding = UDim.new(0, 2)
+        lay.SortOrder = Enum.SortOrder.LayoutOrder
+        lay.Parent = box
         local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(1, -12, 0, 15)
-        t.Position = UDim2.fromOffset(6, 6)
+        t.Size = UDim2.new(1, 0, 0, 14)
         t.BackgroundTransparency = 1
         t.Font = Enum.Font.GothamBold
         t.TextSize = 10
         t.TextColor3 = Color3.fromHex("64748B")
         t.TextXAlignment = Enum.TextXAlignment.Left
+        t.LayoutOrder = 1
         t.Text = titleStr
         t.Parent = box
         local v = Instance.new("TextLabel")
-        v.Size = UDim2.new(1, -12, 0, 30)
-        v.Position = UDim2.fromOffset(6, 21)
+        v.Size = UDim2.new(1, 0, 0, 0)
+        v.AutomaticSize = Enum.AutomaticSize.Y
         v.BackgroundTransparency = 1
         v.Font = Enum.Font.GothamMedium
         v.TextSize = 11
@@ -2537,6 +3062,7 @@ local function buildAfkOverlay(hub, opts)
         v.TextXAlignment = Enum.TextXAlignment.Left
         v.TextYAlignment = Enum.TextYAlignment.Top
         v.TextWrapped = true
+        v.LayoutOrder = 2
         v.Text = "--"
         v.Parent = box
         return v
@@ -2585,10 +3111,32 @@ local function buildAfkOverlay(hub, opts)
     pauseStroke.Thickness = 1
     pauseStroke.Parent = pauseBtn
 
+    local lastKeyBadgeSig = ""
     local conns = {}
     local ctrl = {
         screenGui = gui,
     }
+    function ctrl:setKeyBadge(text, color)
+        local txt = tostring(text or "")
+        local sig = txt .. "|" .. tostring(color or "")
+        if sig == lastKeyBadgeSig then
+            return
+        end
+        lastKeyBadgeSig = sig
+        elevateIdentity()
+        pcall(function()
+            if #txt == 0 then
+                keyBadgeFrame.Visible = false
+                keyBadgeLabel.Text = ""
+                return
+            end
+            local col = resolveSemanticColor(color or "active", "34D399")
+            keyBadgeLabel.Text = txt
+            keyBadgeLabel.TextColor3 = col
+            keyBadgeStroke.Color = col
+            keyBadgeFrame.Visible = true
+        end)
+    end
     function ctrl:setVisible(vis)
         elevateIdentity()
         pcall(function()
@@ -2710,13 +3258,18 @@ local function buildCommandPalette(hub, opts)
 
     local modal = Instance.new("Frame")
     modal.Name = "PaletteModal"
-    modal.Size = UDim2.fromOffset(420, 344)
+    modal.Size = UDim2.new(0.92, 0, 0.72, 0)
     modal.AnchorPoint = Vector2.new(0.5, 0.5)
     modal.Position = UDim2.fromScale(0.5, 0.45)
     modal.BackgroundColor3 = Color3.fromHex("0C0F17")
     modal.BorderSizePixel = 0
     modal.ClipsDescendants = true
     modal.Parent = gui
+
+    local modalLimit = Instance.new("UISizeConstraint")
+    modalLimit.MinSize = Vector2.new(280, 240)
+    modalLimit.MaxSize = Vector2.new(440, 380)
+    modalLimit.Parent = modal
 
     local mCorner = Instance.new("UICorner")
     mCorner.CornerRadius = UDim.new(0, 10)
@@ -2756,27 +3309,41 @@ local function buildCommandPalette(hub, opts)
     sStroke.Thickness = 1
     sStroke.Parent = searchBox
 
-    local MAX_ROWS = 8
+    local MAX_ROWS = 32
     local rows = table.create(MAX_ROWS)
     local rowCmds = table.create(MAX_ROWS)
     local registered = {}
     local conns = {}
 
-    local listFrame = Instance.new("Frame")
+    local listFrame = Instance.new("ScrollingFrame")
     listFrame.Name = "Results"
-    listFrame.Size = UDim2.new(1, -24, 0, MAX_ROWS * 34 + (MAX_ROWS - 1) * 3)
+    listFrame.Size = UDim2.new(1, -24, 1, -68)
     listFrame.Position = UDim2.fromOffset(12, 56)
     listFrame.BackgroundTransparency = 1
+    listFrame.BorderSizePixel = 0
+    listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    listFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+    listFrame.ScrollBarThickness = 4
+    listFrame.ScrollBarImageColor3 = Color3.fromHex("F5B82E")
     listFrame.Parent = modal
+
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.FillDirection = Enum.FillDirection.Vertical
+    listLayout.Padding = UDim.new(0, 3)
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.Parent = listFrame
 
     local function setOpen(openState)
         elevateIdentity()
         gui.Enabled = openState == true
         if openState == true then
             searchBox.Text = ""
-            pcall(function()
-                searchBox:CaptureFocus()
-            end)
+            if UserInputService.TouchEnabled ~= true then
+                pcall(function()
+                    searchBox:CaptureFocus()
+                end)
+            end
         end
     end
 
@@ -2798,8 +3365,8 @@ local function buildCommandPalette(hub, opts)
     for i = 1, MAX_ROWS do
         local btn = Instance.new("TextButton")
         btn.Name = "Row_" .. tostring(i)
-        btn.Size = UDim2.new(1, 0, 0, 32)
-        btn.Position = UDim2.fromOffset(0, (i - 1) * 35)
+        btn.Size = UDim2.new(1, -6, 0, 32)
+        btn.LayoutOrder = i
         btn.BackgroundColor3 = Color3.fromHex("111520")
         btn.BorderSizePixel = 0
         btn.AutoButtonColor = false
@@ -4004,6 +4571,12 @@ function UIHub.create(opts)
             table.insert(self._floats, self._commandPalette)
         end
         self._commandPalette:setCommands(commandsList)
+        if self.Library then
+            self.Library._genesisOnCmdClick = function()
+                self:toggleCommandPalette()
+            end
+            applyGenesisChrome(self.Library)
+        end
         return self._commandPalette
     end
 
@@ -4012,6 +4585,12 @@ function UIHub.create(opts)
         if not self._commandPalette then
             self._commandPalette = buildCommandPalette(self, { commandKey = opts.commandKey })
             table.insert(self._floats, self._commandPalette)
+        end
+        if self.Library and not self.Library._genesisOnCmdClick then
+            self.Library._genesisOnCmdClick = function()
+                self:toggleCommandPalette()
+            end
+            applyGenesisChrome(self.Library)
         end
         return self._commandPalette:toggle(forceState)
     end
@@ -4218,6 +4797,20 @@ function UIHub.create(opts)
     function hub:addPresetGrid(box, presets, gridOpts)
         self:ensureIdentity()
         local ctrl = buildPresetGrid(box, presets, gridOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addThreatList(box, listOpts)
+        self:ensureIdentity()
+        local ctrl = buildThreatList(box, listOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addSkillCdStrip(box, stripOpts)
+        self:ensureIdentity()
+        local ctrl = buildSkillCdStrip(box, stripOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end

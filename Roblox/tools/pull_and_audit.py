@@ -585,7 +585,7 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
     passed = int(verify_data.get("passed") or 0)
     failed = int(verify_data.get("failed") or 0)
     checks = verify_data.get("summaryChecks") or []
-    print(f"=== Genesis SPTS Verify v7.9.2 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
+    print(f"=== Genesis SPTS Verify v8.0.0 Summary ({meta.get('version', '?')} @ {meta.get('commit', '?')}, PV {meta.get('placeVersion', '?')}) ===")
     print(f"Overall: {passed} passed, {failed} failed")
     for ch in checks:
         if isinstance(ch, dict):
@@ -623,6 +623,14 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
         print(f"v7.2.0 P3: sniperZones={len(sc_zones)} eligible={sc_eligible} swordRain={sc.get('swordRainUnlocked')} specials={sc.get('specialCount')} clampOk={v3.get('clampToWorldBoundsAvailable')}")
         if pw_summary:
             print(f"v7.2.0 ETA: {pw_summary}")
+    v800 = verify_data.get("v800") or {}
+    if v800:
+        print(
+            f"VERIFY_V800: rejoinHook={v800.get('rejoinHookActive')} strictStealth={v800.get('strictStealth')} "
+            f"adminAction={v800.get('adminAction')} sniperReapBlocked={v800.get('sniperReapBlocked')} "
+            f"packWeights={v800.get('packChanceWeightsLoaded')} tcShop={v800.get('timeCoinShopLoaded')} "
+            f"skillCdStrip={v800.get('skillCdStripReady')} uiSyncClean={v800.get('uiSyncClean')}"
+        )
     v790 = verify_data.get("v790") or {}
     if v790:
         ss = v790.get("sovereignShield") or {}
@@ -701,7 +709,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v7.9.2/v1.36 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v8.0.0/VERIFY_V800 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")

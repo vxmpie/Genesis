@@ -19,19 +19,10 @@ local TabSurvival = {}
 -- --- Helpers ---
 local function buildStealthBootSubTab(ctx, box)
     local hub = ctx.hub
-    hub:addSectionHeader(box, "BOOT & RECOVERY")
-    Theme.addToggle(box, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
-    Theme.addToggle(box, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
-    Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
-    Theme.addToggle(box, "surv_auto_rejoin", "Auto-Rejoin on Disconnect", "Reconnect automatically after Roblox disconnect/error (pair with executor autoexec)", function(val)
-        if ctx.universalCtrl and type(ctx.universalCtrl.setAutoRejoin) == "function" then
-            ctx.universalCtrl.setAutoRejoin(val)
-        end
-    end)
-    Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     hub:addSectionHeader(box, "STEALTH & AURA")
     Theme.addToggle(box, "surv_auto_invis", "Auto Invisibility", "Keep Skill_Invisible active when unlocked")
     Theme.addToggle(box, "surv_auto_conceal_aura", "Auto Conceal Aura", "Conceal visible SPTS_*_AURA and legacy Aura1/2/3 when unlocked (MQ #13+)")
+    Theme.addToggle(box, "surv_strict_stealth", "Strict Stealth", "Enforce strict zero-exposure stealth rules against strangers and loud VFX")
     box:AddButton({
         Text = "Toggle Conceal Aura Now",
         Func = function()
@@ -40,14 +31,33 @@ local function buildStealthBootSubTab(ctx, box)
         end,
     })
     Theme.addToggle(box, "surv_bloxy_guard", "Bloxy Stealth Guard", "Prevent Bloxy Trophy from equipping while stealthed")
-    hub:addSectionHeader(box, "ANTI-AFK & WORLD")
-    Theme.addToggle(box, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
-    Theme.addToggle(box, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
+
+    hub:addSectionHeader(box, "RECOVERY & TRAVEL")
+    Theme.addToggle(box, "surv_auto_respawn", "Auto Respawn", "Fire Respawn remote immediately when defeated")
+    Theme.addToggle(box, "surv_auto_rejoin", "Auto-Rejoin on Disconnect", "Reconnect automatically after Roblox disconnect/error (pair with executor autoexec)", function(val)
+        if ctx.universalCtrl and type(ctx.universalCtrl.setAutoRejoin) == "function" then
+            ctx.universalCtrl.setAutoRejoin(val)
+        end
+    end)
+    Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
-    Theme.addToggle(box, "surv_f2p_guard", "F2P Leaderboard Guard (Block Gifts)", "Keep server setting AcceptGifts = false to protect F2P Leaderboard eligibility", function(val)
+
+    hub:addSectionHeader(box, "BOOT & WORLD (ONE-TIME)")
+    local showBootTog = box:AddToggle("surv_show_boot_ui", {
+        Text = "Show Boot & World Toggles",
+        Default = false,
+        Tooltip = "Expand or collapse one-time boot, anti-AFK, and F2P guard toggles",
+    })
+    local bootDep = hub:addDependencyBox(box)
+    Theme.addToggle(bootDep, "surv_auto_skip_intro", "Auto-Skip IntroGui", "Auto-skip PLAY screen and respawn after rejoin once save loads")
+    Theme.addToggle(bootDep, "surv_auto_dismiss_restart", "Auto-Dismiss Restart", "Auto-dismiss RestartNoticeGui and claim reward if shown")
+    Theme.addToggle(bootDep, "surv_f2p_guard", "F2P Leaderboard Guard (Block Gifts)", "Keep server setting AcceptGifts = false to protect F2P Leaderboard eligibility", function(val)
         TrainService.applyF2pGiftGuard(val)
     end)
+    Theme.addToggle(bootDep, "surv_human_input_ping", "Humanized InputPing", "Send humanized InputPing every 14-32s while farming to match the new SPTS activity check")
+    Theme.addToggle(bootDep, "surv_block_game_rejoin", "Block SPTS 15m Auto-Rejoin", "Drop SPTS built-in 15-minute Rejoin_Request remote and keep activity timer reset")
+    Theme.bindDependency(hub, bootDep, { { showBootTog or "surv_show_boot_ui", true } })
 end
 
 local function buildEvadeCounterSubTab(ctx, box)
@@ -327,7 +337,18 @@ local function resolveRadarHeroState(plr)
     }
 end
 
+local function formatKillLogTargetBanner(ctx)
+    local plr = ctx and ctx.selectedRadarPlayer
+    if plr and plr.Parent then
+        return string.format('<font color="#F5B82E"><b>Target:</b> %s</font>', Theme.escapeRichText(plr.Name))
+    end
+    return '<font color="#94A3B8"><b>Target:</b> None selected (pick in Radar)</font>'
+end
+
 local function updateRadarCard(ctx)
+    if ctx.killLogTargetLabel then
+        ctx.setLabelIfChanged("killLogTarget", ctx.killLogTargetLabel, formatKillLogTargetBanner(ctx))
+    end
     if not ctx.radarHeroCard then
         return
     end
@@ -340,6 +361,92 @@ local function updateRadarCard(ctx)
             ctx.radarHeroCard:setMetrics(h.metrics)
         end)
     end
+end
+
+local function updateThreatList(ctx)
+    if not ctx.threatList or type(ctx.threatList.setRows) ~= "function" then
+        return
+    end
+    local ok, rawList = pcall(RadarService.getPlayerList)
+    if not ok or type(rawList) ~= "table" then
+        return
+    end
+    local rows = {}
+    for _, item in ipairs(rawList) do
+        local plr = item and item.player
+        if plr and plr.Parent then
+            local info = RadarService.inspectPlayer(plr)
+            local tag = ""
+            local isHostile = false
+            local color = "muted"
+            if plr:GetAttribute("IsModerator") == true then
+                tag = "[MOD]"
+                isHostile = true
+                color = "danger"
+            elseif KillLogService.isEnemySquadMember(plr) or KillLogService.isBlackListed(plr) or KillLogService.isRevengeTarget(plr) then
+                tag = "[ENEMY]"
+                isHostile = true
+                color = "danger"
+            elseif type(info) == "table" and info.verdict == "YOU CAN 1-SHOT (FS)" then
+                tag = "[1-SHOT]"
+                color = "active"
+            elseif type(info) == "table" and info.verdict == "HIGH REFLECT / DANGER" then
+                isHostile = true
+                color = "danger"
+            elseif type(info) == "table" and info.verdict == "EVEN FIGHT" then
+                color = "gold"
+            end
+            local shortVerdict = ""
+            if type(info) == "table" then
+                if info.verdict == "YOU CAN 1-SHOT (FS)" then
+                    shortVerdict = "1-SHOT"
+                elseif info.verdict == "YOU CAN MELT (PP)" then
+                    shortVerdict = "MELT"
+                elseif info.verdict == "SAFE ZONE" then
+                    shortVerdict = "SAFE"
+                elseif info.verdict == "EVEN FIGHT" then
+                    shortVerdict = "EVEN"
+                elseif info.verdict == "HIGH REFLECT / DANGER" then
+                    shortVerdict = "DANGER"
+                end
+            end
+            local distNum = tonumber(item.dist) or 99999
+            local distText = (distNum < 99999) and (tostring(distNum) .. "m") or "?"
+            local selectedRef = plr
+            local selectedLabel = item.label
+            table.insert(rows, {
+                _hostile = isHostile and 0 or 1,
+                _dist = distNum,
+                name = tostring(item.name or plr.Name),
+                tag = tag,
+                verdict = shortVerdict,
+                distText = distText,
+                color = color,
+                onTap = function()
+                    ctx.selectedRadarPlayer = selectedRef
+                    local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.radar_player_dd
+                    if dd and type(dd.SetValue) == "function" then
+                        local prevSup = ctx.suppressDynamicCallback
+                        ctx.suppressDynamicCallback = true
+                        pcall(dd.SetValue, dd, selectedLabel)
+                        ctx.suppressDynamicCallback = prevSup == true
+                    end
+                    updateRadarCard(ctx)
+                end,
+            })
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a._hostile ~= b._hostile then
+            return a._hostile < b._hostile
+        end
+        return a._dist < b._dist
+    end)
+    local top5 = {}
+    for i = 1, math.min(5, #rows) do
+        top5[i] = rows[i]
+    end
+    pcall(ctx.threatList.setRows, ctx.threatList, top5)
 end
 
 local function buildPlayerRadarSubTab(ctx, box)
@@ -391,10 +498,15 @@ local function buildPlayerRadarSubTab(ctx, box)
                 end
             end
         end
-        if plrDd and type(plrDd.SetValues) == "function" then
-            pcall(plrDd.SetValues, plrDd, fresh)
-            pcall(plrDd.SetValue, plrDd, chosenLabel)
-        end
+        local prevSup = ctx.suppressDynamicCallback
+        ctx.suppressDynamicCallback = true
+        pcall(function()
+            if plrDd and type(plrDd.SetValues) == "function" then
+                pcall(plrDd.SetValues, plrDd, fresh)
+                pcall(plrDd.SetValue, plrDd, chosenLabel)
+            end
+        end)
+        ctx.suppressDynamicCallback = prevSup == true
         ctx.selectedRadarPlayer = RadarService.findPlayerByName(chosenLabel)
         if (not ctx.selectedRadarPlayer or not ctx.selectedRadarPlayer.Parent)
             and hub.Toggles and hub.Toggles.radar_spectate and hub.Toggles.radar_spectate.Value == true
@@ -403,6 +515,7 @@ local function buildPlayerRadarSubTab(ctx, box)
             pcall(hub.Toggles.radar_spectate.SetValue, hub.Toggles.radar_spectate, false)
         end
         updateRadarCard(ctx)
+        updateThreatList(ctx)
         if notifyUser then
             hub:notify("Radar", string.format("Refreshed: %d other player(s) in server", #rawList), 2, "refresh-cw")
         end
@@ -438,11 +551,16 @@ local function buildPlayerRadarSubTab(ctx, box)
         accent = "muted",
         metrics = '<font color="#94A3B8">Select a player to inspect live telemetry.</font>',
     })
+    if type(hub.addThreatList) == "function" then
+        hub:addSectionHeader(box, "NEARBY THREATS (TAP INSPECT)")
+        ctx.threatList = hub:addThreatList(box, { maxRows = 5 })
+    end
     task.defer(function()
         if type(hub.ensureIdentity) == "function" then
             hub:ensureIdentity()
         end
         pcall(updateRadarCard, ctx)
+        pcall(updateThreatList, ctx)
     end)
 
     box:AddToggle("radar_spectate", {
@@ -479,6 +597,10 @@ end
 
 local function buildKillLogSquadSubTab(ctx, box)
     local hub = ctx.hub
+    ctx.killLogTargetLabel = Theme.enableRichText(box:AddLabel({
+        Text = formatKillLogTargetBanner(ctx),
+        DoesWrap = true,
+    }))
     ctx.killLogLabel = Theme.enableRichText(box:AddLabel({
         Text = KillLogService.getSummaryText(),
         DoesWrap = true,
@@ -710,6 +832,10 @@ function TabSurvival.refresh(ctx, now, lastRefreshAt)
             and (not ctx.radarHeroCard.card or ctx.radarHeroCard.card.Visible ~= false)
         then
             updateRadarCard(ctx)
+            updateThreatList(ctx)
+        end
+        if ctx.killLogTargetLabel and Theme.isLabelVisible(ctx.killLogTargetLabel) then
+            ctx.setLabelIfChanged("killLogTarget", ctx.killLogTargetLabel, formatKillLogTargetBanner(ctx))
         end
         if ctx.killLogLabel and Theme.isLabelVisible(ctx.killLogLabel) then
             local ok, txt = pcall(KillLogService.getSummaryText)
