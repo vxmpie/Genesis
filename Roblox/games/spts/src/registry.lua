@@ -1203,7 +1203,7 @@ function Registry.getUnlockedSkills()
     if not seenInInfo.Invisible and mq >= 4 and pp >= 100 then
         unlocked.Invisible = true
     end
-    if not seenInInfo.Fly and jf >= 10000 and pp >= 10000 then
+    if not seenInInfo.Fly and jf >= 10000 and pp >= 50 then
         unlocked.Fly = true
     end
     if not seenInInfo.Teleport and ms >= 10000 then
@@ -1284,9 +1284,15 @@ function Registry.getSpecialSkillMeta(skillId)
         cdKey = "SpecialSkillAt",
         monsters = true,
         monsterRatio = 100,
+        fullKillRatio = 100,
         ratio = 1000,
         clickRange = 200,
+        maxTargets = 1,
         isAoe = false,
+        selfTeleports = false,
+        isDot = false,
+        projectileSpeed = 0,
+        startAfter = 0,
         powerStat = "PP",
         powerVersus = "PP",
     }
@@ -1330,7 +1336,7 @@ function Registry.getSpecialSkillMeta(skillId)
             matchedMode = modes[1]
         end
         if matchedMode == "" then
-            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS" }) do
+            for _, modeName in ipairs({ "Burn", "Reap", "Chain", "Meteor", "PP", "FS", "Gift", "Nutcracker", "Cookie" }) do
                 for k, v in pairs(modes) do
                     if v == modeName or (k == modeName and v == true) then
                         matchedMode = modeName
@@ -1394,11 +1400,20 @@ function Registry.getSpecialSkillMeta(skillId)
 
     meta.monsterRatio = tonumber(override.MonsterRatio or override.MonsterKillRatio or base.MonsterRatio or base.MonsterKillRatio)
         or ((matchedMode == "Burn" or matchedMode == "Reap") and 1 or 100)
+    meta.fullKillRatio = tonumber(override.KillRatio or override.FullAtRatio or base.KillRatio or base.FullAtRatio or meta.monsterRatio)
+        or (tonumber(meta.monsterRatio) or 100)
     meta.ratio = tonumber(override.Ratio or override.KillRatio or override.FullAtRatio or base.Ratio or base.KillRatio or base.FullAtRatio) or 1000
     meta.clickRange = tonumber(override.ClickRange or override.Range or base.ClickRange or base.Range) or 200
-    meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or meta.aimPoint == true)
-    meta.powerStat = tostring((type(override) == "table" and override.PowerStat) or (type(base) == "table" and base.PowerStat) or (type(entry) == "table" and entry.PowerStat) or "PP")
-    meta.powerVersus = tostring((type(override) == "table" and override.PowerVersus) or (type(base) == "table" and base.PowerVersus) or (type(entry) == "table" and entry.PowerVersus) or "PP")
+    meta.maxTargets = tonumber(override.MaxTargets or base.MaxTargets) or 1
+    meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or matchedMode == "Cookie") or (meta.maxTargets > 1)
+    meta.selfTeleports = (matchedMode == "Reap")
+    meta.isDot = (matchedMode == "Burn")
+    meta.projectileSpeed = tonumber(override.Speed or base.Speed) or 0
+    meta.startAfter = tonumber(override.StartAfter or base.StartAfter) or 0
+    local defaultPowerStat = (matchedMode == "FS") and "FS" or "PP"
+    local defaultPowerVersus = (matchedMode == "FS") and "BT" or "PP"
+    meta.powerStat = tostring((type(override) == "table" and override.PowerStat) or (type(base) == "table" and base.PowerStat) or (type(entry) == "table" and entry.PowerStat) or defaultPowerStat)
+    meta.powerVersus = tostring((type(override) == "table" and override.PowerVersus) or (type(base) == "table" and base.PowerVersus) or (type(entry) == "table" and entry.PowerVersus) or defaultPowerVersus)
 
     local cdVal = type(override.Cooldown) == "number" and override.Cooldown
         or (type(base.Cooldown) == "number" and base.Cooldown or nil)

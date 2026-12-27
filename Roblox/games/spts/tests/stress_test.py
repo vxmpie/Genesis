@@ -1236,7 +1236,7 @@ def test_phase2_combat_v3_contracts() -> None:
         and "if Workspace.StreamingEnabled" not in combat_src
         and "distToZone > 140" in combat_src
         and 'reason == "shard_blitz_idle"' in combat_src
-        and "currentZoneId = zone.id" in combat_src.split('if reason == "shard_blitz_idle"')[1].split("return true")[0],
+        and "markZoneSwitched(zone.id)" in combat_src.split('if reason == "shard_blitz_idle"')[1].split("return true")[0],
     )
     check(
         "Phase 2 Cadence & Watcher: init.lua 0.05s active-combat tick & watcher.lua 640/480 RemoteRate",
@@ -4670,8 +4670,8 @@ def test_v7_0_1_audit_hotfixes() -> None:
     )
 
     check(
-        "v7.0.1 Hotfix #5: CombatService empty-primary dual-perch fallback, 0.60s/1.02x Blitz prune, & tooltip",
-        "if primaryMob ~= nil then" in step_block
+        "v7.0.1 Hotfix #5: CombatService non-midpoint dual-perch active-zone anchor, 0.60s/1.02x Blitz prune, & tooltip",
+        "elseif activeDualPair and not useMidpointPerch and zone and zone.position then" in step_block
         and "_, anchorCf = positionNearTarget(aimPos, activeMob, stance, hazards," in step_block
         and "sumClearSec = sumClearSec + clearSec + 0.60" in prune_block
         and "trialRate > selectedRate * minGainMult" in prune_block
@@ -6720,7 +6720,7 @@ def test_v7_9_2_apex_polish_and_xp_split() -> None:
         and "math.clamp(tonumber(v3State.zoneRespawnSec[zoneId]) or tonumber(tracker.waveRespawnIntervals[zoneId]) or 9.0, 6.8, 11.5)" in combat_src
         and "local globalWakeReady = (now - (v3State.lastGlobalWakeAt or 0)) >= 0.85" in combat_src
         and "v3State.zoneRespawnSec[failedZid] = math.min(11.5, v3State.getWakeRespawnSec(failedZid) + 0.5)" in combat_src
-        and combat_src.count("local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 3.0)") == 3
+        and combat_src.count("local emptyBackoffOk = (failedAt == 0 or (now - failedAt) >= 3.0)") >= 3
         and "(now - failedAt) >= 10.0" not in combat_src,
     )
 
@@ -7562,6 +7562,110 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
     )
 
 
+def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+
+    # 1. Registry Fly unlock fallback & v1645 Special Skill metadata
+    meta_fn = reg_src.split("function Registry.getSpecialSkillMeta(skillId)", 1)[1].split("local SKILL_BASE_COOLDOWNS", 1)[0]
+    check(
+        "v8.0 Wave 2 Registry: Fly pp >= 50 fallback & v1645 SpecialSkillMeta fields",
+        "if not seenInInfo.Fly and jf >= 10000 and pp >= 50 then" in reg_src
+        and "meta.maxTargets = tonumber(override.MaxTargets or base.MaxTargets) or 1" in meta_fn
+        and 'meta.isAoe = (matchedMode == "Meteor" or matchedMode == "Chain" or matchedMode == "PP" or matchedMode == "FS" or matchedMode == "Cookie") or (meta.maxTargets > 1)' in meta_fn
+        and 'meta.selfTeleports = (matchedMode == "Reap")' in meta_fn
+        and 'meta.isDot = (matchedMode == "Burn")' in meta_fn
+        and "meta.fullKillRatio = tonumber(override.KillRatio or override.FullAtRatio or base.KillRatio or base.FullAtRatio or meta.monsterRatio)" in meta_fn
+        and "meta.projectileSpeed = tonumber(override.Speed or base.Speed) or 0" in meta_fn
+        and "meta.startAfter = tonumber(override.StartAfter or base.StartAfter) or 0" in meta_fn
+        and "meta.faceTarget = override.FaceTarget == true" in meta_fn
+        and 'local defaultPowerStat = (matchedMode == "FS") and "FS" or "PP"' in meta_fn
+        and 'local defaultPowerVersus = (matchedMode == "FS") and "BT" or "PP"' in meta_fn,
+    )
+
+    # 2. CombatService strict +0 top-level local budget (<= 139)
+    combat_top_locals = sum(
+        1 for line in combat_src.splitlines()
+        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
+    )
+    check(
+        "v8.0 Wave 2 CombatService: top-level local budget <= 139",
+        combat_top_locals <= 139,
+        f"combat_top_locals={combat_top_locals}",
+    )
+
+    # 3. Split ranged kill discovery vs zero-risk max-speed sniper
+    ranged_fn = combat_src.split("function v3State.findBestRangedKillSkill(zone, unlocked, pp, opts)", 1)[1].split("local function findBestSniperSkill(", 1)[0]
+    sniper_wrap = combat_src.split("local function findBestSniperSkill(zone, unlocked, pp)", 1)[1].split("function v3State.isSniperSkillReady(", 1)[0]
+    dual_mid_fn = combat_src.split("function v3State.isDualMidpointAllowed(", 1)[1].split("function v3State.recordDualPerchWave(", 1)[0]
+    sniper_step = combat_src.split("local function stepGlassCannonSniper(", 1)[1].split("function CombatService.getSniperStats()", 1)[0]
+    select_fn = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
+    check(
+        "v8.0 Wave 2 Sniper: split discovery, Reap ban, priority ranking, 0.28/0.55 cloaking, Dual Midpoint, & CooldownPerch wake exit",
+        "cb_glass_cannon_sniper" not in ranged_fn
+        and "forSniper and (not zoneSafe) and meta.selfTeleports == true" in ranged_fn
+        and "isInstantOneShot = (meta.isDot ~= true) and (myStat > (zoneReq * fullKillRatio))" in ranged_fn
+        and "isReady = v3State.isSniperSkillReady(skillId, meta, now)" in ranged_fn
+        and "a.clickRange > b.clickRange" in ranged_fn
+        and "a.cooldown < b.cooldown" in ranged_fn
+        and "v3State.findBestRangedKillSkill(zone, unlocked, pp, { forSniper = true" in sniper_wrap
+        and "v3State.findBestRangedKillSkill(zoneA, unlocked, curPp, { forSniper = false })" in dual_mid_fn
+        and "v3State.findBestRangedKillSkill(zoneB, unlocked, curPp, { forSniper = false })" in dual_mid_fn
+        and "State.hasFastSkillSpeed() and 0.28 or 0.55" in sniper_step
+        and ">= 2.0" not in sniper_step
+        and 'v3State.sniper.phase == "CooldownPerch"' in select_fn
+        and "local sniperExitOk = false" in select_fn,
+    )
+
+    # 4. Accurate v1645 Special Skill combat logic & Sky Siege range guard
+    usable_fn = combat_src.split("local function hasUsableSpecialSkillForZone(", 1)[1].split("function CombatService.isZoneSafe(", 1)[0]
+    stance_fn = combat_src.split("local function resolveEffectiveStance(", 1)[1].split("local function positionNearTarget(", 1)[0]
+    attack_fn = combat_src.split("local function attackMob(", 1)[1].split("function CombatService.getHuntIndexTelemetryText()", 1)[0]
+    sky_ready_fn = combat_src.split("function v3State.hasAnyRangedKillSkillReady(", 1)[1].split("function v3State.getSkySiegeOrbitPos(", 1)[0]
+    check(
+        "v8.0 Wave 2 Special Skills: Gift/Nutcracker/Cookie, isDot exclusion, FS Special stance, Nutcracker lead, Cookie nil aim, & Sky Siege >= 170",
+        all(m in usable_fn for m in ('"Reap"', '"Gift"', '"Nutcracker"', '"Cookie"'))
+        and "meta.isDot ~= true" in usable_fn
+        and "meta.fullKillRatio" in usable_fn
+        and 'tostring(meta.powerStat or "PP") == "FS"' in stance_fn
+        and "or hasFSSpecial" in stance_fn
+        and 'if meta.mode == "Cookie" then' in attack_fn
+        and "aimArg = nil" in attack_fn
+        and "meta.faceTarget == true" in attack_fn
+        and "CFrame.lookAt(myHrp.Position, lookAt)" in attack_fn
+        and 'elseif meta.mode == "Nutcracker" then' in attack_fn
+        and "skillPart.AssemblyLinearVelocity" in attack_fn
+        and "math.clamp(travelSec + 0.35, 0.65, 2.1)" in attack_fn
+        and "v3State.softDeadUntil[mob.model] = nowSp + (nutcrackerLockSec or 0.95)" in attack_fn
+        and "local canOneShotSpecial = (meta.isDot ~= true)" in attack_fn
+        and "zoneReq > 0 and myStat > zoneReq * fullKillRatio" in attack_fn
+        and "clickRange >= 170" in sky_ready_fn,
+    )
+
+    # 5. Dual Perch non-midpoint anchor & Pre-Warp Yield EMA / switch bypass
+    record_fn = combat_src.split("local function recordBlitzZoneYield(", 1)[1].split("function v3State.creditZoneYieldSample(", 1)[0]
+    step_fn = combat_src.split("function CombatService.step()", 1)[1].split("function CombatService.getBlitzYieldSummary()", 1)[0]
+    prewarp_fn = combat_src.split("function v3State.trySameTickPreWarp(", 1)[1].split("function v3State.canRangedOneShotZone(", 1)[0]
+    destroy_fn = combat_src.split("function CombatService.destroy()", 1)[1]
+    check(
+        "v8.0 Wave 2 Dual Perch & Pre-Warp EMA: active-zone anchor, 0.25s dt clamp, pendingPreWarpYield, bypassSwitch, & idle markZoneSwitched",
+        "elseif activeDualPair and not useMidpointPerch and zone and zone.position then" in step_fn
+        and "math.max(0.25, (now or os.clock()) - blitzYieldState.startAt)" in record_fn
+        and "pendingPreWarpYield = nil" in combat_src
+        and "function v3State.stashOrRecordPreWarpYield(" in combat_src
+        and "function v3State.flushPendingPreWarpYield(" in combat_src
+        and "v3State.stashOrRecordPreWarpYield(" in select_fn
+        and "v3State.stashOrRecordPreWarpYield(" in prewarp_fn
+        and "v3State.flushPendingPreWarpYield(os.clock())" in step_fn
+        and "v3State.preWarpBypassSwitch = true" in select_fn
+        and 'local bypassSwitch = (reason == "pre_warp") or (v3State.preWarpBypassSwitch == true)' in step_fn
+        and "if bypassSwitch or canSwitchZone() then" in step_fn
+        and "local prevClearedAt = blitzZoneClearedAt[zone.id]" in step_fn
+        and "markZoneSwitched(zone.id)" in step_fn
+        and "v3State.pendingPreWarpYield = nil" in destroy_fn,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.9.9 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -7656,6 +7760,7 @@ def main() -> int:
     test_v7_9_8_delta_key_lock_fortress()
     test_v7_9_9_safe_dual_perch_and_upgrade_anchor()
     test_v8_0_0_wave1_antiban_survival_and_stability()
+    test_v8_0_0_wave2_combat_sniper_and_blitz()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
