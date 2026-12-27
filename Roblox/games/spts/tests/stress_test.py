@@ -5343,7 +5343,7 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "softDeadUntil = {}" in combat_src
         and "local function pruneSoftDead(now)" in combat_src
         and "local function isMobSoftDead(mobModel, now)" in combat_src
-        and "local function markSoftDead(mobModel, now)" in combat_src
+        and "local function markSoftDead(mobModel, now, lockSec)" in combat_src
         and "local function markAoeSoftDead(" in combat_src
         and "filterPreferNonSoftDead(" in combat_src
         and "isMobSoftDead(" in attack_block
@@ -7601,8 +7601,10 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
     sniper_step = combat_src.split("local function stepGlassCannonSniper(", 1)[1].split("function CombatService.getSniperStats()", 1)[0]
     select_fn = combat_src.split("function CombatService.selectTargetZone(", 1)[1].split("function CombatService.sidestepCurrentZone(", 1)[0]
     check(
-        "v8.0 Wave 2 Sniper: split discovery, Reap ban, priority ranking, 0.28/0.55 cloaking, Dual Midpoint, & CooldownPerch wake exit",
+        "v8.0 Wave 2 Sniper: split discovery, Reap ban fix, priority ranking, 0.65/0.90 cloaking, Dual Midpoint, & guarded CooldownPerch wake exit",
         "cb_glass_cannon_sniper" not in ranged_fn
+        and "local zoneSafe = (not forSniper) or (CombatService.isZoneSafe(zone) == true)" in ranged_fn
+        and "forSniper and CombatService.isZoneSafe(zone) or true" not in ranged_fn
         and "forSniper and (not zoneSafe) and meta.selfTeleports == true" in ranged_fn
         and "isInstantOneShot = (meta.isDot ~= true) and (myStat > (zoneReq * fullKillRatio))" in ranged_fn
         and "isReady = v3State.isSniperSkillReady(skillId, meta, now)" in ranged_fn
@@ -7611,9 +7613,15 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
         and "v3State.findBestRangedKillSkill(zone, unlocked, pp, { forSniper = true" in sniper_wrap
         and "v3State.findBestRangedKillSkill(zoneA, unlocked, curPp, { forSniper = false })" in dual_mid_fn
         and "v3State.findBestRangedKillSkill(zoneB, unlocked, curPp, { forSniper = false })" in dual_mid_fn
-        and "State.hasFastSkillSpeed() and 0.28 or 0.55" in sniper_step
+        and "State.hasFastSkillSpeed() and 0.65 or 0.90" in sniper_step
         and ">= 2.0" not in sniper_step
-        and 'v3State.sniper.phase == "CooldownPerch"' in select_fn
+        and "meta.faceTarget == true" in sniper_step
+        and 'if meta.mode == "Cookie" then' in sniper_step
+        and "local canOneShotSpecial = (meta.isDot ~= true)" in sniper_step
+        and "fullKillRatio" in sniper_step
+        and "markSoftDead(targetMob.model, now, lockSec)" in sniper_step
+        and 'v3State.sniper.phase == "CooldownPerch" and globalWakeReady and (canSwitchZone(now) or v3State.preWarpBypassSwitch == true)' in select_fn
+        and "if not readOnly and (canSwitchZone(now) or v3State.preWarpBypassSwitch == true) then" in select_fn
         and "local sniperExitOk = false" in select_fn,
     )
 
@@ -7634,6 +7642,11 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
         and "meta.faceTarget == true" in attack_fn
         and "CFrame.lookAt(myHrp.Position, lookAt)" in attack_fn
         and 'elseif meta.mode == "Nutcracker" then' in attack_fn
+        and "local rawSpeed = tonumber(meta.projectileSpeed)" in attack_fn
+        and "local projSpeed = (rawSpeed and rawSpeed > 0) and rawSpeed or 110" in attack_fn
+        and "local rawStart = tonumber(meta.startAfter)" in attack_fn
+        and "local startAfter = (rawStart and rawStart > 0) and rawStart or 0.31" in attack_fn
+        and "math.clamp(startAfter + (dist / projSpeed), 0.1, 2.0)" in attack_fn
         and "skillPart.AssemblyLinearVelocity" in attack_fn
         and "math.clamp(travelSec + 0.35, 0.65, 2.1)" in attack_fn
         and "v3State.softDeadUntil[mob.model] = nowSp + (nutcrackerLockSec or 0.95)" in attack_fn
@@ -7659,6 +7672,12 @@ def test_v8_0_0_wave2_combat_sniper_and_blitz() -> None:
         and "v3State.flushPendingPreWarpYield(os.clock())" in step_fn
         and "v3State.preWarpBypassSwitch = true" in select_fn
         and 'local bypassSwitch = (reason == "pre_warp") or (v3State.preWarpBypassSwitch == true)' in step_fn
+        and step_fn.index("v3State.preWarpBypassSwitch = false") < step_fn.index('if reason == "shard_blitz_idle"')
+        and "local reset_fn" not in step_fn
+        and combat_src.split("function CombatService.resetTransientState()", 1)[1].split("local function snapshotBlitzZoneArrival(", 1)[0].count("v3State.preWarpBypassSwitch = false") == 1
+        and combat_src.split("function CombatService.resetTransientState()", 1)[1].split("local function snapshotBlitzZoneArrival(", 1)[0].count("v3State.pendingPreWarpYield = nil") == 1
+        and "local isSniperCand = (not CombatService.isZoneSafe(z)) and CombatService.isZoneSniperEligible(z, readOnly)" in select_fn
+        and "stance = resolveEffectiveStance(zone, unlocked, isManual, fs, pp)" in step_fn
         and "if bypassSwitch or canSwitchZone() then" in step_fn
         and "local prevClearedAt = blitzZoneClearedAt[zone.id]" in step_fn
         and "markZoneSwitched(zone.id)" in step_fn
