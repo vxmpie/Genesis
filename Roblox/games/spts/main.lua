@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.9.9",
-    commit = "6c5c70b",
-    builtAt = "2026-12-27 11:02",
+    commit = "7ff60ba",
+    builtAt = "2026-12-27 11:15",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "7ff60ba", date = "2026-12-27", message = "fix(spts): v8.0 wave 1.1 audit blockers (nutcracker self-dodge, fly sync, retreat chain safety, staff role match)" },
+        { hash = "c4a8faa", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 1" },
         { hash = "6c5c70b", date = "2026-12-27", message = "feat(spts): v8.0 wave 1 anti-ban, survival fixes, and 24/7 stability" },
         { hash = "864e9fa", date = "2026-12-27", message = "fix(frontend): remove raw Discord webhook URL placeholder to avoid Drive scanner false positive" },
         { hash = "40106f8", date = "2026-12-27", message = "fix(tests): use example.invalid webhook URL to avoid Drive scanner false positive" },
         { hash = "7f5085a", date = "2026-12-27", message = "build(spts): rebuild v7.9.9 bundle (commit 80daeb6)" },
         { hash = "80daeb6", date = "2026-12-27", message = "fix(spts): v7.9.9 safe dual-perch/sidestep, long-term upgrade anchor, and v1.37 audit cleanup" },
         { hash = "28fea47", date = "2026-12-27", message = "feat(dashboard): v3.1 Delta Key ADB sync, script-dead screenshot alerts & unified E2E audit" },
-        { hash = "1e0a87e", date = "2026-12-27", message = "chore(spts): rebuild v7.9.8 main.lua bundle" },
-        { hash = "aa3a7ef", date = "2026-12-27", message = "feat(spts): implement v7.9.8 Delta Key-Lock Fortress and shared delta_key_state contract" },
     },
 }
 end
@@ -11437,6 +11437,7 @@ end
 
 function Movement.setAirborneFlySyncHandler(fn)
     airborneFlySyncHandler = type(fn) == "function" and fn or nil
+    lastAirborneFlyActive = false
 end
 
 -- --- Noclip Management ---
@@ -20985,19 +20986,26 @@ function remoteBindState.hookNutcrackerFolder(folder)
             end
             local now = os.clock()
             local distToMe = (part.Position - myHrp.Position).Magnitude
-            local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
-            if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 and not hasEnemyNearby then
+            local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
+            local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
+            local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
+            local toMe = myHrp.Position - part.Position
+            local movingAway = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) < -0.2
+            local approachingMe = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) > 0.2
+            if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 and (distToMe <= 14 or movingAway) then
                 return
             end
+            local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
             if distToMe <= 24 and hasEnemyNearby then
                 local attacker = resolveProjectileAttacker(part.Position, nil)
-                if attacker ~= LocalPlayer then
+                if attacker == LocalPlayer then
+                    return
+                end
+                if (attacker ~= nil and attacker ~= LocalPlayer) or approachingMe then
                     tryCounterOrDodgePlayer(attacker, part, "Nutcracker:FX", part.Size.Magnitude)
                     return
                 end
             end
-            local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
-            local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
             table.insert(trackedProjectiles, {
                 obj = obj,
                 part = part,
@@ -21324,10 +21332,14 @@ local function handleRemoteClientEvent(...)
                             or KillLogService.isRevengeTarget(casterPlr)
                         local aimedAtMe = false
                         local casterHrp = casterPlr.Character and casterPlr.Character:FindFirstChild("HumanoidRootPart")
-                        if casterHrp and dist > 0.01 then
-                            local toMeUnit = (myHrp.Position - casterHrp.Position).Unit
-                            if casterHrp.CFrame.LookVector:Dot(toMeUnit) >= 0.819 then
-                                aimedAtMe = true
+                        if casterHrp and casterHrp:IsA("BasePart") then
+                            local toMe = myHrp.Position - casterHrp.Position
+                            local mag = toMe.Magnitude
+                            if mag > 0.01 then
+                                local toMeUnit = toMe / mag
+                                if casterHrp.CFrame.LookVector:Dot(toMeUnit) >= 0.819 then
+                                    aimedAtMe = true
+                                end
                             end
                         end
                         if dist <= 240 or isThreatHistory or aimedAtMe then
@@ -21360,6 +21372,12 @@ local function handleRemoteClientEvent(...)
                 local dir = payload.Dir
                 local reach = tonumber(payload.Reach) or 120
                 if fromPos and typeof(dir) == "Vector3" and dir.Magnitude > 0.01 and reach > 0 then
+                    if casterPlr == nil
+                        and (os.clock() - (State.lastSelfProjectileAt or 0)) <= 0.85
+                        and (fromPos - myHrp.Position).Magnitude <= 16
+                    then
+                        return
+                    end
                     local seg = dir.Unit * reach
                     local lenSq = seg:Dot(seg)
                     local t = lenSq > 0 and math.clamp((myHrp.Position - fromPos):Dot(seg) / lenSq, 0, 1) or 0
@@ -23826,8 +23844,8 @@ local lastGcStepAt = 0
 local lastChainPurgeAt = 0
 local cpuKillState = {
     parkedTextures = {},
-    disabledRankFx = setmetatable({}, { __mode = "k" }),
-    disabledGradients = setmetatable({}, { __mode = "k" }),
+    disabledRankFx = {},
+    disabledGradients = {},
     playerAddedConn = nil,
     playerRemovingConn = nil,
     playerConns = {},
@@ -24011,34 +24029,35 @@ local function pushBoundedQueue(queue, entry, maxLen, onEvict)
     table.insert(queue, entry)
 end
 
-local function sweepEffectExpiryQueue(now)
-    local effects = Workspace:FindFirstChild("Effects")
-    local function isActivePlayerAuraOrSkill(inst)
-        if not inst or not inst.Parent then
-            return false
-        end
-        if SKILL_DEBRIS_NAMES[inst.Name] then
-            return false
-        end
-        if inst:IsA("Folder") or inst:IsA("Model") or inst:IsA("Attachment") or inst:IsA("BillboardGui") then
-            local low = string.lower(inst.Name)
-            if string.find(low, "aura", 1, true) ~= nil
-                or string.find(low, "shield", 1, true) ~= nil
-                or string.find(low, "wings", 1, true) ~= nil
-            then
-                return true
-            end
-            if Players:FindFirstChild(inst.Name) ~= nil
-                or inst:GetAttribute("Owner") ~= nil
-                or inst:GetAttribute("Player") ~= nil
-                or inst:FindFirstChild("Owner") ~= nil
-                or inst:FindFirstChild("Player") ~= nil
-            then
-                return true
-            end
-        end
+function cpuKillState.isActivePlayerAuraOrSkill(inst)
+    if not inst or not inst.Parent then
         return false
     end
+    if SKILL_DEBRIS_NAMES[inst.Name] then
+        return false
+    end
+    if inst:IsA("Folder") or inst:IsA("Model") or inst:IsA("Attachment") or inst:IsA("BillboardGui") then
+        local low = string.lower(inst.Name)
+        if string.find(low, "aura", 1, true) ~= nil
+            or string.find(low, "shield", 1, true) ~= nil
+            or string.find(low, "wings", 1, true) ~= nil
+        then
+            return true
+        end
+        if Players:FindFirstChild(inst.Name) ~= nil
+            or inst:GetAttribute("Owner") ~= nil
+            or inst:GetAttribute("Player") ~= nil
+            or inst:FindFirstChild("Owner") ~= nil
+            or inst:FindFirstChild("Player") ~= nil
+        then
+            return true
+        end
+    end
+    return false
+end
+
+local function sweepEffectExpiryQueue(now)
+    local effects = Workspace:FindFirstChild("Effects")
     local writeIdx = 1
     local count = 0
     for readIdx = 1, #effectExpiryQueue do
@@ -24047,17 +24066,20 @@ local function sweepEffectExpiryQueue(now)
         if (not inst) or (not inst.Parent) then
             count = count + 1
         elseif now >= entry.expireAt then
-            if isActivePlayerAuraOrSkill(inst) then
-                effectExpiryQueue[writeIdx] = { inst = inst, expireAt = now + PHASE2_LIMITS.EFFECT_QUEUE_TTL_SEC }
-                writeIdx = writeIdx + 1
-            else
-                if effects and inst.Parent == effects then
+            if effects and inst.Parent == effects then
+                if cpuKillState.isActivePlayerAuraOrSkill(inst) then
+                    effectExpiryQueue[writeIdx] = { inst = inst, expireAt = now + PHASE2_LIMITS.EFFECT_QUEUE_TTL_SEC }
+                    writeIdx = writeIdx + 1
+                else
                     pcall(function()
                         inst:Destroy()
                     end)
                     nukedCount = nukedCount + 1
                     cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    cpuKillState.effectFirstSeenAt[inst] = nil
+                    count = count + 1
                 end
+            else
                 cpuKillState.effectFirstSeenAt[inst] = nil
                 count = count + 1
             end
@@ -24071,7 +24093,7 @@ local function sweepEffectExpiryQueue(now)
     end
     if effects and isDodgeTrackingActive() then
         for _, child in ipairs(effects:GetChildren()) do
-            if not isActivePlayerAuraOrSkill(child) then
+            if not cpuKillState.isActivePlayerAuraOrSkill(child) then
                 local seenAt = cpuKillState.effectFirstSeenAt[child]
                 if seenAt == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
@@ -25272,7 +25294,7 @@ function PerfService.purgeRuntimeGarbage()
                 if not suppressedEffects[child] then
                     suppressEffectVisuals(child)
                 end
-            else
+            elseif not cpuKillState.isActivePlayerAuraOrSkill(child) then
                 pcall(function()
                     child:Destroy()
                     nukedCount = nukedCount + 1
@@ -28626,7 +28648,9 @@ local tsState = {
     respawnWalkCount = 0,
     lastKeyLockLogAt = 0,
     staffAddedConn = nil,
+    staffRetryAt = {},
     flySyncManaged = false,
+    lastSyncedFlyVal = nil,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -29321,26 +29345,26 @@ end
 
 tsState.syncAirborneFly = function(active)
     local want = active == true
-    local setFlyingFlag = function(val)
-        _G.Flying = val
-        if type(getrenv) == "function" then
-            local ok, renv = pcall(getrenv)
-            if ok and type(renv) == "table" and type(renv._G) == "table" then
-                renv._G.Flying = val
-            end
-        end
-    end
+    local edgeChanged = (tsState.lastSyncedFlyVal ~= want)
     if want then
         local skills = Registry.getUnlockedSkills()
         if skills.Fly == true and getLiveBTChainTier() == 0 and appliedChainIdx <= 0 and not isGameFlying() then
-            setFlyingFlag(true)
             tsState.flySyncManaged = true
-            State.fireRemoteThrottled("sky_fly_sync", 1.0, { "Update_Flying_Status", true })
+            tsState.lastSyncedFlyVal = true
+            if edgeChanged then
+                State.fireRemote({ "Update_Flying_Status", true }, { priority = true })
+            else
+                State.fireRemoteThrottled("sky_fly_sync_on", 1.0, { "Update_Flying_Status", true })
+            end
         end
     elseif tsState.flySyncManaged == true then
         tsState.flySyncManaged = false
-        setFlyingFlag(false)
-        State.fireRemoteThrottled("sky_fly_sync", 1.0, { "Update_Flying_Status", false })
+        tsState.lastSyncedFlyVal = false
+        if edgeChanged then
+            State.fireRemote({ "Update_Flying_Status", false }, { priority = true })
+        else
+            State.fireRemoteThrottled("sky_fly_sync_off", 1.0, { "Update_Flying_Status", false })
+        end
     end
 end
 
@@ -29570,6 +29594,9 @@ function TrainService.applyBodyChainNow(idx, force)
             return false
         end
         if char:FindFirstChild("BTWeight") == nil then
+            if tsState.flySyncManaged == true then
+                tsState.syncAirborneFly(false)
+            end
             TrainService.equipToolNow("BTWeight")
             gearState.chainEquipAt = now
             return false
@@ -30662,7 +30689,8 @@ local function trainBT()
                     local cand = ladder[idx]
                     if cand and cand.area then
                         local cDmg = tonumber(cand.area.damage) or 0
-                        if (not cand.isDeath) and (cDmg <= 0 or bt >= (cDmg * 10)) then
+                        local safeReq = tonumber(cand.safeReqBT or cand.reqBT) or 0
+                        if (not cand.isDeath) and bt >= safeReq and (cDmg <= 0 or bt >= (cDmg * 10)) then
                             return cand
                         end
                     end
@@ -31587,6 +31615,8 @@ function TrainService.triggerServerHop(reason, opts)
                 tsState.activeHopFallbackUntil = os.clock() + 6.0
                 ensureHopInitFailedListener()
                 hopShieldUntil = os.clock() + 6.0
+                tsState.activeHopCreatedAt = os.clock()
+                State.isHopShieldActive = true
                 State.recordHop()
                 pcall(function()
                     TeleportService:Teleport(game.PlaceId, LocalPlayer)
@@ -32148,27 +32178,51 @@ local function isStaffCached(plr)
         return cached == true, cached == true and "GroupRank" or nil
     end
     if game.CreatorType == Enum.CreatorType.Group and not staffPending[uid] then
+        local retryAt = tsState.staffRetryAt[uid]
+        if retryAt and os.clock() < retryAt then
+            return false, nil
+        end
         staffPending[uid] = true
         task.spawn(function()
             local okRank, rank = pcall(function()
                 return plr:GetRankInGroup(game.CreatorId)
             end)
             local isStaff = (okRank and type(rank) == "number" and rank >= 150) == true
+            local okRole = false
             if not isStaff then
-                local okRole, role = pcall(function()
+                local role = nil
+                okRole, role = pcall(function()
                     return plr:GetRoleInGroup(game.CreatorId)
                 end)
                 if okRole and type(role) == "string" and #role > 0 then
+                    local staffTokens = {
+                        mod = true,
+                        moderator = true,
+                        admin = true,
+                        administrator = true,
+                        staff = true,
+                        dev = true,
+                        developer = true,
+                        owner = true,
+                        tester = true,
+                        headmod = true,
+                        headadmin = true,
+                    }
                     local rLow = string.lower(role)
-                    for _, kw in ipairs({ "mod", "admin", "staff", "dev", "owner", "tester" }) do
-                        if string.find(rLow, kw, 1, true) ~= nil then
+                    for token in string.gmatch(rLow, "[%a]+") do
+                        if staffTokens[token] == true then
                             isStaff = true
                             break
                         end
                     end
                 end
             end
-            staffCache[uid] = isStaff
+            if okRank or okRole then
+                staffCache[uid] = isStaff
+                tsState.staffRetryAt[uid] = nil
+            else
+                tsState.staffRetryAt[uid] = os.clock() + 30.0
+            end
             staffPending[uid] = nil
         end)
     end
@@ -32176,6 +32230,9 @@ local function isStaffCached(plr)
 end
 
 tsState.ensureStaffPrewarm = function()
+    if Config.get("surv_admin_guard") ~= true then
+        return
+    end
     if tsState.staffAddedConn then
         return
     end
@@ -32184,7 +32241,9 @@ tsState.ensureStaffPrewarm = function()
     end
     local okConn, conn = pcall(function()
         return Players.PlayerAdded:Connect(function(p)
-            isStaffCached(p)
+            if Config.get("surv_admin_guard") == true then
+                isStaffCached(p)
+            end
         end)
     end)
     if okConn and conn then
@@ -33081,6 +33140,8 @@ function TrainService.destroy()
     end
     Movement.setAirborneFlySyncHandler(nil)
     tsState.flySyncManaged = false
+    tsState.lastSyncedFlyVal = nil
+    tsState.staffRetryAt = {}
     tsState.activeHopCandidates = nil
     tsState.activeHopIndex = 0
     tsState.activeHopCreatedAt = 0
@@ -33979,6 +34040,13 @@ local remoteRateState = {
         Skill_Teleport = true,
         BTWeight_Request = true,
         EquipWeight_Request = true,
+        ConcealRevealAura = true,
+        Respawn = true,
+        Skill_SoulAttack_End = true,
+        Skill_KillingIntent_End = true,
+        Meditation_Request = true,
+        FistWeight_Request = true,
+        Update_Flying_Status = true,
     },
 }
 local actionLockState = {
@@ -35528,8 +35596,10 @@ function State.acquireActionLock(owner, ttlSec)
 end
 
 function State.releaseActionLock(owner)
-    local key = tostring(owner or "")
-    if actionLockState.owner == key or #key == 0 then
+    if type(owner) ~= "string" or #owner == 0 then
+        return false
+    end
+    if actionLockState.owner == owner then
         actionLockState.owner = nil
         actionLockState.expiresAt = 0
         return true
@@ -35581,7 +35651,9 @@ function State.fireRemote(payload, opts)
     end)
     if ok then
         State.remoteCount = State.remoteCount + 1
-        table.insert(timestamps, now)
+        if not isPriority then
+            table.insert(timestamps, now)
+        end
     end
     return ok, err
 end
@@ -44058,7 +44130,11 @@ function Watcher.stepAutoDump()
     if (not autoDumpInFlight) and (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
         autoDumpInFlight = true
         task.spawn(function()
-            pcall(Watcher.dumpNow)
+            local okCall, okDump, dumpErr = pcall(Watcher.dumpNow)
+            if (not okCall) or okDump == false then
+                lastDumpAt = os.clock() - AUTO_DUMP_INTERVAL + 15
+                Watcher.recordRuntimeError("auto_dump", okCall and tostring(dumpErr or "dumpNow returned false") or tostring(okDump))
+            end
             autoDumpInFlight = false
         end)
     end
