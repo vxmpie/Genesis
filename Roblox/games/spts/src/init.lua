@@ -82,13 +82,22 @@ TrainService.setFarmZoneSidestepHandler(CombatService.sidestepCurrentZone)
 TrainService.setZonePushProvider(CombatService.getNextLockedZoneInfo)
 Watcher.setRecoveryHandlers({
     onSoftHeal = function()
-        Registry.refresh()
-        Movement.invalidateBoundsCache()
-        CombatService.cleanupIfIdle()
-        TrainService.unequipTrainingLocks()
-        TrainService.unequipDumbbellIfNeeded(true)
-        TrainService.unequipChainIfNeeded()
-        TrainService.resetWeightSessionCap()
+        if not State.acquireActionLock("soft_heal", 4.0) then
+            return
+        end
+        local okHeal, errHeal = pcall(function()
+            Registry.refresh()
+            Movement.invalidateBoundsCache()
+            CombatService.cleanupIfIdle()
+            TrainService.unequipTrainingLocks()
+            TrainService.unequipDumbbellIfNeeded(true)
+            TrainService.unequipChainIfNeeded()
+            TrainService.resetWeightSessionCap()
+        end)
+        State.releaseActionLock("soft_heal")
+        if not okHeal then
+            Watcher.recordRuntimeError("soft_heal", errHeal)
+        end
     end,
     onServerHop = function(reason)
         TrainService.triggerServerHop(reason, {
@@ -144,7 +153,17 @@ task.spawn(function()
     while State.running and _G.GenesisSessionToken == sessionToken do
         if not State.paused then
             profileCall("perf_fast", PerfService.stepFast)
-            profileCall("quest_auto", QuestService.stepAuto)
+            if not State.isActionLockedByOther("quest_auto") then
+                profileCall("quest_auto", function()
+                    if State.acquireActionLock("quest_auto", 3.0) then
+                        local okQ, errQ = pcall(QuestService.stepAuto)
+                        State.releaseActionLock("quest_auto")
+                        if not okQ then
+                            error(errQ)
+                        end
+                    end
+                end)
+            end
             profileCall("upgrade_auto", UpgradeService.stepAuto)
             profileCall("gear_auto", GearService.stepAuto)
             profileCall("killlog_step", KillLogService.step)
@@ -195,50 +214,58 @@ task.spawn(function()
                     wasHandlingRep = false
                     CombatService.resetTransientState()
                 else
-                    local handledRep = false
-                    if RepService.needsStep() then
-                        if not wasHandlingRep then
-                            CombatService.resetTransientState()
-                        end
-                        local okRep, resRep = profileCall("rep_hunter", RepService.step)
-                        handledRep = okRep and resRep == true
-                    end
-                    wasHandlingRep = handledRep
-                    if not handledRep then
-                        local handledXmas = false
-                        if Config.get("event_xmas_auto_enabled") == true then
-                            local okEv, evBusy = profileCall("combat", CombatService.stepChristmasEventPilot)
-                            handledXmas = okEv and evBusy == true
-                        end
-                        if not handledXmas then
-                            State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
-                            local trMode = Config.get("tr_mode")
-                            local questOverrideActive = Config.get("tr_enabled") == true
-                                and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
-                                and Config.get("cb_quest_override") == true
-                                and CombatService.getQuestMobZoneId() ~= nil
-                            local mobTakesPriority = (Config.get("tr_enabled") ~= true)
-                                or (Config.get("cb_prioritize_mob_over_train") == true)
-                                or questOverrideActive
-                                or (State.isDumbbellMobSync == true)
-                            local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
-                            if runningCombat then
-                                local okCb, handledCb = profileCall("combat", CombatService.step)
-                                if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
-                                    profileCall("train", TrainService.step)
+                    if not State.isActionLockedByOther("action_loop") and State.acquireActionLock("action_loop", 2.0) then
+                        local okAct, errAct = pcall(function()
+                            local handledRep = false
+                            if RepService.needsStep() then
+                                if not wasHandlingRep then
+                                    CombatService.resetTransientState()
                                 end
-                            else
-                                CombatService.cleanupIfIdle()
-                                if Config.get("tr_enabled") == true then
-                                    profileCall("train", TrainService.step)
-                                else
-                                    if not TrainService.shouldCombatDumbbellFallback() then
-                                        TrainService.cleanupIfIdle()
+                                local okRep, resRep = profileCall("rep_hunter", RepService.step)
+                                handledRep = okRep and resRep == true
+                            end
+                            wasHandlingRep = handledRep
+                            if not handledRep then
+                                local handledXmas = false
+                                if Config.get("event_xmas_auto_enabled") == true then
+                                    local okEv, evBusy = profileCall("combat", CombatService.stepChristmasEventPilot)
+                                    handledXmas = okEv and evBusy == true
+                                end
+                                if not handledXmas then
+                                    State.isDumbbellMobSync = TrainService.shouldDumbbellFarmMobs()
+                                    local trMode = Config.get("tr_mode")
+                                    local questOverrideActive = Config.get("tr_enabled") == true
+                                        and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
+                                        and Config.get("cb_quest_override") == true
+                                        and CombatService.getQuestMobZoneId() ~= nil
+                                    local mobTakesPriority = (Config.get("tr_enabled") ~= true)
+                                        or (Config.get("cb_prioritize_mob_over_train") == true)
+                                        or questOverrideActive
+                                        or (State.isDumbbellMobSync == true)
+                                    local runningCombat = CombatService.hasActiveWork() and mobTakesPriority
+                                    if runningCombat then
+                                        local okCb, handledCb = profileCall("combat", CombatService.step)
+                                        if Config.get("tr_enabled") == true and ((not okCb) or (handledCb ~= true)) then
+                                            profileCall("train", TrainService.step)
+                                        end
+                                    else
+                                        CombatService.cleanupIfIdle()
+                                        if Config.get("tr_enabled") == true then
+                                            profileCall("train", TrainService.step)
+                                        else
+                                            if not TrainService.shouldCombatDumbbellFallback() then
+                                                TrainService.cleanupIfIdle()
+                                            end
+                                            State.setDoing("Idle", "Idle")
+                                        end
                                     end
-                                    State.setDoing("Idle", "Idle")
+                                    profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
                                 end
                             end
-                            profileCall("concurrent_ms_jf", TrainService.stepConcurrentMsJf)
+                        end)
+                        State.releaseActionLock("action_loop")
+                        if not okAct then
+                            Watcher.recordRuntimeError("action_loop", errAct)
                         end
                     end
                 end

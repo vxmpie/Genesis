@@ -81,6 +81,7 @@ local tsState = {
     crowdOverSince = 0,
     activeHopCandidates = nil,
     activeHopIndex = 0,
+    activeHopCreatedAt = 0,
     activeHopIsCrowd = false,
     activeHopFallbackAttempted = false,
     activeHopFallbackJobId = "",
@@ -107,6 +108,8 @@ local tsState = {
     respawnWalkUntil = 0,
     respawnWalkCount = 0,
     lastKeyLockLogAt = 0,
+    staffAddedConn = nil,
+    flySyncManaged = false,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -170,6 +173,7 @@ local v7State = {
 
 local function resetBtRetreatState()
     btRetreatActive = false
+    State.isBtRetreating = false
     btDeepRetreat = false
     btEmergencyRetreat = false
     btTier1EnteredAt = 0
@@ -223,6 +227,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.wasRetreating = false
         clearBtDutyActiveWindow()
         btDutyState.currentStepLabel = "None"
+        State.activeBtStepLabel = "None"
         btDutyState.nextStepLabel = "None"
         btDutyState.selfHealStepLabel = "None"
         btDutyState.nextStepMinReqBT = 0
@@ -257,6 +262,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         btDutyState.wasRetreating = false
         clearBtDutyActiveWindow()
         btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
+        State.activeBtStepLabel = btDutyState.currentStepLabel
         btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
         btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
         setNextStepNeed(bestStepIdx)
@@ -339,6 +345,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         end
         btDutyState.state = "DUTY-STEPDOWN"
         btDutyState.currentStepLabel = formatBtStepLabel(downStep)
+        State.activeBtStepLabel = btDutyState.currentStepLabel
         btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
         btDutyState.selfHealStepLabel = formatBtStepLabel(downStep)
         setNextStepNeed(downIdx)
@@ -347,6 +354,7 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
 
     btDutyState.state = "DIRECT"
     btDutyState.currentStepLabel = formatBtStepLabel(baseStep)
+    State.activeBtStepLabel = btDutyState.currentStepLabel
     btDutyState.nextStepLabel = formatBtStepLabel(ladder[bestStepIdx + 1])
     btDutyState.selfHealStepLabel = formatBtStepLabel(ladder[math.max(1, bestStepIdx - 1)])
     setNextStepNeed(bestStepIdx)
@@ -675,6 +683,12 @@ local function handleWarnText(txt)
 end
 
 function TrainService.ensureWarnWatcher()
+    if type(tsState.ensureStaffPrewarm) == "function" then
+        tsState.ensureStaffPrewarm()
+    end
+    if type(tsState.syncAirborneFly) == "function" then
+        Movement.setAirborneFlySyncHandler(tsState.syncAirborneFly)
+    end
     if tsState.warnConn then
         return
     end
@@ -786,6 +800,31 @@ local function getLiveBTChainTier()
     end
     local data = State.getClientData()
     return type(data) == "table" and (tonumber(data.EquippedBTWeight or data.BTWeight) or 0) or 0
+end
+
+tsState.syncAirborneFly = function(active)
+    local want = active == true
+    local setFlyingFlag = function(val)
+        _G.Flying = val
+        if type(getrenv) == "function" then
+            local ok, renv = pcall(getrenv)
+            if ok and type(renv) == "table" and type(renv._G) == "table" then
+                renv._G.Flying = val
+            end
+        end
+    end
+    if want then
+        local skills = Registry.getUnlockedSkills()
+        if skills.Fly == true and getLiveBTChainTier() == 0 and appliedChainIdx <= 0 and not isGameFlying() then
+            setFlyingFlag(true)
+            tsState.flySyncManaged = true
+            State.fireRemoteThrottled("sky_fly_sync", 1.0, { "Update_Flying_Status", true })
+        end
+    elseif tsState.flySyncManaged == true then
+        tsState.flySyncManaged = false
+        setFlyingFlag(false)
+        State.fireRemoteThrottled("sky_fly_sync", 1.0, { "Update_Flying_Status", false })
+    end
 end
 
 isBodyChainActive = function()
@@ -2034,12 +2073,13 @@ local function trainBT()
             if (not hum) or hum.Health <= 0 or hum.MaxHealth <= 0 then
                 resetBtRetreatState()
             else
-                local hpPct = (hum.Health / hum.MaxHealth) * 100
+                local hpPct = State.getHpPercent()
                 local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
                 local minHyst = (btMode == "Death-Train") and 10 or 5
                 local returnPct = math.max(retreatPct + minHyst, tonumber(Config.get("tr_bt_hp_return_pct")) or 85)
                 if not btRetreatActive and hpPct <= retreatPct then
                     btRetreatActive = true
+                    State.isBtRetreating = true
                 elseif btRetreatActive and hpPct >= returnPct then
                     resetBtRetreatState()
                 end
@@ -2074,8 +2114,7 @@ local function trainBT()
 
             if btRetreatActive then
             TrainService.unequipDumbbellIfNeeded(false)
-            local hum = State.getHumanoid()
-            local hpPct = (hum and hum.MaxHealth > 0) and ((hum.Health / hum.MaxHealth) * 100) or 100
+            local hpPct = State.getHpPercent()
             local retreatPct = tonumber(Config.get("tr_bt_hp_retreat_pct")) or 35
             local deepPct = math.min(retreatPct - 1, tonumber(Config.get("tr_bt_hp_deep_retreat_pct")) or 25)
             local emergPct = math.min(deepPct - 1, tonumber(Config.get("tr_bt_hp_emergency_pct")) or 15)
@@ -2101,6 +2140,18 @@ local function trainBT()
             else
                 btTier2EnteredAt = 0
             end
+            local function findSafeRetreatStep(startIdx)
+                for idx = startIdx, 1, -1 do
+                    local cand = ladder[idx]
+                    if cand and cand.area then
+                        local cDmg = tonumber(cand.area.damage) or 0
+                        if (not cand.isDeath) and (cDmg <= 0 or bt >= (cDmg * 10)) then
+                            return cand
+                        end
+                    end
+                end
+                return nil
+            end
             local function retreatToSafeBasePool(tierLabel)
                 if getLiveBTChainTier() > 0 or appliedChainIdx > 0 then
                     TrainService.applyBodyChainNow(0, true)
@@ -2120,44 +2171,52 @@ local function trainBT()
             local floorIdx = activeTargetIdx
             if hpPct <= emergPct or btEmergencyRetreat then
                 btEmergencyRetreat = true
-                local emergStep = (floorIdx > 3) and ladder[floorIdx - 3] or nil
+                local emergStep = (floorIdx > 3) and findSafeRetreatStep(floorIdx - 3) or nil
                 local emergDmg = (emergStep and emergStep.area) and (tonumber(emergStep.area.damage) or 0) or 0
                 if emergStep and emergStep.area and (not emergStep.isDeath) and (emergDmg <= 0 or bt >= (emergDmg * 10)) then
                     applyLadderStep(emergStep, true)
                     btDutyState.currentStepLabel = formatBtStepLabel(emergStep)
+                    State.activeBtStepLabel = btDutyState.currentStepLabel
                     State.setDoing(
                         string.format("BT Tier-3 Step-Down (%s + Chain #%s)", emergStep.area.label, tostring(emergStep.chainIdx)),
                         "Train BT"
                     )
                 else
                     btDutyState.currentStepLabel = "Safe Regen"
+                    State.activeBtStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-3 Base Regen")
                 end
             elseif btDeepRetreat or hpPct <= deepPct then
                 btDeepRetreat = true
-                local deepStep = (floorIdx > 2) and ladder[floorIdx - 2] or nil
-                if deepStep and deepStep.area then
+                local deepStep = (floorIdx > 2) and findSafeRetreatStep(floorIdx - 2) or nil
+                local deepDmg = (deepStep and deepStep.area) and (tonumber(deepStep.area.damage) or 0) or 0
+                if deepStep and deepStep.area and (not deepStep.isDeath) and (deepDmg <= 0 or bt >= (deepDmg * 10)) then
                     applyLadderStep(deepStep, true)
                     btDutyState.currentStepLabel = formatBtStepLabel(deepStep)
+                    State.activeBtStepLabel = btDutyState.currentStepLabel
                     State.setDoing(
                         string.format("BT Tier-2 Step-Down (%s + Chain #%s)", deepStep.area.label, tostring(deepStep.chainIdx)),
                         "Train BT"
                     )
                 else
                     btDutyState.currentStepLabel = "Safe Regen"
+                    State.activeBtStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Tier-2 Base Pool")
                 end
             else
-                local retreatStep = (floorIdx > 1) and ladder[floorIdx - 1] or nil
-                if retreatStep and retreatStep.area then
+                local retreatStep = (floorIdx > 1) and findSafeRetreatStep(floorIdx - 1) or nil
+                local retreatDmg = (retreatStep and retreatStep.area) and (tonumber(retreatStep.area.damage) or 0) or 0
+                if retreatStep and retreatStep.area and (not retreatStep.isDeath) and (retreatDmg <= 0 or bt >= (retreatDmg * 10)) then
                     applyLadderStep(retreatStep, false)
                     btDutyState.currentStepLabel = formatBtStepLabel(retreatStep)
+                    State.activeBtStepLabel = btDutyState.currentStepLabel
                     State.setDoing(
                         string.format("BT Step-Down (%s + Chain #%s)", retreatStep.area.label, tostring(retreatStep.chainIdx)),
                         "Train BT"
                     )
                 else
                     btDutyState.currentStepLabel = "Safe Regen"
+                    State.activeBtStepLabel = "Safe Regen"
                     retreatToSafeBasePool("BT Base Regen")
                 end
             end
@@ -2508,14 +2567,29 @@ local function ensureHopInitFailedListener()
             if (not tsState.activeHopCandidates or tsState.activeHopIndex <= 0) and not tsState.activeHopFallbackAttempted then
                 return
             end
+            if State.isDeltaKeyLocked() or (tsState.activeHopCreatedAt > 0 and (os.clock() - tsState.activeHopCreatedAt) > 15.0) then
+                tsState.activeHopCandidates = nil
+                tsState.activeHopIndex = 0
+                tsState.activeHopCreatedAt = 0
+                tsState.activeHopFallbackAttempted = false
+                tsState.activeHopFallbackUntil = 0
+                tsState.activeHopFallbackJobId = ""
+                hopShieldUntil = 0
+                State.isHopShieldActive = false
+                Watcher.recordAction("HOP", State.isDeltaKeyLocked() and "Aborted hop retry (Delta Key-Lock active)" or "Aborted stale hop retry (>15s TTL)")
+                return
+            end
             if tsState.activeHopFallbackAttempted then
                 tsState.activeHopFallbackAttempted = false
                 tsState.activeHopFallbackUntil = 0
                 tsState.activeHopFallbackJobId = ""
                 tsState.activeHopCandidates = nil
                 tsState.activeHopIndex = 0
+                tsState.activeHopCreatedAt = 0
                 hopShieldUntil = 0
+                State.isHopShieldActive = false
                 proxDodgeUntil = 0
+                State.isProxDodgeActive = false
                 proxWaitStartedAt = 0
                 if not tsState.activeHopIsCrowd then
                     Watcher.recordAction("HOP", "Fallback hop failed, resuming farm")
@@ -2533,6 +2607,7 @@ local function ensureHopInitFailedListener()
                 if nextSrv and nextSrv.id then
                     State.markServerVisited(nextSrv.id)
                     hopShieldUntil = os.clock() + 6.0
+                    State.isHopShieldActive = true
                     _G.GenesisIntentionalTeleportAt = os.clock()
                     pcall(function()
                         TeleportService:TeleportToPlaceInstance(game.PlaceId, nextSrv.id, LocalPlayer)
@@ -2542,11 +2617,13 @@ local function ensureHopInitFailedListener()
             end
             tsState.activeHopCandidates = nil
             tsState.activeHopIndex = 0
+            tsState.activeHopCreatedAt = 0
             if not tsState.activeHopIsCrowd then
                 tsState.activeHopFallbackAttempted = true
                 tsState.activeHopFallbackJobId = tostring(game.JobId or "")
                 tsState.activeHopFallbackUntil = os.clock() + 6.0
                 hopShieldUntil = os.clock() + 6.0
+                State.isHopShieldActive = true
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 Watcher.recordAction("HOP", "Candidates exhausted, trying random fallback Teleport")
                 pcall(function()
@@ -2555,6 +2632,7 @@ local function ensureHopInitFailedListener()
                 return
             end
             hopShieldUntil = 0
+            State.isHopShieldActive = false
             if errMsg and #errMsg > 0 then
                 Watcher.recordAction("HOP", "All hop candidates failed: " .. tostring(errMsg))
             end
@@ -2767,6 +2845,7 @@ local function stepPrivateServerFortress()
         return info
     end
     if not privateServerState.rejoinAttempted
+        and not State.isDeltaKeyLocked()
         and _G.GenesisFromTeleport == true
         and Config.get("surv_private_auto_rejoin") == true
         and State.isSaveLoaded()
@@ -2792,6 +2871,7 @@ function TrainService.setProxDodgeHold(durationSec, reason)
     local dur = math.clamp(tonumber(durationSec) or 10.0, 2.0, 60.0)
     local now = os.clock()
     proxDodgeUntil = math.max(proxDodgeUntil, now + dur)
+    State.isProxDodgeActive = true
     if proxWaitStartedAt <= 0 then
         proxWaitStartedAt = now
     end
@@ -2955,6 +3035,7 @@ function TrainService.triggerServerHop(reason, opts)
                 })
                 tsState.activeHopCandidates = selectedList
                 tsState.activeHopIndex = 1
+                tsState.activeHopCreatedAt = os.clock()
                 tsState.activeHopIsCrowd = opts.isCrowdHop == true
                 tsState.activeHopFallbackAttempted = false
                 tsState.activeHopFallbackJobId = ""
@@ -2963,6 +3044,7 @@ function TrainService.triggerServerHop(reason, opts)
                 initiatedTeleport = true
                 tsState.lastHopAt = os.clock()
                 hopShieldUntil = os.clock() + 6.0
+                State.isHopShieldActive = true
                 _G.GenesisIntentionalTeleportAt = os.clock()
                 State.recordHop()
                 pcall(function()
@@ -3522,7 +3604,7 @@ local function stepHumanInputPing()
         return
     end
     local now = os.clock()
-    if now >= tsState.nextInputPingAt and (now - lastInputPingAt) >= 6.0 then
+    if now >= tsState.nextInputPingAt and (now - lastInputPingAt) >= 7.5 then
         lastInputPingAt = now
         tsState.nextInputPingAt = now + math.random(14, 32) + math.random() * 0.9
         State.fireRemote({ "InputPing" })
@@ -3534,7 +3616,7 @@ local function isStaffCached(plr)
         return false, nil
     end
     local uid = plr.UserId
-    if uid == game.CreatorId then
+    if game.CreatorType == Enum.CreatorType.User and uid == game.CreatorId then
         return true, "CreatorId"
     end
     if plr:GetAttribute("IsModerator") == true then
@@ -3551,20 +3633,53 @@ local function isStaffCached(plr)
     if game.CreatorType == Enum.CreatorType.Group and not staffPending[uid] then
         staffPending[uid] = true
         task.spawn(function()
-            local ok, rank = pcall(function()
+            local okRank, rank = pcall(function()
                 return plr:GetRankInGroup(game.CreatorId)
             end)
-            staffCache[uid] = (ok and type(rank) == "number" and rank >= 200) == true
+            local isStaff = (okRank and type(rank) == "number" and rank >= 150) == true
+            if not isStaff then
+                local okRole, role = pcall(function()
+                    return plr:GetRoleInGroup(game.CreatorId)
+                end)
+                if okRole and type(role) == "string" and #role > 0 then
+                    local rLow = string.lower(role)
+                    for _, kw in ipairs({ "mod", "admin", "staff", "dev", "owner", "tester" }) do
+                        if string.find(rLow, kw, 1, true) ~= nil then
+                            isStaff = true
+                            break
+                        end
+                    end
+                end
+            end
+            staffCache[uid] = isStaff
             staffPending[uid] = nil
         end)
     end
     return false, nil
 end
 
+tsState.ensureStaffPrewarm = function()
+    if tsState.staffAddedConn then
+        return
+    end
+    for _, p in ipairs(Players:GetPlayers()) do
+        isStaffCached(p)
+    end
+    local okConn, conn = pcall(function()
+        return Players.PlayerAdded:Connect(function(p)
+            isStaffCached(p)
+        end)
+    end)
+    if okConn and conn then
+        tsState.staffAddedConn = conn
+    end
+end
+
 local function checkAdminGuard()
     if Config.get("surv_admin_guard") ~= true then
         return false
     end
+    tsState.ensureStaffPrewarm()
     for _, plr in ipairs(Players:GetPlayers()) do
         local isStaff, reason = isStaffCached(plr)
         if isStaff then
@@ -3639,13 +3754,14 @@ local function ensureRejoinBlocker()
         end,
     }
     if _G.GenesisSptsRejoinHookInstalled then
+        State.rejoinHookActive = true
         return
     end
     if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" or type(checkcaller) ~= "function" then
+        State.rejoinHookActive = false
         return
     end
-    _G.GenesisSptsRejoinHookInstalled = true
-    pcall(function()
+    local okHook = pcall(function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
             local guard = _G.GenesisSptsRejoinGuard
@@ -3661,6 +3777,8 @@ local function ensureRejoinBlocker()
             return oldNamecall(self, ...)
         end)
     end)
+    _G.GenesisSptsRejoinHookInstalled = okHook == true
+    State.rejoinHookActive = okHook == true
 end
 
 local function stepSptsTimerReset()
@@ -3670,7 +3788,7 @@ local function stepSptsTimerReset()
     end
     tsState.lastSptsTimerResetAt = now
     task.spawn(function()
-        if VirtualInputManager then
+        if State.rejoinHookActive ~= true and VirtualInputManager then
             local okVim = pcall(function()
                 VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
                 task.wait(0.05)
@@ -3931,7 +4049,10 @@ function TrainService.stepSurvival()
         end
     end
 
-    local activeHopHold = (os.clock() < hopShieldUntil) or (isHopping == true and tsState.activeHopIsCrowd ~= true)
+    local nowSurv = os.clock()
+    local activeHopHold = (nowSurv < hopShieldUntil) or (isHopping == true and tsState.activeHopIsCrowd ~= true)
+    State.isHopShieldActive = activeHopHold
+    State.isProxDodgeActive = proxDodgeUntil > 0 and nowSurv < proxDodgeUntil
     if activeHopHold then
         if not Movement.isAtSkyPerch(80) then
             Movement.tpToSkyPerch()
@@ -3943,8 +4064,10 @@ function TrainService.stepSurvival()
         tsState.activeHopFallbackUntil = 0
         tsState.activeHopFallbackAttempted = false
         hopShieldUntil = 0
+        State.isHopShieldActive = false
         isHopping = false
         proxDodgeUntil = 0
+        State.isProxDodgeActive = false
         proxWaitStartedAt = 0
         if tsState.activeHopFallbackJobId ~= "" and tostring(game.JobId or "") == tsState.activeHopFallbackJobId then
             Watcher.recordAction("HOP", "Hop did not complete within 6s, resuming farm")
@@ -3965,7 +4088,12 @@ function TrainService.stepSurvival()
             fallbackMode = "Any Low-Pop",
         })
         if hopped ~= true then
-            proxDodgeUntil = os.clock() + 4.0
+            if State.isDeltaKeyLocked() then
+                proxDodgeUntil = os.clock() + 15.0
+            else
+                proxDodgeUntil = os.clock() + 4.0
+            end
+            State.isProxDodgeActive = true
             if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
         end
         return true
@@ -4232,6 +4360,19 @@ function TrainService.stepConcurrentMsJf()
     end
     local lp = Players.LocalPlayer
     local char = lp and lp.Character
+    if Config.get("surv_strict_stealth") == true then
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not hum or not hrp then
+            return
+        end
+        local grounded = hum.FloorMaterial ~= Enum.Material.Air
+        local horizVel = Vector3.new(hrp.AssemblyLinearVelocity.X, 0, hrp.AssemblyLinearVelocity.Z).Magnitude
+        local movingOrJumping = hum.MoveDirection.Magnitude > 0.05 or horizVel > 1.0 or hum.Jump == true
+        if (not grounded) or (not movingOrJumping) then
+            return
+        end
+    end
     local equippedTool = ""
     if char then
         local tool = char:FindFirstChildOfClass("Tool")
@@ -4274,22 +4415,30 @@ function TrainService.stepConcurrentMsJf()
     local curMs = State.getStat("MS")
     local curJf = State.getStat("JF")
     if doMs then
-        if concurrentMsJfState.lastMs ~= nil and concurrentMsJfState.lastJf ~= nil then
-            if curMs <= concurrentMsJfState.lastMs and curJf <= concurrentMsJfState.lastJf then
+        if concurrentMsJfState.lastMs ~= nil then
+            if curMs <= concurrentMsJfState.lastMs then
                 concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
-                if concurrentMsJfState.zeroStreak >= 5 then
-                    concurrentMsJfState.backoffUntil = now + 30
-                    concurrentMsJfState.zeroStreak = 0
-                    concurrentMsJfState.lastMs = curMs
-                    concurrentMsJfState.lastJf = curJf
-                    return
-                end
             else
                 concurrentMsJfState.zeroStreak = 0
             end
         end
         concurrentMsJfState.lastMs = curMs
+    elseif doJf then
+        if concurrentMsJfState.lastJf ~= nil then
+            if curJf <= concurrentMsJfState.lastJf then
+                concurrentMsJfState.zeroStreak = concurrentMsJfState.zeroStreak + 1
+            else
+                concurrentMsJfState.zeroStreak = 0
+            end
+        end
         concurrentMsJfState.lastJf = curJf
+    end
+    if concurrentMsJfState.zeroStreak >= 5 then
+        concurrentMsJfState.backoffUntil = now + 30
+        concurrentMsJfState.zeroStreak = 0
+        concurrentMsJfState.lastMs = curMs
+        concurrentMsJfState.lastJf = curJf
+        return
     end
     verifyPendingLegWeight()
     ensureDesiredLegWeight()
@@ -4313,6 +4462,7 @@ function TrainService.cleanupIfIdle()
     clearBtDutyActiveWindow()
     btDutyState.stepRates = {}
     btDutyState.currentStepLabel = "None"
+    State.activeBtStepLabel = "None"
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
     btDutyState.nextStepMinReqBT = 0
@@ -4406,8 +4556,17 @@ function TrainService.destroy()
         end)
         tsState.hopInitFailedConn = nil
     end
+    if tsState.staffAddedConn then
+        pcall(function()
+            tsState.staffAddedConn:Disconnect()
+        end)
+        tsState.staffAddedConn = nil
+    end
+    Movement.setAirborneFlySyncHandler(nil)
+    tsState.flySyncManaged = false
     tsState.activeHopCandidates = nil
     tsState.activeHopIndex = 0
+    tsState.activeHopCreatedAt = 0
     tsState.activeHopIsCrowd = false
     tsState.activeHopFallbackAttempted = false
     tsState.activeHopFallbackJobId = ""
@@ -4415,6 +4574,7 @@ function TrainService.destroy()
     tsState.crowdOverSince = 0
     isHopping = false
     hopShieldUntil = 0
+    State.isHopShieldActive = false
     tsState.lastWeightFireAt = 0
     lastConcurrentMsJfAt = 0
     rejoinBlockerInstalled = false
@@ -4436,10 +4596,12 @@ function TrainService.destroy()
     clearBtDutyActiveWindow()
     btDutyState.stepRates = {}
     btDutyState.currentStepLabel = "None"
+    State.activeBtStepLabel = "None"
     btDutyState.nextStepLabel = "None"
     btDutyState.selfHealStepLabel = "None"
     btDutyState.nextStepMinReqBT = 0
     proxDodgeUntil = 0
+    State.isProxDodgeActive = false
     proxWaitStartedAt = 0
     proxLoopCount = 0
     proxLoopWindowStart = 0

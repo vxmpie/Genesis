@@ -37,6 +37,7 @@ local highSignalActions = {}
 local runtimeErrors = {}
 local runtimeErrorLastLogAt = {}
 local lastDumpAt = 0
+local autoDumpInFlight = false
 local perfMetaProvider = nil
 local recoveryHandlers = nil
 local deathForensicsState = {
@@ -61,6 +62,8 @@ local rateWatchdog = {
     softHealAttemptedAt = 0,
     lastHopRecoveryAt = 0,
     hopRecoveryGraceUntil = 0,
+    btStepLabel = "",
+    lastKeyLockLogAt = 0,
     status = "OK",
     currentRatePerSec = 0,
     ratioPct = 100,
@@ -463,6 +466,14 @@ function Watcher.stepRateWatchdog()
         nonTrainReason = "Paused (Quest Dialogue)"
     elseif State.isRollingPack == true then
         nonTrainReason = "Paused (Rolling Pack)"
+    elseif State.isDead == true then
+        nonTrainReason = "Paused (Dead)"
+    elseif State.isProxDodgeActive == true then
+        nonTrainReason = "Paused (Prox Dodge Hold)"
+    elseif State.isHopShieldActive == true then
+        nonTrainReason = "Paused (Hop Shield)"
+    elseif State.isBtRetreating == true then
+        nonTrainReason = "Paused (BT Retreat)"
     end
     if nonTrainReason then
         rateWatchdog.degradedSinceAt = 0
@@ -477,6 +488,7 @@ function Watcher.stepRateWatchdog()
     if activeStat ~= rateWatchdog.stat or sessStart ~= rateWatchdog.sessionStartedAt then
         rateWatchdog.stat = activeStat
         rateWatchdog.sessionStartedAt = sessStart
+        rateWatchdog.btStepLabel = (activeStat == "BT") and tostring(State.activeBtStepLabel or "None") or ""
         rateWatchdog.peakRatePerSec = 0
         rateWatchdog.peakWindow = {}
         rateWatchdog.lastSampleAt = 0
@@ -488,6 +500,21 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.ratioPct = 100
         rateWatchdog.reason = "Warming up"
         return
+    end
+    if activeStat == "BT" then
+        local curBtStep = tostring(State.activeBtStepLabel or "None")
+        if rateWatchdog.btStepLabel ~= "" and curBtStep ~= rateWatchdog.btStepLabel then
+            rateWatchdog.btStepLabel = curBtStep
+            rateWatchdog.peakRatePerSec = 0
+            rateWatchdog.peakWindow = {}
+            rateWatchdog.lastSampleAt = 0
+            rateWatchdog.degradedSinceAt = 0
+            rateWatchdog.stalledSec = 0
+        elseif rateWatchdog.btStepLabel == "" then
+            rateWatchdog.btStepLabel = curBtStep
+        end
+    else
+        rateWatchdog.btStepLabel = ""
     end
 
     local curRate = tonumber(State.getRollingRatePerSec(activeStat, true)) or 0
@@ -642,14 +669,19 @@ function Watcher.stepRateWatchdog()
                     and (now - rateWatchdog.softHealAttemptedAt) >= 180
                     and (rateWatchdog.lastHopRecoveryAt == 0 or (now - rateWatchdog.lastHopRecoveryAt) >= 900)
                 then
-                    rateWatchdog.lastHopRecoveryAt = now
-                    rateWatchdog.softHealAttemptedAt = now
-                    rateWatchdog.hopRecoveryGraceUntil = now + 60
-                    Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
                     if State.isDeltaKeyLocked() == true then
-                        Watcher.recordAction("KEYLOCK", "Skipped Stage-2 Watchdog hop (Delta Key-Lock active)")
-                    elseif recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
-                        task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
+                        if (now - (rateWatchdog.lastKeyLockLogAt or 0)) >= 60 then
+                            rateWatchdog.lastKeyLockLogAt = now
+                            Watcher.recordAction("KEYLOCK", "Skipped Stage-2 Watchdog hop (Delta Key-Lock active)")
+                        end
+                    else
+                        rateWatchdog.lastHopRecoveryAt = now
+                        rateWatchdog.softHealAttemptedAt = now
+                        rateWatchdog.hopRecoveryGraceUntil = now + 60
+                        Watcher.recordAction("WATCHDOG", "Stage-2 Server Hop escalation (stall persisted 180s)")
+                        if recoveryHandlers and type(recoveryHandlers.onServerHop) == "function" then
+                            task.spawn(recoveryHandlers.onServerHop, "Watchdog Stall Escalation")
+                        end
                     end
                 end
             end
@@ -822,6 +854,8 @@ function Watcher.dumpNow()
         evading = State.isEvading,
         hpPct = State.getHpPercent(),
         isDead = State.isDead == true,
+        rejoinHookActive = State.rejoinHookActive == true,
+        strictStealth = Config.get("surv_strict_stealth") == true,
         deltaKey = State.getDeltaKeyStatus(false),
         updateGuard = {
             paused = State.updateGuardPaused == true,
@@ -939,8 +973,12 @@ end
 
 function Watcher.stepAutoDump()
     sampleTrendHistory()
-    if (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
-        Watcher.dumpNow()
+    if (not autoDumpInFlight) and (os.clock() - lastDumpAt) >= AUTO_DUMP_INTERVAL then
+        autoDumpInFlight = true
+        task.spawn(function()
+            pcall(Watcher.dumpNow)
+            autoDumpInFlight = false
+        end)
     end
 end
 

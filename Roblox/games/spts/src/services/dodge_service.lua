@@ -26,6 +26,12 @@ local IGNORED_SPECIAL_VFX = {
     BurnKill = true,
     ReapKill = true,
     GateKill = true,
+    GiftFree = true,
+    CookieFree = true,
+    BiteFree = true,
+    Score = true,
+    Crash = true,
+    Stop = true,
 }
 
 local SPECIAL_HIT_SUBTAGS = {
@@ -88,6 +94,7 @@ local campHoldHandler = nil
 local remoteBindState = {
     remote = nil,
     conn = nil,
+    nutcrackerConn = nil,
     lastEventLogAt = {},
     lastMobName = "None",
 }
@@ -765,13 +772,36 @@ local function hookMob(mob)
             triggerMobMicroBlink(mobHrp.Position, "MobAction:" .. action, false)
         end
     end)
+    local clawConn = mob:GetAttributeChangedSignal("ClawAim"):Connect(function()
+        if Config.get("cb_mob_auto_dodge") ~= true or not isCombatAutomationActive() then
+            return
+        end
+        local clawAim = mob:GetAttribute("ClawAim")
+        if clawAim == nil or clawAim == false or clawAim == "" then
+            return
+        end
+        local mobHum = mob:FindFirstChildOfClass("Humanoid")
+        local mobHrp = mob:FindFirstChild("HumanoidRootPart")
+        local myHrp = State.getHRP()
+        if not (mobHum and mobHum.Health > 0 and mobHrp and myHrp) then
+            return
+        end
+        if isZeroDamageMob(mob) then
+            return
+        end
+        local maxRange = remoteBindState.getEffectiveMobThreatRadius()
+        if (mobHrp.Position - myHrp.Position).Magnitude <= maxRange then
+            remoteBindState.lastMobName = tostring(mob.Name)
+            triggerMobMicroBlink(mobHrp.Position, "ClawAim:" .. tostring(mob.Name), true)
+        end
+    end)
     local ancConn = mob.AncestryChanged:Connect(function(_, parent)
         if not parent and mobConns[mob] then
             disconnectList(mobConns[mob])
             mobConns[mob] = nil
         end
     end)
-    mobConns[mob] = { attrConn, ancConn }
+    mobConns[mob] = { attrConn, clawConn, ancConn }
 end
 
 local function hookMonstersFolder(monsters)
@@ -781,6 +811,65 @@ local function hookMonstersFolder(monsters)
     table.insert(connections, monsters.ChildAdded:Connect(function(mob)
         hookMob(mob)
     end))
+end
+
+function remoteBindState.hookNutcrackerFolder(folder)
+    if remoteBindState.nutcrackerConn then
+        pcall(function()
+            remoteBindState.nutcrackerConn:Disconnect()
+        end)
+        remoteBindState.nutcrackerConn = nil
+    end
+    if not folder then
+        return
+    end
+    local okConn, conn = pcall(function()
+        return folder.ChildAdded:Connect(function(obj)
+            if Config.get("surv_ui_dodge") ~= true and Config.get("surv_auto_counter") ~= true then
+                return
+            end
+            local myHrp = State.getHRP()
+            if not myHrp then
+                return
+            end
+            local part = obj:IsA("BasePart") and obj or obj:FindFirstChildWhichIsA("BasePart", true)
+            if not part then
+                return
+            end
+            local now = os.clock()
+            local distToMe = (part.Position - myHrp.Position).Magnitude
+            local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
+            if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 and not hasEnemyNearby then
+                return
+            end
+            if distToMe <= 24 and hasEnemyNearby then
+                local attacker = resolveProjectileAttacker(part.Position, nil)
+                if attacker ~= LocalPlayer then
+                    tryCounterOrDodgePlayer(attacker, part, "Nutcracker:FX", part.Size.Magnitude)
+                    return
+                end
+            end
+            local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
+            local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
+            table.insert(trackedProjectiles, {
+                obj = obj,
+                part = part,
+                bv = cachedBv,
+                lv = cachedLv,
+                prevPos = part.Position,
+                initSizeMag = part.Size.Magnitude,
+                bornAt = now,
+                fromMob = false,
+                mobPos = nil,
+                mobModel = nil,
+                triggered = false,
+            })
+            ensureHeartbeat()
+        end)
+    end)
+    if okConn and conn then
+        remoteBindState.nutcrackerConn = conn
+    end
 end
 
 local function hookEffectsFolder(effects)
@@ -1080,16 +1169,68 @@ local function handleRemoteClientEvent(...)
                 and not KillLogService.isAllySquadMember(casterPlr)
             then
                 local casterPos = getInstancePos(casterPlr.Character or casterObj)
-                if casterPos and (casterPos - myHrp.Position).Magnitude <= 650 then
-                    if type(Watcher.recordCombatEvent) == "function" then
-                        Watcher.recordCombatEvent("SpecialVFX", {
-                            tag = vfxTag,
-                            sub = subTag,
-                            caster = casterPlr.Name,
-                            dist = math.floor((casterPos - myHrp.Position).Magnitude),
-                        })
+                if casterPos then
+                    local dist = (casterPos - myHrp.Position).Magnitude
+                    if dist <= 650 then
+                        local isThreatHistory = KillLogService.isBlackListed(casterPlr)
+                            or KillLogService.isEnemySquadMember(casterPlr)
+                            or KillLogService.isRevengeTarget(casterPlr)
+                        local aimedAtMe = false
+                        local casterHrp = casterPlr.Character and casterPlr.Character:FindFirstChild("HumanoidRootPart")
+                        if casterHrp and dist > 0.01 then
+                            local toMeUnit = (myHrp.Position - casterHrp.Position).Unit
+                            if casterHrp.CFrame.LookVector:Dot(toMeUnit) >= 0.819 then
+                                aimedAtMe = true
+                            end
+                        end
+                        if dist <= 240 or isThreatHistory or aimedAtMe then
+                            if type(Watcher.recordCombatEvent) == "function" then
+                                Watcher.recordCombatEvent("SpecialVFX", {
+                                    tag = vfxTag,
+                                    sub = subTag,
+                                    caster = casterPlr.Name,
+                                    dist = math.floor(dist),
+                                })
+                            end
+                            tryCounterOrDodgePlayer(casterPlr, nil, "SpecialCast:" .. vfxTag, 0)
+                        end
                     end
-                    tryCounterOrDodgePlayer(casterPlr, nil, "SpecialCast:" .. vfxTag, 0)
+                end
+            end
+            return
+        end
+        if vfxTag == "Nutcracker" and subTag == "Fly" then
+            local payload = (type(args[6]) == "table" and args[6])
+                or (type(args[5]) == "table" and args[5])
+                or nil
+            local isHostileNut = (casterPlr == nil)
+                or (not State.isFriendCached(casterPlr, false) and not KillLogService.isAllySquadMember(casterPlr))
+            if payload and isHostileNut then
+                local fromRaw = payload.From
+                local fromPos = (typeof(fromRaw) == "CFrame" and fromRaw.Position)
+                    or (typeof(fromRaw) == "Vector3" and fromRaw)
+                    or nil
+                local dir = payload.Dir
+                local reach = tonumber(payload.Reach) or 120
+                if fromPos and typeof(dir) == "Vector3" and dir.Magnitude > 0.01 and reach > 0 then
+                    local seg = dir.Unit * reach
+                    local lenSq = seg:Dot(seg)
+                    local t = lenSq > 0 and math.clamp((myHrp.Position - fromPos):Dot(seg) / lenSq, 0, 1) or 0
+                    local closest = fromPos + seg * t
+                    if (myHrp.Position - closest).Magnitude <= 24 then
+                        local attackerPlr = casterPlr or resolveProjectileAttacker(fromPos, dir.Unit)
+                        if attackerPlr ~= LocalPlayer then
+                            if type(Watcher.recordCombatEvent) == "function" then
+                                Watcher.recordCombatEvent("SpecialVFX", {
+                                    tag = vfxTag,
+                                    sub = subTag,
+                                    caster = attackerPlr and attackerPlr.Name or tostring(casterObj or "nil"),
+                                    speed = tonumber(payload.Speed) or 0,
+                                })
+                            end
+                            tryCounterOrDodgePlayer(attackerPlr, nil, "Nutcracker:Fly", 0)
+                        end
+                    end
                 end
             end
             return
@@ -1144,27 +1285,36 @@ local function handleRemoteClientEvent(...)
             return
         end
 
-        if casterPlr
-            and not State.isFriendCached(casterPlr, false)
-            and not KillLogService.isAllySquadMember(casterPlr)
-        then
+        local isHostileCaster = (casterPlr ~= nil)
+            and (not State.isFriendCached(casterPlr, false))
+            and (not KillLogService.isAllySquadMember(casterPlr))
+        if targetMatchesMe and (casterPlr == nil or isHostileCaster) then
+            local attackerPlr = casterPlr or resolveProjectileAttacker(myHrp.Position, nil)
+            if attackerPlr ~= LocalPlayer then
+                tryCounterOrDodgePlayer(attackerPlr, nil, "SpecialVFX:" .. vfxTag, 0)
+            end
+            return
+        end
+        if isHostileCaster then
             local aoeHit = false
-            if not targetMatchesMe then
-                for i = 5, 7 do
-                    local payload = args[i]
-                    if type(payload) == "table" then
-                        local vPos = payload.Floor or payload.Position or payload.Pos or payload.TargetPos or payload.Center or payload.Origin
-                        if typeof(vPos) == "Vector3" then
-                            local rad = (tonumber(payload.Radius or payload.Range or payload.AoE) or 30) + 6
-                            if (vPos - myHrp.Position).Magnitude <= rad then
-                                aoeHit = true
-                                break
-                            end
+            for i = 5, 7 do
+                local payload = args[i]
+                if type(payload) == "table" then
+                    local rawAt = payload.At
+                    local atPos = (typeof(rawAt) == "CFrame" and rawAt.Position)
+                        or (typeof(rawAt) == "Vector3" and rawAt)
+                        or nil
+                    local vPos = payload.Floor or payload.Position or payload.Pos or payload.TargetPos or payload.Center or payload.Origin or atPos
+                    if typeof(vPos) == "Vector3" then
+                        local rad = (tonumber(payload.Radius or payload.Range or payload.AoE) or 30) + 6
+                        if (vPos - myHrp.Position).Magnitude <= rad then
+                            aoeHit = true
+                            break
                         end
                     end
                 end
             end
-            if targetMatchesMe or aoeHit then
+            if aoeHit then
                 tryCounterOrDodgePlayer(casterPlr, nil, "SpecialVFX:" .. vfxTag, 0)
             end
         end
@@ -1317,11 +1467,17 @@ function DodgeService.init()
     if effects then
         hookEffectsFolder(effects)
     end
+    local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
+    if nutFx then
+        remoteBindState.hookNutcrackerFolder(nutFx)
+    end
     table.insert(connections, Workspace.ChildAdded:Connect(function(child)
         if child.Name == "Monsters" then
             hookMonstersFolder(child)
         elseif child.Name == "Effects" then
             hookEffectsFolder(child)
+        elseif child.Name == "XMAS_Nutcracker_FX" then
+            remoteBindState.hookNutcrackerFolder(child)
         elseif string.sub(child.Name, 1, 14) == "SoulAttackBeam" then
             handleSoulAttackBeam(child)
         elseif child:IsA("Explosion") then
@@ -1377,7 +1533,20 @@ function DodgeService.step()
     end
     if now >= dodgeReturnAt or now >= dodgeHardCapAt then
         local retCf = savedReturnCFrame
-        local threatStillCamping = retCf and select(1, KillLogService.hasNearbyThreatPlayer(retCf.Position, 160)) or false
+        local campCheckRadius = 160
+        local lr = tostring(lastReason or "")
+        if string.find(lr, "SpecialVFX", 1, true)
+            or string.find(lr, "SpecialCast", 1, true)
+            or string.find(lr, "SoulBeam", 1, true)
+            or string.find(lr, "SoulAttackBeam", 1, true)
+            or string.find(lr, "Reap", 1, true)
+            or string.find(lr, "Gift", 1, true)
+            or string.find(lr, "Nutcracker", 1, true)
+            or string.find(lr, "HellGate", 1, true)
+        then
+            campCheckRadius = 620
+        end
+        local threatStillCamping = retCf and select(1, KillLogService.hasNearbyThreatPlayer(retCf.Position, campCheckRadius)) or false
         if threatStillCamping then
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
@@ -1476,6 +1645,12 @@ function DodgeService.destroy()
             remoteBindState.conn:Disconnect()
         end)
         remoteBindState.conn = nil
+    end
+    if remoteBindState.nutcrackerConn then
+        pcall(function()
+            remoteBindState.nutcrackerConn:Disconnect()
+        end)
+        remoteBindState.nutcrackerConn = nil
     end
     remoteBindState.remote = nil
     remoteBindState.lastMobName = "None"

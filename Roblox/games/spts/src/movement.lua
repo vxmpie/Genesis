@@ -14,7 +14,7 @@ local BOUNDS_CACHE_TTL = 30.0
 local BASE_WORLD_BOUNDS = {
     minX = -3800,
     maxX = 1800,
-    minY = 200,
+    minY = -100,
     maxY = 15750,
     minZ = -3300,
     maxZ = 2300,
@@ -30,6 +30,54 @@ local noclipOriginalCollide = {}
 local cachedBounds = nil
 local cachedBoundsAt = 0
 local lastNativeSkillTpAt = 0
+local airborneFlySyncHandler = nil
+local lastAirborneFlyActive = false
+
+local function getSafeFloorY()
+    local fpdh = tonumber(Workspace.FallenPartsDestroyHeight)
+    if not fpdh or fpdh ~= fpdh then
+        fpdh = -500
+    end
+    return fpdh + 25
+end
+
+local function notifyAirborneFlySync(active)
+    local want = active == true
+    if want == lastAirborneFlyActive then
+        return
+    end
+    lastAirborneFlyActive = want
+    if type(airborneFlySyncHandler) == "function" then
+        pcall(airborneFlySyncHandler, want)
+    end
+end
+
+local function computeMaxNativeSkillTpRange(ms)
+    local baseRange = 0
+    if ms >= 10e6 then
+        baseRange = 1850
+    elseif ms >= 1e6 then
+        baseRange = 920
+    elseif ms >= 100e3 then
+        baseRange = 95
+    else
+        return 0
+    end
+    local eqW = 0
+    local okW, wVal = pcall(State.getServerMovementStats)
+    if okW and type(wVal) == "number" then
+        eqW = wVal
+    end
+    local weightScale = 1.0
+    if eqW > 0 then
+        weightScale = math.max(0.25, 1.0 / (1.0 + (eqW * 0.25)))
+    end
+    return baseRange * weightScale * 0.90
+end
+
+function Movement.setAirborneFlySyncHandler(fn)
+    airborneFlySyncHandler = type(fn) == "function" and fn or nil
+end
 
 -- --- Noclip Management ---
 function Movement.setNoclip(enabled)
@@ -120,6 +168,7 @@ function Movement.hideSkyPad()
             skyPad.Parent = nil
         end)
     end
+    notifyAirborneFlySync(false)
 end
 
 -- --- Dynamic World Bounds & Sky Perch ---
@@ -142,8 +191,9 @@ local function expandBoundsWithPos(bounds, pos)
     if pos.Y + 500 > bounds.maxY then
         bounds.maxY = pos.Y + 500
     end
-    if pos.Y >= 120 and (pos.Y - 20) < bounds.minY then
-        bounds.minY = math.max(120, pos.Y - 20)
+    local floorY = getSafeFloorY()
+    if pos.Y >= floorY and (pos.Y - 20) < bounds.minY then
+        bounds.minY = math.max(floorY, pos.Y - 20)
     end
 end
 
@@ -209,7 +259,8 @@ function Movement.clampToWorldBounds(cf, allowLowY)
     end
     local pos = cf.Position
     local bounds = Movement.getWorldBounds()
-    local minY = allowLowY and 120 or bounds.minY
+    local floorY = getSafeFloorY()
+    local minY = math.max(floorY, allowLowY and floorY or bounds.minY)
     local cx = math.clamp(pos.X, bounds.minX, bounds.maxX)
     local cy = math.clamp(pos.Y, minY, bounds.maxY)
     local cz = math.clamp(pos.Z, bounds.minZ, bounds.maxZ)
@@ -231,18 +282,23 @@ function Movement.tpTo(targetCFrame, opts)
     if useSky then
         local pad = ensureSkyPad()
         pad.CFrame = CFrame.new(safeCf.Position - Vector3.new(0, 3.4, 0))
+        notifyAirborneFlySync(true)
     else
         Movement.hideSkyPad()
     end
 
     local dist = (hrp.Position - safeCf.Position).Magnitude
     local now = os.clock()
+    local ms = State.getStat("MS")
+    local maxNativeRange = computeMaxNativeSkillTpRange(ms)
     local nativeCd = State.hasFastSkillSpeed() and 0.45 or 0.95
     local canNativeTp = Config.get("surv_native_skill_tp") == true
         and type(opts) == "table"
         and opts.allowNativeSkillTp == true
         and dist >= 80
-        and State.getStat("MS") >= 10000
+        and maxNativeRange > 0
+        and dist <= maxNativeRange
+        and ms >= 100e3
         and State.getStat("MainQuestNo") >= 9
         and not State.isSoulAttacking
         and not State.isKillingIntentActive
@@ -250,7 +306,10 @@ function Movement.tpTo(targetCFrame, opts)
 
     if canNativeTp then
         lastNativeSkillTpAt = now
-        State.fireRemote({ "Skill_Teleport", safeCf.Position, true })
+        local tpPayload = useSky
+            and { "Skill_Teleport", safeCf.Position, true }
+            or { "Skill_Teleport", safeCf.Position }
+        State.fireRemote(tpPayload, { priority = true })
         if opts.nonBlocking ~= true then
             task.wait(0.06)
         end
@@ -323,9 +382,10 @@ function Movement.recoverFromFling()
         return false
     end
     local bounds = Movement.getWorldBounds()
+    local floorY = getSafeFloorY()
     if hrp.AssemblyLinearVelocity.Magnitude > 300
         or hrp.Position.Y > (bounds.maxY + 250)
-        or hrp.Position.Y < math.min(100, bounds.minY - 100)
+        or hrp.Position.Y < math.max(floorY, math.min(100, bounds.minY - 100))
     then
         pcall(function()
             hrp.AssemblyLinearVelocity = Vector3.zero
@@ -378,6 +438,8 @@ function Movement.cleanup()
     Movement.setNoclip(false)
     Movement.invalidateBoundsCache()
     lastNativeSkillTpAt = 0
+    notifyAirborneFlySync(false)
+    airborneFlySyncHandler = nil
     if skyPad then
         pcall(function()
             skyPad:Destroy()

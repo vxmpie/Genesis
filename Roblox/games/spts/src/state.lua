@@ -58,6 +58,11 @@ local State = {
     isRollingPack = false,
     uiDodgeHopRequested = false,
     uiDodgeHopReason = nil,
+    rejoinHookActive = false,
+    isProxDodgeActive = false,
+    isHopShieldActive = false,
+    isBtRetreating = false,
+    activeBtStepLabel = "None",
     lastPreWarpAt = 0,
     lastPreWarpFromZone = nil,
     lastFarmAnchor = nil,
@@ -82,6 +87,21 @@ local activeDiedConn = nil
 local deathTimestamps = {}
 local cachedRemote = nil
 local remoteCooldowns = {}
+local remoteRateState = {
+    windowSec = 1.0,
+    maxPerSec = 24,
+    timestamps = {},
+    priority = {
+        Skill_Invisible = true,
+        Skill_Teleport = true,
+        BTWeight_Request = true,
+        EquipWeight_Request = true,
+    },
+}
+local actionLockState = {
+    owner = nil,
+    expiresAt = 0,
+}
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
 local cachedGuiStats = {}
@@ -1610,16 +1630,75 @@ function State.getRemote()
     return cachedRemote
 end
 
-function State.fireRemote(payload)
+function State.acquireActionLock(owner, ttlSec)
+    local key = tostring(owner or "")
+    if #key == 0 then
+        return false
+    end
+    local now = os.clock()
+    if actionLockState.owner ~= nil and actionLockState.owner ~= key and now < actionLockState.expiresAt then
+        return false
+    end
+    actionLockState.owner = key
+    actionLockState.expiresAt = now + math.max(0.1, tonumber(ttlSec) or 5.0)
+    return true
+end
+
+function State.releaseActionLock(owner)
+    local key = tostring(owner or "")
+    if actionLockState.owner == key or #key == 0 then
+        actionLockState.owner = nil
+        actionLockState.expiresAt = 0
+        return true
+    end
+    return false
+end
+
+function State.isActionLockedByOther(owner)
+    local key = tostring(owner or "")
+    local now = os.clock()
+    if actionLockState.owner == nil then
+        return false
+    end
+    if now >= actionLockState.expiresAt then
+        actionLockState.owner = nil
+        actionLockState.expiresAt = 0
+        return false
+    end
+    return actionLockState.owner ~= key
+end
+
+function State.fireRemote(payload, opts)
     local remote = State.getRemote()
     if not remote then
         return false, "RemoteEvent not found"
+    end
+    local now = os.clock()
+    local cutoff = now - remoteRateState.windowSec
+    local timestamps = remoteRateState.timestamps
+    local writeIdx = 1
+    for readIdx = 1, #timestamps do
+        local ts = timestamps[readIdx]
+        if ts >= cutoff then
+            timestamps[writeIdx] = ts
+            writeIdx = writeIdx + 1
+        end
+    end
+    for i = writeIdx, #timestamps do
+        timestamps[i] = nil
+    end
+    local remoteTag = type(payload) == "table" and payload[1] or nil
+    local isPriority = (type(opts) == "table" and opts.priority == true)
+        or (remoteTag ~= nil and remoteRateState.priority[remoteTag] == true)
+    if (not isPriority) and #timestamps >= remoteRateState.maxPerSec then
+        return false, "rate_limited"
     end
     local ok, err = pcall(function()
         remote:FireServer(payload)
     end)
     if ok then
         State.remoteCount = State.remoteCount + 1
+        table.insert(timestamps, now)
     end
     return ok, err
 end
@@ -2372,6 +2451,11 @@ function State.init()
     State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
+    State.rejoinHookActive = false
+    State.isProxDodgeActive = false
+    State.isHopShieldActive = false
+    State.isBtRetreating = false
+    State.activeBtStepLabel = "None"
     State.lastSelfProjectileAt = 0
     State.mobKills = 0
     State.repKills = 0
@@ -2384,6 +2468,9 @@ function State.init()
     State.loadVisitedServers()
     deathTimestamps = {}
     remoteCooldowns = {}
+    remoteRateState.timestamps = {}
+    actionLockState.owner = nil
+    actionLockState.expiresAt = 0
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}
@@ -2468,6 +2555,11 @@ function State.destroy()
     State.questTalkTarget = nil
     State.uiDodgeHopRequested = false
     State.uiDodgeHopReason = nil
+    State.rejoinHookActive = false
+    State.isProxDodgeActive = false
+    State.isHopShieldActive = false
+    State.isBtRetreating = false
+    State.activeBtStepLabel = "None"
     State.lastPreWarpAt = 0
     State.lastPreWarpFromZone = nil
     if activeDiedConn then
@@ -2485,6 +2577,9 @@ function State.destroy()
     mirroredData = {}
     mirroredSkins = {}
     remoteCooldowns = {}
+    remoteRateState.timestamps = {}
+    actionLockState.owner = nil
+    actionLockState.expiresAt = 0
     friendCache = {}
     friendPending = {}
     friendRetryAt = {}

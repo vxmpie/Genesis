@@ -95,7 +95,8 @@ local DEFAULTS = {
     surv_human_input_ping = true,
     surv_block_game_rejoin = true,
     surv_admin_guard = true,
-    surv_admin_action = "Pause & Alert",
+    surv_admin_action = "Server Hop",
+    surv_strict_stealth = true,
     surv_threat_alert_action = "Alert Only",
     surv_f2p_guard = true,
     squad_prevent_ally_dmg = true,
@@ -219,6 +220,7 @@ local DEFAULTS = {
     _v7_blitz_prune_migrated = false,
     _v796_no_safezone_trap_migrated = true,
     _v797_hp_retreat_migrated = true,
+    _v800_stealth_defaults_migrated = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -382,6 +384,14 @@ function Config.load()
             values.cb_hp_retreat_mode = "Sky Perch (In-Bounds)"
         end
         values._v797_hp_retreat_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v800_stealth_defaults_migrated ~= true then
+        if values.surv_admin_action == "Pause & Alert" then
+            values.surv_admin_action = "Server Hop"
+        end
+        values._v800_stealth_defaults_migrated = true
         dirty = true
         lastChangeAt = os.clock()
     end

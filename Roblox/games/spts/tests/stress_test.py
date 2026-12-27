@@ -512,7 +512,7 @@ def test_spts_contracts() -> None:
         "Contract v4.4: TrainService implements humanized InputPing, Admin/Mod Guard, & 4 FX settings",
         '{ "InputPing" }' in train_src
         and "math.random(14, 32)" in train_src
-        and '(now - lastInputPingAt) >= 6.0' in train_src
+        and '(now - lastInputPingAt) >= 7.5' in train_src
         and 'Config.get("surv_human_input_ping")' in train_src
         and "CST_Admin_FF" in train_src
         and "GetRankInGroup" in train_src
@@ -528,7 +528,7 @@ def test_spts_contracts() -> None:
         "Contract v4.4: config.lua and ui.lua expose surv_human_input_ping, surv_admin_guard, & surv_admin_action",
         "surv_human_input_ping = true" in cfg_src
         and "surv_admin_guard = true" in cfg_src
-        and 'surv_admin_action = "Pause & Alert"' in cfg_src
+        and 'surv_admin_action = "Server Hop"' in cfg_src
         and '"surv_human_input_ping"' in ui_src
         and '"surv_admin_guard"' in ui_src
         and '"surv_admin_action"' in ui_src
@@ -901,7 +901,7 @@ def test_spts_contracts() -> None:
         and "uiDodgeHopRequested" in dodge_src
         and 'Config.get("cb_hover_height")' in dodge_src
         and 'triggerPlayerSkyBlink(threatPart, "Unknown", reason)' in dodge_src
-        and "local activeHopHold = (os.clock() < hopShieldUntil) or (isHopping == true and tsState.activeHopIsCrowd ~= true)" in train_src
+        and "local activeHopHold = (nowSurv < hopShieldUntil) or (isHopping == true and tsState.activeHopIsCrowd ~= true)" in train_src
         and "if State.uiDodgeHopRequested == true then" in train_src
         and "criticalBackstop" in train_src
         and "Skipped return spot (player nearby)" in train_src
@@ -1928,7 +1928,7 @@ def test_phase3_sovereign_command_layer() -> None:
     check(
         "Async Hop Shield & UI Dodge Escape contracts",
         "hopShieldUntil = os.clock() + 6.0" in hop_fn
-        and "os.clock() < hopShieldUntil" in surv_fn
+        and ("os.clock() < hopShieldUntil" in surv_fn or "nowSurv < hopShieldUntil" in surv_fn)
         and "isCrowdHop = false" in ui_hop_block
         and 'fallbackMode = "Any Low-Pop"' in ui_hop_block
         and "proxDodgeUntil = os.clock() + 4.0" in ui_hop_block,
@@ -3325,9 +3325,9 @@ def test_v5_9_4_direct_minreq_bt_and_special_dialog_contracts() -> None:
         'reqBT = (btMode == "Death-Train") and minReqBT or safeReqBT' in bt_block
         and "resolveBtDutyCycleStep(" in bt_block
         and "DUTY-STEPDOWN" in duty_block
-        and "ladder[floorIdx - 3]" in bt_block
-        and "ladder[floorIdx - 2]" in bt_block
-        and "ladder[floorIdx - 1]" in bt_block,
+        and "findSafeRetreatStep(floorIdx - 3)" in bt_block
+        and "findSafeRetreatStep(floorIdx - 2)" in bt_block
+        and "findSafeRetreatStep(floorIdx - 1)" in bt_block,
     )
     check(
         "v5.9.4 SpecialNpc Dialog Pacing & Started Quest Targets: no 0.06s spam, 20s deadline, q.started bypasses empty activeEvents",
@@ -4294,7 +4294,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "dist <= 16" in atk_block
         and "SpecialCastOk" in rep_src
         and "SpecialCooldownWarn" in rep_src
-        and "if not wasHandlingRep then\n                            CombatService.resetTransientState()" in init_src
+        and re.search(r"if not wasHandlingRep then\s+CombatService\.resetTransientState\(\)", init_src) is not None
         and "DodgeService.setCampHoldHandler(" in init_src,
     )
 
@@ -4902,7 +4902,7 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
         and "local dmgAmount = tonumber(args[2]) or 0" in remote_fn
         and "local iconId = tonumber(args[4]) or 0" in remote_fn
         and "2429890961" in remote_fn and "2429890438" in remote_fn
-        and "Magnitude <= 650" in remote_fn
+        and ("Magnitude <= 650" in remote_fn or "dist <= 650" in remote_fn)
         and "Gate = true" in dodge_src and "Awaken = true" in dodge_src and "HellfireChain = true" in dodge_src
         and "args[6]" in remote_fn and "args[5]" in remote_fn
         and 'elseif evt == "CreateNPCDamage" then' in remote_fn
@@ -6243,7 +6243,7 @@ def test_v7_9_0_sovereign_apex_and_v1590_compat() -> None:
         "v7.9.2 Dodge: getEffectiveMobThreatRadius (>=185) at all 3 sites & elevated MobBeam dodge",
         "function remoteBindState.getEffectiveMobThreatRadius()" in dodge_src
         and "return math.max(250, hoverH + 220)" in dodge_src
-        and dodge_src.count("remoteBindState.getEffectiveMobThreatRadius()") == 4
+        and dodge_src.count("remoteBindState.getEffectiveMobThreatRadius()") == 5
         and 'local maxRange = math.max(60,' not in dodge_src
         and 'local hoverMobRad = math.max(60,' not in dodge_src
         and "math.max(myPos.Y + 20, ty + 210)" in dodge_src
@@ -7339,6 +7339,197 @@ def test_v7_9_9_safe_dual_perch_and_upgrade_anchor() -> None:
     )
 
 
+def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    mov_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+    init_src = (SPTS_SRC / "init.lua").read_text(encoding="utf-8")
+
+    # 1. Config defaults and migration
+    load_fn = cfg_src.split("function Config.load()", 1)[1].split("function Config.save()", 1)[0]
+    check(
+        "v8.0 Wave 1 Config: strict stealth default, Server Hop admin default, & migration",
+        "surv_strict_stealth = true" in cfg_src
+        and "_v800_stealth_defaults_migrated = true" in cfg_src
+        and 'surv_admin_action = "Server Hop"' in cfg_src
+        and "decoded._v800_stealth_defaults_migrated ~= true" in load_fn
+        and 'values.surv_admin_action == "Pause & Alert"' in load_fn
+        and 'values.surv_admin_action = "Server Hop"' in load_fn,
+    )
+
+    # 2. State rate tracker, action lock mutex, & rejoinHookActive
+    fire_fn = state_src.split("function State.fireRemote(", 1)[1].split("function State.fireRemoteThrottled(", 1)[0]
+    check(
+        "v8.0 Wave 1 State: rolling 24/s rate tracker w/ priority bypass, action lock, & rejoinHookActive",
+        "maxPerSec = 24" in state_src
+        and "windowSec = 1.0" in state_src
+        and "Skill_Invisible = true" in state_src
+        and "Skill_Teleport = true" in state_src
+        and "BTWeight_Request = true" in state_src
+        and "EquipWeight_Request = true" in state_src
+        and "function State.fireRemote(payload, opts)" in state_src
+        and "opts.priority == true" in fire_fn
+        and '"rate_limited"' in fire_fn
+        and "function State.acquireActionLock(" in state_src
+        and "function State.releaseActionLock(" in state_src
+        and "function State.isActionLockedByOther(" in state_src
+        and "rejoinHookActive = false" in state_src,
+    )
+
+    # 3. Movement Skill_Teleport bounds, Fly sync hook, & low-Y relaxation
+    tp_fn = mov_src.split("function Movement.tpTo(", 1)[1].split("function Movement.hoverAbove(", 1)[0]
+    clamp_fn = mov_src.split("function Movement.clampToWorldBounds(", 1)[1].split("function Movement.tpTo(", 1)[0]
+    min_y_match = re.search(r"minY\s*=\s*(-?\d+)", mov_src)
+    min_y_val = int(min_y_match.group(1)) if min_y_match else 999
+    check(
+        "v8.0 Wave 1 Movement: Skill_Teleport MS/weight bounds, 2-vs-3 arg, Fly sync, & FallenPartsDestroyHeight+25",
+        min_y_val < 120
+        and "FallenPartsDestroyHeight" in mov_src
+        and "fpdh + 25" in mov_src
+        and "math.max(floorY," in clamp_fn
+        and "local function computeMaxNativeSkillTpRange(ms)" in mov_src
+        and "baseRange = 1850" in mov_src
+        and "baseRange = 920" in mov_src
+        and "baseRange = 95" in mov_src
+        and "* 0.90" in mov_src
+        and "dist <= maxNativeRange" in tp_fn
+        and '{ "Skill_Teleport", safeCf.Position, true }' in tp_fn
+        and '{ "Skill_Teleport", safeCf.Position }' in tp_fn
+        and "function Movement.setAirborneFlySyncHandler(fn)" in mov_src
+        and "notifyAirborneFlySync(true)" in tp_fn
+        and "notifyAirborneFlySync(false)" in mov_src,
+        f"minY={min_y_val}",
+    )
+
+    # 4. DodgeService Nutcracker, IGNORED_SPECIAL_VFX, Cast cone, 620 camp radius, ClawAim
+    ign_block = dodge_src.split("local IGNORED_SPECIAL_VFX = {", 1)[1].split("}", 1)[0]
+    vfx_block = dodge_src.split('elseif evt == "SpecialVFX" then', 1)[1].split("local function bindCharacterHealth(", 1)[0]
+    hook_mob_fn = dodge_src.split("local function hookMob(", 1)[1].split("local function hookMonstersFolder(", 1)[0]
+    dodge_step_fn = dodge_src.split("function DodgeService.step()", 1)[1].split("function DodgeService.isDodging()", 1)[0]
+    dodge_destroy_fn = dodge_src.split("function DodgeService.destroy()", 1)[1]
+    dodge_top_locals = sum(
+        1 for line in dodge_src.splitlines()
+        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
+    )
+    check(
+        "v8.0 Wave 1 DodgeService: Nutcracker.Fly, FX hook, ignored tags, nil-caster At, Cast cone, 620 camp, & ClawAim",
+        dodge_top_locals == 59
+        and all(f"{tag} = true" in ign_block for tag in ("GiftFree", "CookieFree", "BiteFree", "Score", "Crash", "Stop"))
+        and 'vfxTag == "Nutcracker" and subTag == "Fly"' in vfx_block
+        and "payload.From" in vfx_block
+        and "payload.Dir" in vfx_block
+        and "payload.Reach" in vfx_block
+        and "<= 24" in vfx_block
+        and '"XMAS_Nutcracker_FX"' in dodge_src
+        and "remoteBindState.nutcrackerConn:Disconnect()" in dodge_destroy_fn
+        and "targetMatchesMe and (casterPlr == nil or isHostileCaster)" in vfx_block
+        and "typeof(rawAt) == \"CFrame\"" in vfx_block
+        and "dist <= 240 or isThreatHistory or aimedAtMe" in vfx_block
+        and "0.819" in vfx_block
+        and "campCheckRadius = 620" in dodge_step_fn
+        and '"Nutcracker"' in dodge_step_fn
+        and '"HellGate"' in dodge_step_fn
+        and 'GetAttributeChangedSignal("ClawAim")' in hook_mob_fn,
+        f"dodge_top_locals={dodge_top_locals}",
+    )
+
+    # 5. TrainService Wave 1 contracts and strict +0 top-level locals (<= 141)
+    train_top_locals = sum(
+        1 for line in train_src.splitlines()
+        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
+    )
+    train_bt_fn = train_src.split("local function trainBT()", 1)[1].split("local function trainPP()", 1)[0]
+    staff_fn = train_src.split("local function isStaffCached(", 1)[1].split("local function checkAdminGuard(", 1)[0]
+    rejoin_fn = train_src.split("local function ensureRejoinBlocker()", 1)[1].split("local function stepSptsTimerReset()", 1)[0]
+    reset_timer_fn = train_src.split("local function stepSptsTimerReset()", 1)[1].split("local function checkKillLogThreat()", 1)[0]
+    input_ping_fn = train_src.split("local function stepHumanInputPing()", 1)[1].split("local function isStaffCached(", 1)[0]
+    conc_fn = train_src.split("function TrainService.stepConcurrentMsJf()", 1)[1].split("function TrainService.cleanupIfIdle()", 1)[0]
+    fortress_fn = train_src.split("local function stepPrivateServerFortress()", 1)[1].split("function TrainService.setProxDodgeHold(", 1)[0]
+    init_fail_fn = train_src.split("local function ensureHopInitFailedListener()", 1)[1].split("local function fetchPublicServersPage(", 1)[0] if "local function fetchPublicServersPage(" in train_src else train_src.split("local function ensureHopInitFailedListener()", 1)[1][:3000]
+    surv_fn = train_src.split("function TrainService.stepSurvival()", 1)[1].split("function TrainService.isConcurrentMsJfBlocked()", 1)[0]
+    check(
+        "v8.0 Wave 1 TrainService: HP%, retreat lethality, staff roles/prewarm, rejoinHookActive, stealth MS/JF, Key-Lock, & Fly sync",
+        train_top_locals <= 141
+        and "(hum.Health / hum.MaxHealth) * 100" not in train_bt_fn
+        and "State.getHpPercent()" in train_bt_fn
+        and "local function findSafeRetreatStep(startIdx)" in train_bt_fn
+        and "deepStep and deepStep.area and (not deepStep.isDeath)" in train_bt_fn
+        and "retreatStep and retreatStep.area and (not retreatStep.isDeath)" in train_bt_fn
+        and "game.CreatorType == Enum.CreatorType.User and uid == game.CreatorId" in staff_fn
+        and "rank >= 150" in staff_fn
+        and "GetRoleInGroup" in staff_fn
+        and "Players.PlayerAdded:Connect" in staff_fn
+        and "State.rejoinHookActive = okHook == true" in rejoin_fn
+        and "State.rejoinHookActive ~= true and VirtualInputManager" in reset_timer_fn
+        and "(now - lastInputPingAt) >= 7.5" in input_ping_fn
+        and 'Config.get("surv_strict_stealth") == true' in conc_fn
+        and "elseif doJf then\n        if concurrentMsJfState.lastJf ~= nil" in conc_fn
+        and "not State.isDeltaKeyLocked()" in fortress_fn
+        and "State.isDeltaKeyLocked()" in init_fail_fn
+        and "activeHopCreatedAt > 0 and (os.clock() - tsState.activeHopCreatedAt) > 15.0" in init_fail_fn
+        and "proxDodgeUntil = os.clock() + 15.0" in surv_fn
+        and "Movement.setAirborneFlySyncHandler(tsState.syncAirborneFly)" in train_src
+        and '"Update_Flying_Status"' in train_src,
+        f"train_top_locals={train_top_locals}",
+    )
+
+    # 6. PerfService weak-key tables, PlayerRemoving prune, aura container guard, & <= 99 top-level locals
+    perf_top_locals = sum(
+        1 for line in perf_src.splitlines()
+        if re.match(r"^local\s+(?:function\s+)?[A-Za-z_]", line)
+    )
+    sweep_fn = perf_src.split("local function sweepEffectExpiryQueue(now)", 1)[1].split("local function sweepDropConnQueue(", 1)[0]
+    purge_fn = perf_src.split("function PerfService.purgeRuntimeGarbage()", 1)[1].split("function PerfService.init()", 1)[0]
+    check(
+        "v8.0 Wave 1 PerfService: weak-key tables, prune hooks, player-aura guard, & <= 99 locals",
+        perf_top_locals <= 99
+        and 'disabledRankFx = setmetatable({}, { __mode = "k" })' in perf_src
+        and 'disabledGradients = setmetatable({}, { __mode = "k" })' in perf_src
+        and "for fx in pairs(cpuKillState.disabledRankFx) do" in purge_fn
+        and "for grad in pairs(cpuKillState.disabledGradients) do" in purge_fn
+        and "isActivePlayerAuraOrSkill(" in sweep_fn,
+        f"perf_top_locals={perf_top_locals}",
+    )
+
+    # 7. Watcher & init.lua + acyclic require guard
+    wd_fn = watcher_src.split("function Watcher.stepRateWatchdog()", 1)[1].split("function Watcher.dumpNow()", 1)[0]
+    dump_fn = watcher_src.split("function Watcher.dumpNow()", 1)[1].split("local function sampleTrendHistory()", 1)[0]
+    auto_dump_fn = watcher_src.split("function Watcher.stepAutoDump()", 1)[1].split("function Watcher.runSelfTest(", 1)[0]
+    kl_skip_block = wd_fn.split("if State.isDeltaKeyLocked() == true then", 1)[1].split("else", 1)[0]
+    top_requires = {
+        "watcher": re.findall(r'^local\s+\w+\s*=\s*require\(["\']([^"\']+)["\']\)', watcher_src, re.M),
+        "movement": re.findall(r'^local\s+\w+\s*=\s*require\(["\']([^"\']+)["\']\)', mov_src, re.M),
+    }
+    check(
+        "v8.0 Wave 1 Watcher & init: stall pauses, Key-Lock non-overwrite, async dumpNow, action locks, & acyclic requires",
+        "State.isDead == true" in wd_fn
+        and "State.isProxDodgeActive == true" in wd_fn
+        and "State.isHopShieldActive == true" in wd_fn
+        and "State.isBtRetreating == true" in wd_fn
+        and "rateWatchdog.btStepLabel" in wd_fn
+        and "rateWatchdog.lastHopRecoveryAt = now" not in kl_skip_block
+        and "rateWatchdog.softHealAttemptedAt = now" not in kl_skip_block
+        and "rateWatchdog.hopRecoveryGraceUntil = now + 60" not in kl_skip_block
+        and "rejoinHookActive = State.rejoinHookActive == true" in dump_fn
+        and 'strictStealth = Config.get("surv_strict_stealth") == true' in dump_fn
+        and "autoDumpInFlight" in auto_dump_fn
+        and "task.spawn(" in auto_dump_fn
+        and 'State.acquireActionLock("soft_heal"' in init_src
+        and 'State.isActionLockedByOther("quest_auto")' in init_src
+        and 'State.acquireActionLock("quest_auto"' in init_src
+        and 'State.isActionLockedByOther("action_loop")' in init_src
+        and 'State.acquireActionLock("action_loop"' in init_src
+        and "services/train_service" not in top_requires["watcher"]
+        and "services/dodge_service" not in top_requires["watcher"]
+        and "services/train_service" not in top_requires["movement"]
+        and "services/dodge_service" not in top_requires["movement"],
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v7.9.9 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -7432,6 +7623,7 @@ def main() -> int:
     test_v7_9_7_update_137_and_xmas_event()
     test_v7_9_8_delta_key_lock_fortress()
     test_v7_9_9_safe_dual_perch_and_upgrade_anchor()
+    test_v8_0_0_wave1_antiban_survival_and_stability()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")
