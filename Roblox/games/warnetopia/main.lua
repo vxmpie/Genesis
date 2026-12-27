@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "e3983b6",
-    builtAt = "2026-12-13 11:12",
+    commit = "aa47ebe",
+    builtAt = "2026-12-27 11:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
-        { hash = "e3983b6", date = "2026-12-13", message = "fix(spts-ui): phase 2.6 survival crash, true GothamMedium lock, paired buttons, preset grid" },
-        { hash = "b0a5f00", date = "2026-12-13", message = "feat(spts-ui): phase 2.5 visual polish, typography lock, tabbox hardening, and hero radar card" },
-        { hash = "7a21229", date = "2026-12-13", message = "feat(spts): phase 2 obsidian sovereign modular 8-tab ui overhaul" },
-        { hash = "8033fe7", date = "2026-12-13", message = "feat(ui_hub): Phase 1 Obsidian Sovereign hybrid visual shell and widget kit" },
-        { hash = "ccef243", date = "2026-12-12", message = "feat(spts): split proximity response into training and farming profiles" },
-        { hash = "583c97e", date = "2026-12-12", message = "fix(spts): crowd auto-hop starvation, MaxHP-based prox threat, and lower-server prox hop" },
-        { hash = "8b8783b", date = "2026-12-12", message = "feat(spts): clarify dashboard live vs session rates and throttle ui_refresh" },
-        { hash = "6486c36", date = "2026-12-12", message = "chore(spts): rebuild main.lua bundle for Phase 3.1" },
+        { hash = "aa47ebe", date = "2026-12-27", message = "feat(spts): v8.0.0 sovereign ui/ux mobile overhaul, live visualizers, and release parity" },
+        { hash = "65a673e", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3.1" },
+        { hash = "cda94f5", date = "2026-12-27", message = "fix(spts): v8.0 wave 3.1 audit blockers (specialnpc path, offer-setbuy handshake, sticky leg weight cap, rc touchingquestpart)" },
+        { hash = "0d3fdb0", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3" },
+        { hash = "0fe11b8", date = "2026-12-27", message = "feat(spts): v8.0 wave 3 training continuity, real lootbox odds, smart roi, and f2p-safe timecoins" },
+        { hash = "edc87a2", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 2.1" },
+        { hash = "66d132e", date = "2026-12-27", message = "fix(spts): v8.0 wave 2.1 audit blockers (reap ban, 0-truthy lead, sniper parity, wake/bypass guards)" },
+        { hash = "3d688eb", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 2" },
     },
 }
 end
@@ -60,6 +60,8 @@ local LIBRARY_URL = OBSIDIAN_BASE .. "Library.lua"
 local THEME_MANAGER_URL = OBSIDIAN_BASE .. "addons/ThemeManager.lua"
 local SAVE_MANAGER_URL = OBSIDIAN_BASE .. "addons/SaveManager.lua"
 local LOADER_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua"
+local LOADER_CDN_URL = "https://cdn.jsdelivr.net/gh/vxmpie/Genesis@main/Roblox/loader.lua"
+local LOADER_CACHE_PATH = "GenesisHub/cache/loader.lua"
 local LOGO_DIR = "GenesisHub/assets"
 local LOGO_PATH = "GenesisHub/assets/genesis_logo_v2.png"
 local LOGO_URL = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/assets/genesis_logo.png?v=2"
@@ -371,45 +373,120 @@ local function writeAutoStartMode(mode)
                 return
             end
             _G.GenesisTeleportQueued = true
-            local code = '_G.GenesisFromTeleport=true;loadstring(game:HttpGet("'
-                .. LOADER_URL
-                .. '?t="..tostring(os.time())))()'
+            local code = table.concat({
+                "_G.GenesisFromTeleport=true;",
+                "local src;",
+                "local ok,res=pcall(game.HttpGet,game,'" .. LOADER_URL .. "?t='..tostring(os.time()));",
+                "if ok and type(res)=='string' and #res>200 then src=res else ",
+                "local ok2,res2=pcall(game.HttpGet,game,'" .. LOADER_CDN_URL .. "?t='..tostring(os.time()));",
+                "if ok2 and type(res2)=='string' and #res2>200 then src=res2 elseif type(isfile)=='function' and type(readfile)=='function' and isfile('" .. LOADER_CACHE_PATH .. "') then ",
+                "local ok3,res3=pcall(readfile,'" .. LOADER_CACHE_PATH .. "');if ok3 and type(res3)=='string' and #res3>200 then src=res3 end end end;",
+                "if src then local fn=loadstring(src);if fn then pcall(fn) end end",
+            })
             qot(code)
         end)
     end
 end
 
-local function applyMainFrameRim(Library)
-    if type(Library) ~= "table" or not Library.ScreenGui then
-        return
+local function resolveMainFrame(Library)
+    if type(Library) ~= "table" then
+        return nil
     end
-    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
-    if not mainFrame or not mainFrame:IsA("GuiObject") then
+    if type(Library.Window) == "table" and typeof(Library.Window.MainFrame) == "Instance" and Library.Window.MainFrame:IsA("GuiObject") then
+        return Library.Window.MainFrame
+    end
+    if typeof(Library.MainFrame) == "Instance" and Library.MainFrame:IsA("GuiObject") then
+        return Library.MainFrame
+    end
+    if typeof(Library.ScreenGui) == "Instance" then
+        local direct = Library.ScreenGui:FindFirstChild("Main")
+        if direct and direct:IsA("GuiObject") then
+            return direct
+        end
+        local deep = Library.ScreenGui:FindFirstChild("Main", true)
+        if deep and deep:IsA("GuiObject") then
+            return deep
+        end
+        local bestObj = nil
+        local bestArea = 0
+        for _, child in ipairs(Library.ScreenGui:GetChildren()) do
+            if child:IsA("Frame") or child:IsA("TextButton") or child:IsA("CanvasGroup") then
+                local area = child.AbsoluteSize.X * child.AbsoluteSize.Y
+                if area > bestArea then
+                    bestArea = area
+                    bestObj = child
+                end
+            end
+        end
+        if bestObj then
+            return bestObj
+        end
+    end
+    return nil
+end
+
+local function applyMainFrameRim(Library)
+    local mainFrame = resolveMainFrame(Library)
+    if not mainFrame then
         return
     end
 
     pcall(function()
-        local rim = mainFrame:FindFirstChild("GenesisGoldRim")
-        if not rim then
-            for _, child in ipairs(mainFrame:GetChildren()) do
-                if child:IsA("UIStroke") and child.Name ~= "GenesisShadowStroke" then
-                    rim = child
-                    break
+        elevateIdentity()
+        for _, child in ipairs(mainFrame:GetChildren()) do
+            if child:IsA("UIStroke") then
+                if child.Name == "GenesisShadowStroke" or child.Name == "GenesisGoldRim" then
+                    child:Destroy()
+                else
+                    child.Transparency = 1
                 end
             end
         end
-        if not rim then
+
+        local rimFrame = mainFrame:FindFirstChild("GenesisGoldRimFrame")
+        if not rimFrame or not rimFrame:IsA("Frame") then
+            if rimFrame then
+                rimFrame:Destroy()
+            end
+            rimFrame = Instance.new("Frame")
+            rimFrame.Name = "GenesisGoldRimFrame"
+            rimFrame.Parent = mainFrame
+        end
+        rimFrame.Size = UDim2.new(1, -4, 1, -4)
+        rimFrame.Position = UDim2.fromOffset(2, 2)
+        rimFrame.BackgroundTransparency = 1
+        rimFrame.BorderSizePixel = 0
+        rimFrame.Active = false
+        rimFrame.Visible = true
+        rimFrame.ZIndex = 999
+
+        local corner = rimFrame:FindFirstChildOfClass("UICorner")
+        if not corner then
+            corner = Instance.new("UICorner")
+            corner.Parent = rimFrame
+        end
+        corner.CornerRadius = UDim.new(0, 8)
+
+        local rim = rimFrame:FindFirstChild("GenesisGoldRim")
+        if not rim or not rim:IsA("UIStroke") then
+            if rim then
+                rim:Destroy()
+            end
             rim = Instance.new("UIStroke")
             rim.Name = "GenesisGoldRim"
-            rim.Parent = mainFrame
+            rim.Parent = rimFrame
         end
+        rim.Enabled = true
         rim.Thickness = 2
         rim.Color = Color3.new(1, 1, 1)
         rim.Transparency = 0
         rim.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 
         local grad = rim:FindFirstChild("GenesisGoldGradient")
-        if not grad then
+        if not grad or not grad:IsA("UIGradient") then
+            if grad then
+                grad:Destroy()
+            end
             grad = Instance.new("UIGradient")
             grad.Name = "GenesisGoldGradient"
             grad.Parent = rim
@@ -420,11 +497,6 @@ local function applyMainFrameRim(Library)
             ColorSequenceKeypoint.new(0.5, Color3.fromHex("B3770E")),
             ColorSequenceKeypoint.new(1, Color3.fromHex("F5B82E")),
         })
-
-        local shadow = mainFrame:FindFirstChild("GenesisShadowStroke")
-        if shadow then
-            shadow:Destroy()
-        end
     end)
 end
 
@@ -502,38 +574,244 @@ local function styleGroupbox(groupbox)
     end)
 end
 
+local function stripRichTextTrim(str)
+    local plain = string.gsub(tostring(str or ""), "<[^>]+>", "")
+    return string.match(plain, "^%s*(.-)%s*$") or ""
+end
+
+local function findWindowTitleLabel(mainFrame, titleText)
+    if not mainFrame then
+        return nil
+    end
+    local wanted = stripRichTextTrim(titleText or "")
+    local mainTopY = mainFrame.AbsolutePosition.Y
+    local hasLayout = mainFrame.AbsoluteSize.Y > 0
+    local fallbackCandidate = nil
+    for _, inst in ipairs(mainFrame:GetDescendants()) do
+        if inst:IsA("TextLabel") then
+            if inst:GetAttribute("GenesisWindowTitle") == true then
+                return inst
+            end
+            local inHeader = (not hasLayout) or ((inst.AbsolutePosition.Y - mainTopY) <= 80)
+            if inHeader then
+                local stripped = stripRichTextTrim(inst.Text)
+                if wanted ~= "" and (inst.Text == wanted or stripped == wanted) then
+                    return inst
+                end
+                local p = inst.Parent
+                if p and p:IsA("Frame") and p:FindFirstChildOfClass("UIListLayout") then
+                    local gp = p.Parent
+                    if gp and gp.Parent == mainFrame and not fallbackCandidate then
+                        fallbackCandidate = inst
+                    end
+                end
+            end
+        end
+    end
+    return fallbackCandidate
+end
+
+local function ensureHeaderCmdButton(Library, mainFrame, titleInst)
+    if not Library or not mainFrame or type(Library._genesisOnCmdClick) ~= "function" then
+        return
+    end
+    local existing = Library._genesisCmdButton
+    if existing and existing.Parent then
+        return
+    end
+    local header = (titleInst and titleInst.Parent) or mainFrame:FindFirstChild("Topbar") or mainFrame
+    if not header then
+        return
+    end
+    local found = header:FindFirstChild("GenesisHeaderCmdBtn")
+    if found then
+        Library._genesisCmdButton = found
+        return
+    end
+    local btn = Instance.new("TextButton")
+    btn.Name = "GenesisHeaderCmdBtn"
+    btn.Size = UDim2.fromOffset(0, 20)
+    btn.AutomaticSize = Enum.AutomaticSize.X
+    btn.BackgroundColor3 = Color3.fromHex("161923")
+    btn.BorderSizePixel = 0
+    btn.AutoButtonColor = false
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 10
+    btn.TextColor3 = Color3.fromHex("F5B82E")
+    btn.Text = "Cmd"
+    btn.ZIndex = 10
+    if header:FindFirstChildOfClass("UIListLayout") then
+        btn.LayoutOrder = 90
+    else
+        btn.AnchorPoint = Vector2.new(1, 0.5)
+        btn.Position = UDim2.new(1, -78, 0.5, 0)
+    end
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 7)
+    pad.PaddingRight = UDim.new(0, 7)
+    pad.Parent = btn
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 5)
+    corner.Parent = btn
+    local stroke = Instance.new("UIStroke")
+    stroke.Color = Color3.fromHex("F5B82E")
+    stroke.Thickness = 1
+    stroke.Transparency = 0.4
+    stroke.Parent = btn
+    btn.Parent = header
+    btn.MouseButton1Click:Connect(function()
+        local cb = Library._genesisOnCmdClick
+        if type(cb) == "function" then
+            pcall(cb)
+        end
+    end)
+    Library._genesisCmdButton = btn
+end
+
 local function fixWindowHeaderTitle(Library, titleText)
-    if type(Library) ~= "table" or not Library.ScreenGui then
+    local mainFrame = resolveMainFrame(Library)
+    if not mainFrame then
         return
     end
-    local mainFrame = Library.ScreenGui:FindFirstChild("Main")
-    if not mainFrame or not mainFrame:IsA("GuiObject") then
+    local wanted = stripRichTextTrim(titleText or (Library and Library._genesisTitle) or "")
+    if wanted == "" then
         return
     end
-    local wanted = tostring(titleText or "")
+    if Library._genesisFixingTitle then
+        return
+    end
+    Library._genesisFixingTitle = true
     pcall(function()
         elevateIdentity()
-        for _, inst in ipairs(mainFrame:GetDescendants()) do
-            if inst:IsA("TextLabel") and inst.Text == wanted and inst.TextSize >= 18 then
-                inst.TextSize = 15
-                inst.TextTruncate = Enum.TextTruncate.None
-                inst.TextWrapped = false
-                inst.AutomaticSize = Enum.AutomaticSize.X
-                inst.Size = UDim2.new(0, 0, 1, 0)
-                inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
-                local holder = inst.Parent
-                if holder and holder:IsA("GuiObject") then
-                    holder.ClipsDescendants = false
+        local inst = Library._genesisTitleLabel
+        if not inst or not inst.Parent then
+            inst = findWindowTitleLabel(mainFrame, wanted)
+            Library._genesisTitleLabel = inst
+        end
+        if not inst then
+            return
+        end
+        ensureHeaderCmdButton(Library, mainFrame, inst)
+        inst:SetAttribute("GenesisWindowTitle", true)
+        inst.Text = wanted
+        inst.TextSize = 14
+        inst.TextScaled = false
+        inst.TextTruncate = Enum.TextTruncate.None
+        inst.TextWrapped = false
+        inst.AutomaticSize = Enum.AutomaticSize.X
+        inst.Size = UDim2.new(0, 0, 1, 0)
+        inst.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+        for _, child in ipairs(inst:GetChildren()) do
+            if child:IsA("UISizeConstraint") then
+                child.MaxSize = Vector2.new(math.huge, math.huge)
+            elseif child:IsA("UIFlexItem") then
+                child.FlexMode = Enum.UIFlexMode.None
+            end
+        end
+        local cur = inst.Parent
+        local depth = 0
+        while cur and cur ~= mainFrame and depth < 4 do
+            if cur:IsA("GuiObject") then
+                cur.ClipsDescendants = false
+            end
+            cur = cur.Parent
+            depth = depth + 1
+        end
+        if inst:GetAttribute("GenesisTitleHooked") ~= true then
+            inst:SetAttribute("GenesisTitleHooked", true)
+            local function scheduleRefix()
+                if Library._genesisTitleRefixPending or Library._genesisFixingTitle then
+                    return
                 end
-                break
+                Library._genesisTitleRefixPending = true
+                task.defer(function()
+                    Library._genesisTitleRefixPending = false
+                    fixWindowHeaderTitle(Library, Library._genesisTitle or wanted)
+                end)
+            end
+            inst:GetPropertyChangedSignal("Size"):Connect(scheduleRefix)
+            inst:GetPropertyChangedSignal("TextTruncate"):Connect(scheduleRefix)
+            if inst.Parent and inst.Parent:IsA("GuiObject") then
+                inst.Parent:GetPropertyChangedSignal("AbsoluteSize"):Connect(scheduleRefix)
             end
         end
     end)
+    Library._genesisFixingTitle = false
+end
+
+local function applyGenesisChrome(Library, titleText, floatingToggle)
+    if type(Library) ~= "table" then
+        return
+    end
+    local resolvedTitle = titleText or Library._genesisTitle or "Genesis Hub"
+    local resolvedFloat = floatingToggle or Library._genesisFloatingToggle
+    Library._genesisTitle = resolvedTitle
+    if resolvedFloat ~= nil then
+        Library._genesisFloatingToggle = resolvedFloat
+    end
+    applyMainFrameRim(Library)
+    fixWindowHeaderTitle(Library, resolvedTitle)
+    styleFloatingToggle(resolvedFloat)
+end
+
+local function hookLibraryChromeMethods(Library)
+    if type(Library) ~= "table" then
+        return
+    end
+    if type(Library.UpdateColorsUsingRegistry) == "function" and not Library._genesisRegistryHooked then
+        Library._genesisRegistryHooked = true
+        local origRegistry = Library.UpdateColorsUsingRegistry
+        Library.UpdateColorsUsingRegistry = function(self, ...)
+            local res = table.pack(origRegistry(self, ...))
+            applyGenesisChrome(Library)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(Library.SetDPIScale) == "function" and not Library._genesisDpiHooked then
+        Library._genesisDpiHooked = true
+        local origDpi = Library.SetDPIScale
+        Library.SetDPIScale = function(self, ...)
+            local res = table.pack(origDpi(self, ...))
+            applyGenesisChrome(Library)
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    if type(Library.Toggle) == "function" and not Library._genesisToggleHooked then
+        Library._genesisToggleHooked = true
+        local origToggle = Library.Toggle
+        Library.Toggle = function(self, ...)
+            local res = table.pack(origToggle(self, ...))
+            if Library.Toggled ~= false then
+                applyGenesisChrome(Library)
+            end
+            return table.unpack(res, 1, res.n)
+        end
+    end
+    local win = Library.Window
+    if type(win) == "table" and not win._genesisChromeHooked then
+        win._genesisChromeHooked = true
+        for _, methodName in ipairs({ "SetSidebarWidth", "ChangeTitle", "RefreshTitleSize" }) do
+            if type(win[methodName]) == "function" then
+                local origFn = win[methodName]
+                win[methodName] = function(self, ...)
+                    local res = table.pack(origFn(self, ...))
+                    if methodName == "ChangeTitle" and type(select(1, ...)) == "string" then
+                        Library._genesisTitle = select(1, ...)
+                    end
+                    fixWindowHeaderTitle(Library, Library._genesisTitle)
+                    return table.unpack(res, 1, res.n)
+                end
+            end
+        end
+    end
 end
 
 local function applyComboWickStyling(Library, Window, floatingToggle)
-    applyMainFrameRim(Library)
-    styleFloatingToggle(floatingToggle)
+    applyGenesisChrome(Library, Library and Library._genesisTitle, floatingToggle)
+end
+
+local function escapeLuaPattern(str)
+    return (string.gsub(str, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
 end
 
 local function maskPlayerStrings(str)
@@ -546,10 +824,14 @@ local function maskPlayerStrings(str)
     end
     local out = str
     if lp.Name and #lp.Name > 0 then
-        out = string.gsub(out, lp.Name, "Player")
+        out = string.gsub(out, escapeLuaPattern(lp.Name), function()
+            return "Player"
+        end)
     end
     if lp.DisplayName and #lp.DisplayName > 0 and lp.DisplayName ~= lp.Name then
-        out = string.gsub(out, lp.DisplayName, "Player")
+        out = string.gsub(out, escapeLuaPattern(lp.DisplayName), function()
+            return "Player"
+        end)
     end
     return out
 end
@@ -732,6 +1014,7 @@ local function rejoinServer()
     if not lp then
         return
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     pcall(function()
         if #Players:GetPlayers() <= 1 then
             lp:Kick("\nRejoining server...")
@@ -770,6 +1053,7 @@ local function hopServer(notifyFn)
 
         if #candidates > 0 then
             local pick = candidates[math.random(1, #candidates)]
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, pick, lp)
             end)
@@ -780,6 +1064,7 @@ local function hopServer(notifyFn)
     if notifyFn then
         notifyFn("GENESIS", "No open server found, attempting standard teleport", 3)
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     pcall(function()
         TeleportService:Teleport(game.PlaceId, lp)
     end)
@@ -816,6 +1101,7 @@ local function hopLowPlayerServer(notifyFn)
             if notifyFn then
                 notifyFn("GENESIS", string.format("Hopping to low-pop server (%d players)...", bestCount), 3)
             end
+            _G.GenesisIntentionalTeleportAt = os.clock()
             pcall(function()
                 TeleportService:TeleportToPlaceInstance(game.PlaceId, bestId, lp)
             end)
@@ -826,6 +1112,7 @@ local function hopLowPlayerServer(notifyFn)
     if notifyFn then
         notifyFn("GENESIS", "No low-player server found, attempting standard teleport", 3)
     end
+    _G.GenesisIntentionalTeleportAt = os.clock()
     pcall(function()
         TeleportService:Teleport(game.PlaceId, lp)
     end)
@@ -1206,27 +1493,51 @@ local function buildHeroCard(box, opts)
     applyStatus(opts.statusTag or "ACTIVE", opts.statusState or "active")
     resizeGroupContainer(box)
 
+    local lastTitleSig = tostring(opts.title or "GENESIS STATUS")
+    local lastStatusSig = tostring(opts.statusTag or "ACTIVE") .. "|" .. tostring(opts.statusState or "active")
+    local lastAccentSig = tostring(opts.accent or "active")
+    local lastMetricsSig = tostring(opts.metrics or "")
     local ctrl = {}
     function ctrl:setTitle(text)
+        local sig = tostring(text or "")
+        if sig == lastTitleSig then
+            return
+        end
+        lastTitleSig = sig
         elevateIdentity()
         pcall(function()
-            titleLabel.Text = tostring(text or "")
+            titleLabel.Text = sig
         end)
     end
     function ctrl:setStatus(tag, state)
+        local sig = tostring(tag or "IDLE") .. "|" .. tostring(state or "active")
+        if sig == lastStatusSig then
+            return
+        end
+        lastStatusSig = sig
         elevateIdentity()
         pcall(function()
             applyStatus(tag, state)
         end)
     end
     function ctrl:setMetrics(richText)
+        local sig = tostring(richText or "")
+        if sig == lastMetricsSig then
+            return
+        end
+        lastMetricsSig = sig
         elevateIdentity()
         pcall(function()
-            metricsLabel.Text = tostring(richText or "")
+            metricsLabel.Text = sig
             resizeGroupContainer(box)
         end)
     end
     function ctrl:setAccent(colorOrState)
+        local sig = tostring(colorOrState or "F5B82E")
+        if sig == lastAccentSig then
+            return
+        end
+        lastAccentSig = sig
         elevateIdentity()
         pcall(function()
             accentBar.BackgroundColor3 = resolveSemanticColor(colorOrState, "F5B82E")
@@ -1273,6 +1584,7 @@ local function buildProgressBar(box, opts)
     root.Size = UDim2.new(1, 0, 0, 38)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
+    root.ClipsDescendants = true
     root.Parent = container
 
     local rootCorner = Instance.new("UICorner")
@@ -1292,24 +1604,29 @@ local function buildProgressBar(box, opts)
     pad.Parent = root
 
     local leftLabel = Instance.new("TextLabel")
-    leftLabel.Size = UDim2.new(0.65, 0, 0, 14)
+    leftLabel.Size = UDim2.new(0.54, -4, 0, 14)
     leftLabel.BackgroundTransparency = 1
     leftLabel.Font = Enum.Font.GothamBold
     leftLabel.TextSize = 11
     leftLabel.TextColor3 = Color3.fromHex("E2E8F0")
     leftLabel.TextXAlignment = Enum.TextXAlignment.Left
     leftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    leftLabel.TextWrapped = false
+    leftLabel.ClipsDescendants = true
     leftLabel.Text = tostring(opts.label or "Progress")
     leftLabel.Parent = root
 
     local rightLabel = Instance.new("TextLabel")
-    rightLabel.Size = UDim2.new(0.35, 0, 0, 14)
-    rightLabel.Position = UDim2.new(0.65, 0, 0, 0)
+    rightLabel.Size = UDim2.new(0.46, 0, 0, 14)
+    rightLabel.Position = UDim2.new(0.54, 0, 0, 0)
     rightLabel.BackgroundTransparency = 1
     rightLabel.Font = Enum.Font.Gotham
     rightLabel.TextSize = 11
     rightLabel.TextColor3 = Color3.fromHex("94A3B8")
     rightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    rightLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    rightLabel.TextWrapped = false
+    rightLabel.ClipsDescendants = true
     rightLabel.Text = tostring(opts.valueText or "0%")
     rightLabel.Parent = root
 
@@ -1353,27 +1670,69 @@ local function buildProgressBar(box, opts)
     resizeGroupContainer(box)
 
     local tweenInfo = TweenInfo.new(0.22, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local lastPct = math.clamp(sanitizeFiniteNumber(opts.progress, 0), 0, 100)
+    local lastLeft = tostring(opts.label or "Progress")
+    local lastRight = tostring(opts.valueText or "0%")
+    local lastState = opts.state or "gold"
+    local activeTween = nil
     local ctrl = {}
     function ctrl:setProgress(pct, leftText, rightText, state)
+        local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
+        local nextLeft = (leftText ~= nil) and tostring(leftText) or lastLeft
+        local nextRight = (rightText ~= nil) and tostring(rightText) or lastRight
+        local nextState = (state ~= nil) and state or lastState
+        local pctChanged = math.abs(clamped - lastPct) > 0.05
+        if (not pctChanged) and nextLeft == lastLeft and nextRight == lastRight and nextState == lastState then
+            return
+        end
         elevateIdentity()
         pcall(function()
-            local clamped = math.clamp(sanitizeFiniteNumber(pct, 0), 0, 100)
-            if leftText ~= nil then
-                leftLabel.Text = tostring(leftText)
+            if nextLeft ~= lastLeft then
+                lastLeft = nextLeft
+                leftLabel.Text = nextLeft
             end
-            if rightText ~= nil then
-                rightLabel.Text = tostring(rightText)
+            if nextRight ~= lastRight then
+                lastRight = nextRight
+                rightLabel.Text = nextRight
             end
-            if state ~= nil then
-                applyBarColor(state)
+            if nextState ~= lastState then
+                lastState = nextState
+                applyBarColor(nextState)
             end
-            TweenService:Create(fill, tweenInfo, {
-                Size = UDim2.new(clamped / 100, 0, 1, 0),
-            }):Play()
+            if pctChanged then
+                lastPct = clamped
+                if activeTween then
+                    pcall(function()
+                        activeTween:Cancel()
+                        activeTween:Destroy()
+                    end)
+                    activeTween = nil
+                end
+                local tw = TweenService:Create(fill, tweenInfo, {
+                    Size = UDim2.new(clamped / 100, 0, 1, 0),
+                })
+                activeTween = tw
+                tw.Completed:Once(function()
+                    pcall(function()
+                        tw:Destroy()
+                    end)
+                    if activeTween == tw then
+                        activeTween = nil
+                    end
+                end)
+                tw:Play()
+            end
         end)
     end
     function ctrl:destroy()
         pcall(function()
+            if activeTween then
+                pcall(function()
+                    activeTween:Cancel()
+                    activeTween:Destroy()
+                end)
+                activeTween = nil
+            end
             if root and root.Parent then
                 root:Destroy()
             end
@@ -1418,6 +1777,7 @@ local function buildSparkChart(box, opts)
     root.Size = UDim2.new(1, 0, 0, chartHeight + 30)
     root.BackgroundColor3 = Color3.fromHex("0E1017")
     root.BorderSizePixel = 0
+    root.ClipsDescendants = true
     root.Parent = container
 
     local rootCorner = Instance.new("UICorner")
@@ -1437,7 +1797,7 @@ local function buildSparkChart(box, opts)
     pad.Parent = root
 
     local titleLabel = Instance.new("TextLabel")
-    titleLabel.Size = UDim2.new(0.58, 0, 0, 14)
+    titleLabel.Size = UDim2.new(0.44, 0, 0, 14)
     titleLabel.BackgroundTransparency = 1
     titleLabel.Font = Enum.Font.GothamBold
     titleLabel.TextSize = 11
@@ -1448,13 +1808,14 @@ local function buildSparkChart(box, opts)
     titleLabel.Parent = root
 
     local readoutLabel = Instance.new("TextLabel")
-    readoutLabel.Size = UDim2.new(0.42, 0, 0, 14)
-    readoutLabel.Position = UDim2.new(0.58, 0, 0, 0)
+    readoutLabel.Size = UDim2.new(0.56, 0, 0, 14)
+    readoutLabel.Position = UDim2.new(0.44, 0, 0, 0)
     readoutLabel.BackgroundTransparency = 1
     readoutLabel.Font = Enum.Font.GothamBold
     readoutLabel.TextSize = 11
     readoutLabel.TextColor3 = resolveSemanticColor(opts.color or "gold", "F5B82E")
     readoutLabel.TextXAlignment = Enum.TextXAlignment.Right
+    readoutLabel.TextTruncate = Enum.TextTruncate.AtEnd
     readoutLabel.Text = tostring(opts.readout or "--")
     readoutLabel.Parent = root
 
@@ -1539,7 +1900,14 @@ local function buildSparkChart(box, opts)
             redrawBars()
         end)
     end
+    local lastColorKey = tostring(opts.color or "gold")
     function ctrl:setColor(colorOrState)
+        local key = tostring(colorOrState or "gold")
+        if key == lastColorKey then
+            return
+        end
+        lastColorKey = key
+        elevateIdentity()
         pcall(function()
             barColor = resolveSemanticColor(colorOrState, "F5B82E")
             readoutLabel.TextColor3 = barColor
@@ -1701,6 +2069,337 @@ local function buildPresetGrid(box, presets, opts)
     return ctrl
 end
 
+-- ================= POOLED THREAT LIST & SKILL CD STRIP =================
+local function buildThreatList(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxRows = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxRows, 5)), 1, 8)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "Threats: None")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setRows(rows)
+            local list = type(rows) == "table" and rows or {}
+            local parts = {}
+            for i = 1, math.min(maxRows, #list) do
+                local r = list[i]
+                if type(r) == "table" then
+                    table.insert(parts, string.format("%s %s %s %s", tostring(r.tag or ""), tostring(r.name or "?"), tostring(r.verdict or ""), tostring(r.distText or "")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, "\n") or "Threats: None"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local root = Instance.new("Frame")
+    root.Name = "GenesisThreatList"
+    root.Size = UDim2.new(1, 0, 0, 0)
+    root.AutomaticSize = Enum.AutomaticSize.Y
+    root.BackgroundColor3 = Color3.fromHex("0E1017")
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootCorner = Instance.new("UICorner")
+    rootCorner.CornerRadius = UDim.new(0, 6)
+    rootCorner.Parent = root
+
+    local rootStroke = Instance.new("UIStroke")
+    rootStroke.Color = Color3.fromHex("222633")
+    rootStroke.Thickness = 1
+    rootStroke.Parent = root
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingTop = UDim.new(0, 5)
+    pad.PaddingBottom = UDim.new(0, 5)
+    pad.PaddingLeft = UDim.new(0, 6)
+    pad.PaddingRight = UDim.new(0, 6)
+    pad.Parent = root
+
+    local layout = Instance.new("UIListLayout")
+    layout.FillDirection = Enum.FillDirection.Vertical
+    layout.Padding = UDim.new(0, 3)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = root
+
+    local emptyLbl = Instance.new("TextLabel")
+    emptyLbl.Size = UDim2.new(1, 0, 0, 18)
+    emptyLbl.BackgroundTransparency = 1
+    emptyLbl.Font = Enum.Font.Gotham
+    emptyLbl.TextSize = 11
+    emptyLbl.TextColor3 = Color3.fromHex("64748B")
+    emptyLbl.TextXAlignment = Enum.TextXAlignment.Left
+    emptyLbl.Text = "No nearby players"
+    emptyLbl.LayoutOrder = 0
+    emptyLbl.Parent = root
+
+    local slots = table.create(maxRows)
+    local callbacks = table.create(maxRows)
+    local conns = {}
+
+    for i = 1, maxRows do
+        local btn = Instance.new("TextButton")
+        btn.Name = "ThreatRow_" .. tostring(i)
+        btn.Size = UDim2.new(1, 0, 0, 22)
+        btn.BackgroundColor3 = Color3.fromHex("121520")
+        btn.BorderSizePixel = 0
+        btn.AutoButtonColor = false
+        btn.Text = ""
+        btn.Visible = false
+        btn.LayoutOrder = i
+        btn.Parent = root
+
+        local rc = Instance.new("UICorner")
+        rc.CornerRadius = UDim.new(0, 4)
+        rc.Parent = btn
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(0, 2, 1, -6)
+        bar.Position = UDim2.fromOffset(0, 3)
+        bar.BackgroundColor3 = Color3.fromHex("64748B")
+        bar.BorderSizePixel = 0
+        bar.Parent = btn
+
+        local nameLbl = Instance.new("TextLabel")
+        nameLbl.Size = UDim2.new(0.66, -8, 1, 0)
+        nameLbl.Position = UDim2.fromOffset(7, 0)
+        nameLbl.BackgroundTransparency = 1
+        nameLbl.Font = Enum.Font.GothamMedium
+        nameLbl.TextSize = 11
+        nameLbl.TextColor3 = Color3.fromHex("F1F5F9")
+        nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+        nameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        nameLbl.Parent = btn
+
+        local metaLbl = Instance.new("TextLabel")
+        metaLbl.Size = UDim2.new(0.34, -4, 1, 0)
+        metaLbl.Position = UDim2.new(0.66, 0, 0, 0)
+        metaLbl.BackgroundTransparency = 1
+        metaLbl.Font = Enum.Font.GothamBold
+        metaLbl.TextSize = 10
+        metaLbl.TextColor3 = Color3.fromHex("94A3B8")
+        metaLbl.TextXAlignment = Enum.TextXAlignment.Right
+        metaLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        metaLbl.Parent = btn
+
+        slots[i] = { btn = btn, bar = bar, name = nameLbl, meta = metaLbl }
+        table.insert(conns, btn.MouseButton1Click:Connect(function()
+            local cb = callbacks[i]
+            if type(cb) == "function" then
+                pcall(cb)
+            end
+        end))
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setRows(rows)
+        local list = type(rows) == "table" and rows or {}
+        local count = math.min(maxRows, #list)
+        local sigParts = { tostring(count) }
+        for i = 1, count do
+            local r = list[i]
+            if type(r) == "table" then
+                table.insert(sigParts, tostring(r.name or "") .. "|" .. tostring(r.tag or "") .. "|" .. tostring(r.verdict or "") .. "|" .. tostring(r.distText or "") .. "|" .. tostring(r.color or ""))
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            for i = 1, count do
+                local r = list[i]
+                callbacks[i] = type(r) == "table" and r.onTap or nil
+            end
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            emptyLbl.Visible = (count == 0)
+            for i = 1, maxRows do
+                local slot = slots[i]
+                local r = (i <= count) and list[i] or nil
+                if type(r) == "table" then
+                    local col = resolveSemanticColor(r.color or "muted", "94A3B8")
+                    local tagStr = tostring(r.tag or "")
+                    local prefix = (#tagStr > 0) and (tagStr .. " ") or ""
+                    slot.name.Text = prefix .. tostring(r.name or "?")
+                    local vStr = tostring(r.verdict or "")
+                    local dStr = tostring(r.distText or "")
+                    slot.meta.Text = (#vStr > 0 and #dStr > 0) and (vStr .. " " .. dStr) or (vStr .. dStr)
+                    slot.meta.TextColor3 = col
+                    slot.bar.BackgroundColor3 = col
+                    callbacks[i] = r.onTap
+                    slot.btn.Visible = true
+                else
+                    callbacks[i] = nil
+                    slot.btn.Visible = false
+                end
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    function ctrl:destroy()
+        for _, c in ipairs(conns) do
+            pcall(function()
+                c:Disconnect()
+            end)
+        end
+        conns = {}
+        callbacks = {}
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildSkillCdStrip(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local maxSkills = math.clamp(math.floor(sanitizeFiniteNumber(opts.maxSkills, 6)), 1, 6)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "Skills: Ready")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setSkills(items)
+            local list = type(items) == "table" and items or {}
+            local parts = {}
+            for i = 1, math.min(maxSkills, #list) do
+                local it = list[i]
+                if type(it) == "table" then
+                    table.insert(parts, string.format("%s:%s", tostring(it.label or "?"), tostring(it.cdText or "RDY")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " | ") or "Skills: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    local root = Instance.new("Frame")
+    root.Name = "GenesisSkillCdStrip"
+    root.Size = UDim2.new(1, 0, 0, 0)
+    root.AutomaticSize = Enum.AutomaticSize.Y
+    root.BackgroundTransparency = 1
+    root.Parent = container
+
+    local grid = Instance.new("UIGridLayout")
+    grid.CellSize = UDim2.new(1 / 3, -4, 0, 26)
+    grid.CellPadding = UDim2.fromOffset(4, 4)
+    grid.SortOrder = Enum.SortOrder.LayoutOrder
+    grid.Parent = root
+
+    local pills = table.create(maxSkills)
+    for i = 1, maxSkills do
+        local cell = Instance.new("Frame")
+        cell.Name = "SkillPill_" .. tostring(i)
+        cell.BackgroundColor3 = Color3.fromHex("10131C")
+        cell.BorderSizePixel = 0
+        cell.Visible = false
+        cell.LayoutOrder = i
+        cell.Parent = root
+
+        local cc = Instance.new("UICorner")
+        cc.CornerRadius = UDim.new(0, 5)
+        cc.Parent = cell
+
+        local cs = Instance.new("UIStroke")
+        cs.Color = Color3.fromHex("222633")
+        cs.Thickness = 1
+        cs.Parent = cell
+
+        local nm = Instance.new("TextLabel")
+        nm.Size = UDim2.new(0.58, -4, 1, 0)
+        nm.Position = UDim2.fromOffset(5, 0)
+        nm.BackgroundTransparency = 1
+        nm.Font = Enum.Font.GothamBold
+        nm.TextSize = 10
+        nm.TextColor3 = Color3.fromHex("E2E8F0")
+        nm.TextXAlignment = Enum.TextXAlignment.Left
+        nm.TextTruncate = Enum.TextTruncate.AtEnd
+        nm.Parent = cell
+
+        local cd = Instance.new("TextLabel")
+        cd.Size = UDim2.new(0.42, -4, 1, 0)
+        cd.Position = UDim2.new(0.58, 0, 0, 0)
+        cd.BackgroundTransparency = 1
+        cd.Font = Enum.Font.GothamBold
+        cd.TextSize = 10
+        cd.TextColor3 = Color3.fromHex("34D399")
+        cd.TextXAlignment = Enum.TextXAlignment.Right
+        cd.Parent = cell
+
+        pills[i] = { frame = cell, stroke = cs, name = nm, cd = cd }
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setSkills(items)
+        local list = type(items) == "table" and items or {}
+        local count = math.min(maxSkills, #list)
+        local sigParts = { tostring(count) }
+        for i = 1, count do
+            local it = list[i]
+            if type(it) == "table" then
+                table.insert(sigParts, tostring(it.label or "") .. "|" .. tostring(it.cdText or "") .. "|" .. tostring(it.ready == true) .. "|" .. tostring(it.color or ""))
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, maxSkills do
+                local p = pills[i]
+                local it = (i <= count) and list[i] or nil
+                if type(it) == "table" then
+                    local ready = it.ready == true
+                    local col = resolveSemanticColor(it.color or (ready and "active" or "muted"), ready and "34D399" or "64748B")
+                    p.name.Text = tostring(it.label or "?")
+                    p.cd.Text = tostring(it.cdText or (ready and "RDY" or "--"))
+                    p.cd.TextColor3 = col
+                    p.stroke.Color = ready and col or Color3.fromHex("222633")
+                    p.frame.Visible = true
+                else
+                    p.frame.Visible = false
+                end
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    function ctrl:destroy()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
 -- ================= TACTICAL MINI-HUD BAR =================
 local function buildMiniHudPill(hub, text, _icon)
     local parentGui = CoreGui
@@ -1728,14 +2427,27 @@ local function buildMiniHudPill(hub, text, _icon)
 
     local bar = Instance.new("Frame")
     bar.Name = "MiniHudBar"
-    bar.Size = UDim2.fromOffset(0, 38)
+    bar.Size = UDim2.fromOffset(0, 44)
     bar.AutomaticSize = Enum.AutomaticSize.X
-    bar.Position = UDim2.new(0.5, -120, 0, 14)
+    bar.AnchorPoint = Vector2.new(0.5, 0)
+    bar.Position = UDim2.new(0.5, 0, 0, 10)
     bar.BackgroundColor3 = Color3.fromHex("0B0C10")
     bar.BorderSizePixel = 0
     bar.Active = true
     bar.ClipsDescendants = true
     bar.Parent = gui
+
+    local barSizeLimit = Instance.new("UISizeConstraint")
+    barSizeLimit.MinSize = Vector2.new(180, 44)
+    local function updateMiniHudMaxWidth()
+        local ws = game:GetService("Workspace")
+        local cam = ws and ws.CurrentCamera
+        local vpX = (cam and cam.ViewportSize and cam.ViewportSize.X) or 960
+        local maxW = math.max(260, math.floor(vpX - 24))
+        barSizeLimit.MaxSize = Vector2.new(maxW, 48)
+    end
+    updateMiniHudMaxWidth()
+    barSizeLimit.Parent = bar
 
     local barCorner = Instance.new("UICorner")
     barCorner.CornerRadius = UDim.new(0, 8)
@@ -1827,7 +2539,7 @@ local function buildMiniHudPill(hub, text, _icon)
     line2Label.Parent = textCol
 
     local actionsFrame = Instance.new("Frame")
-    actionsFrame.Size = UDim2.fromOffset(0, 24)
+    actionsFrame.Size = UDim2.fromOffset(0, 30)
     actionsFrame.AutomaticSize = Enum.AutomaticSize.X
     actionsFrame.BackgroundTransparency = 1
     actionsFrame.Visible = false
@@ -1837,18 +2549,32 @@ local function buildMiniHudPill(hub, text, _icon)
     local actionsLayout = Instance.new("UIListLayout")
     actionsLayout.FillDirection = Enum.FillDirection.Horizontal
     actionsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-    actionsLayout.Padding = UDim.new(0, 4)
+    actionsLayout.Padding = UDim.new(0, 6)
     actionsLayout.SortOrder = Enum.SortOrder.LayoutOrder
     actionsLayout.Parent = actionsFrame
 
     local MAX_QUICK_ACTIONS = 4
+    local CONFIRM_WINDOW_SEC = 1.8
     local actionSlots = table.create(MAX_QUICK_ACTIONS)
     local actionCallbacks = table.create(MAX_QUICK_ACTIONS)
+    local actionConfirmFlags = table.create(MAX_QUICK_ACTIONS)
+    local actionBaseLabels = table.create(MAX_QUICK_ACTIONS)
+    local actionBaseColors = table.create(MAX_QUICK_ACTIONS)
+    local actionArmedTokens = table.create(MAX_QUICK_ACTIONS)
     local conns = {}
+    local camConn = nil
+    pcall(function()
+        local ws = game:GetService("Workspace")
+        local cam = ws and ws.CurrentCamera
+        if cam then
+            camConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateMiniHudMaxWidth)
+            table.insert(conns, camConn)
+        end
+    end)
 
     for i = 1, MAX_QUICK_ACTIONS do
         local btn = Instance.new("TextButton")
-        btn.Size = UDim2.fromOffset(0, 22)
+        btn.Size = UDim2.fromOffset(0, 30)
         btn.AutomaticSize = Enum.AutomaticSize.X
         btn.BackgroundColor3 = Color3.fromHex("161923")
         btn.BorderSizePixel = 0
@@ -1861,8 +2587,8 @@ local function buildMiniHudPill(hub, text, _icon)
         btn.Parent = actionsFrame
 
         local bPad = Instance.new("UIPadding")
-        bPad.PaddingLeft = UDim.new(0, 7)
-        bPad.PaddingRight = UDim.new(0, 7)
+        bPad.PaddingLeft = UDim.new(0, 8)
+        bPad.PaddingRight = UDim.new(0, 8)
         bPad.Parent = btn
 
         local bCorner = Instance.new("UICorner")
@@ -1877,9 +2603,32 @@ local function buildMiniHudPill(hub, text, _icon)
         actionSlots[i] = { button = btn, stroke = bStroke }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
             local cb = actionCallbacks[i]
-            if type(cb) == "function" then
-                pcall(cb)
+            if type(cb) ~= "function" then
+                return
             end
+            if actionConfirmFlags[i] == true then
+                local armedTok = actionArmedTokens[i]
+                if armedTok == nil then
+                    local tok = os.clock()
+                    actionArmedTokens[i] = tok
+                    btn.Text = "Sure?"
+                    bStroke.Color = resolveSemanticColor("gold", "F5B82E")
+                    task.delay(CONFIRM_WINDOW_SEC, function()
+                        if actionArmedTokens[i] == tok then
+                            actionArmedTokens[i] = nil
+                            pcall(function()
+                                btn.Text = tostring(actionBaseLabels[i] or "Act")
+                                bStroke.Color = actionBaseColors[i] or Color3.fromHex("222633")
+                            end)
+                        end
+                    end)
+                    return
+                end
+                actionArmedTokens[i] = nil
+                btn.Text = tostring(actionBaseLabels[i] or "Act")
+                bStroke.Color = actionBaseColors[i] or Color3.fromHex("222633")
+            end
+            pcall(cb)
         end))
     end
 
@@ -2000,8 +2749,13 @@ local function buildMiniHudPill(hub, text, _icon)
                 local spec = list[i]
                 local slot = actionSlots[i]
                 if type(spec) == "table" then
-                    slot.button.Text = tostring(spec.label or "Act")
+                    local baseLbl = tostring(spec.label or "Act")
                     local col = spec.accent and resolveSemanticColor(spec.accent, "222633") or Color3.fromHex("222633")
+                    actionBaseLabels[i] = baseLbl
+                    actionBaseColors[i] = col
+                    actionConfirmFlags[i] = spec.confirm == true
+                    actionArmedTokens[i] = nil
+                    slot.button.Text = baseLbl
                     slot.stroke.Color = col
                     actionCallbacks[i] = spec.onClick
                     slot.button.Visible = true
@@ -2009,6 +2763,8 @@ local function buildMiniHudPill(hub, text, _icon)
                 else
                     slot.button.Visible = false
                     actionCallbacks[i] = nil
+                    actionConfirmFlags[i] = false
+                    actionArmedTokens[i] = nil
                 end
             end
             actionsFrame.Visible = anyVisible
@@ -2076,13 +2832,18 @@ local function buildAfkOverlay(hub, opts)
 
     local card = Instance.new("Frame")
     card.Name = "SovereignCard"
-    card.Size = UDim2.fromOffset(480, 290)
+    card.Size = UDim2.new(0.92, 0, 0, 326)
     card.AnchorPoint = Vector2.new(0.5, 0.5)
     card.Position = UDim2.fromScale(0.5, 0.5)
     card.BackgroundColor3 = Color3.fromHex("0B0D14")
     card.BorderSizePixel = 0
     card.ClipsDescendants = true
     card.Parent = bg
+
+    local cardLimit = Instance.new("UISizeConstraint")
+    cardLimit.MinSize = Vector2.new(280, 280)
+    cardLimit.MaxSize = Vector2.new(520, 440)
+    cardLimit.Parent = card
 
     local cardCorner = Instance.new("UICorner")
     cardCorner.CornerRadius = UDim.new(0, 12)
@@ -2133,15 +2894,47 @@ local function buildAfkOverlay(hub, opts)
     end
 
     local brandLabel = Instance.new("TextLabel")
-    brandLabel.Size = UDim2.new(1, -130, 1, 0)
+    brandLabel.Size = UDim2.new(1, -206, 1, 0)
     brandLabel.Position = UDim2.fromOffset(titleOffset, 0)
     brandLabel.BackgroundTransparency = 1
     brandLabel.Font = Enum.Font.GothamBold
     brandLabel.TextSize = 15
     brandLabel.TextColor3 = Color3.fromHex("F1F5F9")
     brandLabel.TextXAlignment = Enum.TextXAlignment.Left
+    brandLabel.TextTruncate = Enum.TextTruncate.AtEnd
     brandLabel.Text = tostring(opts.title or "GENESIS HUB")
     brandLabel.Parent = topRow
+
+    local keyBadgeFrame = Instance.new("Frame")
+    keyBadgeFrame.Size = UDim2.fromOffset(0, 22)
+    keyBadgeFrame.AutomaticSize = Enum.AutomaticSize.X
+    keyBadgeFrame.AnchorPoint = Vector2.new(1, 0.5)
+    keyBadgeFrame.Position = UDim2.new(1, -98, 0.5, 0)
+    keyBadgeFrame.BackgroundColor3 = Color3.fromHex("151924")
+    keyBadgeFrame.BorderSizePixel = 0
+    keyBadgeFrame.Visible = false
+    keyBadgeFrame.Parent = topRow
+    local keyBadgePad = Instance.new("UIPadding")
+    keyBadgePad.PaddingLeft = UDim.new(0, 6)
+    keyBadgePad.PaddingRight = UDim.new(0, 6)
+    keyBadgePad.Parent = keyBadgeFrame
+    local keyBadgeCorner = Instance.new("UICorner")
+    keyBadgeCorner.CornerRadius = UDim.new(0, 5)
+    keyBadgeCorner.Parent = keyBadgeFrame
+    local keyBadgeStroke = Instance.new("UIStroke")
+    keyBadgeStroke.Color = Color3.fromHex("34D399")
+    keyBadgeStroke.Thickness = 1
+    keyBadgeStroke.Transparency = 0.25
+    keyBadgeStroke.Parent = keyBadgeFrame
+    local keyBadgeLabel = Instance.new("TextLabel")
+    keyBadgeLabel.Size = UDim2.fromOffset(0, 22)
+    keyBadgeLabel.AutomaticSize = Enum.AutomaticSize.X
+    keyBadgeLabel.BackgroundTransparency = 1
+    keyBadgeLabel.Font = Enum.Font.GothamBold
+    keyBadgeLabel.TextSize = 10
+    keyBadgeLabel.TextColor3 = Color3.fromHex("34D399")
+    keyBadgeLabel.Text = ""
+    keyBadgeLabel.Parent = keyBadgeFrame
 
     local badgeFrame = Instance.new("Frame")
     badgeFrame.Size = UDim2.fromOffset(92, 22)
@@ -2207,27 +3000,33 @@ local function buildAfkOverlay(hub, opts)
     progBox.Size = UDim2.new(1, 0, 0, 34)
     progBox.Position = UDim2.fromOffset(0, 108)
     progBox.BackgroundTransparency = 1
+    progBox.ClipsDescendants = true
     progBox.Parent = body
 
     local goalLeftLabel = Instance.new("TextLabel")
-    goalLeftLabel.Size = UDim2.new(0.62, 0, 0, 16)
+    goalLeftLabel.Size = UDim2.new(0.54, -4, 0, 16)
     goalLeftLabel.BackgroundTransparency = 1
     goalLeftLabel.Font = Enum.Font.GothamBold
     goalLeftLabel.TextSize = 11
     goalLeftLabel.TextColor3 = Color3.fromHex("CBD5E1")
     goalLeftLabel.TextXAlignment = Enum.TextXAlignment.Left
     goalLeftLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalLeftLabel.TextWrapped = false
+    goalLeftLabel.ClipsDescendants = true
     goalLeftLabel.Text = "Active Goal"
     goalLeftLabel.Parent = progBox
 
     local goalRightLabel = Instance.new("TextLabel")
-    goalRightLabel.Size = UDim2.new(0.38, 0, 0, 16)
-    goalRightLabel.Position = UDim2.new(0.62, 0, 0, 0)
+    goalRightLabel.Size = UDim2.new(0.46, 0, 0, 16)
+    goalRightLabel.Position = UDim2.new(0.54, 0, 0, 0)
     goalRightLabel.BackgroundTransparency = 1
     goalRightLabel.Font = Enum.Font.GothamMedium
     goalRightLabel.TextSize = 11
     goalRightLabel.TextColor3 = Color3.fromHex("94A3B8")
     goalRightLabel.TextXAlignment = Enum.TextXAlignment.Right
+    goalRightLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    goalRightLabel.TextWrapped = false
+    goalRightLabel.ClipsDescendants = true
     goalRightLabel.Text = "0% | ETA ?"
     goalRightLabel.Parent = progBox
 
@@ -2258,14 +3057,16 @@ local function buildAfkOverlay(hub, opts)
     fillGrad.Parent = fill
 
     local kpiRow = Instance.new("Frame")
-    kpiRow.Size = UDim2.new(1, 0, 0, 56)
+    kpiRow.Size = UDim2.new(1, 0, 0, 0)
+    kpiRow.AutomaticSize = Enum.AutomaticSize.Y
     kpiRow.Position = UDim2.fromOffset(0, 152)
     kpiRow.BackgroundTransparency = 1
     kpiRow.Parent = body
 
     local function makeKpiCol(titleStr, colIdx)
         local box = Instance.new("Frame")
-        box.Size = UDim2.new(1 / 3, -6, 1, 0)
+        box.Size = UDim2.new(1 / 3, -6, 0, 0)
+        box.AutomaticSize = Enum.AutomaticSize.Y
         box.Position = UDim2.new((colIdx - 1) / 3, (colIdx - 1) * 3, 0, 0)
         box.BackgroundColor3 = Color3.fromHex("10131C")
         box.BorderSizePixel = 0
@@ -2277,19 +3078,30 @@ local function buildAfkOverlay(hub, opts)
         s.Color = Color3.fromHex("1E2433")
         s.Thickness = 1
         s.Parent = box
+        local p = Instance.new("UIPadding")
+        p.PaddingTop = UDim.new(0, 6)
+        p.PaddingBottom = UDim.new(0, 6)
+        p.PaddingLeft = UDim.new(0, 6)
+        p.PaddingRight = UDim.new(0, 6)
+        p.Parent = box
+        local lay = Instance.new("UIListLayout")
+        lay.FillDirection = Enum.FillDirection.Vertical
+        lay.Padding = UDim.new(0, 2)
+        lay.SortOrder = Enum.SortOrder.LayoutOrder
+        lay.Parent = box
         local t = Instance.new("TextLabel")
-        t.Size = UDim2.new(1, -12, 0, 15)
-        t.Position = UDim2.fromOffset(6, 6)
+        t.Size = UDim2.new(1, 0, 0, 14)
         t.BackgroundTransparency = 1
         t.Font = Enum.Font.GothamBold
         t.TextSize = 10
         t.TextColor3 = Color3.fromHex("64748B")
         t.TextXAlignment = Enum.TextXAlignment.Left
+        t.LayoutOrder = 1
         t.Text = titleStr
         t.Parent = box
         local v = Instance.new("TextLabel")
-        v.Size = UDim2.new(1, -12, 0, 30)
-        v.Position = UDim2.fromOffset(6, 21)
+        v.Size = UDim2.new(1, 0, 0, 0)
+        v.AutomaticSize = Enum.AutomaticSize.Y
         v.BackgroundTransparency = 1
         v.Font = Enum.Font.GothamMedium
         v.TextSize = 11
@@ -2297,6 +3109,7 @@ local function buildAfkOverlay(hub, opts)
         v.TextXAlignment = Enum.TextXAlignment.Left
         v.TextYAlignment = Enum.TextYAlignment.Top
         v.TextWrapped = true
+        v.LayoutOrder = 2
         v.Text = "--"
         v.Parent = box
         return v
@@ -2345,8 +3158,32 @@ local function buildAfkOverlay(hub, opts)
     pauseStroke.Thickness = 1
     pauseStroke.Parent = pauseBtn
 
+    local lastKeyBadgeSig = ""
     local conns = {}
-    local ctrl = {}
+    local ctrl = {
+        screenGui = gui,
+    }
+    function ctrl:setKeyBadge(text, color)
+        local txt = tostring(text or "")
+        local sig = txt .. "|" .. tostring(color or "")
+        if sig == lastKeyBadgeSig then
+            return
+        end
+        lastKeyBadgeSig = sig
+        elevateIdentity()
+        pcall(function()
+            if #txt == 0 then
+                keyBadgeFrame.Visible = false
+                keyBadgeLabel.Text = ""
+                return
+            end
+            local col = resolveSemanticColor(color or "active", "34D399")
+            keyBadgeLabel.Text = txt
+            keyBadgeLabel.TextColor3 = col
+            keyBadgeStroke.Color = col
+            keyBadgeFrame.Visible = true
+        end)
+    end
     function ctrl:setVisible(vis)
         elevateIdentity()
         pcall(function()
@@ -2354,7 +3191,11 @@ local function buildAfkOverlay(hub, opts)
         end)
     end
     function ctrl:isVisible()
-        return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+        elevateIdentity()
+        local ok, vis = pcall(function()
+            return gui ~= nil and gui.Parent ~= nil and gui.Enabled == true
+        end)
+        return ok and vis == true
     end
     function ctrl:update(data)
         if type(data) ~= "table" then
@@ -2419,10 +3260,9 @@ local function buildAfkOverlay(hub, opts)
     end
 
     table.insert(conns, wakeBtn.MouseButton1Click:Connect(function()
+        ctrl:setVisible(false)
         if type(opts.onWake) == "function" then
             pcall(opts.onWake)
-        else
-            ctrl:setVisible(false)
         end
     end))
     table.insert(conns, pauseBtn.MouseButton1Click:Connect(function()
@@ -2465,13 +3305,18 @@ local function buildCommandPalette(hub, opts)
 
     local modal = Instance.new("Frame")
     modal.Name = "PaletteModal"
-    modal.Size = UDim2.fromOffset(420, 344)
+    modal.Size = UDim2.new(0.92, 0, 0.72, 0)
     modal.AnchorPoint = Vector2.new(0.5, 0.5)
     modal.Position = UDim2.fromScale(0.5, 0.45)
     modal.BackgroundColor3 = Color3.fromHex("0C0F17")
     modal.BorderSizePixel = 0
     modal.ClipsDescendants = true
     modal.Parent = gui
+
+    local modalLimit = Instance.new("UISizeConstraint")
+    modalLimit.MinSize = Vector2.new(280, 240)
+    modalLimit.MaxSize = Vector2.new(440, 380)
+    modalLimit.Parent = modal
 
     local mCorner = Instance.new("UICorner")
     mCorner.CornerRadius = UDim.new(0, 10)
@@ -2511,27 +3356,41 @@ local function buildCommandPalette(hub, opts)
     sStroke.Thickness = 1
     sStroke.Parent = searchBox
 
-    local MAX_ROWS = 8
+    local MAX_ROWS = 32
     local rows = table.create(MAX_ROWS)
     local rowCmds = table.create(MAX_ROWS)
     local registered = {}
     local conns = {}
 
-    local listFrame = Instance.new("Frame")
+    local listFrame = Instance.new("ScrollingFrame")
     listFrame.Name = "Results"
-    listFrame.Size = UDim2.new(1, -24, 0, MAX_ROWS * 34 + (MAX_ROWS - 1) * 3)
+    listFrame.Size = UDim2.new(1, -24, 1, -68)
     listFrame.Position = UDim2.fromOffset(12, 56)
     listFrame.BackgroundTransparency = 1
+    listFrame.BorderSizePixel = 0
+    listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    listFrame.ScrollingDirection = Enum.ScrollingDirection.Y
+    listFrame.ScrollBarThickness = 4
+    listFrame.ScrollBarImageColor3 = Color3.fromHex("F5B82E")
     listFrame.Parent = modal
+
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.FillDirection = Enum.FillDirection.Vertical
+    listLayout.Padding = UDim.new(0, 3)
+    listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    listLayout.Parent = listFrame
 
     local function setOpen(openState)
         elevateIdentity()
         gui.Enabled = openState == true
         if openState == true then
             searchBox.Text = ""
-            pcall(function()
-                searchBox:CaptureFocus()
-            end)
+            if UserInputService.TouchEnabled ~= true then
+                pcall(function()
+                    searchBox:CaptureFocus()
+                end)
+            end
         end
     end
 
@@ -2553,8 +3412,8 @@ local function buildCommandPalette(hub, opts)
     for i = 1, MAX_ROWS do
         local btn = Instance.new("TextButton")
         btn.Name = "Row_" .. tostring(i)
-        btn.Size = UDim2.new(1, 0, 0, 32)
-        btn.Position = UDim2.fromOffset(0, (i - 1) * 35)
+        btn.Size = UDim2.new(1, -6, 0, 32)
+        btn.LayoutOrder = i
         btn.BackgroundColor3 = Color3.fromHex("111520")
         btn.BorderSizePixel = 0
         btn.AutoButtonColor = false
@@ -2670,7 +3529,9 @@ local function buildCommandPalette(hub, opts)
         end
     end))
 
-    local ctrl = {}
+    local ctrl = {
+        screenGui = gui,
+    }
     function ctrl:setCommands(list)
         registered = {}
         if type(list) == "table" then
@@ -3089,9 +3950,6 @@ local function showWindowConfirmDialog(window, id, title, description, onConfirm
         return true
     end
     closeActiveConfirmModal()
-    if type(onConfirm) == "function" then
-        onConfirm()
-    end
     return false
 end
 
@@ -3099,7 +3957,8 @@ function UIHub.attachSettingsTab(window, opts)
     opts = opts or {}
     local Library = opts.library or (window and window._genesisLibrary)
     local ThemeManager = opts.themeManager or (window and window._genesisThemeManager)
-    local SaveManager = opts.saveManager or (window and window._genesisSaveManager)
+    local disableSaveManager = opts.disableSaveManager == true
+    local SaveManager = (not disableSaveManager) and (opts.saveManager or (window and window._genesisSaveManager)) or nil
     local folder = opts.folder or "GenesisHub"
     local subFolder = opts.subFolder
 
@@ -3222,6 +4081,7 @@ function UIHub.attachSettingsTab(window, opts)
             Values = { "Off", "This Game", "All Games" },
             Default = readAutoStartMode(),
             Multi = false,
+            Tooltip = "Keep Off if using Executor Auto-Execute (e.g. Delta autoexec) to prevent double-boot on server hop",
             Callback = function(val)
                 if type(val) == "string" then
                     writeAutoStartMode(val)
@@ -3230,17 +4090,48 @@ function UIHub.attachSettingsTab(window, opts)
         })
     end
 
-    if SaveManager and Library then
+    if (not disableSaveManager) and SaveManager and Library then
         pcall(function()
             elevateIdentity()
             SaveManager:SetLibrary(Library)
             SaveManager:IgnoreThemeSettings()
-            SaveManager:SetIgnoreIndexes({ "MenuKeybind", "UIScale", "GenesisAutoStart" })
+            local mergedIgnore = {}
+            local seenIgnore = {}
+            local function addIgnore(idx)
+                if type(idx) == "string" and #idx > 0 and not seenIgnore[idx] then
+                    seenIgnore[idx] = true
+                    table.insert(mergedIgnore, idx)
+                end
+            end
+            for _, idx in ipairs({ "MenuKeybind", "UIScale", "GenesisAutoStart" }) do
+                addIgnore(idx)
+            end
+            if type(opts.saveIgnoreIndexes) == "table" then
+                for _, idx in ipairs(opts.saveIgnoreIndexes) do
+                    addIgnore(idx)
+                end
+            end
+            SaveManager:SetIgnoreIndexes(mergedIgnore)
             SaveManager:SetFolder(folder)
             if subFolder and #subFolder > 0 then
                 SaveManager:SetSubFolder(subFolder)
             end
             SaveManager:BuildConfigSection(settingsTab)
+            SaveManager._genesisOnAfterLoad = (type(opts.onAfterConfigLoad) == "function") and opts.onAfterConfigLoad or nil
+            if type(SaveManager.Load) == "function" and not SaveManager._genesisLoadHooked then
+                SaveManager._genesisLoadHooked = true
+                local origLoad = SaveManager.Load
+                SaveManager.Load = function(selfSm, ...)
+                    local res = table.pack(origLoad(selfSm, ...))
+                    if res[1] ~= false then
+                        local cb = (type(selfSm) == "table" and selfSm._genesisOnAfterLoad) or SaveManager._genesisOnAfterLoad
+                        if type(cb) == "function" then
+                            pcall(cb, ...)
+                        end
+                    end
+                    return table.unpack(res, 1, res.n)
+                end
+            end
         end)
     end
 
@@ -3278,8 +4169,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager.UpdateTheme = function(self, ...)
                     local res = table.pack(origUpdate(self, ...))
                     enforceTypographyLock(Library, false)
-                    applyMainFrameRim(Library)
-                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+                    applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -3289,8 +4179,7 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager.ApplyTheme = function(self, ...)
                     local res = table.pack(origApply(self, ...))
                     enforceTypographyLock(Library, false)
-                    applyMainFrameRim(Library)
-                    fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+                    applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
                     return table.unpack(res, 1, res.n)
                 end
             end
@@ -3298,16 +4187,20 @@ function UIHub.attachSettingsTab(window, opts)
                 ThemeManager:LoadDefault()
             end)
             enforceTypographyLock(Library, false)
-            applyMainFrameRim(Library)
-            fixWindowHeaderTitle(Library, opts.title or "GENESIS")
+            applyGenesisChrome(Library, Library._genesisTitle or opts.title or "GENESIS")
         end)
     end
 
-    if SaveManager then
+    if (not disableSaveManager) and SaveManager and (opts.loadAutoload ~= false) then
         pcall(function()
             elevateIdentity()
-            SaveManager:LoadAutoloadConfig()
+            pcall(SaveManager.LoadAutoloadConfig, SaveManager)
         end)
+        enforceTypographyLock(Library, false)
+        applyGenesisChrome(Library, Library and Library._genesisTitle or opts.title or "GENESIS")
+        if type(opts.onAfterConfigLoad) == "function" then
+            pcall(opts.onAfterConfigLoad)
+        end
     end
 
     if type(opts.onTabAdded) == "function" then
@@ -3347,6 +4240,21 @@ local function makeFallbackHub(fallbackGui, Library)
         fallbackGui = fallbackGui,
         Library = Library,
         Window = nil,
+        getChromeDiagnostics = function()
+            return {
+                isFallback = true,
+                mainFrameFound = false,
+                mainFrameName = "",
+                clipsDescendants = false,
+                goldRimExists = false,
+                goldRimVisible = false,
+                titleFound = false,
+                titleText = "",
+                titleTextFits = false,
+                titleAbsWidth = 0,
+                titleParentWidth = 0,
+            }
+        end,
         addTab = function()
             return nil
         end,
@@ -3389,6 +4297,9 @@ local function makeFallbackHub(fallbackGui, Library)
         end,
         addDropdown = function()
             return nil
+        end,
+        loadAutoloadConfig = function()
+            return false
         end,
         attachSettingsTab = function()
             return nil
@@ -3436,6 +4347,12 @@ local function makeFallbackHub(fallbackGui, Library)
             return false
         end,
         showConfirmDialog = function(_, _, _, _, onConfirm)
+            if type(onConfirm) == "function" then
+                onConfirm()
+            end
+            return false
+        end,
+        confirmAction = function(_, _, _, onConfirm)
             if type(onConfirm) == "function" then
                 onConfirm()
             end
@@ -3537,16 +4454,26 @@ function UIHub.create(opts)
         })
     end
 
+    local origTitle = opts.title or "Genesis Hub"
+    local origFooter = opts.footer or "Genesis Suite"
+
     Window._genesisLibrary = Library
     Window._genesisThemeManager = ThemeManager
     Window._genesisSaveManager = SaveManager
+    Library._genesisTitle = origTitle
+    Library._genesisFloatingToggle = floatingToggle
 
-    applyComboWickStyling(Library, Window, floatingToggle)
+    hookLibraryChromeMethods(Library)
+    applyGenesisChrome(Library, origTitle, floatingToggle)
     enforceTypographyLock(Library, true)
-    fixWindowHeaderTitle(Library, opts.title or "Genesis Hub")
-
-    local origTitle = opts.title or "Genesis Hub"
-    local origFooter = opts.footer or "Genesis Suite"
+    task.defer(function()
+        applyGenesisChrome(Library, origTitle, floatingToggle)
+        enforceTypographyLock(Library, false)
+    end)
+    task.delay(0.3, function()
+        applyGenesisChrome(Library, origTitle, floatingToggle)
+        enforceTypographyLock(Library, false)
+    end)
 
     local hub = {
         isFallback = false,
@@ -3628,16 +4555,23 @@ function UIHub.create(opts)
     end
 
     function hub:getActiveTabName()
-        local active = self.Library and self.Library.ActiveTab
-        if type(active) == "table" then
-            if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
-                return active._genesisTabName
+        elevateIdentity()
+        local ok, name = pcall(function()
+            local active = self.Library and self.Library.ActiveTab
+            if type(active) == "table" then
+                if type(active._genesisTabName) == "string" and #active._genesisTabName > 0 then
+                    return active._genesisTabName
+                end
+                if type(active.Name) == "string" and #active.Name > 0 then
+                    return active.Name
+                end
             end
-            if type(active.Name) == "string" and #active.Name > 0 then
-                return active.Name
-            end
+            return self._activeTabName
+        end)
+        if not ok then
+            return false
         end
-        return self._activeTabName
+        return name
     end
 
     function hub:onTabChanged(callback)
@@ -3684,6 +4618,12 @@ function UIHub.create(opts)
             table.insert(self._floats, self._commandPalette)
         end
         self._commandPalette:setCommands(commandsList)
+        if self.Library then
+            self.Library._genesisOnCmdClick = function()
+                self:toggleCommandPalette()
+            end
+            applyGenesisChrome(self.Library)
+        end
         return self._commandPalette
     end
 
@@ -3692,6 +4632,12 @@ function UIHub.create(opts)
         if not self._commandPalette then
             self._commandPalette = buildCommandPalette(self, { commandKey = opts.commandKey })
             table.insert(self._floats, self._commandPalette)
+        end
+        if self.Library and not self.Library._genesisOnCmdClick then
+            self.Library._genesisOnCmdClick = function()
+                self:toggleCommandPalette()
+            end
+            applyGenesisChrome(self.Library)
         end
         return self._commandPalette:toggle(forceState)
     end
@@ -3714,6 +4660,10 @@ function UIHub.create(opts)
 
     function hub:showConfirmDialog(id, title, description, onConfirm, icon)
         return showWindowConfirmDialog(self.Window, id, title, description, onConfirm, icon)
+    end
+
+    function hub:confirmAction(title, description, onConfirm, icon)
+        return showWindowConfirmDialog(self.Window, "ConfirmAction", title, description, onConfirm, icon)
     end
 
     function hub:setKeybindMenuVisible(visible)
@@ -3826,7 +4776,15 @@ function UIHub.create(opts)
             if type(self._floats) == "table" then
                 for _, fl in ipairs(self._floats) do
                     if fl and fl.screenGui and typeof(fl.screenGui) == "Instance" then
-                        fl.screenGui.Enabled = not self.panicHidden
+                        if self.panicHidden then
+                            if fl._prePanicEnabled == nil then
+                                fl._prePanicEnabled = fl.screenGui.Enabled
+                            end
+                            fl.screenGui.Enabled = false
+                        else
+                            fl.screenGui.Enabled = (fl._prePanicEnabled == true)
+                            fl._prePanicEnabled = nil
+                        end
                     end
                 end
             end
@@ -3890,6 +4848,20 @@ function UIHub.create(opts)
         return ctrl
     end
 
+    function hub:addThreatList(box, listOpts)
+        self:ensureIdentity()
+        local ctrl = buildThreatList(box, listOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addSkillCdStrip(box, stripOpts)
+        self:ensureIdentity()
+        local ctrl = buildSkillCdStrip(box, stripOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
     function hub:addDropdown(groupbox, idx, info)
         if not groupbox then
             return nil
@@ -3916,29 +4888,78 @@ function UIHub.create(opts)
         return UIHub.attachSettingsTab(self.Window, merged)
     end
 
+    function hub:loadAutoloadConfig()
+        if not self.SaveManager then
+            return false
+        end
+        local ok = pcall(function()
+            self:ensureIdentity()
+            pcall(self.SaveManager.LoadAutoloadConfig, self.SaveManager)
+        end)
+        enforceTypographyLock(self.Library, false)
+        applyGenesisChrome(self.Library, self.Library and self.Library._genesisTitle or origTitle)
+        local cb = self.SaveManager._genesisOnAfterLoad
+        if type(cb) == "function" then
+            pcall(cb)
+        end
+        return ok
+    end
+
     function hub:notify(title, text, duration, icon)
         UIHub.notify(self, title, text, duration, icon)
     end
 
     function hub:isVisible()
-        if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+        elevateIdentity()
+        local ok, vis = pcall(function()
+            if self.Library == nil or self.Library.Unloaded or self.panicHidden then
+                return false
+            end
+            if self.Library.Toggled == false then
+                return false
+            end
+            local mf = self.mainFrame
+            if (not mf or not mf.Parent) and self.Library.ScreenGui then
+                mf = self.Library.ScreenGui:FindFirstChild("Main")
+                self.mainFrame = mf
+            end
+            if mf and mf:IsA("GuiObject") and mf.Visible == false then
+                return false
+            end
+            return true
+        end)
+        if not ok then
             return false
         end
-        if self.Library.Toggled == false then
-            return false
-        end
-        local mf = self.mainFrame
-        if (not mf or not mf.Parent) and self.Library.ScreenGui then
-            mf = self.Library.ScreenGui:FindFirstChild("Main")
-            self.mainFrame = mf
-        end
-        if mf and mf:IsA("GuiObject") and mf.Visible == false then
-            return false
-        end
-        return true
+        return vis == true
+    end
+
+    function hub:getChromeDiagnostics()
+        local mainFrame = resolveMainFrame(self.Library)
+        local rimFrame = mainFrame and mainFrame:FindFirstChild("GenesisGoldRimFrame") or nil
+        local rimStroke = rimFrame and rimFrame:FindFirstChild("GenesisGoldRim") or nil
+        local titleLabel = findWindowTitleLabel(mainFrame, self.Library and self.Library._genesisTitle)
+        local parentObj = titleLabel and titleLabel.Parent
+        return {
+            isFallback = false,
+            mainFrameFound = mainFrame ~= nil,
+            mainFrameName = mainFrame and mainFrame.Name or "",
+            clipsDescendants = mainFrame and mainFrame.ClipsDescendants == true or false,
+            goldRimExists = rimStroke ~= nil and rimStroke:IsA("UIStroke"),
+            goldRimVisible = (mainFrame ~= nil and mainFrame.Visible == true)
+                and (rimFrame ~= nil and rimFrame:IsA("GuiObject") and rimFrame.Visible == true and rimFrame.AbsoluteSize.X > 0 and rimFrame.AbsoluteSize.Y > 0)
+                and (rimStroke ~= nil and rimStroke:IsA("UIStroke") and rimStroke.Enabled ~= false and rimStroke.Transparency < 1),
+            titleFound = titleLabel ~= nil,
+            titleText = titleLabel and tostring(titleLabel.Text) or "",
+            titleTextFits = titleLabel and (titleLabel.TextFits == true) or false,
+            titleAbsWidth = titleLabel and (math.floor(titleLabel.AbsoluteSize.X * 10 + 0.5) / 10) or 0,
+            titleParentWidth = (parentObj and parentObj:IsA("GuiObject"))
+                and (math.floor(parentObj.AbsoluteSize.X * 10 + 0.5) / 10) or 0,
+        }
     end
 
     function hub:destroy()
+        pcall(closeActiveConfirmModal)
         if self._activeSplash and type(self._activeSplash.finish) == "function" then
             pcall(function()
                 self._activeSplash:finish()
@@ -4038,6 +5059,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local cachedGameName = nil
 local cachedCleanName = nil
+local cachedNameFailedAt = 0
 local cachedUpdatedIso = ""
 local cachedCreatorId = 0
 local dumpRunning = false
@@ -4085,16 +5107,21 @@ local function isRemoteEventLike(inst)
 end
 
 local function resolveGameNames()
+    local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
-        return cachedGameName, cachedCleanName
+        if cachedCleanName ~= fallbackClean or (os.clock() - cachedNameFailedAt) < 30.0 then
+            return cachedGameName, cachedCleanName
+        end
     end
 
-    local rawName = "Place_" .. tostring(game.PlaceId)
+    local rawName = fallbackClean
+    local gotInfo = false
     pcall(function()
         local info = MarketplaceService:GetProductInfo(game.PlaceId)
         if type(info) == "table" then
             if type(info.Name) == "string" and #info.Name > 0 then
                 rawName = info.Name
+                gotInfo = true
             end
             if type(info.Updated) == "string" then
                 cachedUpdatedIso = info.Updated
@@ -4111,7 +5138,7 @@ local function resolveGameNames()
     clean = string.gsub(clean, "^_+", "")
     clean = string.gsub(clean, "_+$", "")
     if #clean == 0 then
-        clean = "Place_" .. tostring(game.PlaceId)
+        clean = fallbackClean
     end
     if #clean > 48 then
         clean = string.sub(clean, 1, 48)
@@ -4119,6 +5146,11 @@ local function resolveGameNames()
 
     cachedGameName = rawName
     cachedCleanName = clean
+    if not gotInfo or clean == fallbackClean then
+        cachedNameFailedAt = os.clock()
+    else
+        cachedNameFailedAt = 0
+    end
     return cachedGameName, cachedCleanName
 end
 
@@ -4193,16 +5225,19 @@ local function fnv1a32(str)
     end
     local hash = 2166136261
     local bxor = type(bit32) == "table" and bit32.bxor or nil
-    local band = type(bit32) == "table" and bit32.band or nil
     local len = #str
     for i = 1, len do
         local b = string.byte(str, i)
-        if bxor and band then
+        if bxor then
             hash = bxor(hash, b)
-            hash = band(hash * 16777619, 0xFFFFFFFF)
         else
-            hash = ((hash + b * 131) * 16777619) % 4294967296
+            hash = (hash + b * 131) % 4294967296
         end
+        local lo = hash % 65536
+        local hi = (hash - lo) / 65536
+        local pLo = lo * 403
+        local pMid = (hi * 403 + lo * 256) % 65536
+        hash = (pLo + pMid * 65536) % 4294967296
     end
     return string.format("%08x", hash)
 end
@@ -4433,7 +5468,44 @@ local function attachIncomingSpy()
 end
 
 local function ensureNamecallHook()
-    if namecallHookInstalled then
+    local state = _G.GenesisDumperNamecallState
+    if type(state) ~= "table" then
+        state = {
+            installed = false,
+            delegate = nil,
+        }
+        _G.GenesisDumperNamecallState = state
+    end
+
+    state.delegate = function(self, method, oldNamecall, ...)
+        if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
+            return true, nil
+        end
+
+        if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
+            return false, nil
+        end
+
+        if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+            local isEvent = (method == "FireServer" and isRemoteEventLike(self))
+            local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
+            if isEvent or isFunc then
+                local isExec = false
+                if type(checkcaller) == "function" then
+                    local okCaller, res = pcall(checkcaller)
+                    if okCaller then
+                        isExec = res == true
+                    end
+                end
+                recordSpyCall(self, method, "C->S", isExec, ...)
+            end
+        end
+
+        return false, nil
+    end
+
+    if state.installed == true then
+        namecallHookInstalled = true
         return true
     end
     if type(hookmetamethod) ~= "function" or type(newcclosure) ~= "function" or type(getnamecallmethod) ~= "function" then
@@ -4444,34 +5516,20 @@ local function ensureNamecallHook()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
             local method = getnamecallmethod()
-            if blockBindToClose and self == game and (method == "BindToClose" or method == "bindToClose") then
-                return nil
-            end
-
-            if not spyEnabled or spyTotalLogged >= MAX_TOTAL_LOGGED then
-                return oldNamecall(self, ...)
-            end
-
-            if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
-                local isEvent = (method == "FireServer" and isRemoteEventLike(self))
-                local isFunc = (method == "InvokeServer" and self:IsA("RemoteFunction"))
-                if isEvent or isFunc then
-                    local isExec = false
-                    if type(checkcaller) == "function" then
-                        local okCaller, res = pcall(checkcaller)
-                        if okCaller then
-                            isExec = res == true
-                        end
-                    end
-                    recordSpyCall(self, method, "C->S", isExec, ...)
+            local curState = _G.GenesisDumperNamecallState
+            local delegate = type(curState) == "table" and curState.delegate or nil
+            if type(delegate) == "function" then
+                local blocked, retVal = delegate(self, method, oldNamecall, ...)
+                if blocked == true then
+                    return retVal
                 end
             end
-
             return oldNamecall(self, ...)
         end))
     end)
 
     if ok then
+        state.installed = true
         namecallHookInstalled = true
     end
     return ok
@@ -4912,7 +5970,7 @@ local function collectRuntimeGlobals()
 end
 
 -- --- Stage 4: Tools & Character ---
-local function collectToolsAndChar()
+local function collectToolsAndChar(decompiledSeen)
     local out = {
         Backpack = {},
         Character = {},
@@ -4945,6 +6003,9 @@ local function collectToolsAndChar()
                     local okDec, src = pcall(decompile, child)
                     if okDec and type(src) == "string" then
                         entry.Source = src
+                        if type(decompiledSeen) == "table" then
+                            decompiledSeen[entry.Path] = true
+                        end
                     end
                 end
                 table.insert(bucket, entry)
@@ -5230,7 +6291,7 @@ local function isNoisyScriptPath(path, otherPlayers)
     return false
 end
 
-local function collectDecompiled(info)
+local function collectDecompiled(info, decompiledSeen)
     local canDecompile = type(decompile) == "function"
     local canConstants = type(getscriptclosure) == "function"
     local decompileData = {
@@ -5291,6 +6352,8 @@ local function collectDecompiled(info)
         local wsChild = string.match(instPath, "^Workspace%.([^%.]+)%.")
         local skipTarget = false
         if wsChild and otherPlayers[wsChild] then
+            skipTarget = true
+        elseif type(decompiledSeen) == "table" and decompiledSeen[instPath] == true then
             skipTarget = true
         elseif string.sub(instPath, 1, #spsPrefix) == spsPrefix then
             local rel = string.sub(instPath, #spsPrefix + 1)
@@ -5407,7 +6470,7 @@ local function collectAttributesAndValues()
 end
 
 -- --- Signature, Diff & Version Pruning ---
-local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
+local function buildRemotesSigMap(remotesTree)
     local remotesMap = {}
     for _, list in pairs(remotesTree or {}) do
         if type(list) == "table" then
@@ -5418,20 +6481,25 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             end
         end
     end
+    return remotesMap
+end
 
+local function buildModulesSigMap(allModules)
     local modulesMap = {}
     for _, modEntry in pairs(allModules or {}) do
         if type(modEntry) == "table" and modEntry.Path then
-            local keys = {}
-            local keyCount = 0
+            local allKeys = {}
             if type(modEntry.Data) == "table" then
                 for k, _ in pairs(modEntry.Data) do
-                    keyCount = keyCount + 1
-                    if #keys < 60 then
-                        table.insert(keys, tostring(k))
-                    end
+                    table.insert(allKeys, tostring(k))
                 end
-                table.sort(keys)
+                table.sort(allKeys)
+            end
+            local keyCount = #allKeys
+            local keys = {}
+            local sliceEnd = math.min(keyCount, 60)
+            for i = 1, sliceEnd do
+                keys[i] = allKeys[i]
             end
             modulesMap[modEntry.Path] = {
                 keyCount = keyCount,
@@ -5439,7 +6507,10 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             }
         end
     end
+    return modulesMap
+end
 
+local function buildScriptsSigMap(decompileData)
     local otherPlayers = getOtherPlayerNamesSet()
     local scriptsMap = {}
     for _, scr in ipairs((decompileData and decompileData.scripts) or {}) do
@@ -5451,16 +6522,19 @@ local function buildSignature(info, remotesTree, allModules, decompileData, attr
             }
         end
     end
+    return scriptsMap
+end
 
+local function buildSignature(info, remotesTree, allModules, decompileData, attrData)
     return {
         schemaVersion = DUMP_SCHEMA_VERSION,
         placeId = info.placeId,
         placeVersion = info.placeVersion,
         updatedIso = info.updatedIso,
         timestamp = os.date("%Y-%m-%d %X"),
-        remotes = remotesMap,
-        modules = modulesMap,
-        scripts = scriptsMap,
+        remotes = buildRemotesSigMap(remotesTree),
+        modules = buildModulesSigMap(allModules),
+        scripts = buildScriptsSigMap(decompileData),
         attrCount = attrData and attrData.entriesCount or 0,
     }
 end
@@ -5653,21 +6727,65 @@ function UniversalDumper.runFullDump(onStatus, opts)
         end)
 
         local remotesTree, remoteCount = collectRemotes()
+        local remotesSigMap = buildRemotesSigMap(remotesTree)
+        saveJson(dumpDir .. "/Remotes.json", remotesTree)
+        remotesTree = nil
+
         report("2/8 Extracting deep ModuleScripts (depth 8)...")
         local allModules, moduleCount = collectModules()
+        local modulesSigMap = buildModulesSigMap(allModules)
+        saveJson(dumpDir .. "/Modules.json", allModules)
+        allModules = nil
+
         report("3/8 Capturing RuntimeGlobals & CollectionService...")
         local runtimeGlobals = collectRuntimeGlobals()
+        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
+        runtimeGlobals = nil
+
         report("4/8 Inspecting Tools & Character...")
-        local toolsAndChar = collectToolsAndChar()
+        local decompiledSeen = {}
+        local toolsAndChar = collectToolsAndChar(decompiledSeen)
+        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
+        toolsAndChar = nil
+
         report("5/8 Scanning Workspace (depth 5/8)...")
         local wsTree = collectWorkspace()
+        saveJson(dumpDir .. "/Workspace.json", wsTree)
+        wsTree = nil
+
         report("6/8 Inspecting full PlayerGui...")
         local guiTree = collectPlayerGui()
+        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
+        guiTree = nil
+
         report("7/8 Decompiling scripts & fallback constants...")
-        local decompileData = collectDecompiled(info)
+        local decompileData = collectDecompiled(info, decompiledSeen)
+        decompiledSeen = nil
+        local decompileSucceeded = decompileData.succeeded
+        local decompileFallbackSucceeded = decompileData.fallbackSucceeded
+        local scriptsSigMap = buildScriptsSigMap(decompileData)
+        saveJson(dumpDir .. "/Decompile.json", decompileData)
+
         report("8/8 Capturing Attributes, Values & Signature...")
         local attrData = collectAttributesAndValues()
-        local signature = buildSignature(info, remotesTree, allModules, decompileData, attrData)
+        local attrCount = attrData and attrData.entriesCount or 0
+        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        attrData = nil
+
+        local signature = {
+            schemaVersion = DUMP_SCHEMA_VERSION,
+            placeId = info.placeId,
+            placeVersion = info.placeVersion,
+            updatedIso = info.updatedIso,
+            timestamp = os.date("%Y-%m-%d %X"),
+            remotes = remotesSigMap,
+            modules = modulesSigMap,
+            scripts = scriptsSigMap,
+            attrCount = attrCount,
+        }
+        remotesSigMap = nil
+        modulesSigMap = nil
+        scriptsSigMap = nil
 
         local prevSig = nil
         local prevVer = tonumber(opts.prevVersion)
@@ -5688,16 +6806,9 @@ function UniversalDumper.runFullDump(onStatus, opts)
             diffSummaryOut = diffData.summaryCounts
         end
 
-        report("Writing v3 JSON files to " .. dumpDir .. "...")
-        saveJson(dumpDir .. "/Remotes.json", remotesTree)
-        saveJson(dumpDir .. "/Modules.json", allModules)
-        saveJson(dumpDir .. "/RuntimeGlobals.json", runtimeGlobals)
-        saveJson(dumpDir .. "/ToolsAndChar.json", toolsAndChar)
-        saveJson(dumpDir .. "/Workspace.json", wsTree)
-        saveJson(dumpDir .. "/PlayerGui.json", guiTree)
-        saveJson(dumpDir .. "/Decompile.json", decompileData)
-        saveJson(dumpDir .. "/AttributesAndValues.json", attrData)
+        report("Writing Signature & diff files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/Signature.json", signature)
+        signature = nil
         if diffData then
             saveJson(dumpDir .. "/UpdateDiff.json", diffData)
             local scriptByPath = {}
@@ -5741,6 +6852,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 })
             end
         end
+        decompileData = nil
         UniversalDumper.flushSpy(dumpDir)
 
         local masterDump = {
@@ -5760,9 +6872,9 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 Executor = info.executor,
                 RemoteCount = remoteCount,
                 ModuleCount = moduleCount,
-                DecompiledCount = decompileData.succeeded,
-                FallbackConstantsCount = decompileData.fallbackSucceeded,
-                AttributesValuesCount = attrData.entriesCount,
+                DecompiledCount = decompileSucceeded,
+                FallbackConstantsCount = decompileFallbackSucceeded,
+                AttributesValuesCount = attrCount,
             },
             SystemMemory = {
                 TotalGameRAM_MB = math.floor(totalRAM * 100) / 100,
@@ -5984,11 +7096,24 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     end
 
     local prevVer = tonumber(entry.lastPlaceVersion) or curVer
-    if not cfg.enabled or curVer == prevVer then
+    if curVer <= 0 or not cfg.enabled or curVer <= prevVer then
         entry.lastCheckedAt = os.date("%Y-%m-%d %X")
         entry.gameName = info.gameName
         entry.cleanName = info.cleanName
         UniversalDumper.saveGuardConfig(cfg)
+        if cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
+            pcall(opts.onUpdateDetected, {
+                updated = true,
+                pendingAudit = true,
+                placeId = info.placeId,
+                gameName = info.gameName,
+                cleanName = info.cleanName,
+                prevVersion = tonumber(entry.prevVersion) or prevVer,
+                newVersion = prevVer,
+                updatedIso = entry.updatedIso or info.updatedIso,
+                autoPause = true,
+            })
+        end
         lastGuardStatus = {
             enabled = cfg.enabled,
             autoDump = cfg.autoDump,
@@ -6018,7 +7143,9 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     end
 
     entry.prevVersion = prevVer
-    entry.lastPlaceVersion = curVer
+    if cfg.autoDump ~= true then
+        entry.lastPlaceVersion = curVer
+    end
     entry.updatedIso = info.updatedIso
     entry.lastDetectedAt = os.date("%Y-%m-%d %X")
     entry.pendingAudit = true
@@ -6030,7 +7157,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         autoPause = cfg.autoPause == true,
         placeVersion = curVer,
         prevVersion = prevVer,
-        lastPlaceVersion = curVer,
+        lastPlaceVersion = entry.lastPlaceVersion,
         updated = true,
         dumping = cfg.autoDump == true,
         pendingAudit = true,
@@ -6061,12 +7188,22 @@ function UniversalDumper.checkAndGuardUpdate(opts)
             local freshCfg = UniversalDumper.loadGuardConfig()
             local freshEntry = freshCfg.places[placeKey]
             if type(freshEntry) == "table" then
-                freshEntry.lastDumpDir = okDump and outDir or nil
+                if okDump == true then
+                    freshEntry.lastPlaceVersion = curVer
+                    freshEntry.lastDumpDir = outDir
+                else
+                    freshEntry.lastDumpDir = nil
+                end
                 freshEntry.lastDiffSummary = diffSummary
                 UniversalDumper.saveGuardConfig(freshCfg)
             end
             lastGuardStatus.dumping = false
-            lastGuardStatus.lastDumpDir = okDump and outDir or nil
+            if okDump == true then
+                lastGuardStatus.lastPlaceVersion = curVer
+                lastGuardStatus.lastDumpDir = outDir
+            else
+                lastGuardStatus.lastDumpDir = nil
+            end
             lastGuardStatus.lastDiffSummary = diffSummary
 
             local wh = pickWebhook()
@@ -6098,6 +7235,9 @@ function UniversalDumper.destroy()
     spyEnabled = false
     blockBindToClose = false
     disconnectIncomingSpy()
+    if type(_G.GenesisDumperNamecallState) == "table" then
+        _G.GenesisDumperNamecallState.delegate = nil
+    end
     if spyTotalLogged > 0 then
         pcall(UniversalDumper.flushSpy)
     end
@@ -6164,10 +7304,16 @@ local function maskLocalName(str)
     end
     local out = str
     if LocalPlayer.Name and #LocalPlayer.Name > 0 then
-        out = string.gsub(out, LocalPlayer.Name, "Player")
+        local pat = (string.gsub(LocalPlayer.Name, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+        out = string.gsub(out, pat, function()
+            return "Player"
+        end)
     end
     if LocalPlayer.DisplayName and #LocalPlayer.DisplayName > 0 and LocalPlayer.DisplayName ~= LocalPlayer.Name then
-        out = string.gsub(out, LocalPlayer.DisplayName, "Player")
+        local pat = (string.gsub(LocalPlayer.DisplayName, "([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1"))
+        out = string.gsub(out, pat, function()
+            return "Player"
+        end)
     end
     return out
 end
@@ -6245,7 +7391,7 @@ local function isIntentionalTeleportWindow()
     return (os.clock() - (tonumber(_G.GenesisIntentionalTeleportAt) or 0)) < 25
 end
 
-local function performAntiAfkPulse(nudgeCamera)
+local function performAntiAfkPulse(nudgeCamera, skipTimerResetPulse)
     pcall(function()
         VirtualUser:CaptureController()
         local cam = Workspace.CurrentCamera
@@ -6259,6 +7405,9 @@ local function performAntiAfkPulse(nudgeCamera)
             cam.CFrame = origCf
         end
     end)
+    if skipTimerResetPulse == true then
+        return
+    end
     if VirtualInputManager then
         pcall(function()
             VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
@@ -6439,7 +7588,20 @@ local function createHidePlayersEngine(state)
         end
     end
 
+    local descConns = {}
+
+    local function disconnectDesc(plr)
+        local dc = descConns[plr]
+        if dc then
+            pcall(function()
+                dc:Disconnect()
+            end)
+            descConns[plr] = nil
+        end
+    end
+
     local function disconnectPlayer(plr)
+        disconnectDesc(plr)
         local list = charConns[plr]
         if type(list) == "table" then
             for _, c in ipairs(list) do
@@ -6452,18 +7614,18 @@ local function createHidePlayersEngine(state)
     end
 
     local function bindCharacter(plr, char)
-        if not char or plr == LocalPlayer then
+        if not state.hidePlayers or not char or plr == LocalPlayer then
             return
         end
+        disconnectDesc(plr)
         for _, desc in ipairs(char:GetDescendants()) do
             hideDescendant(desc)
         end
-        charConns[plr] = charConns[plr] or {}
-        table.insert(charConns[plr], char.DescendantAdded:Connect(function(desc)
+        descConns[plr] = char.DescendantAdded:Connect(function(desc)
             if state.hidePlayers then
                 hideDescendant(desc)
             end
-        end))
+        end)
     end
 
     local function bindPlayer(plr)
@@ -6791,7 +7953,7 @@ local function exportConsoleLogs(hub)
     return okWrite
 end
 
-local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
+local function attachPerfExtras(hub, perfTab, state, applyFpsCap, compactMode)
     if not perfTab then
         return { destroy = function() end }
     end
@@ -6849,27 +8011,41 @@ local function attachPerfExtras(hub, perfTab, state, applyFpsCap)
         end,
     })
 
-    perfTab:AddToggle("u_gc_cleaner", {
-        Text = "GC Auto-Cleaner (45s)",
-        Default = false,
-        Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
-        Callback = function(val)
-            state.gcCleaner = val == true
-            gcGen = gcGen + 1
-            local myGen = gcGen
-            if not state.gcCleaner then
-                return
-            end
-            task.spawn(function()
-                while state.running and state.gcCleaner and gcGen == myGen do
-                    task.wait(45)
-                    if state.running and state.gcCleaner and gcGen == myGen then
-                        pcall(collectgarbage, "step", 200)
-                    end
+    if not compactMode then
+        perfTab:AddToggle("u_gc_cleaner", {
+            Text = "GC Auto-Cleaner (45s)",
+            Default = false,
+            Tooltip = "Run gentle collectgarbage step every 45s for 24/7 AFK stability",
+            Callback = function(val)
+                state.gcCleaner = val == true
+                gcGen = gcGen + 1
+                local myGen = gcGen
+                if not state.gcCleaner then
+                    return
                 end
-            end)
-        end,
-    })
+                task.spawn(function()
+                    while state.running and state.gcCleaner and gcGen == myGen do
+                        task.wait(45)
+                        if state.running and state.gcCleaner and gcGen == myGen then
+                            local orig = _G.GenesisOriginalGfx
+                            if type(orig) == "table" then
+                                for _, key in ipairs({ "parts", "decals", "effects", "postEffects", "atmospheres" }) do
+                                    local tbl = orig[key]
+                                    if type(tbl) == "table" then
+                                        for inst in pairs(tbl) do
+                                            if not inst or not inst.Parent then
+                                                tbl[inst] = nil
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end)
+            end,
+        })
+    end
 
     return {
         destroy = function()
@@ -7285,51 +8461,57 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
         end,
     })
 
-    inspBox:AddInput("u_update_guard_webhook", {
-        Text = "Global Update Webhook URL",
-        Default = tostring(cfg.globalWebhookUrl or ""),
-        Numeric = false,
-        Finished = true,
-        Placeholder = "https://discord.com/api/webhooks/...",
-        Callback = function(val)
-            if Dumper.setGuardSettings then
-                Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
-            end
-        end,
-    })
+    local compactHub = type(opts) == "table" and opts.compactForGameHub == true
+
+    if not compactHub then
+        inspBox:AddInput("u_update_guard_webhook", {
+            Text = "Global Update Webhook URL",
+            Default = tostring(cfg.globalWebhookUrl or ""),
+            Numeric = false,
+            Finished = true,
+            Placeholder = "https://discord.com/api/webhooks/...",
+            Callback = function(val)
+                if Dumper.setGuardSettings then
+                    Dumper.setGuardSettings({ globalWebhookUrl = tostring(val or "") })
+                end
+            end,
+        })
+    end
 
     guardStatusLabel = inspBox:AddLabel({
         Text = armedText(cfg.enabled ~= false, cfg.autoPause ~= false),
         DoesWrap = true,
     })
 
-    inspBox:AddButton({
-        Text = "Test Update Alert",
-        Func = function()
-            local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
-            local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
-                and latestCfg.globalWebhookUrl
-                or resolveFallbackWebhook(opts)
-            local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
-                gameName = "Place_" .. tostring(game.PlaceId),
-                placeId = game.PlaceId,
-                placeVersion = placeVer,
-                updatedIso = "",
-            }
-            local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
-                prevVersion = math.max(0, placeVer - 1),
-                remotesAdded = 0,
-                remotesRemoved = 0,
-                modulesAdded = 0,
-                modulesRemoved = 0,
-                modulesChanged = 0,
-                scriptsAdded = 0,
-                scriptsRemoved = 0,
-                scriptsChanged = 0,
-            }, "Test Alert (No Dump)")
-            hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
-        end,
-    })
+    if not compactHub then
+        inspBox:AddButton({
+            Text = "Test Update Alert",
+            Func = function()
+                local latestCfg = Dumper.loadGuardConfig and Dumper.loadGuardConfig() or cfg
+                local wh = (type(latestCfg.globalWebhookUrl) == "string" and #latestCfg.globalWebhookUrl >= 12)
+                    and latestCfg.globalWebhookUrl
+                    or resolveFallbackWebhook(opts)
+                local info = Dumper.getGameInfo and Dumper.getGameInfo() or {
+                    gameName = "Place_" .. tostring(game.PlaceId),
+                    placeId = game.PlaceId,
+                    placeVersion = placeVer,
+                    updatedIso = "",
+                }
+                local okWh, msg = Dumper.sendUpdateWebhook(wh, info, {
+                    prevVersion = math.max(0, placeVer - 1),
+                    remotesAdded = 0,
+                    remotesRemoved = 0,
+                    modulesAdded = 0,
+                    modulesRemoved = 0,
+                    modulesChanged = 0,
+                    scriptsAdded = 0,
+                    scriptsRemoved = 0,
+                    scriptsChanged = 0,
+                }, "Test Alert (No Dump)")
+                hub:notify("Update Guard", okWh and "Test update alert queued" or tostring(msg), 4, okWh and "check" or "alert-triangle")
+            end,
+        })
+    end
 
     if type(opts) == "table" and type(opts.onOverrideUpdatePause) == "function" then
         inspBox:AddButton({
@@ -7374,6 +8556,87 @@ local function attachUpdateGuardControls(hub, inspBox, Dumper, opts)
             setGuardLabel(string.format("PlaceVersion v%d | Guard: Armed", placeVer))
         end
     end
+end
+
+local function ensureWeakTable(tbl)
+    if type(tbl) ~= "table" then
+        return newWeakKeyTable()
+    end
+    pcall(setmetatable, tbl, { __mode = "k" })
+    for inst in pairs(tbl) do
+        if not inst or not inst.Parent then
+            tbl[inst] = nil
+        end
+    end
+    return tbl
+end
+
+local function getHttpRequestFn()
+    if type(request) == "function" then
+        return request
+    end
+    if type(http_request) == "function" then
+        return http_request
+    end
+    if type(syn) == "table" and type(syn.request) == "function" then
+        return syn.request
+    end
+    if type(http) == "table" and type(http.request) == "function" then
+        return http.request
+    end
+    return nil
+end
+
+local function fetchUrlText(url, headers)
+    local reqFn = getHttpRequestFn()
+    if reqFn then
+        local ok, res = pcall(reqFn, {
+            Url = url,
+            Method = "GET",
+            Headers = headers or {},
+        })
+        if ok and type(res) == "table" then
+            local status = tonumber(res.StatusCode or res.Status) or 0
+            local body = res.Body or res.body
+            if type(body) == "string" and #body > 0 and (status == 0 or (status >= 200 and status < 300)) then
+                return true, body
+            end
+            return false, "HTTP " .. tostring(status)
+        end
+    end
+    local okGet, bodyGet = pcall(function()
+        return game:HttpGet(url)
+    end)
+    if okGet and type(bodyGet) == "string" and #bodyGet > 0 then
+        return true, bodyGet
+    end
+    return false, "HTTP request failed"
+end
+
+local function escapeRichText(str)
+    local s = tostring(str or "")
+    s = string.gsub(s, "&", "&amp;")
+    s = string.gsub(s, "<", "&lt;")
+    s = string.gsub(s, ">", "&gt;")
+    return s
+end
+
+local function isStaffPlayer(plr)
+    if not plr or plr == LocalPlayer then
+        return false, nil
+    end
+    if plr.UserId == game.CreatorId then
+        return true, "Creator"
+    end
+    if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+        local ok, rank = pcall(function()
+            return plr:GetRankInGroup(game.CreatorId)
+        end)
+        if ok and type(rank) == "number" and rank >= 100 then
+            return true, "Rank " .. tostring(rank)
+        end
+    end
+    return false, nil
 end
 
 function UniversalTab.attach(hub, opts)
@@ -7615,24 +8878,6 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
-    local function isStaffPlayer(plr)
-        if not plr or plr == LocalPlayer then
-            return false, nil
-        end
-        if plr.UserId == game.CreatorId then
-            return true, "Creator"
-        end
-        if game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
-            local ok, rank = pcall(function()
-                return plr:GetRankInGroup(game.CreatorId)
-            end)
-            if ok and type(rank) == "number" and rank >= 100 then
-                return true, "Rank " .. tostring(rank)
-            end
-        end
-        return false, nil
-    end
-
     local function formatStaffStatusText()
         local names = {}
         for name, role in pairs(detectedStaff) do
@@ -7688,16 +8933,6 @@ function UniversalTab.attach(hub, opts)
         updateStaffLabel()
     end
 
-    local function ensureStrongTable(tbl)
-        if type(tbl) ~= "table" then
-            return {}
-        end
-        if getmetatable(tbl) ~= nil then
-            pcall(setmetatable, tbl, nil)
-        end
-        return tbl
-    end
-
     local lowGfxApplied = false
     local origGfx = _G.GenesisOriginalGfx
     if type(origGfx) ~= "table" then
@@ -7705,20 +8940,20 @@ function UniversalTab.attach(hub, opts)
             lighting = nil,
             terrain = nil,
             quality = nil,
-            postEffects = {},
-            parts = {},
-            decals = {},
-            effects = {},
-            atmospheres = {},
+            postEffects = newWeakKeyTable(),
+            parts = newWeakKeyTable(),
+            decals = newWeakKeyTable(),
+            effects = newWeakKeyTable(),
+            atmospheres = newWeakKeyTable(),
             restoreGen = 0,
         }
         _G.GenesisOriginalGfx = origGfx
     else
-        origGfx.postEffects = ensureStrongTable(origGfx.postEffects)
-        origGfx.parts = ensureStrongTable(origGfx.parts)
-        origGfx.decals = ensureStrongTable(origGfx.decals)
-        origGfx.effects = ensureStrongTable(origGfx.effects)
-        origGfx.atmospheres = ensureStrongTable(origGfx.atmospheres)
+        origGfx.postEffects = ensureWeakTable(origGfx.postEffects)
+        origGfx.parts = ensureWeakTable(origGfx.parts)
+        origGfx.decals = ensureWeakTable(origGfx.decals)
+        origGfx.effects = ensureWeakTable(origGfx.effects)
+        origGfx.atmospheres = ensureWeakTable(origGfx.atmospheres)
         if type(origGfx.restoreGen) ~= "number" then origGfx.restoreGen = 0 end
     end
 
@@ -7740,8 +8975,11 @@ function UniversalTab.attach(hub, opts)
             return
         end
         local cap = FPS_CAP_MAP[state.fpsCap]
+        if cap == nil then
+            cap = tonumber(state.fpsCap)
+        end
         if cap ~= nil then
-            pcall(setfpscap, cap)
+            pcall(setfpscap, cap <= 0 and 0 or cap)
         end
     end
 
@@ -7813,7 +9051,20 @@ function UniversalTab.attach(hub, opts)
     end
 
     local function applyRender3d(turnOff)
-        state.render3dOff = turnOff == true
+        local want = turnOff == true
+        if want and not state.render3dOff then
+            if state.fpsCap ~= nil and tostring(state.fpsCap) ~= "15" then
+                state.preRender3dFpsCap = state.fpsCap
+            elseif state.preRender3dFpsCap == nil then
+                state.preRender3dFpsCap = "60"
+            end
+        elseif (not want) and state.render3dOff then
+            if state.preRender3dFpsCap ~= nil then
+                state.fpsCap = state.preRender3dFpsCap
+                state.preRender3dFpsCap = nil
+            end
+        end
+        state.render3dOff = want
         pcall(function()
             RunService:Set3dRenderingEnabled(not state.render3dOff)
         end)
@@ -7914,6 +9165,16 @@ function UniversalTab.attach(hub, opts)
     local function applyLowGfxToInstance(inst)
         if not inst then
             return
+        end
+        local cur = inst
+        while cur and cur ~= Workspace do
+            if (cur.Name == "Monsters" or cur.Name == "Effects") and cur.Parent == Workspace then
+                return
+            end
+            if cur:IsA("Model") and Players:GetPlayerFromCharacter(cur) ~= nil then
+                return
+            end
+            cur = cur.Parent
         end
         if inst:IsA("BasePart") then
             pcall(function()
@@ -8262,56 +9523,6 @@ function UniversalTab.attach(hub, opts)
         savedPromptHold = newWeakKeyTable()
     end
 
-    local function getHttpRequestFn()
-        if type(request) == "function" then
-            return request
-        end
-        if type(http_request) == "function" then
-            return http_request
-        end
-        if type(syn) == "table" and type(syn.request) == "function" then
-            return syn.request
-        end
-        if type(http) == "table" and type(http.request) == "function" then
-            return http.request
-        end
-        return nil
-    end
-
-    local function fetchUrlText(url, headers)
-        local reqFn = getHttpRequestFn()
-        if reqFn then
-            local ok, res = pcall(reqFn, {
-                Url = url,
-                Method = "GET",
-                Headers = headers or {},
-            })
-            if ok and type(res) == "table" then
-                local status = tonumber(res.StatusCode or res.Status) or 0
-                local body = res.Body or res.body
-                if type(body) == "string" and #body > 0 and (status == 0 or (status >= 200 and status < 300)) then
-                    return true, body
-                end
-                return false, "HTTP " .. tostring(status)
-            end
-        end
-        local okGet, bodyGet = pcall(function()
-            return game:HttpGet(url)
-        end)
-        if okGet and type(bodyGet) == "string" and #bodyGet > 0 then
-            return true, bodyGet
-        end
-        return false, "HTTP request failed"
-    end
-
-    local function escapeRichText(str)
-        local s = tostring(str or "")
-        s = string.gsub(s, "&", "&amp;")
-        s = string.gsub(s, "<", "&lt;")
-        s = string.gsub(s, ">", "&gt;")
-        return s
-    end
-
     local function formatUpdatesRichText()
         local appName = escapeRichText(buildInfo.app or "Universal")
         local verStr = escapeRichText(buildInfo.version or "dev")
@@ -8547,13 +9758,15 @@ function UniversalTab.attach(hub, opts)
                 hub:notify("Clipboard", ok and ("Copied GameId: " .. tostring(game.GameId)) or "Clipboard unavailable", 2, "copy")
             end,
         })
-        inspBox:AddButton({
-            Text = "Copy JobId",
-            Func = function()
-                local ok = copyText(game.JobId)
-                hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            inspBox:AddButton({
+                Text = "Copy JobId",
+                Func = function()
+                    local ok = copyText(game.JobId)
+                    hub:notify("Clipboard", ok and "Copied JobId" or "Clipboard unavailable", 2, "copy")
+                end,
+            })
+        end
         inspBox:AddButton({
             Text = "Export Console Logs",
             Func = function()
@@ -8909,10 +10122,33 @@ function UniversalTab.attach(hub, opts)
                 reloadingLatest = true
                 hub:notify("Hot-Reload", "Fetching latest loader...", 3, "refresh-cw")
                 task.spawn(function()
+                    local repo = tostring(buildInfo.repo or "vxmpie/Genesis")
+                    local branch = tostring(buildInfo.branch or "main")
+                    local apiUrl = string.format("https://api.github.com/repos/%s/commits/%s?t=%d", repo, branch, os.time())
+                    local okApi, apiBody = fetchUrlText(apiUrl, {
+                        ["User-Agent"] = "GenesisHub",
+                        ["Accept"] = "application/vnd.github+json",
+                    })
+                    local fullSha = nil
+                    if okApi then
+                        local okDec, data = pcall(function()
+                            return HttpService:JSONDecode(apiBody)
+                        end)
+                        local sha = (okDec and type(data) == "table" and type(data.sha) == "string") and data.sha or nil
+                        if sha and string.match(sha, "^[0-9a-fA-F]+$") and #sha >= 7 then
+                            fullSha = sha
+                        end
+                    end
+
                     local baseUrl = tostring(buildInfo.loaderUrl or "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua")
                     local sep = string.find(baseUrl, "?", 1, true) and "&" or "?"
-                    local reloadUrl = baseUrl .. sep .. "t=" .. tostring(os.time())
+                    local reloadUrl = fullSha
+                        and string.format("https://raw.githubusercontent.com/%s/%s/Roblox/loader.lua?t=%d", repo, fullSha, os.time())
+                        or (baseUrl .. sep .. "t=" .. tostring(os.time()))
                     local ok, bodyOrErr = fetchUrlText(reloadUrl, { ["User-Agent"] = "GenesisHub" })
+                    if (not ok) and fullSha then
+                        ok, bodyOrErr = fetchUrlText(baseUrl .. sep .. "t=" .. tostring(os.time()), { ["User-Agent"] = "GenesisHub" })
+                    end
                     if not ok then
                         reloadingLatest = false
                         hub:notify("Hot-Reload", "Fetch failed: " .. tostring(bodyOrErr), 4, "alert-triangle")
@@ -8923,6 +10159,9 @@ function UniversalTab.attach(hub, opts)
                         reloadingLatest = false
                         hub:notify("Hot-Reload", "Compile failed: " .. tostring(compileErr), 5, "alert-triangle")
                         return
+                    end
+                    if fullSha then
+                        _G.GenesisReloadCommit = fullSha
                     end
                     hub:notify("Hot-Reload", "Compiled latest script, reloading now...", 3, "check")
                     local runOk, runErr = pcall(loaderFn)
@@ -9011,14 +10250,16 @@ function UniversalTab.attach(hub, opts)
                 end
             end,
         })
-        perfTab:AddToggle("u_render3d", {
-            Text = "Turn Off 3D (AFK Blackscreen)",
-            Default = false,
-            Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
-            Callback = function(val)
-                applyRender3d(val == true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            perfTab:AddToggle("u_render3d", {
+                Text = "Turn Off 3D (AFK Blackscreen)",
+                Default = false,
+                Tooltip = "Disable 3D rendering and cap FPS to 15 with blackscreen overlay",
+                Callback = function(val)
+                    applyRender3d(val == true)
+                end,
+            })
+        end
         perfTab:AddToggle("u_fullbright", {
             Text = "Fullbright & No-Fog",
             Default = false,
@@ -9051,19 +10292,21 @@ function UniversalTab.attach(hub, opts)
                 pro.esp.setEnabled(val == true)
             end,
         })
-        hub:addDropdown(perfTab, "u_fps_cap", {
-            Text = "FPS Cap",
-            Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
-            Default = "60",
-            Multi = false,
-            Callback = function(val)
-                if type(val) == "string" then
-                    state.fpsCap = val
-                    applyFpsCap()
-                end
-            end,
-        })
-        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap)
+        if opts.compactForGameHub ~= true then
+            hub:addDropdown(perfTab, "u_fps_cap", {
+                Text = "FPS Cap",
+                Values = { "Unlimited", "15", "30", "60", "120", "144", "240" },
+                Default = "60",
+                Multi = false,
+                Callback = function(val)
+                    if type(val) == "string" then
+                        state.fpsCap = val
+                        applyFpsCap()
+                    end
+                end,
+            })
+        end
+        pro.perfExtras = attachPerfExtras(hub, perfTab, state, applyFpsCap, opts.compactForGameHub == true)
     end
 
     local spectateDropdown = nil
@@ -9123,25 +10366,27 @@ function UniversalTab.attach(hub, opts)
                 applyUnlockZoom(val == true)
             end,
         })
-        local specNames = getOtherPlayerNames()
-        spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
-            Text = "Spectate Player",
-            Values = specNames,
-            Default = nil,
-            Multi = false,
-            Searchable = true,
-            Callback = function(val)
-                if type(val) == "string" and #val > 0 then
-                    spectatePlayer(val)
-                end
-            end,
-        })
-        camTab:AddButton({
-            Text = "Refresh Players",
-            Func = function()
-                refreshPlayerLists(true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            local specNames = getOtherPlayerNames()
+            spectateDropdown = hub:addDropdown(camTab, "u_spectate", {
+                Text = "Spectate Player",
+                Values = specNames,
+                Default = nil,
+                Multi = false,
+                Searchable = true,
+                Callback = function(val)
+                    if type(val) == "string" and #val > 0 then
+                        spectatePlayer(val)
+                    end
+                end,
+            })
+            camTab:AddButton({
+                Text = "Refresh Players",
+                Func = function()
+                    refreshPlayerLists(true)
+                end,
+            })
+        end
         camTab:AddButton({
             Text = "Fix Camera",
             Func = function()
@@ -9166,38 +10411,40 @@ function UniversalTab.attach(hub, opts)
     local protectTab = socialTabbox and socialTabbox:AddTab("Protect")
 
     if serverTab then
-        local playerNames = getOtherPlayerNames()
-        state.tpTarget = playerNames[1]
-        tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
-            Text = "Player TP",
-            Values = playerNames,
-            Default = playerNames[1],
-            Multi = false,
-            Searchable = true,
-            Callback = function(val)
-                state.tpTarget = val
-            end,
-        })
-        serverTab:AddButton({
-            Text = "Teleport to Player",
-            Func = function()
-                local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
-                local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
-                local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                if targetRoot and myRoot then
-                    myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
-                    hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
-                else
-                    hub:notify("Players", "Target player not found", 2, "alert-triangle")
-                end
-            end,
-        })
-        serverTab:AddButton({
-            Text = "Refresh Players",
-            Func = function()
-                refreshPlayerLists(true)
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            local playerNames = getOtherPlayerNames()
+            state.tpTarget = playerNames[1]
+            tpDropdown = hub:addDropdown(serverTab, "u_player_tp", {
+                Text = "Player TP",
+                Values = playerNames,
+                Default = playerNames[1],
+                Multi = false,
+                Searchable = true,
+                Callback = function(val)
+                    state.tpTarget = val
+                end,
+            })
+            serverTab:AddButton({
+                Text = "Teleport to Player",
+                Func = function()
+                    local target = state.tpTarget and Players:FindFirstChild(state.tpTarget)
+                    local targetRoot = target and target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+                    local myRoot = LocalPlayer and LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                    if targetRoot and myRoot then
+                        myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
+                        hub:notify("Players", "Teleported to " .. tostring(state.tpTarget), 2, "navigation")
+                    else
+                        hub:notify("Players", "Target player not found", 2, "alert-triangle")
+                    end
+                end,
+            })
+            serverTab:AddButton({
+                Text = "Refresh Players",
+                Func = function()
+                    refreshPlayerLists(true)
+                end,
+            })
+        end
 
         if type(serverTab.AddDivider) == "function" then
             serverTab:AddDivider("Server Telemetry")
@@ -9242,63 +10489,71 @@ function UniversalTab.attach(hub, opts)
                 end)
             end,
         })
-        attachSmartHop(hub, serverTab, state)
+        if opts.compactForGameHub ~= true then
+            attachSmartHop(hub, serverTab, state)
+        end
     end
 
     if protectTab then
-        protectTab:AddToggle("u_staff_detect", {
-            Text = "Staff / Mod Detector",
-            Default = false,
-            Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
-            Callback = function(val)
-                state.staffDetect = val == true
-                scanAllStaff(true)
-            end,
-        })
-        protectTab:AddToggle("u_staff_autoleave", {
-            Text = "Auto-Leave on Staff",
-            Default = false,
-            Risky = true,
-            Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
-            Callback = function(val)
-                state.staffAutoLeave = val == true
-                if state.staffAutoLeave and state.staffDetect then
+        if opts.compactForGameHub ~= true then
+            protectTab:AddToggle("u_staff_detect", {
+                Text = "Staff / Mod Detector",
+                Default = false,
+                Tooltip = "Alert if the game creator or high-rank group staff (Rank >= 100) joins",
+                Callback = function(val)
+                    state.staffDetect = val == true
                     scanAllStaff(true)
-                end
-            end,
-        })
-        protectTab:AddToggle("u_auto_rejoin", {
-            Text = "Auto-Rejoin on Disconnect",
-            Default = false,
-            Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
-            Callback = function(val)
-                state.autoRejoin = val == true
-            end,
-        })
-        staffStatusLabel = enableRichText(protectTab:AddLabel({
-            Text = formatStaffStatusText(),
-            DoesWrap = true,
-        }))
-
-        if type(protectTab.AddDivider) == "function" then
-            protectTab:AddDivider("Streamer / Privacy")
+                end,
+            })
+            protectTab:AddToggle("u_staff_autoleave", {
+                Text = "Auto-Leave on Staff",
+                Default = false,
+                Risky = true,
+                Tooltip = "Immediately disconnect if staff is detected while Staff Detector is active",
+                Callback = function(val)
+                    state.staffAutoLeave = val == true
+                    if state.staffAutoLeave and state.staffDetect then
+                        scanAllStaff(true)
+                    end
+                end,
+            })
         end
-        protectTab:AddToggle("u_streamer_mode", {
-            Text = "Streamer / Privacy Mode",
-            Default = false,
-            Tooltip = "Mask username, JobId, and sensitive telemetry fields",
-            Callback = function(val)
-                state.streamerMode = val == true
-                if type(hub.setPrivacyMode) == "function" then
-                    hub:setPrivacyMode(state.streamerMode)
-                end
-                if infoLabel and type(infoLabel.SetText) == "function" then
-                    local nextInfo = formatGameInfoText()
-                    lastInfoText = nextInfo
-                    pcall(infoLabel.SetText, infoLabel, nextInfo)
-                end
-            end,
-        })
+        if opts.compactForGameHub ~= true then
+            protectTab:AddToggle("u_auto_rejoin", {
+                Text = "Auto-Rejoin on Disconnect",
+                Default = false,
+                Tooltip = "Automatically retry TeleportService:Teleport on Roblox disconnect error (skipped on Staff Auto-Leave)",
+                Callback = function(val)
+                    state.autoRejoin = val == true
+                end,
+            })
+        end
+        if opts.compactForGameHub ~= true then
+            staffStatusLabel = enableRichText(protectTab:AddLabel({
+                Text = formatStaffStatusText(),
+                DoesWrap = true,
+            }))
+
+            if type(protectTab.AddDivider) == "function" then
+                protectTab:AddDivider("Streamer / Privacy")
+            end
+            protectTab:AddToggle("u_streamer_mode", {
+                Text = "Streamer / Privacy Mode",
+                Default = false,
+                Tooltip = "Mask username, JobId, and sensitive telemetry fields",
+                Callback = function(val)
+                    state.streamerMode = val == true
+                    if type(hub.setPrivacyMode) == "function" then
+                        hub:setPrivacyMode(state.streamerMode)
+                    end
+                    if infoLabel and type(infoLabel.SetText) == "function" then
+                        local nextInfo = formatGameInfoText()
+                        lastInfoText = nextInfo
+                        pcall(infoLabel.SetText, infoLabel, nextInfo)
+                    end
+                end,
+            })
+        end
         protectTab:AddToggle("u_panic_hide", {
             Text = "Panic Hide UI",
             Default = false,
@@ -9328,7 +10583,7 @@ function UniversalTab.attach(hub, opts)
                     return
                 end
                 _G.GenesisAntiAfkHandled = now
-                performAntiAfkPulse(false)
+                performAntiAfkPulse(false, opts.skipTimerResetPulse == true)
             end
         end)
         table.insert(connections, pro.antiAfkConn)
@@ -9346,7 +10601,7 @@ function UniversalTab.attach(hub, opts)
                 end
                 if state.antiAfk then
                     _G.GenesisAntiAfkHandled = os.clock()
-                    performAntiAfkPulse(true)
+                    performAntiAfkPulse(true, opts.skipTimerResetPulse == true)
                 end
             end
         end)
@@ -9662,35 +10917,41 @@ function UniversalTab.attach(hub, opts)
         end
     end))
 
-    table.insert(connections, RunService.RenderStepped:Connect(function(dt)
-        if type(dt) == "number" and dt > 0.0001 then
-            pro.fpsSample = (pro.fpsSample * 0.9) + ((1 / dt) * 0.1)
-        end
-    end))
+    local hostGetFps = type(opts.getFps) == "function" and opts.getFps or nil
+    if not hostGetFps then
+        table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+            if type(dt) == "number" and dt > 0.0001 then
+                pro.fpsSample = (pro.fpsSample * 0.9) + ((1 / dt) * 0.1)
+            end
+        end))
+    end
 
     task.spawn(function()
         local lastFullbrightAt = 0
         local lastAntiFlingScanAt = 0
         while state.running do
+            pcall(function()
             local visible = type(hub.isVisible) ~= "function" or hub:isVisible()
-            if visible and infoLabel and type(infoLabel.SetText) == "function" then
+            local isUniversalActive = (type(hub.getActiveTabName) ~= "function") or (hub:getActiveTabName() == "Universal")
+            if visible and isUniversalActive and infoLabel and type(infoLabel.SetText) == "function" then
                 local nextInfo = formatGameInfoText()
                 if nextInfo ~= lastInfoText then
                     lastInfoText = nextInfo
                     pcall(infoLabel.SetText, infoLabel, nextInfo)
                 end
             end
-            if visible and pro.telemetryLabel and type(pro.telemetryLabel.SetText) == "function" then
+            if visible and isUniversalActive and pro.telemetryLabel and type(pro.telemetryLabel.SetText) == "function" then
                 local nowTel = os.clock()
                 if (nowTel - pro.lastTelemetryAt) >= 2.0 then
                     pro.lastTelemetryAt = nowTel
                     local shortJob = state.streamerMode
                         and "HIDDEN"
                         or (#tostring(game.JobId) > 12 and (string.sub(tostring(game.JobId), 1, 12) .. "...") or tostring(game.JobId))
+                    local liveFps = hostGetFps and (tonumber(hostGetFps()) or 0) or (pro.fpsSample or 0)
                     local telText = string.format(
                         "Ping: %dms | FPS: %d | RAM: %.0fMB\nPlayers: %d/%d | JobId: %s",
                         getServerPingMs(),
-                        math.floor((pro.fpsSample or 0) + 0.5),
+                        math.floor(liveFps + 0.5),
                         getMemoryUsageMb(),
                         #Players:GetPlayers(),
                         Players.MaxPlayers or 0,
@@ -9747,6 +11008,7 @@ function UniversalTab.attach(hub, opts)
                     applyNoWeather(true)
                 end
             end
+            end)
             task.wait(1)
         end
     end)
@@ -9807,15 +11069,30 @@ function UniversalTab.attach(hub, opts)
         end
     end
 
+    function controller.setAutoRejoin(enabled)
+        local want = enabled == true
+        state.autoRejoin = want
+        local tog = hub.Toggles and hub.Toggles.u_auto_rejoin
+        if tog and type(tog.SetValue) == "function" then
+            pcall(tog.SetValue, tog, want)
+        end
+    end
+
     function controller.setFpsCap(capStr)
         local val = tostring(capStr or "60")
+        state.fpsCap = val
         local opt = hub.Options and hub.Options.u_fps_cap
         if opt and type(opt.SetValue) == "function" then
             pcall(opt.SetValue, opt, val)
-        else
-            state.fpsCap = val
             applyFpsCap()
+            return
         end
+        local num = (val == "Unlimited") and 0 or (tonumber(val) or FPS_CAP_MAP[val] or 60)
+        local sld = hub.Options and hub.Options.u_fps_cap_slider
+        if num > 0 and sld and type(sld.SetValue) == "function" then
+            pcall(sld.SetValue, sld, math.clamp(math.floor(num), 10, 240))
+        end
+        applyFpsCap()
     end
 
     function controller.getPerfMeta()
@@ -9907,6 +11184,10 @@ function UniversalTab.attach(hub, opts)
 
         restoreWalkSpeed()
         restoreJumpPower()
+    end
+
+    if not state.render3dOff then
+        applyFpsCap()
     end
 
     return controller
