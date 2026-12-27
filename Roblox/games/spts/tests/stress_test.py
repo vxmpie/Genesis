@@ -7920,6 +7920,28 @@ def test_v8_0_0_wave4_sovereign_ui_and_release() -> None:
         and "VERIFY_V800" in pull_src,
     )
 
+    upgrade_src = (SPTS_SRC / "services" / "upgrade_service.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    perf_top_locals = sum(1 for line in perf_src.splitlines() if line.startswith("local "))
+    check(
+        "v8.0.0 W4.1 Final Polish: Offer F2P guard, OLED UIListLayout, HeroCard accent, Delta identity, FPS cap flag & real sniperReapBlocked",
+        '"no_active_offer"' in upgrade_src
+        and "isRestrictedTimeCoinPayload(offers)" in upgrade_src
+        and "No active TimeCoin offer" in prog_ui_src
+        and "cardLayout.FillDirection = Enum.FillDirection.Vertical" in ui_hub_src
+        and "body.AutomaticSize = Enum.AutomaticSize.Y" in ui_hub_src
+        and "brandLabel.Size = UDim2.new(1, -(titleOffset + 180), 1, 0)" in ui_hub_src
+        and 'local lastAccentSig = tostring(opts.accent or "gold")' in ui_hub_src
+        and "elevateIdentity()" in ui_hub_src.split("local function applyFilter(query)", 1)[1][:120]
+        and "elevateIdentity()" in ui_hub_src.split("task.delay(CONFIRM_WINDOW_SEC", 1)[1][:240]
+        and "fpsCapManagedBy3d" in perf_src
+        and "cpuKillState.fpsCapManagedBy3d == true" in perf_src
+        and perf_top_locals <= 99
+        and "or true" not in verify_src.split("local v800Audit =", 1)[1].split("local report =", 1)[0]
+        and "isAllySquadMember" in surv_ui_src,
+        f"perf_top_locals={perf_top_locals}",
+    )
+
 
 def main() -> int:
     print("=== Genesis Hub SPTS v8.0.0 & Universal Dumper v2 Stress Test ===")

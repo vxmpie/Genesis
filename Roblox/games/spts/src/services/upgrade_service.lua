@@ -772,10 +772,18 @@ function UpgradeService.buyTimeCoinOffer(offerId, allowNonF2p)
     end
     local shopSnap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or nil
     local offers = (type(shopSnap) == "table" and type(shopSnap.offers) == "table") and shopSnap.offers or {}
-    local offerEntry = offers[offerId] or offers[tostring(offerId)] or offers
+    if (tonumber(shopSnap and shopSnap.lastOfferAt) or 0) <= 0 or next(offers) == nil then
+        return false, "no_active_offer"
+    end
+    local rawEntry = offers[offerId] or offers[tostring(offerId)]
+    local offerEntry = (type(rawEntry) == "table") and rawEntry or nil
     if Config.get("surv_f2p_guard") == true and (not allowNonF2p) then
         local idLower = string.lower(tostring(offerId))
-        if string.find(idLower, "vip", 1, true) or string.find(idLower, "token", 1, true) or isRestrictedTimeCoinPayload(offerEntry) then
+        if string.find(idLower, "vip", 1, true)
+            or string.find(idLower, "token", 1, true)
+            or isRestrictedTimeCoinPayload(offers)
+            or isRestrictedTimeCoinPayload(offerEntry)
+        then
             return false, "f2p_guard_blocked"
         end
     end

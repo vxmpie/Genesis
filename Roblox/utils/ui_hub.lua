@@ -1448,7 +1448,7 @@ local function buildHeroCard(box, opts)
 
     local lastTitleSig = tostring(opts.title or "GENESIS STATUS")
     local lastStatusSig = tostring(opts.statusTag or "ACTIVE") .. "|" .. tostring(opts.statusState or "active")
-    local lastAccentSig = tostring(opts.accent or "active")
+    local lastAccentSig = tostring(opts.accent or "gold")
     local lastMetricsSig = tostring(opts.metrics or "")
     local ctrl = {}
     function ctrl:setTitle(text)
@@ -2555,6 +2555,7 @@ local function buildMiniHudPill(hub, text, _icon)
 
         actionSlots[i] = { button = btn, stroke = bStroke }
         table.insert(conns, btn.MouseButton1Click:Connect(function()
+            elevateIdentity()
             local cb = actionCallbacks[i]
             if type(cb) ~= "function" then
                 return
@@ -2569,6 +2570,7 @@ local function buildMiniHudPill(hub, text, _icon)
                     task.delay(CONFIRM_WINDOW_SEC, function()
                         if actionArmedTokens[i] == tok then
                             actionArmedTokens[i] = nil
+                            elevateIdentity()
                             pcall(function()
                                 btn.Text = tostring(actionBaseLabels[i] or "Act")
                                 bStroke.Color = actionBaseColors[i] or Color3.fromHex("222633")
@@ -2695,6 +2697,7 @@ local function buildMiniHudPill(hub, text, _icon)
         end)
     end
     function pill:setQuickActions(actions)
+        elevateIdentity()
         pcall(function()
             local list = type(actions) == "table" and actions or {}
             local anyVisible = false
@@ -2724,6 +2727,7 @@ local function buildMiniHudPill(hub, text, _icon)
         end)
     end
     function pill:setVisible(vis)
+        elevateIdentity()
         pcall(function()
             local want = vis == true
             bar.Visible = want
@@ -2785,7 +2789,8 @@ local function buildAfkOverlay(hub, opts)
 
     local card = Instance.new("Frame")
     card.Name = "SovereignCard"
-    card.Size = UDim2.new(0.92, 0, 0, 326)
+    card.Size = UDim2.new(0.92, 0, 0, 0)
+    card.AutomaticSize = Enum.AutomaticSize.Y
     card.AnchorPoint = Vector2.new(0.5, 0.5)
     card.Position = UDim2.fromScale(0.5, 0.5)
     card.BackgroundColor3 = Color3.fromHex("0B0D14")
@@ -2794,9 +2799,14 @@ local function buildAfkOverlay(hub, opts)
     card.Parent = bg
 
     local cardLimit = Instance.new("UISizeConstraint")
-    cardLimit.MinSize = Vector2.new(280, 280)
-    cardLimit.MaxSize = Vector2.new(520, 440)
+    cardLimit.MinSize = Vector2.new(280, 220)
+    cardLimit.MaxSize = Vector2.new(520, 480)
     cardLimit.Parent = card
+
+    local cardLayout = Instance.new("UIListLayout")
+    cardLayout.FillDirection = Enum.FillDirection.Vertical
+    cardLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    cardLayout.Parent = card
 
     local cardCorner = Instance.new("UICorner")
     cardCorner.CornerRadius = UDim.new(0, 12)
@@ -2812,13 +2822,21 @@ local function buildAfkOverlay(hub, opts)
     goldAccent.Size = UDim2.new(1, 0, 0, 2)
     goldAccent.BackgroundColor3 = Color3.fromHex("F5B82E")
     goldAccent.BorderSizePixel = 0
+    goldAccent.LayoutOrder = 1
     goldAccent.Parent = card
 
     local body = Instance.new("Frame")
-    body.Size = UDim2.new(1, 0, 1, -2)
-    body.Position = UDim2.fromOffset(0, 2)
+    body.Size = UDim2.new(1, 0, 0, 0)
+    body.AutomaticSize = Enum.AutomaticSize.Y
     body.BackgroundTransparency = 1
+    body.LayoutOrder = 2
     body.Parent = card
+
+    local bodyLayout = Instance.new("UIListLayout")
+    bodyLayout.FillDirection = Enum.FillDirection.Vertical
+    bodyLayout.Padding = UDim.new(0, 6)
+    bodyLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    bodyLayout.Parent = body
 
     local pad = Instance.new("UIPadding")
     pad.PaddingTop = UDim.new(0, 16)
@@ -2830,6 +2848,7 @@ local function buildAfkOverlay(hub, opts)
     local topRow = Instance.new("Frame")
     topRow.Size = UDim2.new(1, 0, 0, 28)
     topRow.BackgroundTransparency = 1
+    topRow.LayoutOrder = 1
     topRow.Parent = body
 
     local logoAsset = resolveGenesisLogo()
@@ -2847,7 +2866,7 @@ local function buildAfkOverlay(hub, opts)
     end
 
     local brandLabel = Instance.new("TextLabel")
-    brandLabel.Size = UDim2.new(1, -206, 1, 0)
+    brandLabel.Size = UDim2.new(1, -(titleOffset + 98), 1, 0)
     brandLabel.Position = UDim2.fromOffset(titleOffset, 0)
     brandLabel.BackgroundTransparency = 1
     brandLabel.Font = Enum.Font.GothamBold
@@ -2915,45 +2934,45 @@ local function buildAfkOverlay(hub, opts)
 
     local modeLabel = Instance.new("TextLabel")
     modeLabel.Size = UDim2.new(1, 0, 0, 24)
-    modeLabel.Position = UDim2.fromOffset(0, 38)
     modeLabel.BackgroundTransparency = 1
     modeLabel.Font = Enum.Font.GothamBold
     modeLabel.TextSize = 19
     modeLabel.TextColor3 = Color3.fromHex("F8FAFC")
     modeLabel.TextXAlignment = Enum.TextXAlignment.Left
     modeLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    modeLabel.LayoutOrder = 2
     modeLabel.Text = "Idle"
     modeLabel.Parent = body
 
     local subLineLabel = Instance.new("TextLabel")
     subLineLabel.Size = UDim2.new(1, 0, 0, 16)
-    subLineLabel.Position = UDim2.fromOffset(0, 64)
     subLineLabel.BackgroundTransparency = 1
     subLineLabel.Font = Enum.Font.Gotham
     subLineLabel.TextSize = 12
     subLineLabel.TextColor3 = Color3.fromHex("94A3B8")
     subLineLabel.TextXAlignment = Enum.TextXAlignment.Left
     subLineLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    subLineLabel.LayoutOrder = 3
     subLineLabel.Text = "Zone: None"
     subLineLabel.Parent = body
 
     local traceLabel = Instance.new("TextLabel")
     traceLabel.Size = UDim2.new(1, 0, 0, 16)
-    traceLabel.Position = UDim2.fromOffset(0, 82)
     traceLabel.BackgroundTransparency = 1
     traceLabel.Font = Enum.Font.GothamMedium
     traceLabel.TextSize = 11
     traceLabel.TextColor3 = Color3.fromHex("F5B82E")
     traceLabel.TextXAlignment = Enum.TextXAlignment.Left
     traceLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    traceLabel.LayoutOrder = 4
     traceLabel.Text = "Trace: Waiting"
     traceLabel.Parent = body
 
     local progBox = Instance.new("Frame")
     progBox.Size = UDim2.new(1, 0, 0, 34)
-    progBox.Position = UDim2.fromOffset(0, 108)
     progBox.BackgroundTransparency = 1
     progBox.ClipsDescendants = true
+    progBox.LayoutOrder = 5
     progBox.Parent = body
 
     local goalLeftLabel = Instance.new("TextLabel")
@@ -3012,8 +3031,8 @@ local function buildAfkOverlay(hub, opts)
     local kpiRow = Instance.new("Frame")
     kpiRow.Size = UDim2.new(1, 0, 0, 0)
     kpiRow.AutomaticSize = Enum.AutomaticSize.Y
-    kpiRow.Position = UDim2.fromOffset(0, 152)
     kpiRow.BackgroundTransparency = 1
+    kpiRow.LayoutOrder = 6
     kpiRow.Parent = body
 
     local function makeKpiCol(titleStr, colIdx)
@@ -3074,8 +3093,8 @@ local function buildAfkOverlay(hub, opts)
 
     local btnBar = Instance.new("Frame")
     btnBar.Size = UDim2.new(1, 0, 0, 36)
-    btnBar.Position = UDim2.new(0, 0, 1, -36)
     btnBar.BackgroundTransparency = 1
+    btnBar.LayoutOrder = 7
     btnBar.Parent = body
 
     local wakeBtn = Instance.new("TextButton")
@@ -3128,6 +3147,7 @@ local function buildAfkOverlay(hub, opts)
             if #txt == 0 then
                 keyBadgeFrame.Visible = false
                 keyBadgeLabel.Text = ""
+                brandLabel.Size = UDim2.new(1, -(titleOffset + 98), 1, 0)
                 return
             end
             local col = resolveSemanticColor(color or "active", "34D399")
@@ -3135,6 +3155,7 @@ local function buildAfkOverlay(hub, opts)
             keyBadgeLabel.TextColor3 = col
             keyBadgeStroke.Color = col
             keyBadgeFrame.Visible = true
+            brandLabel.Size = UDim2.new(1, -(titleOffset + 180), 1, 0)
         end)
     end
     function ctrl:setVisible(vis)
@@ -3424,6 +3445,7 @@ local function buildCommandPalette(hub, opts)
     end
 
     local function applyFilter(query)
+        elevateIdentity()
         local q = string.lower(tostring(query or ""))
         local matched = 0
         for _, cmd in ipairs(registered) do

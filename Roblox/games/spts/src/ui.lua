@@ -595,7 +595,11 @@ local function attachSettingsTab(hub, ctx, onUnload)
             pcall(UI.universalCtrl.setHidePlayers, Config.get("perf_extreme_afk") == true)
         end
         local pStats = (type(PerfService.getStats) == "function") and PerfService.getStats() or nil
-        if Config.get("perf_3d_disabled") ~= true and (type(pStats) == "table" and pStats.renderDisabled == true) and UI.universalCtrl and type(UI.universalCtrl.setFpsCap) == "function" then
+        if Config.get("perf_3d_disabled") ~= true
+            and (type(pStats) == "table" and (pStats.renderDisabled == true or pStats.fpsCapManagedBy3d == true))
+            and UI.universalCtrl
+            and type(UI.universalCtrl.setFpsCap) == "function"
+        then
             local meta = type(UI.universalCtrl.getPerfMeta) == "function" and UI.universalCtrl.getPerfMeta() or nil
             local targetCap = (type(meta) == "table" and meta.fpsCap ~= nil and tostring(meta.fpsCap) ~= "15") and tostring(meta.fpsCap) or "60"
             pcall(UI.universalCtrl.setFpsCap, targetCap)

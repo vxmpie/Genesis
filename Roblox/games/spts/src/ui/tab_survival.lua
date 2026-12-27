@@ -375,7 +375,15 @@ local function updateThreatList(ctx)
     for _, item in ipairs(rawList) do
         local plr = item and item.player
         if plr and plr.Parent then
-            local info = RadarService.inspectPlayer(plr)
+            local okInfo, info = pcall(RadarService.inspectPlayer, plr)
+            if not okInfo then
+                info = nil
+            end
+            local okAlly, isAlly = pcall(KillLogService.isAllySquadMember, plr)
+            local isAllySafe = okAlly and isAlly == true
+            local okEnemy, isEnemy = pcall(KillLogService.isEnemySquadMember, plr)
+            local okBlack, isBlack = pcall(KillLogService.isBlackListed, plr)
+            local okRev, isRev = pcall(KillLogService.isRevengeTarget, plr)
             local tag = ""
             local isHostile = false
             local color = "muted"
@@ -383,7 +391,7 @@ local function updateThreatList(ctx)
                 tag = "[MOD]"
                 isHostile = true
                 color = "danger"
-            elseif KillLogService.isEnemySquadMember(plr) or KillLogService.isBlackListed(plr) or KillLogService.isRevengeTarget(plr) then
+            elseif (not isAllySafe) and ((okEnemy and isEnemy == true) or (okBlack and isBlack == true) or (okRev and isRev == true)) then
                 tag = "[ENEMY]"
                 isHostile = true
                 color = "danger"
@@ -423,15 +431,20 @@ local function updateThreatList(ctx)
                 distText = distText,
                 color = color,
                 onTap = function()
-                    ctx.selectedRadarPlayer = selectedRef
-                    local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.radar_player_dd
-                    if dd and type(dd.SetValue) == "function" then
-                        local prevSup = ctx.suppressDynamicCallback
-                        ctx.suppressDynamicCallback = true
-                        pcall(dd.SetValue, dd, selectedLabel)
-                        ctx.suppressDynamicCallback = prevSup == true
-                    end
-                    updateRadarCard(ctx)
+                    pcall(function()
+                        if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
+                            ctx.hub:ensureIdentity()
+                        end
+                        ctx.selectedRadarPlayer = selectedRef
+                        local dd = ctx.hub and ctx.hub.Options and ctx.hub.Options.radar_player_dd
+                        if dd and type(dd.SetValue) == "function" then
+                            local prevSup = ctx.suppressDynamicCallback
+                            ctx.suppressDynamicCallback = true
+                            pcall(dd.SetValue, dd, selectedLabel)
+                            ctx.suppressDynamicCallback = prevSup == true
+                        end
+                        updateRadarCard(ctx)
+                    end)
                 end,
             })
         end

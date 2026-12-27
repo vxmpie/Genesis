@@ -89,6 +89,7 @@ local cpuKillState = {
     cpuFxSuppressedCount = 0,
     staleEffectsPurged = 0,
     hideXpPopupsApplied = false,
+    fpsCapManagedBy3d = false,
 }
 
 -- --- Helpers ---
@@ -124,11 +125,13 @@ local function applyFpsCapFor3d(disabled)
                 savedFpsCapBefore3d = tostring(meta.fpsCap)
             end
         end
+        cpuKillState.fpsCapManagedBy3d = true
         if type(setfpscap) == "function" then
             pcall(setfpscap, 15)
         end
         return
     end
+    cpuKillState.fpsCapManagedBy3d = false
     local capStr = resolveNon15FpsCap()
     local capNum = (capStr == "Unlimited") and 0 or (tonumber(capStr) or 60)
     if universalCtrl and type(universalCtrl.setFpsCap) == "function" then
@@ -145,7 +148,7 @@ function PerfService.setUniversalController(ctrl)
         if type(setfpscap) == "function" then
             pcall(setfpscap, 15)
         end
-    elseif renderDisabled == false and Config.get("perf_3d_disabled") ~= true then
+    elseif renderDisabled == false and cpuKillState.fpsCapManagedBy3d == true and Config.get("perf_3d_disabled") ~= true then
         applyFpsCapFor3d(false)
     end
     if potatoApplied == true and universalCtrl and type(universalCtrl.setHidePlayers) == "function" then
@@ -1644,6 +1647,7 @@ function PerfService.getStats()
         nukedCount = nukedCount,
         potatoApplied = potatoApplied,
         renderDisabled = renderDisabled,
+        fpsCapManagedBy3d = cpuKillState.fpsCapManagedBy3d == true,
         privacyApplied = privacyApplied,
         cpuFxSuppressedCount = cpuKillState.cpuFxSuppressedCount,
         staleEffectsPurged = cpuKillState.staleEffectsPurged,

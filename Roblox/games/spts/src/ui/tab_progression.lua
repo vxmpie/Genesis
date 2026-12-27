@@ -857,13 +857,11 @@ local function buildPacksShopSubTab(ctx, box)
         Tooltip = "Trigger F2P-safe SetBuy for the current active TimeCoin Offer",
         Func = function()
             local snap = (type(State.getTimeCoinShopSnapshot) == "function") and State.getTimeCoinShopSnapshot() or {}
-            local offerKey = "active_offer"
-            if type(snap.offers) == "table" then
-                for k in pairs(snap.offers) do
-                    offerKey = tostring(k)
-                    break
-                end
+            if type(snap.offers) ~= "table" or next(snap.offers) == nil or (tonumber(snap.lastOfferAt) or 0) <= 0 then
+                hub:notify("TimeCoin Offer", "No active TimeCoin offer", 2, "alert-triangle")
+                return
             end
+            local offerKey = tostring(snap.offers.Name or snap.offers.Title or "active_offer")
             local ok, msg = UpgradeService.buyTimeCoinOffer(offerKey, false)
             hub:notify("TimeCoin Offer", ok and "Offer purchase sent!" or ("Blocked: " .. tostring(msg)), 3, ok and "check" or "alert-triangle")
         end,

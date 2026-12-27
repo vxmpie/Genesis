@@ -1237,12 +1237,26 @@ function VerifyV135.run(services)
             end
         end)
         local cdStrip = combatSvc and safeCall(combatSvc.getSkillCooldownStrip) or nil
-        local v800Sniper = combatSvc and safeCall(combatSvc.getSniperStats) or nil
+        local sniperCatalog = combatSvc and safeCall(combatSvc.getSniperCatalog) or nil
+        local sniperReapBlocked = true
+        if type(sniperCatalog) == "table" and type(sniperCatalog.zones) == "table" then
+            for _, zRow in ipairs(sniperCatalog.zones) do
+                if type(zRow) == "table" and zRow.eligible ~= true then
+                    local skName = tostring(zRow.skill or zRow.skillId or "")
+                    if string.find(skName, "Reap", 1, true) ~= nil or skName == "FrostWraithSkill" then
+                        sniperReapBlocked = false
+                        break
+                    end
+                end
+            end
+        else
+            sniperReapBlocked = false
+        end
         local v800Audit = {
             rejoinHookActive = State.rejoinHookActive == true,
             strictStealth = Config.get("surv_strict_stealth") == true,
             adminAction = tostring(Config.get("surv_admin_action") or "Pause & Alert"),
-            sniperReapBlocked = v800Sniper and (tonumber(v800Sniper.slamReflectBlockedCount) or 0) >= 0 or true,
+            sniperReapBlocked = sniperReapBlocked,
             packChanceWeightsLoaded = packChanceOk,
             timeCoinShopLoaded = type(tcShopSnap) == "table" and tcShopSnap.loaded == true,
             skillCdStripReady = type(cdStrip) == "table",
