@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v7.9.9",
-    commit = "66d132e",
-    builtAt = "2026-12-27 11:31",
+    commit = "0fe11b8",
+    builtAt = "2026-12-27 11:40",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "0fe11b8", date = "2026-12-27", message = "feat(spts): v8.0 wave 3 training continuity, real lootbox odds, smart roi, and f2p-safe timecoins" },
+        { hash = "edc87a2", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 2.1" },
         { hash = "66d132e", date = "2026-12-27", message = "fix(spts): v8.0 wave 2.1 audit blockers (reap ban, 0-truthy lead, sniper parity, wake/bypass guards)" },
         { hash = "3d688eb", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 2" },
         { hash = "b4a2e55", date = "2026-12-27", message = "feat(spts): v8.0 wave 2 combat v5, zero-risk max-speed sniper, dual perch, and pre-warp ema" },
         { hash = "60901df", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 1.1" },
         { hash = "7ff60ba", date = "2026-12-27", message = "fix(spts): v8.0 wave 1.1 audit blockers (nutcracker self-dodge, fly sync, retreat chain safety, staff role match)" },
         { hash = "c4a8faa", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 1" },
-        { hash = "6c5c70b", date = "2026-12-27", message = "feat(spts): v8.0 wave 1 anti-ban, survival fixes, and 24/7 stability" },
-        { hash = "864e9fa", date = "2026-12-27", message = "fix(frontend): remove raw Discord webhook URL placeholder to avoid Drive scanner false positive" },
     },
 }
 end
@@ -10793,6 +10793,7 @@ local DEFAULTS = {
     event_xmas_farm_armor = true,
     up_auto_multi = false,
     up_auto_buy_x2_skill_speed = false,
+    up_auto_buy_event_gear = false,
     up_buy_mode = "Match Active Training",
     up_strict_priority = true,
     up_priority_1 = "PP",
@@ -13441,7 +13442,7 @@ function Registry.getPackItems(packId)
         Order = true,
     }
 
-    local function collectKey(itemKey)
+    local function collectKey(itemKey, rawChance)
         if type(itemKey) ~= "string" or #itemKey == 0 then
             return
         end
@@ -13454,31 +13455,68 @@ function Registry.getPackItems(packId)
         local meta = type(cfgItems) == "table" and cfgItems[itemKey] or nil
         local isWing = type(meta) == "table" and meta.Type == "Wing" and meta.ItemGroup ~= nil and tostring(meta.ItemGroup) ~= ""
         local groupKey = isWing and tostring(meta.ItemGroup) or itemKey
+        local chanceVal = tonumber(rawChance) or 0
         if not seen[groupKey] then
-            seen[groupKey] = true
+            seen[groupKey] = #out + 1
             table.insert(out, {
                 key = itemKey,
                 groupKey = groupKey,
                 isWing = isWing,
+                chance = chanceVal,
             })
+        elseif chanceVal > 0 then
+            local existing = out[seen[groupKey]]
+            if existing then
+                existing.chance = (tonumber(existing.chance) or 0) + chanceVal
+            end
         end
     end
 
     for k, v in pairs(rawPack) do
         if type(v) == "string" then
-            collectKey(v)
+            collectKey(v, 0)
         elseif type(v) == "table" then
+            local rawChance = v.chance or v.Chance or v.weight or v.Weight
             local cand = v.itemName or v.ItemName or v.Item or v.Name or v.ID or v[1]
             if type(cand) == "string" then
-                collectKey(cand)
+                collectKey(cand, rawChance)
             elseif type(k) == "string" and not tonumber(k) then
-                collectKey(k)
+                collectKey(k, rawChance)
             end
         elseif type(k) == "string" and not tonumber(k) then
-            collectKey(k)
+            collectKey(k, type(v) == "number" and v or 0)
         end
     end
     return out
+end
+
+function Registry.getPackShardWeight(packId)
+    local cds = Registry.getCDS()
+    local lootInfo = cds and cds.Lootbox_INFO or nil
+    if type(lootInfo) ~= "table" then
+        return 0
+    end
+    local idNum = tonumber(packId) or packId
+    local rawPack = lootInfo[idNum] or lootInfo[tostring(idNum)]
+    if type(rawPack) ~= "table" then
+        return 0
+    end
+    local total = 0
+    for k, v in pairs(rawPack) do
+        if k == "Shard" or k == "Shards" then
+            if type(v) == "number" then
+                total = total + math.max(0, v)
+            elseif type(v) == "table" then
+                total = total + math.max(0, tonumber(v.chance or v.Chance or v.weight or v.Weight) or 0)
+            end
+        elseif type(v) == "table" then
+            local cand = v.itemName or v.ItemName or v.Item or v.Name or v.ID or v[1]
+            if cand == "Shard" or cand == "Shards" then
+                total = total + math.max(0, tonumber(v.chance or v.Chance or v.weight or v.Weight) or 0)
+            end
+        end
+    end
+    return total
 end
 
 function Registry.getShopItems()
@@ -22772,6 +22810,10 @@ local function findBestPresenceAuraForStat(statCode, items, cfgItems, dualStatCo
                 local totalBonus = (tonumber(st.FistStrength) or 0)
                     + (tonumber(st.BodyToughness) or 0)
                     + (tonumber(st.PsychicPower) or 0)
+                    + (tonumber(st.MovementSpeed) or 0)
+                    + (tonumber(st.JumpForce) or 0)
+                    + (tonumber(st.Damage) or 0)
+                    + (tonumber(st.MaxHealth) or 0)
                 if score > bestScore or (score == bestScore and primaryBonus > bestPrimary) or (score == bestScore and primaryBonus == bestPrimary and totalBonus > bestTotal) then
                     bestScore = score
                     bestPrimary = primaryBonus
@@ -22902,14 +22944,24 @@ local function computePackMissProb(packId, ownedGroups)
     if type(packItems) ~= "table" or #packItems == 0 then
         return 0.50
     end
+    local shardWeight = (type(Registry.getPackShardWeight) == "function")
+        and math.max(0, tonumber(Registry.getPackShardWeight(packId)) or 0)
+        or 0
+    local hasRealOdds = (shardWeight > 0)
+    for _, entry in ipairs(packItems) do
+        local rawW = tonumber(entry.chance or entry.Chance or entry.weight or entry.Weight or entry.Rate or entry.rate) or 0
+        if rawW > 0 then
+            hasRealOdds = true
+            break
+        end
+    end
     local missWeight = 0
-    local totalWeight = 0
+    local totalWeight = hasRealOdds and shardWeight or 0
     local missingCount = 0
     for _, entry in ipairs(packItems) do
-        local w = tonumber(entry.weight or entry.chance or entry.Chance or entry.Rate or entry.rate) or 0
-        if w <= 0 then
-            w = 1
-        end
+        local w = hasRealOdds
+            and math.max(0, tonumber(entry.chance or entry.Chance or entry.weight or entry.Weight or entry.Rate or entry.rate) or 0)
+            or 1
         totalWeight = totalWeight + w
         if not (ownedGroups[entry.groupKey] or ownedGroups[entry.key]) then
             missWeight = missWeight + w
@@ -25804,6 +25856,7 @@ local lastSpecialClaimAt = 0
 local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
+local lastStarterPackDismissAt = 0
 
 local function isSurvivalBusy()
     return State.isDead == true
@@ -26326,8 +26379,28 @@ function QuestService.claimMainNow(force)
         task.wait(0.25)
 
         if walkToSathNatural(sathNpc.position) then
-            task.wait(0.25 + (math.random() * 0.20))
-            local talkBtn = getSathTalkButton()
+            task.wait(0.35 + (math.random() * 0.20))
+            local curHrp = State.getHRP()
+            local sathPart = Workspace:FindFirstChild("SathPart", true)
+            local refPos = (sathPart and sathPart:IsA("BasePart")) and sathPart.Position or sathNpc.position
+            local distOk = (curHrp ~= nil and refPos ~= nil and (curHrp.Position - refPos).Magnitude <= 18)
+            local touchOk = true
+            local cds = Registry.getCDS()
+            if type(cds) == "table" and cds.TouchingQuestPart ~= nil then
+                touchOk = (cds.TouchingQuestPart == true)
+            end
+            if not touchOk then
+                local touchDeadline = os.clock() + 0.50
+                while os.clock() < touchDeadline and State.running and (not isSurvivalBusy()) do
+                    local liveCds = Registry.getCDS()
+                    if type(liveCds) == "table" and liveCds.TouchingQuestPart == true then
+                        touchOk = true
+                        break
+                    end
+                    task.wait(0.10)
+                end
+            end
+            local talkBtn = (distOk and touchOk) and getSathTalkButton() or nil
             if talkBtn then
                 clickGuiButton(talkBtn)
             end
@@ -27118,8 +27191,28 @@ local function runSpecialNpcTalkSequence(npcKey, talkDistance, questId, expectCl
                     break
                 end
                 frame = getSpecialNpcMsgFrame()
-                if (not frame) or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                if isSpecialQuestStateSatisfied(questId, expectClaim) then
                     break
+                end
+                if not frame then
+                    if pageCount >= 1 then
+                        local showWaitStart = os.clock()
+                        local showDeadline = showWaitStart + 16.0
+                        while os.clock() < showDeadline do
+                            if isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                                break
+                            end
+                            frame = getSpecialNpcMsgFrame()
+                            if frame then
+                                talkDeadline = math.max(talkDeadline, os.clock() + 12.0)
+                                break
+                            end
+                            task.wait(0.20)
+                        end
+                    end
+                    if (not frame) or isSurvivalBusy() or isSpecialQuestStateSatisfied(questId, expectClaim) then
+                        break
+                    end
                 end
                 pageCount = pageCount + 1
                 local btn = frame:FindFirstChild("Btn")
@@ -27543,8 +27636,28 @@ function QuestService.stepTutorial()
 end
 
 -- --- Auto Step ---
+local function dismissStarterPackPopupIfVisible(now)
+    if (now - lastStarterPackDismissAt) < 5.0 then
+        return
+    end
+    lastStarterPackDismissAt = now
+    pcall(function()
+        local sg = getQuestScreenGui()
+        local spFrame = sg and sg:FindFirstChild("StarterPackFrame") or nil
+        if not spFrame then
+            local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+            spFrame = pg and pg:FindFirstChild("StarterPackFrame", true) or nil
+        end
+        local popup = spFrame and spFrame:FindFirstChild("Popup") or nil
+        if popup and popup:IsA("GuiObject") and popup.Visible == true then
+            popup.Visible = false
+        end
+    end)
+end
+
 function QuestService.stepAuto()
     local now = os.clock()
+    dismissStarterPackPopupIfVisible(now)
     if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
@@ -28948,6 +29061,7 @@ local gearState = {
     lastDumbbellFireAt = 0,
     combatEquipAt = 0,
     chainEquipAt = 0,
+    chainWarpUnequipAt = 0,
     dumbbellEquipAt = 0,
     pendingDumbbellTier = 0,
     pendingDumbbellCheckAt = 0,
@@ -29112,6 +29226,37 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
         baseGated = nil
     end
 
+    if (not baseGated) and btDutyState.baselineSampleKey and nowClock < (btDutyState.baselineSampleUntil or 0) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
+        local prevStep = ladder[bestStepIdx - 1]
+        local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
+        if btDutyState.baselineSampleKey == prevKey then
+            if btDutyState.activeStepKey ~= prevKey or btDutyState.activeWindowStartAt <= 0 then
+                btDutyState.activeStepKey = prevKey
+                btDutyState.activeWindowStartAt = nowClock
+                btDutyState.activeWindowStartBT = bt
+            else
+                local sElapsed = nowClock - btDutyState.activeWindowStartAt
+                if sElapsed >= 3.0 then
+                    local dSample = bt - btDutyState.activeWindowStartBT
+                    if dSample > 0 then
+                        btDutyState.stepRates[prevKey] = dSample / sElapsed
+                        btDutyState.activeNetRatePerSec = dSample / sElapsed
+                    end
+                end
+            end
+            btDutyState.state = "BASELINE-SAMPLE"
+            btDutyState.currentStepLabel = formatBtStepLabel(prevStep)
+            State.activeBtStepLabel = btDutyState.currentStepLabel
+            btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
+            btDutyState.selfHealStepLabel = btDutyState.currentStepLabel
+            setNextStepNeed(bestStepIdx - 1)
+            return bestStepIdx - 1
+        end
+    elseif btDutyState.baselineSampleKey and nowClock >= (btDutyState.baselineSampleUntil or 0) then
+        btDutyState.baselineSampleKey = nil
+        btDutyState.baselineSampleUntil = 0
+    end
+
     if (not baseGated) and bestStepIdx > 1 and ladder[bestStepIdx - 1] then
         if btDutyState.activeStepKey ~= baseKey or btDutyState.activeWindowStartAt <= 0 then
             btDutyState.activeStepKey = baseKey
@@ -29130,7 +29275,22 @@ local function resolveBtDutyCycleStep(ladder, bestStepIdx, bt, btMode, isRetreat
                 local prevStep = ladder[bestStepIdx - 1]
                 local prevKey = string.format("%d:%d", prevStep.chainIdx, prevStep.areaIdx)
                 local prevRate = tonumber(btDutyState.stepRates[prevKey]) or 0
-                if retreatBurst and (netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03))) then
+                if retreatBurst and prevRate <= 0 and btDutyState.baselineSampleKey ~= prevKey then
+                    btDutyState.baselineSampleKey = prevKey
+                    btDutyState.baselineSampleUntil = nowClock + 15.0
+                    btDutyState.activeStepKey = prevKey
+                    btDutyState.activeWindowStartAt = nowClock
+                    btDutyState.activeWindowStartBT = bt
+                    btDutyState.state = "BASELINE-SAMPLE"
+                    local prevLabel = formatBtStepLabel(prevStep)
+                    btDutyState.currentStepLabel = prevLabel
+                    State.activeBtStepLabel = prevLabel
+                    btDutyState.nextStepLabel = formatBtStepLabel(baseStep)
+                    btDutyState.selfHealStepLabel = prevLabel
+                    setNextStepNeed(bestStepIdx - 1)
+                    Watcher.recordAction("BT_DUTY", string.format("Cold prevRate for %s during retreat burst; sampling baseline for 15s", prevLabel))
+                    return bestStepIdx - 1
+                elseif retreatBurst and (netRate <= 0 or (prevRate > 0 and netRate < (prevRate * 1.03))) then
                     btDutyState.gatedSteps[baseKey] = { btAtGate = bt, unlockMult = 1.15 }
                     baseGated = btDutyState.gatedSteps[baseKey]
                     clearBtDutyActiveWindow()
@@ -29427,10 +29587,11 @@ end
 function TrainService.resetWeightSessionCap()
     sessionMaxWeightTier = nil
     sessionCapStatLevel = 0
+    tsState.weightCapTargetStat = nil
     weightVerifyPending = nil
 end
 
-local function stepDownWeight(currentTier, reason)
+local function stepDownWeight(currentTier, reason, targetStat)
     local reqMS, reqJF = Registry.getLegWeightReq(currentTier)
     if reason == "WarnTxt 'too heavy'"
         and reqMS and reqJF
@@ -29441,7 +29602,17 @@ local function stepDownWeight(currentTier, reason)
     end
     local steppedDown = math.max(0, (tonumber(currentTier) or 1) - 1)
     sessionMaxWeightTier = steppedDown
-    sessionCapStatLevel = math.min(State.getStat("MS"), State.getStat("JF"))
+    local effStat = tostring(targetStat or State.activeTrainStat or "")
+    if effStat == "MS" then
+        sessionCapStatLevel = State.getStat("MS")
+        tsState.weightCapTargetStat = "MS"
+    elseif effStat == "JF" then
+        sessionCapStatLevel = State.getStat("JF")
+        tsState.weightCapTargetStat = "JF"
+    else
+        sessionCapStatLevel = math.max(State.getStat("MS"), State.getStat("JF"))
+        tsState.weightCapTargetStat = nil
+    end
     weightVerifyPending = nil
     appliedWeightIdx = -1
     tsState.lastWeightFireAt = 0
@@ -29470,11 +29641,14 @@ local function verifyPendingLegWeight()
     local tooHeavyJF = pending.needJF and jp <= 9
     if tooHeavyMS or tooHeavyJF then
         local activeTier = liveWeight > 0 and liveWeight or pending.tier
-        stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)))
+        local capStat = (tooHeavyMS and not tooHeavyJF) and "MS" or ((tooHeavyJF and not tooHeavyMS) and "JF" or nil)
+        stepDownWeight(activeTier, string.format("Server WS=%d/JP=%d <= 9", math.floor(ws), math.floor(jp)), capStat)
     elseif pending.tier > 0 and liveWeight ~= pending.tier then
+        local capStat = (pending.needMS and not pending.needJF) and "MS" or ((pending.needJF and not pending.needMS) and "JF" or nil)
         stepDownWeight(
             pending.tier,
-            string.format("Server rejected Leg Weight Tier %d (live=%d)", pending.tier, math.floor(tonumber(liveWeight) or 0))
+            string.format("Server rejected Leg Weight Tier %d (live=%d)", pending.tier, math.floor(tonumber(liveWeight) or 0)),
+            capStat
         )
     end
 end
@@ -29872,7 +30046,8 @@ function TrainService.applyBodyChainNow(idx, force)
         if gearState.chainBackoffTier == target and now < gearState.chainBackoffUntil then
             return false
         end
-        if (now - State.lastSwapAt) < SWAP_COOLDOWN then
+        local swapWait = (gearState.chainWarpUnequipAt > 0 and (now - gearState.chainWarpUnequipAt) < 10.0) and 0.55 or SWAP_COOLDOWN
+        if (now - State.lastSwapAt) < swapWait then
             return false
         end
         if char:FindFirstChild("BTWeight") == nil then
@@ -29893,6 +30068,7 @@ function TrainService.applyBodyChainNow(idx, force)
             end
             local tNow = os.clock()
             State.lastSwapAt = tNow
+            gearState.chainWarpUnequipAt = 0
             appliedChainIdx = target
             gearState.pendingChainTier = target
             gearState.pendingChainCheckAt = tNow + 0.75
@@ -29905,20 +30081,27 @@ function TrainService.applyBodyChainNow(idx, force)
         return false
     end
 
-    local minWait = force and 0.50 or SWAP_COOLDOWN
+    local isWarpUnequip = (force == "warp")
+    local minWait = (force == true or isWarpUnequip) and 0.50 or SWAP_COOLDOWN
     if (os.clock() - State.lastSwapAt) < minWait then
         return false
     end
     local liveTier = getLiveBTChainTier()
     local firedOk = true
+    local firedRemote = false
     if liveTier > 0 or appliedChainIdx > 0 then
         firedOk = State.fireRemote({ "BTWeight_Request", 0 }) == true
         if firedOk then
-            State.lastSwapAt = os.clock()
+            local tNow = os.clock()
+            State.lastSwapAt = tNow
+            firedRemote = true
+            if isWarpUnequip then
+                gearState.chainWarpUnequipAt = tNow
+            end
             Watcher.recordAction("CHAIN", "Unequipped Body Chain")
         end
     end
-    if char and hum and char:FindFirstChild("BTWeight") ~= nil then
+    if char and hum and char:FindFirstChild("BTWeight") ~= nil and not firedRemote then
         pcall(hum.UnequipTools, hum)
     end
     if firedOk or liveTier == 0 then
@@ -29982,18 +30165,27 @@ function TrainService.getBtLadderTelemetry()
     }
 end
 
-local function pickBestLegWeight()
+local function pickBestLegWeight(targetStat)
     if Config.get("tr_auto_weight") ~= true then
         return tonumber(Config.get("tr_manual_weight")) or 0
     end
     TrainService.ensureWarnWatcher()
     local ms = State.getStat("MS")
     local jf = State.getStat("JF")
-    local curMin = math.min(ms, jf)
+    local effStat = tostring(targetStat or tsState.weightCapTargetStat or State.activeTrainStat or "")
+    local curCapVal
+    if effStat == "MS" then
+        curCapVal = ms
+    elseif effStat == "JF" then
+        curCapVal = jf
+    else
+        curCapVal = math.max(ms, jf)
+    end
 
-    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curMin >= (sessionCapStatLevel * 1.20) then
+    if sessionMaxWeightTier ~= nil and sessionCapStatLevel > 0 and curCapVal >= (sessionCapStatLevel * 1.20) then
         sessionMaxWeightTier = nil
         sessionCapStatLevel = 0
+        tsState.weightCapTargetStat = nil
     end
 
     local weights = Registry.getLegWeights()
@@ -30010,12 +30202,12 @@ local function pickBestLegWeight()
     return best
 end
 
-local function ensureDesiredLegWeight()
-    local bestWeight = pickBestLegWeight()
+local function ensureDesiredLegWeight(targetStat)
+    local bestWeight = pickBestLegWeight(targetStat)
     if bestWeight > 0 then
         TrainService.applyLegWeightNow(bestWeight, {
-            needMS = true,
-            needJF = true,
+            needMS = (targetStat ~= "JF"),
+            needJF = (targetStat ~= "MS"),
         })
     elseif Config.get("tr_auto_weight") ~= true and (tonumber(Config.get("tr_manual_weight")) or 0) == 0 then
         local liveWeight = select(1, State.getServerMovementStats())
@@ -30773,28 +30965,32 @@ local function trainBT()
 
     local function ensureChainUnequippedBeforeWarp(targetArea, targetChainIdx, forceUnequipForDeepRetreat)
         if not targetArea or not targetArea.part then
-            return
+            return true
         end
         local desiredTier = tonumber(targetChainIdx) or 0
         local liveTier = getLiveBTChainTier()
         if desiredTier > 0 and desiredTier == liveTier then
-            return
+            return true
         end
         local hrp = State.getHRP()
         local inside = hrp and Movement.isInsideBox(hrp.Position, targetArea.part, -0.5)
         if (not inside) and (liveTier > 0 or appliedChainIdx > 0) then
-            TrainService.applyBodyChainNow(0, true)
+            return TrainService.applyBodyChainNow(0, "warp") == true
         end
+        return true
     end
 
     local function applyLadderStep(step, isDeepRetreat)
-        ensureChainUnequippedBeforeWarp(step.area, step.chainIdx, isDeepRetreat == true)
+        if not ensureChainUnequippedBeforeWarp(step.area, step.chainIdx, isDeepRetreat == true) then
+            return false
+        end
         ensureInsideArea(step.area, "BT")
         if step.chainIdx > 0 then
             TrainService.applyBodyChainNow(step.chainIdx)
         else
             TrainService.applyBodyChainNow(0, true)
         end
+        return true
     end
 
     if Config.get("tr_zone_mode") == "Manual" then
@@ -31048,7 +31244,9 @@ local function trainBT()
                 end
             end
         else
-            ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false)
+            if not ensureChainUnequippedBeforeWarp(bestArea, bestChainIdx, false) then
+                return nil
+            end
             ensureInsideArea(bestArea, "BT")
             if bestChainIdx > 0 then
                 TrainService.applyBodyChainNow(bestChainIdx)
@@ -31283,7 +31481,7 @@ function TrainService.stepSafeHpRegenTrain()
                 Movement.tpToOutsideSafeZone()
             end
         end
-        ensureDesiredLegWeight()
+        ensureDesiredLegWeight(stat)
         State.setActiveTrainStats(stat, nil)
         State.setDoing("Safe Regen MS/JF", "Train " .. stat)
         return true, "Safe Train MS/JF"
@@ -33299,7 +33497,7 @@ function TrainService.stepConcurrentMsJf()
         return
     end
     verifyPendingLegWeight()
-    ensureDesiredLegWeight()
+    ensureDesiredLegWeight(doMs and "MS" or (doJf and "JF" or nil))
     if doMs then
         State.fireRemote({ "Add_MS_Request" })
     elseif doJf then
@@ -33377,7 +33575,7 @@ function TrainService.step()
         return
     end
 
-    ensureDesiredLegWeight()
+    ensureDesiredLegWeight(stat)
 
     local longTermStat = nil
     if reason == "priority_daily" or reason == "priority_weekly" then
@@ -33511,7 +33709,15 @@ local upgradeBackoffUntil = {}
 local tcBuyState = {
     lastBuyAttemptAt = 0,
     lastStateRefreshAt = 0,
+    lastEventGearAttemptAt = 0,
+    lastItemBuyAt = {},
     buyInFlight = false,
+}
+local EVENT_GEAR_PRIORITY = {
+    { key = "MerryYeti", price = 19 },
+    { key = "KrampusKing", price = 49 },
+    { key = "MrFlurry", price = 99 },
+    { key = "CandyReaper", price = 499 },
 }
 
 -- --- Helpers ---
@@ -33692,9 +33898,44 @@ function UpgradeService.getAllowedStats()
                 syncLabel = (trainReason == "breakpoint_push" and "Breakpoint->" or "ZonePush->") .. primary
             end
         end
-        local scored = {}
-        for idx, pKey in ipairs(PRIORITY_KEYS) do
+        local candidates = {}
+        local candSeen = {}
+        for _, pKey in ipairs(PRIORITY_KEYS) do
             local code = tostring(Config.get(pKey) or "None")
+            if VALID_STAT_SET[code] and not candSeen[code] then
+                candSeen[code] = true
+                table.insert(candidates, code)
+            end
+        end
+        for _, activeCode in ipairs({ State.activeTrainStat, State.activeTrainDualStat }) do
+            if VALID_STAT_SET[activeCode] and not candSeen[activeCode] then
+                candSeen[activeCode] = true
+                table.insert(candidates, activeCode)
+            end
+        end
+        local lazyQuestSvc = nil
+        local questSvcChecked = false
+        local function getQuestEtaSec(statCode)
+            if not questSvcChecked then
+                questSvcChecked = true
+                local okQ, qSvc = pcall(require, "services/quest_service")
+                if okQ and type(qSvc) == "table" and type(qSvc.getActiveTrainingEta) == "function" then
+                    lazyQuestSvc = qSvc
+                end
+            end
+            if lazyQuestSvc then
+                local okEta, etaInfo = pcall(lazyQuestSvc.getActiveTrainingEta, statCode)
+                if okEta and type(etaInfo) == "table" then
+                    local etaVal = tonumber(etaInfo.etaSec) or 0
+                    if etaVal > 0 and etaVal == etaVal and etaVal ~= math.huge then
+                        return etaVal
+                    end
+                end
+            end
+            return nil
+        end
+        local scored = {}
+        for idx, code in ipairs(candidates) do
             if VALID_STAT_SET[code] and not seen[code] then
                 seen[code] = true
                 local price, nextMulti = UpgradeService.getUpgradeInfo(code)
@@ -33720,8 +33961,15 @@ function UpgradeService.getAllowedStats()
                         and Registry.getNextTrainingBreakpoint(code)
                         or nil
                     local baseEtaSec = 3600
+                    local hasHigherBp = (type(bp) == "table" and (tonumber(bp.jumpMult) or 1) >= 2)
+                    if not hasHigherBp then
+                        local questEta = getQuestEtaSec(code)
+                        if questEta and questEta > 0 then
+                            baseEtaSec = math.min(questEta, 86400 * 14)
+                        end
+                    end
                     local etaSavedSec = baseEtaSec * (1 - (1 / math.max(factor, 1.01)))
-                    if type(bp) == "table" and (tonumber(bp.jumpMult) or 0) >= 2 then
+                    if hasHigherBp then
                         local usedPiecewise = false
                         if activeTier >= 2 then
                             local liveRate = (type(State.getRollingRatePerSec) == "function")
@@ -34136,13 +34384,132 @@ function UpgradeService.buyX2SkillSpeedNow()
     return false, tostring(err)
 end
 
+local function checkTimeCoinItemDebounce(debounceKey)
+    local now = os.clock()
+    local lastAt = tonumber(tcBuyState.lastItemBuyAt[debounceKey]) or 0
+    if (now - lastAt) < 3.0 then
+        return false
+    end
+    tcBuyState.lastItemBuyAt[debounceKey] = now
+    return true
+end
+
+function UpgradeService.buyTimeCoinRow(rowIdx, allowNonF2p)
+    local idx = tonumber(rowIdx)
+    if not idx or idx <= 0 then
+        return false, "invalid_row"
+    end
+    if Config.get("surv_f2p_guard") == true and (not allowNonF2p) and idx >= 1 and idx <= 9 then
+        return false, "f2p_guard_blocked"
+    end
+    local debounceKey = "row:" .. tostring(idx)
+    if not checkTimeCoinItemDebounce(debounceKey) then
+        return false, "debounced"
+    end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    local okFire, err = pcall(function()
+        tcRemote:FireServer("Buy", idx)
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("UPGRADE", "Fired TimeCoinRemote Buy row " .. tostring(idx))
+        return true, "Buy sent"
+    end
+    return false, tostring(err)
+end
+
+function UpgradeService.buyTimeCoinOffer(offerId, allowNonF2p)
+    if offerId == nil or tostring(offerId) == "" then
+        return false, "invalid_offer"
+    end
+    if Config.get("surv_f2p_guard") == true and (not allowNonF2p) then
+        local idLower = string.lower(tostring(offerId))
+        if string.find(idLower, "vip", 1, true) or string.find(idLower, "token", 1, true) then
+            return false, "f2p_guard_blocked"
+        end
+    end
+    local debounceKey = "offer:" .. tostring(offerId)
+    if not checkTimeCoinItemDebounce(debounceKey) then
+        return false, "debounced"
+    end
+    local tcRemote = ReplicatedStorage:FindFirstChild("TimeCoinRemote")
+    if not (tcRemote and tcRemote:IsA("RemoteEvent")) then
+        return false, "TimeCoinRemote unavailable"
+    end
+    local okFire, err = pcall(function()
+        tcRemote:FireServer("SetBuy", offerId)
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("UPGRADE", "Fired TimeCoinRemote SetBuy offer " .. tostring(offerId))
+        return true, "SetBuy sent"
+    end
+    return false, tostring(err)
+end
+
+function UpgradeService.buyEventNpcWithTimeCoins(npcKey)
+    local keyStr = tostring(npcKey or "")
+    if #keyStr == 0 then
+        return false, "invalid_npc"
+    end
+    local debounceKey = "npc:" .. keyStr
+    if not checkTimeCoinItemDebounce(debounceKey) then
+        return false, "debounced"
+    end
+    local snap = (type(Registry.getLiveEventsSnapshot) == "function") and Registry.getLiveEventsSnapshot() or nil
+    if type(snap) ~= "table" or type(snap.eventShop) ~= "table" then
+        return false, "event_unavailable"
+    end
+    local entry = nil
+    for _, item in ipairs(snap.eventShop) do
+        if item.npcKey == keyStr then
+            entry = item
+            break
+        end
+    end
+    if not entry then
+        return false, "npc_not_in_live_event"
+    end
+    if entry.owned == true or entry.started == true then
+        return false, "already_owned"
+    end
+    local tc = State.getTimeCoinInfo() or {}
+    local coins = tonumber(tc.coins) or 0
+    local price = tonumber(entry.price) or 0
+    if tc.loaded ~= true then
+        return false, "timecoin_not_loaded"
+    end
+    if price > 0 and coins < price then
+        return false, string.format("need_%d_tc", price - coins)
+    end
+    local rem = ReplicatedStorage:FindFirstChild("SpecialNpcRemote")
+    if not (rem and rem:IsA("RemoteEvent")) then
+        return false, "SpecialNpcRemote unavailable"
+    end
+    local okFire, err = pcall(function()
+        rem:FireServer({ "Buy", keyStr })
+    end)
+    if okFire then
+        State.remoteCount = (State.remoteCount or 0) + 1
+        Watcher.recordAction("EVENT_SHOP", string.format("TimeCoin unlock requested: %s (%d TC)", keyStr, price))
+        return true, "Buy sent"
+    end
+    return false, tostring(err)
+end
+
 local function stepAutoTimeCoinPass(now)
-    if Config.get("up_auto_buy_x2_skill_speed") ~= true or State.hasFastSkillSpeed() then
+    local wantX2 = (Config.get("up_auto_buy_x2_skill_speed") == true and (not State.hasFastSkillSpeed()))
+    local wantEventGear = (Config.get("up_auto_buy_event_gear") == true)
+    if (not wantX2) and (not wantEventGear) then
         return
     end
     local tc = State.getTimeCoinInfo()
     local x2 = type(tc) == "table" and tc.x2SkillSpeed or nil
-    if x2 and x2.owned == true then
+    local needX2 = wantX2 and (not (x2 and x2.owned == true))
+    if (not needX2) and (not wantEventGear) then
         return
     end
     local refreshInterval = (type(tc) == "table" and tc.loaded == true) and 60.0 or 15.0
@@ -34155,12 +34522,38 @@ local function stepAutoTimeCoinPass(now)
             end)
         end
     end
-    if type(tc) == "table" and tc.loaded == true and (not (x2 and x2.owned)) then
+    if needX2 and type(tc) == "table" and tc.loaded == true then
         local price = (x2 and tonumber(x2.price) and x2.price > 0) and x2.price or 799
         if (tonumber(tc.coins) or 0) >= price and (now - tcBuyState.lastBuyAttemptAt) >= 30.0 and (not tcBuyState.buyInFlight) then
             task.spawn(function()
                 pcall(UpgradeService.buyX2SkillSpeedNow)
             end)
+            return
+        end
+    end
+    if wantEventGear and type(tc) == "table" and tc.loaded == true and (now - tcBuyState.lastEventGearAttemptAt) >= 30.0 then
+        local snap = (type(Registry.getLiveEventsSnapshot) == "function") and Registry.getLiveEventsSnapshot() or nil
+        if type(snap) == "table" and type(snap.eventShop) == "table" and #snap.eventShop > 0 then
+            local shopByKey = {}
+            for _, item in ipairs(snap.eventShop) do
+                if type(item) == "table" and item.npcKey then
+                    shopByKey[tostring(item.npcKey)] = item
+                end
+            end
+            local coins = tonumber(tc.coins) or 0
+            for _, target in ipairs(EVENT_GEAR_PRIORITY) do
+                local item = shopByKey[target.key]
+                if item and item.owned ~= true and item.started ~= true then
+                    local price = (tonumber(item.price) and item.price > 0) and item.price or target.price
+                    if coins >= price then
+                        tcBuyState.lastEventGearAttemptAt = now
+                        task.spawn(function()
+                            pcall(UpgradeService.buyEventNpcWithTimeCoins, target.key)
+                        end)
+                        break
+                    end
+                end
+            end
         end
     end
 end
@@ -34360,6 +34753,9 @@ local timeCoinState = {
     updatedAt = 0,
     loaded = false,
     passes = {},
+    rows = {},
+    sells = {},
+    offers = {},
 }
 local powerIntelCache = {
     lbMap = {},
@@ -36260,6 +36656,41 @@ function State.getTimeCoinInfo()
     }
 end
 
+function State.getTimeCoinShopSnapshot()
+    local perCoin = math.max(1, tonumber(timeCoinState.perCoin) or 3600)
+    local coins = math.max(0, tonumber(timeCoinState.coins) or 0)
+    local seconds = tonumber(timeCoinState.seconds) or 0
+    local coinsPerHour = math.max(1, math.floor(3600 / perCoin + 0.5))
+    local function copyMapOrArray(src)
+        local out = {}
+        if type(src) == "table" then
+            for k, v in pairs(src) do
+                if type(v) == "table" then
+                    local inner = {}
+                    for ik, iv in pairs(v) do
+                        inner[ik] = iv
+                    end
+                    out[k] = inner
+                else
+                    out[k] = v
+                end
+            end
+        end
+        return out
+    end
+    return {
+        coins = coins,
+        perCoin = perCoin,
+        seconds = seconds,
+        coinsPerHour = coinsPerHour,
+        loaded = timeCoinState.loaded == true,
+        passes = copyMapOrArray(timeCoinState.passes),
+        rows = copyMapOrArray(timeCoinState.rows),
+        sells = copyMapOrArray(timeCoinState.sells),
+        offers = copyMapOrArray(timeCoinState.offers),
+    }
+end
+
 function State.captureBaseline()
     State.startedAt = os.clock()
     State.baseline = State.getAllStats()
@@ -36456,20 +36887,44 @@ local function onMirroredClientEvent(...)
 end
 
 local function onTimeCoinClientEvent(ev, payload)
+    local function copyNested(tbl)
+        local copied = {}
+        for k, v in pairs(tbl) do
+            if type(v) == "table" then
+                copied[k] = shallowCopyTable(v)
+            else
+                copied[k] = v
+            end
+        end
+        return copied
+    end
     if ev == "State" and type(payload) == "table" then
         timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
         timeCoinState.perCoin = math.max(1, tonumber(payload.PerCoin) or timeCoinState.perCoin or 3600)
         timeCoinState.seconds = tonumber(payload.Seconds) or 0
         if type(payload.Passes) == "table" then
-            local copied = {}
-            for k, v in pairs(payload.Passes) do
-                if type(v) == "table" then
-                    copied[k] = shallowCopyTable(v)
-                else
-                    copied[k] = v
-                end
-            end
-            timeCoinState.passes = copied
+            timeCoinState.passes = copyNested(payload.Passes)
+        end
+        if type(payload.Rows) == "table" then
+            timeCoinState.rows = copyNested(payload.Rows)
+        end
+        if type(payload.Sells) == "table" then
+            timeCoinState.sells = copyNested(payload.Sells)
+        end
+        if type(payload.Offers) == "table" then
+            timeCoinState.offers = copyNested(payload.Offers)
+        elseif type(payload.Offer) == "table" then
+            timeCoinState.offers = copyNested(payload.Offer)
+        end
+        timeCoinState.updatedAt = os.clock()
+        timeCoinState.loaded = true
+    elseif ev == "Offer" and type(payload) == "table" then
+        if type(payload.Offers) == "table" then
+            timeCoinState.offers = copyNested(payload.Offers)
+        elseif type(payload.Offer) == "table" then
+            timeCoinState.offers = copyNested(payload.Offer)
+        else
+            timeCoinState.offers = copyNested(payload)
         end
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
@@ -36478,15 +36933,18 @@ local function onTimeCoinClientEvent(ev, payload)
             timeCoinState.coins = tonumber(payload.Coins) or timeCoinState.coins
         end
         if type(payload.Passes) == "table" then
-            local copied = {}
-            for k, v in pairs(payload.Passes) do
-                if type(v) == "table" then
-                    copied[k] = shallowCopyTable(v)
-                else
-                    copied[k] = v
-                end
-            end
-            timeCoinState.passes = copied
+            timeCoinState.passes = copyNested(payload.Passes)
+        end
+        if type(payload.Rows) == "table" then
+            timeCoinState.rows = copyNested(payload.Rows)
+        end
+        if type(payload.Sells) == "table" then
+            timeCoinState.sells = copyNested(payload.Sells)
+        end
+        if type(payload.Offers) == "table" then
+            timeCoinState.offers = copyNested(payload.Offers)
+        elseif type(payload.Offer) == "table" then
+            timeCoinState.offers = copyNested(payload.Offer)
         end
         timeCoinState.updatedAt = os.clock()
         timeCoinState.loaded = true
