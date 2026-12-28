@@ -32,6 +32,7 @@ local cachedBoundsAt = 0
 local lastNativeSkillTpAt = 0
 local airborneFlySyncHandler = nil
 local lastAirborneFlyActive = false
+local tempWeightHandler = nil
 
 local function getSafeFloorY()
     local fpdh = tonumber(Workspace.FallenPartsDestroyHeight)
@@ -52,7 +53,7 @@ local function notifyAirborneFlySync(active)
     end
 end
 
-local function computeMaxNativeSkillTpRange(ms)
+local function computeMaxNativeSkillTpRange(ms, overrideWeight)
     local baseRange = 0
     if ms >= 10e6 then
         baseRange = 1850
@@ -64,9 +65,13 @@ local function computeMaxNativeSkillTpRange(ms)
         return 0
     end
     local eqW = 0
-    local okW, wVal = pcall(State.getServerMovementStats)
-    if okW and type(wVal) == "number" then
-        eqW = wVal
+    if type(overrideWeight) == "number" then
+        eqW = overrideWeight
+    else
+        local okW, wVal = pcall(State.getServerMovementStats)
+        if okW and type(wVal) == "number" then
+            eqW = wVal
+        end
     end
     local weightScale = 1.0
     if eqW > 0 then
@@ -78,6 +83,94 @@ end
 function Movement.setAirborneFlySyncHandler(fn)
     airborneFlySyncHandler = type(fn) == "function" and fn or nil
     lastAirborneFlyActive = false
+end
+
+function Movement.setTempWeightHandler(fn)
+    tempWeightHandler = type(fn) == "function" and fn or nil
+end
+
+function Movement.isEmergencyCall(opts)
+    return type(opts) == "table" and opts.emergency == true
+end
+
+local function rawCframeSnap(hrp, safeCf)
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+        hrp.CFrame = safeCf
+    end)
+end
+
+local function pollArrival(targetPos, maxWaitSec, tol)
+    local deadline = os.clock() + (tonumber(maxWaitSec) or 0.32)
+    local arrivalTol = tonumber(tol) or 22
+    while true do
+        local curHrp = State.getHRP()
+        if curHrp and (curHrp.Position - targetPos).Magnitude <= arrivalTol then
+            return true, curHrp
+        end
+        if os.clock() >= deadline then
+            return false, curHrp
+        end
+        task.wait(0.04)
+    end
+end
+
+local function runFlyGlide(targetPos, restoreAirborne)
+    local hrp = State.getHRP()
+    local hum = State.getHumanoid()
+    if not hrp or not hum or hum.Health <= 0 then
+        return false
+    end
+    local clientData = State.getClientData()
+    local serverFlySpeed = (type(clientData) == "table" and tonumber(clientData.FlySpeed)) or 300
+    local glideSpeed = math.min(690, math.max(120, serverFlySpeed * 0.96))
+    notifyAirborneFlySync(true)
+    local bv = nil
+    local okMake = pcall(function()
+        bv = Instance.new("BodyVelocity")
+        bv.Name = "GenesisGhostGlide"
+        bv.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+        bv.P = 5000
+        bv.Velocity = Vector3.zero
+        bv.Parent = hrp
+    end)
+    if not okMake or not bv then
+        notifyAirborneFlySync(restoreAirborne)
+        return false
+    end
+    local startAt = os.clock()
+    local arrived = false
+    pcall(function()
+        while (os.clock() - startAt) < 1.6 do
+            if State.isDead or State.paused or State.isEvading then
+                break
+            end
+            local curHrp = State.getHRP()
+            local curHum = State.getHumanoid()
+            if not curHrp or not curHum or curHum.Health <= 0 then
+                break
+            end
+            local delta = targetPos - curHrp.Position
+            local rem = delta.Magnitude
+            if rem <= 16 then
+                arrived = true
+                break
+            end
+            bv.Velocity = (delta / rem) * glideSpeed
+            task.wait(0.04)
+        end
+    end)
+    pcall(function()
+        bv.Velocity = Vector3.zero
+        bv:Destroy()
+    end)
+    notifyAirborneFlySync(restoreAirborne)
+    local endHrp = State.getHRP()
+    if endHrp and (endHrp.Position - targetPos).Magnitude <= 22 then
+        arrived = true
+    end
+    return arrived
 end
 
 -- --- Noclip Management ---
@@ -289,47 +382,143 @@ function Movement.tpTo(targetCFrame, opts)
     end
 
     local dist = (hrp.Position - safeCf.Position).Magnitude
-    local now = os.clock()
-    local ms = State.getStat("MS")
-    local maxNativeRange = computeMaxNativeSkillTpRange(ms)
-    local nativeCd = State.hasFastSkillSpeed() and 0.45 or 0.95
-    local canNativeTp = Config.get("surv_native_skill_tp") == true
-        and type(opts) == "table"
-        and opts.allowNativeSkillTp == true
-        and dist >= 80
-        and maxNativeRange > 0
-        and dist <= maxNativeRange
-        and ms >= 100e3
-        and State.getStat("MainQuestNo") >= 9
-        and not State.isSoulAttacking
-        and not State.isKillingIntentActive
-        and (now - lastNativeSkillTpAt) >= nativeCd
-
-    if canNativeTp then
-        lastNativeSkillTpAt = now
-        local tpPayload = useSky
-            and { "Skill_Teleport", safeCf.Position, true }
-            or { "Skill_Teleport", safeCf.Position }
-        State.fireRemote(tpPayload, { priority = true })
-        if opts.nonBlocking ~= true then
-            task.wait(0.06)
-        end
-        local curHrp = State.getHRP()
-        if curHrp and (curHrp.Position - safeCf.Position).Magnitude > 18 then
-            pcall(function()
-                curHrp.AssemblyLinearVelocity = Vector3.zero
-                curHrp.AssemblyAngularVelocity = Vector3.zero
-                curHrp.CFrame = safeCf
-            end)
-        end
+    local isEmergency = Movement.isEmergencyCall(opts)
+    if isEmergency then
+        rawCframeSnap(hrp, safeCf)
+        State.recordTravelMetric("emergency_cframe", dist)
         return true
     end
 
-    pcall(function()
-        hrp.AssemblyLinearVelocity = Vector3.zero
-        hrp.AssemblyAngularVelocity = Vector3.zero
-        hrp.CFrame = safeCf
-    end)
+    local useGhostStep = Config.get("surv_travel_mode") ~= "Instant (Fast)"
+        and Config.get("surv_native_skill_tp") == true
+        and (type(opts) ~= "table" or opts.allowNativeSkillTp ~= false)
+    local nonBlocking = type(opts) == "table" and opts.nonBlocking == true
+    local ghostAttempted = false
+
+    if useGhostStep then
+        local ms = State.getStat("MS")
+        local nativeCd = State.hasFastSkillSpeed() and 0.50 or 1.00
+        local unlockedNativeTp = ms >= 100e3
+            and State.getStat("MainQuestNo") >= 9
+            and not State.isSoulAttacking
+            and not State.isKillingIntentActive
+
+        if unlockedNativeTp and dist >= 80 then
+            local eqW = 0
+            local okW, wVal = pcall(State.getServerMovementStats)
+            if okW and type(wVal) == "number" then
+                eqW = wVal
+            end
+            local maxNativeRange = computeMaxNativeSkillTpRange(ms, eqW)
+            local unequippedTemp = false
+            local prevW = eqW
+            if (not nonBlocking)
+                and dist > maxNativeRange
+                and eqW > 0
+                and Config.get("surv_ghost_temp_unequip_weight") == true
+                and type(tempWeightHandler) == "function"
+            then
+                local okTmp = pcall(tempWeightHandler, 0)
+                if okTmp then
+                    unequippedTemp = true
+                    task.wait(0.08)
+                    maxNativeRange = computeMaxNativeSkillTpRange(ms, 0)
+                end
+            end
+
+            if maxNativeRange > 0 then
+                ghostAttempted = true
+                local maxHops = nonBlocking and 1 or 3
+                pcall(function()
+                    for hop = 1, maxHops do
+                        local curHrp = State.getHRP()
+                        if not curHrp then
+                            break
+                        end
+                        local remDist = (curHrp.Position - safeCf.Position).Magnitude
+                        if remDist <= 22 then
+                            break
+                        end
+                        local cdRem = nativeCd - (os.clock() - lastNativeSkillTpAt)
+                        if cdRem > 0 then
+                            if nonBlocking then
+                                break
+                            end
+                            if hop == 1 and cdRem > 0.55 then
+                                break
+                            end
+                            task.wait(cdRem)
+                        end
+                        local hopDist = math.min(remDist, maxNativeRange)
+                        if hopDist <= 0 then
+                            break
+                        end
+                        local hopPos = (remDist <= maxNativeRange)
+                            and safeCf.Position
+                            or (curHrp.Position + (safeCf.Position - curHrp.Position).Unit * hopDist)
+                        lastNativeSkillTpAt = os.clock()
+                        local tpPayload = useSky
+                            and { "Skill_Teleport", hopPos, true }
+                            or { "Skill_Teleport", hopPos }
+                        State.fireRemote(tpPayload, { priority = true })
+                        if nonBlocking then
+                            State.recordTravelMetric("native_tp", hopDist)
+                            break
+                        end
+                        local arrived = pollArrival(hopPos, 0.32, 22)
+                        if arrived then
+                            State.recordTravelMetric("native_tp", hopDist)
+                        else
+                            break
+                        end
+                    end
+                end)
+            end
+
+            if unequippedTemp and type(tempWeightHandler) == "function" then
+                pcall(tempWeightHandler, prevW)
+            end
+
+            local postTpHrp = State.getHRP()
+            if postTpHrp and (postTpHrp.Position - safeCf.Position).Magnitude <= 22 then
+                return true
+            end
+        end
+
+        local curHrp = State.getHRP()
+        local remDist = curHrp and (curHrp.Position - safeCf.Position).Magnitude or dist
+        if (not nonBlocking)
+            and remDist >= 35
+            and remDist <= 750
+            and Config.get("surv_ghost_fly_glide") == true
+            and Registry.getUnlockedSkills().Fly == true
+            and (type(opts) ~= "table" or opts.allowFlyGlide ~= false)
+        then
+            ghostAttempted = true
+            local glideOk = runFlyGlide(safeCf.Position, useSky)
+            local afterHrp = State.getHRP()
+            local afterDist = afterHrp and (afterHrp.Position - safeCf.Position).Magnitude or remDist
+            if glideOk or afterDist < (remDist - 12) then
+                State.recordTravelMetric("fly_glide", math.max(0, remDist - afterDist))
+            end
+            if afterHrp and afterDist <= 22 then
+                return true
+            end
+        end
+    end
+
+    local finalHrp = State.getHRP()
+    if not finalHrp then
+        return false
+    end
+    local finalDist = (finalHrp.Position - safeCf.Position).Magnitude
+    if ghostAttempted and finalDist <= 22 then
+        return true
+    end
+    if finalDist > 0.5 then
+        rawCframeSnap(finalHrp, safeCf)
+        State.recordTravelMetric("raw_cframe", finalDist)
+    end
     return true
 end
 
@@ -343,9 +532,10 @@ function Movement.hoverAbove(pos, height)
     return Movement.tpTo(CFrame.new(hoverPos), { skyPlatform = true })
 end
 
-function Movement.tpToSkyPerch()
+function Movement.tpToSkyPerch(opts)
     Movement.setNoclip(false)
-    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true })
+    local isEmergency = (type(opts) == "table" and opts.emergency == true) or (opts == nil)
+    return Movement.tpTo(CFrame.new(Movement.getSkyPerchPos()), { skyPlatform = true, emergency = isEmergency })
 end
 
 function Movement.isAtSkyPerch(tol)
@@ -356,13 +546,14 @@ function Movement.isAtSkyPerch(tol)
     return (hrp.Position - Movement.getSkyPerchPos()).Magnitude <= (tonumber(tol) or 80)
 end
 
-function Movement.tpToSafeZone()
+function Movement.tpToSafeZone(opts)
     Movement.setNoclip(false)
+    local isEmergency = (type(opts) == "table" and opts.emergency == true) or (opts == nil)
     local sz = Registry.getSafeZonePart()
     if sz and sz:IsA("BasePart") then
-        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
+        return Movement.tpTo(CFrame.new(sz.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false, emergency = isEmergency })
     end
-    return Movement.tpToSkyPerch()
+    return Movement.tpToSkyPerch({ emergency = isEmergency })
 end
 
 function Movement.tpToOutsideSafeZone()
@@ -394,7 +585,7 @@ function Movement.recoverFromFling()
             hum.PlatformStand = false
             hum:ChangeState(Enum.HumanoidStateType.GettingUp)
         end)
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
         return true
     end
     return false
@@ -441,6 +632,7 @@ function Movement.cleanup()
     lastNativeSkillTpAt = 0
     notifyAirborneFlySync(false)
     airborneFlySyncHandler = nil
+    tempWeightHandler = nil
     if skyPad then
         pcall(function()
             skyPad:Destroy()

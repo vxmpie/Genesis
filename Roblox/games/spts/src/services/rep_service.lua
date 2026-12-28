@@ -659,16 +659,19 @@ local function attackPlayer(targetPlr, targetHrp, unlocked)
     local isHoverStance = tostring(Config.get("rep_position_mode") or "Auto") == "Hover Above"
         or State.combatStance == "Hover Above"
     if skillsFired < MAX_SKILLS_PER_TICK
-        and dist <= 16
         and unlocked.Punch
         and (not isHoverStance)
         and (not soulAttacking)
         and (not State.isSoulAttacking)
         and isSkillReady("Punch")
     then
-        punchHand = (punchHand == "Left") and "Right" or "Left"
-        if firePvpRemote({ "Skill_Punch", punchHand }, false) then
-            markSkillUsed("Punch")
+        if dist <= 13 then
+            punchHand = (punchHand == "Left") and "Right" or "Left"
+            if firePvpRemote({ "Skill_Punch", punchHand }, false) then
+                markSkillUsed("Punch")
+            end
+        else
+            State.recordPunchReachBlocked()
         end
     end
 end

@@ -758,6 +758,17 @@ function TrainService.ensureWarnWatcher()
     if type(tsState.syncAirborneFly) == "function" then
         Movement.setAirborneFlySyncHandler(tsState.syncAirborneFly)
     end
+    if type(tsState.tempWeightSwitch) ~= "function" then
+        tsState.tempWeightSwitch = function(targetTier)
+            local target = math.max(0, math.floor(tonumber(targetTier) or 0))
+            local curWeight = select(1, State.getServerMovementStats())
+            if curWeight == target then
+                return true
+            end
+            return State.fireRemote({ "EquipWeight_Request", target }, { priority = true })
+        end
+    end
+    Movement.setTempWeightHandler(tsState.tempWeightSwitch)
     if tsState.warnConn then
         return
     end
@@ -1925,7 +1936,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
     if isHpRetreat == true then
         State.setActiveTrainStats("FS", nil)
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         if State.isDumbbellMobSync == true or TrainService.shouldCombatDumbbellFallback() then
             TrainService.ensureCombatDumbbellNonBlocking()
@@ -1962,7 +1973,7 @@ function TrainService.stepDumbbellFallback(isHpRetreat)
 
     if spot == "Sky Perch (In-Bounds)" then
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         TrainService.ensureCombatDumbbellNonBlocking()
         TrainService.syncActiveTrainMetadata("FS", nil)
@@ -2300,7 +2311,7 @@ local function trainBT()
                     State.setDoing(tierLabel .. " (" .. baseArea.label .. ")", "Train BT")
                 else
                     if not Movement.isAtSkyPerch(80) then
-                        Movement.tpToSkyPerch()
+                        Movement.tpToSkyPerch({ emergency = true })
                     end
                     State.setCurrentZone("Sky Perch (BT Regen)")
                     State.setDoing(tierLabel .. " (Sky Perch Regen)", "Train BT")
@@ -2591,7 +2602,7 @@ function TrainService.stepSafeHpRegenTrain()
     elseif stat == "MS" or stat == "JF" then
         if Movement.isInSafeZone() then
             if Config.get("surv_evade_dest") == "Sky Perch (In-Bounds)" then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             else
                 Movement.tpToOutsideSafeZone()
             end
@@ -3060,7 +3071,7 @@ function TrainService.triggerServerHop(reason, opts)
     Watcher.recordAction("HOP", label .. " triggered")
     notify("Server Hop", label .. ": scanning servers...", 4, "shield-alert")
     if opts.isCrowdHop ~= true and not State.isDead and not Movement.isAtSkyPerch(80) then
-        Movement.tpToSkyPerch()
+        Movement.tpToSkyPerch({ emergency = true })
     end
 
     task.spawn(function()
@@ -3237,7 +3248,7 @@ end
 function TrainService.panicSafeZone()
     Config.set("pause_all", true)
     State.setPaused(true)
-    Movement.tpToSafeZone()
+    Movement.tpToSafeZone({ emergency = true })
     State.setDoing("Panic SafeZone (Paused)", "Panic")
     Watcher.recordAction("PANIC", "Emergency Panic SafeZone triggered")
     notify("Panic SafeZone", "Automation paused & warped to SafeZone", 3, "shield")
@@ -3366,14 +3377,14 @@ local function checkProximityThreat()
                                 proxWaitStartedAt = 0
                             else
                                 if not Movement.isAtSkyPerch(80) then
-                                    Movement.tpToSkyPerch()
+                                    Movement.tpToSkyPerch({ emergency = true })
                                 end
                                 proxDodgeUntil = os.clock() + 4.0
                                 if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                             end
                         else
                             Watcher.recordAction("PROX", string.format("[%s] %s within %dm -> Sky Perch (In-Bounds)", prof.tag, plr.Name, dist))
-                            Movement.tpToSkyPerch()
+                            Movement.tpToSkyPerch({ emergency = true })
                             proxDodgeUntil = os.clock() + PROX_DODGE_HOLD_SEC
                             if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                         end
@@ -4025,7 +4036,7 @@ local function checkKillLogThreat()
             evadeState.reason = "KillLogThreat"
             evadeState.killLogUntil = now + 8.0
             State.isEvading = true
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
             State.setDoing("Evading KillLog Threat", "Evade")
             Watcher.recordAction("THREAT", "KillLog threat evade: " .. detail)
             notify("Threat Alert", "Evading (" .. detail .. ")", 4)
@@ -4184,14 +4195,14 @@ function TrainService.stepSurvival()
                     })
                     if hopped ~= true then
                         if not Movement.isAtSkyPerch(80) then
-                            Movement.tpToSkyPerch()
+                            Movement.tpToSkyPerch({ emergency = true })
                         end
                         proxDodgeUntil = os.clock() + 4.0
                         if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
                     end
                 else
                     if not Movement.isAtSkyPerch(80) then
-                        Movement.tpToSkyPerch()
+                        Movement.tpToSkyPerch({ emergency = true })
                     end
                     proxDodgeUntil = os.clock() + 4.0
                     if proxWaitStartedAt <= 0 then proxWaitStartedAt = os.clock() end
@@ -4226,7 +4237,7 @@ function TrainService.stepSurvival()
     State.isProxDodgeActive = proxDodgeUntil > 0 and nowSurv < proxDodgeUntil
     if activeHopHold then
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         State.setDoing("Server Hopping (Instant)", "Evade")
         return true
@@ -4252,7 +4263,7 @@ function TrainService.stepSurvival()
         State.uiDodgeHopReason = nil
         State.isUltraInstinctDodging = false
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         local hopped = TrainService.triggerServerHop(hopReason, {
             isCrowdHop = false,
@@ -4275,7 +4286,7 @@ function TrainService.stepSurvival()
         local isFarmHold = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
         if nowProx < proxDodgeUntil then
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
             State.setDoing("Proximity Dodge Hold", "Evade")
             return true
@@ -4300,7 +4311,7 @@ function TrainService.stepSurvival()
                         proxDodgeUntil = nowProx + 6.0
                         proxWaitStartedAt = nowProx
                         if not Movement.isAtSkyPerch(80) then
-                            Movement.tpToSkyPerch()
+                            Movement.tpToSkyPerch({ emergency = true })
                         end
                         State.setDoing("Key-Lock Sky Hold (" .. camperName .. ")", "Evade")
                         return true
@@ -4365,7 +4376,7 @@ function TrainService.stepSurvival()
             evadeState.lowHpUntil = os.clock() + 12.0
             State.isEvading = true
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
             State.setDoing("Evading Low HP (" .. tostring(math.floor(hpPct)) .. "%)", "Evade")
             Watcher.recordAction("EVADE", "Low HP evade triggered at " .. tostring(math.floor(hpPct)) .. "%")
@@ -4734,6 +4745,7 @@ function TrainService.destroy()
         tsState.staffAddedConn = nil
     end
     Movement.setAirborneFlySyncHandler(nil)
+    Movement.setTempWeightHandler(nil)
     tsState.flySyncManaged = false
     tsState.lastSyncedFlyVal = nil
     tsState.staffRetryAt = {}

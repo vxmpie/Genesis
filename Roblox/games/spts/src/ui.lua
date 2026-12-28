@@ -373,6 +373,7 @@ local function bindServices(hub)
         return {
             uiVisible = type(hub.isVisible) == "function" and hub:isVisible() or false,
             uiRefresh = UI.getRefreshHealth(),
+            universalAlive = UI.universalCtrl ~= nil,
             perf = PerfService.getStats(),
         }
     end)
@@ -449,6 +450,10 @@ local function attachUniversalTab(hub, ctx)
         if univCtrl and type(univCtrl.setAutoRejoin) == "function" then
             pcall(univCtrl.setAutoRejoin, Config.get("surv_auto_rejoin") == true)
         end
+    else
+        Watcher.recordAction("UI_ERR", "UniversalTab: " .. tostring(univCtrl))
+        Watcher.recordRuntimeError("universal_tab", univCtrl)
+        pcall(hub.notify, hub, "Universal Tab Error", tostring(univCtrl), 6, "alert-triangle")
     end
 end
 

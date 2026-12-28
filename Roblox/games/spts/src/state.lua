@@ -111,6 +111,15 @@ local actionLockState = {
 }
 local cachedRankInfo = nil
 local lastGuiFallbackAt = 0
+local antiBanStats = {
+    nativeTpCount = 0,
+    flyGlideCount = 0,
+    rawCframeCount = 0,
+    emergencyCframeCount = 0,
+    punchReachBlockedCount = 0,
+    maxRawCframeStuds = 0,
+    lastRawCframeAt = 0,
+}
 local cachedGuiStats = {}
 local mirroredData = {}
 local mirroredSkins = {}
@@ -1883,6 +1892,56 @@ function State.recordMobDodge()
     State.mobDodgeCount = State.mobDodgeCount + 1
 end
 
+function State.recordTravelMetric(kind, distStuds)
+    local d = math.max(0, tonumber(distStuds) or 0)
+    if kind == "native_tp" then
+        antiBanStats.nativeTpCount = antiBanStats.nativeTpCount + 1
+    elseif kind == "fly_glide" then
+        antiBanStats.flyGlideCount = antiBanStats.flyGlideCount + 1
+    elseif kind == "raw_cframe" then
+        antiBanStats.rawCframeCount = antiBanStats.rawCframeCount + 1
+        antiBanStats.lastRawCframeAt = os.clock()
+        if d > antiBanStats.maxRawCframeStuds then
+            antiBanStats.maxRawCframeStuds = d
+        end
+    elseif kind == "emergency_cframe" then
+        antiBanStats.emergencyCframeCount = antiBanStats.emergencyCframeCount + 1
+        antiBanStats.lastRawCframeAt = os.clock()
+        if d > antiBanStats.maxRawCframeStuds then
+            antiBanStats.maxRawCframeStuds = d
+        end
+    end
+end
+
+function State.recordPunchReachBlocked()
+    antiBanStats.punchReachBlockedCount = antiBanStats.punchReachBlockedCount + 1
+end
+
+function State.getAntiBanTelemetry()
+    local ghostTotal = antiBanStats.nativeTpCount + antiBanStats.flyGlideCount
+    local rawTotal = antiBanStats.rawCframeCount
+    local denom = ghostTotal + rawTotal
+    local ghostRatioPct = denom > 0 and (math.floor((ghostTotal / denom) * 1000 + 0.5) / 10) or 100.0
+    local maxRaw = math.floor(antiBanStats.maxRawCframeStuds * 10 + 0.5) / 10
+    local watchlistRisk = "SAFE"
+    if rawTotal >= 5 and (ghostRatioPct < 50 or maxRaw > 1000) then
+        watchlistRisk = "ELEVATED"
+    elseif rawTotal > 0 and (ghostRatioPct < 85 or maxRaw > 600) then
+        watchlistRisk = "LOW"
+    end
+    return {
+        nativeTpCount = antiBanStats.nativeTpCount,
+        flyGlideCount = antiBanStats.flyGlideCount,
+        rawCframeCount = antiBanStats.rawCframeCount,
+        emergencyCframeCount = antiBanStats.emergencyCframeCount,
+        punchReachBlockedCount = antiBanStats.punchReachBlockedCount,
+        maxRawCframeStuds = maxRaw,
+        lastRawCframeAt = antiBanStats.lastRawCframeAt,
+        ghostRatioPct = ghostRatioPct,
+        watchlistRisk = watchlistRisk,
+    }
+end
+
 function State.recordDeath(isDeathTrain)
     State.deaths = State.deaths + 1
     if not isDeathTrain then
@@ -2586,6 +2645,15 @@ function State.init()
     State.proxDodgeCount = 0
     State.uiDodgeCount = 0
     State.mobDodgeCount = 0
+    antiBanStats = {
+        nativeTpCount = 0,
+        flyGlideCount = 0,
+        rawCframeCount = 0,
+        emergencyCframeCount = 0,
+        punchReachBlockedCount = 0,
+        maxRawCframeStuds = 0,
+        lastRawCframeAt = 0,
+    }
     State.loadVisitedServers()
     deathTimestamps = {}
     remoteCooldowns = {}
@@ -2715,6 +2783,15 @@ function State.destroy()
     powerIntelCache.boardCounts = { tp = 0, fs = 0, bt = 0, pp = 0 }
     powerIntelCache.lbRefreshedAt = 0
     powerIntelCache.lbCount = 0
+    antiBanStats = {
+        nativeTpCount = 0,
+        flyGlideCount = 0,
+        rawCframeCount = 0,
+        emergencyCframeCount = 0,
+        punchReachBlockedCount = 0,
+        maxRawCframeStuds = 0,
+        lastRawCframeAt = 0,
+    }
     State.resetRollingSamples()
 end
 

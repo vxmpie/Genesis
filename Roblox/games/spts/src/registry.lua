@@ -1439,12 +1439,12 @@ local SKILL_BASE_COOLDOWNS = {
     PoisonBubble = 1.02,
     Hellfire = 1.05,
     SoulReap = 1.05,
-    KillingIntent = 0.25,
+    KillingIntent = 0.20,
     Special = 2.0,
-    SoulAttack = 0.52,
-    SpherePunch = 0.78,
-    BulletPunch = 0.52,
-    Punch = 0.52,
+    SoulAttack = 1.00,
+    SpherePunch = 1.00,
+    BulletPunch = 0.505,
+    Punch = 0.505,
 }
 
 function Registry.getSkillCooldown(skillName)

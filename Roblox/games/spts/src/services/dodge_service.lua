@@ -482,7 +482,7 @@ local function triggerMobMicroBlink(threatPos, reason, isPenetrating)
     if type(Movement.clampToWorldBounds) == "function" then
         evadeCf = Movement.clampToWorldBounds(evadeCf)
     end
-    Movement.tpTo(evadeCf, { skyPlatform = true })
+    Movement.tpTo(evadeCf, { skyPlatform = true, emergency = true })
 end
 
 local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
@@ -527,7 +527,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
             })
         end
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
     else
         if threatPart then
@@ -536,7 +536,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
         if wantHop then
             savedReturnCFrame = nil
             if not Movement.isAtSkyPerch(80) then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             end
         end
         dodgeReturnAt = math.min(dodgeHardCapAt, math.max(dodgeReturnAt, now + returnDelay * 0.5))
@@ -1111,7 +1111,7 @@ local function handleRemoteClientEvent(...)
             end
             if maxHp > 0 and dmgAmt > maxHp * 0.15 then
                 if State.getHpPercent() <= 35 then
-                    Movement.tpToSkyPerch()
+                    Movement.tpToSkyPerch({ emergency = true })
                 else
                     triggerMobMicroBlink(myHrp.Position, "ReflectDamage", true)
                 end
@@ -1401,7 +1401,7 @@ local function bindCharacterHealth(char)
         if hasDmgMob and (not hasNearbyNonAllyPlayer(myHrp.Position, 650)) then
             remoteBindState.lastMobName = tostring(dmgMobName or "Mob")
             if hpPctNow <= 35 then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             else
                 triggerMobMicroBlink(myHrp.Position, "MobBurst", false)
             end
@@ -1432,7 +1432,7 @@ local function bindCharacterHealth(char)
                 Watcher.recordAction("DODGE", preWarpReason)
             end
             if hpPctNow <= 35 then
-                Movement.tpToSkyPerch()
+                Movement.tpToSkyPerch({ emergency = true })
             else
                 triggerMobMicroBlink(myHrp.Position, preWarpReason, false)
             end
@@ -1537,7 +1537,7 @@ function DodgeService.step()
             return false
         end
         if not Movement.isAtSkyPerch(80) then
-            Movement.tpToSkyPerch()
+            Movement.tpToSkyPerch({ emergency = true })
         end
         return true
     end
@@ -1568,7 +1568,7 @@ function DodgeService.step()
             if now < dodgeHardCapAt then
                 dodgeReturnAt = math.min(dodgeHardCapAt, now + 0.35)
                 if not Movement.isAtSkyPerch(80) then
-                    Movement.tpToSkyPerch()
+                    Movement.tpToSkyPerch({ emergency = true })
                 end
                 return true
             end
@@ -1582,7 +1582,7 @@ function DodgeService.step()
                 State.uiDodgeHopReason = "UI Dodge Spot Camped"
             else
                 if not Movement.isAtSkyPerch(80) then
-                    Movement.tpToSkyPerch()
+                    Movement.tpToSkyPerch({ emergency = true })
                 end
                 if type(campHoldHandler) == "function" then
                     pcall(campHoldHandler, 6.0, State.isDeltaKeyLocked() and "UI Dodge Key-Lock Sky Hold" or "UI Dodge Camp Hold")
@@ -1595,7 +1595,7 @@ function DodgeService.step()
         savedReturnCFrame = nil
         trackedThreatPart = nil
         if retCf then
-            Movement.tpTo(retCf, { skyPlatform = true })
+            Movement.tpTo(retCf, { skyPlatform = true, allowNativeSkillTp = true })
         end
         return false
     end

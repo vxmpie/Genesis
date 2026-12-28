@@ -3425,6 +3425,13 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     if myChar and myChar:FindFirstChildOfClass("ForceField") then
         return 0, false
     end
+    if Config.get("surv_travel_mode") ~= "Instant (Fast)" then
+        local antiBan = State.getAntiBanTelemetry()
+        local lastRawAt = tonumber(antiBan and antiBan.lastRawCframeAt) or 0
+        if lastRawAt > 0 and (os.clock() - lastRawAt) < 0.18 then
+            return 0, false
+        end
+    end
     local engagedNow = os.clock()
     if Config.get("cb_predictive_combat") == true and type(liveMobs) == "table" and #liveMobs > 0 then
         local hasFresh = false
@@ -3766,12 +3773,18 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
     then
         if posMode == "Melee Dip" and skillsFired == 0 and (not DodgeService.isMobBlinking()) and myHrp then
             Movement.tpTo(CFrame.new(targetPart.Position + Vector3.new(0, 4, 3)), { skyPlatform = true })
+            myHrp = State.getHRP()
+            mobDist = (myHrp and targetPart and targetPart.Parent) and (myHrp.Position - targetPart.Position).Magnitude or 999
         end
-        local nextHand = (punchHand == "Left") and "Right" or "Left"
-        if fireCombatSkillRemote({ "Skill_Punch", nextHand }) then
-            punchHand = nextHand
-            markSkillUsed("Punch")
-            skillsFired = skillsFired + 1
+        if mobDist <= 13 then
+            local nextHand = (punchHand == "Left") and "Right" or "Left"
+            if fireCombatSkillRemote({ "Skill_Punch", nextHand }) then
+                punchHand = nextHand
+                markSkillUsed("Punch")
+                skillsFired = skillsFired + 1
+            end
+        else
+            State.recordPunchReachBlocked()
         end
     end
     return skillsFired, (skillsFired == 0 and hazardVetoed)

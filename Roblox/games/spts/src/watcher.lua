@@ -872,6 +872,7 @@ function Watcher.dumpNow()
         blitzYield = blitzYield,
         nextZoneReadiness = nextZoneReadiness,
         combatPhase5 = combatPhase5,
+        antiBan = State.getAntiBanTelemetry(),
         perfStats = perfStats,
         killLogSummary = {
             available = KillLogService.isAvailable(),
@@ -1203,9 +1204,12 @@ function Watcher.runSelfTest(services)
 
     local uiVisible = true
     local uiRefresh = nil
+    local perfMeta = nil
+    local isFallbackHub = false
     if type(perfMetaProvider) == "function" then
         local okMeta, meta = pcall(perfMetaProvider)
         if okMeta and type(meta) == "table" then
+            perfMeta = meta
             uiVisible = meta.uiVisible == true
             if type(meta.uiRefresh) == "table" then
                 uiRefresh = meta.uiRefresh
@@ -1217,6 +1221,7 @@ function Watcher.runSelfTest(services)
         local okChrome, chrome = pcall(svc.getChromeDiagnostics)
         if okChrome and type(chrome) == "table" then
             if chrome.isFallback == true then
+                isFallbackHub = true
                 record("UI.ChromeSanity", true, { skipped = "fallback_hub", uiVisible = uiVisible })
             else
                 local rimOk = (not uiVisible) or (chrome.goldRimVisible == true)
@@ -1243,6 +1248,11 @@ function Watcher.runSelfTest(services)
         local rfHasErr = uiRefresh.lastErr ~= nil
         local rfOk = (not rfHasErr) and ((not uiVisible) or rfCount > 0)
         record("UI.RefreshAlive", rfOk, uiRefresh)
+    end
+    if not isFallbackHub and type(perfMeta) == "table" then
+        record("UI.UniversalAlive", perfMeta.universalAlive == true, {
+            universalAlive = perfMeta.universalAlive == true,
+        })
     end
 
     local elapsedSec = math.max(0, os.clock() - (State.startedAt or os.clock()))

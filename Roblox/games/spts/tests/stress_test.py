@@ -672,9 +672,9 @@ def test_spts_contracts() -> None:
     )
     check(
         "Contract v4.13: Combat v2, Ultra Instinct & Mob Auto-Dodge, & BT Tier-1 Net-Drain Escalation",
-        "BulletPunch = 0.52" in reg_src
-        and "SpherePunch = 0.78" in reg_src
-        and "Punch = 0.52" in reg_src
+        "BulletPunch = 0.505" in reg_src
+        and "SpherePunch = 1.00" in reg_src
+        and "Punch = 0.505" in reg_src
         and "Registry.getSkillCooldown(" in combat_src
         and ("zone.bt * 0.4" in combat_src or "zoneBt * 0.4" in combat_src)
         and '"Auto Smart (Hover / FS Orbit)"' in combat_src
@@ -1469,8 +1469,8 @@ def test_crowd_and_prox_hop_contracts() -> None:
         and "isCrowdHop = false" in prox_fn
         and 'fallbackMode = "Any Low-Pop"' in prox_fn
         and "if hopped == true then" in prox_fn
-        and "Movement.tpToSkyPerch()" in prox_fn
-        and "Movement.tpToSafeZone()" not in prox_fn,
+        and "Movement.tpToSkyPerch({ emergency = true })" in prox_fn
+        and "Movement.tpToSafeZone(" not in prox_fn,
     )
 
     check(
@@ -2082,10 +2082,10 @@ def test_update_1_33_v1549_contracts() -> None:
         and "(isManual or (zonePp > 0 and pp > zonePp))" in combat_src,
     )
     check(
-        "Update 1.33 (v1549): Cooldowns synced (SwordRain=1.05, SpherePunch=0.78, SoulAttack=0.52) via Registry.getSkillCooldown",
+        "Update 1.33 (v1549): Cooldowns synced (SwordRain=1.05, SpherePunch=1.00, SoulAttack=1.00) via Registry.getSkillCooldown",
         "SwordRain = 1.05" in reg_src
-        and "SpherePunch = 0.78" in reg_src
-        and "SoulAttack = 0.52" in reg_src
+        and "SpherePunch = 1.00" in reg_src
+        and "SoulAttack = 1.00" in reg_src
         and "Registry.getSkillCooldown(" in combat_src
         and "Registry.getSkillCooldown(" in rep_src,
     )
@@ -4292,7 +4292,7 @@ def test_v7_0_wave1_safety_and_stealth() -> None:
         and "if not switchSyncReady then" in atk_block
         and "MAX_REMOTES_PER_SEC = 12" in rep_src
         and "dist <= 600" in atk_block
-        and "dist <= 16" in atk_block
+        and "dist <= 13" in atk_block
         and "SpecialCastOk" in rep_src
         and "SpecialCooldownWarn" in rep_src
         and re.search(r"if not wasHandlingRep then\s+CombatService\.resetTransientState\(\)", init_src) is not None
@@ -4782,8 +4782,8 @@ def test_v7_0_3_instant_escape_and_blitz_floor() -> None:
     watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
     sy_ui_src = (SPTS_SRC / "ui" / "tab_system.lua").read_text(encoding="utf-8")
 
-    sky_fn = move_src.split("function Movement.tpToSkyPerch()", 1)[1].split("function Movement.isAtSkyPerch(", 1)[0]
-    safe_fn = move_src.split("function Movement.tpToSafeZone()", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
+    sky_fn = move_src.split("function Movement.tpToSkyPerch(opts)", 1)[1].split("function Movement.isAtSkyPerch(", 1)[0]
+    safe_fn = move_src.split("function Movement.tpToSafeZone(opts)", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
     outside_fn = move_src.split("function Movement.tpToOutsideSafeZone()", 1)[1].split("function Movement.recoverFromFling()", 1)[0]
     endure_fn = dodge_src.split("local function canEndurePlayerAttack(", 1)[1].split("local function resolveProjectileAttacker(", 1)[0]
     blast_fn = dodge_src.split("local function isBlastEffectName(", 1)[1].split("local function hasNearbyNonAllyPlayer(", 1)[0]
@@ -4869,7 +4869,7 @@ def test_v7_0_4_ui_refresh_survival_and_forensics() -> None:
     tut_fn = quest_src.split("local tutCfgMod = mods and mods:FindFirstChild(\"Tutorial_Config\")", 1)[1].split("local foundPending = false", 1)[0]
     remote_fn = dodge_src.split("local function handleRemoteClientEvent(", 1)[1].split("local function bindCharacterHealth(", 1)[0]
     health_fn = dodge_src.split("local function bindCharacterHealth(", 1)[1].split("local function ensureRemoteBound()", 1)[0]
-    safe_fn = move_src.split("function Movement.tpToSafeZone()", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
+    safe_fn = move_src.split("function Movement.tpToSafeZone(opts)", 1)[1].split("function Movement.tpToOutsideSafeZone()", 1)[0]
     in_safe_fn = move_src.split("function Movement.isInSafeZone()", 1)[1].split("function Movement.cleanup()", 1)[0]
     shot_fn = combat_src.split("local function isShotSafeFromHazards(", 1)[1].split("local function getActiveZoneLiveMonsters(", 1)[0]
     non_ally_fn = combat_src.split("local function hasNonAllyPlayerInServer()", 1)[1].split("local function maintainCombatDumbbell()", 1)[0]
@@ -6303,7 +6303,7 @@ LUAU_ALLOWED_GLOBALS = {
     "toclipboard", "Clipboard", "getrawmetatable", "setreadonly", "isreadonly", "cloneref",
     "getnilinstances", "getinstances", "getscripts", "getloadedmodules",
     "decompile", "getconstants", "getupvalues", "getscriptclosure",
-    "loadstring", "loadfile", "dofile",
+    "loadstring", "loadfile", "dofile", "gethui",
 }
 
 IDENT_TOKEN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -6620,20 +6620,88 @@ return step
     )
 
     lua_files = sorted(SPTS_SRC.rglob("*.lua"))
+    utils_dir = SPTS_DIR.parent.parent / "utils"
+    if utils_dir.is_dir():
+        lua_files.extend(sorted(utils_dir.glob("*.lua")))
     all_hits: dict[str, list[tuple[int, str]]] = {}
+    repo_root = SPTS_DIR.parent.parent
     for path in lua_files:
         hits = find_luau_undefined_globals(path.read_text(encoding="utf-8"))
         if hits:
-            all_hits[path.relative_to(SPTS_SRC).as_posix()] = hits
+            all_hits[path.relative_to(repo_root).as_posix()] = hits
 
     detail = "; ".join(
         f"{rel}: " + ", ".join(f"{name}@L{ln}" for ln, name in hits[:5])
         for rel, hits in sorted(all_hits.items())
     )
     check(
-        f"Undefined Global Gate: 0 undeclared globals across {len(lua_files)} SPTS src modules",
+        f"Undefined Global Gate: 0 undeclared globals across {len(lua_files)} SPTS src + utils modules",
         len(all_hits) == 0,
         detail or f"{len(lua_files)} files clean",
+    )
+
+
+def test_v8_1_0_wave1_universal_and_ghost_step() -> None:
+    dumper_src = (SPTS_DIR.parent.parent / "utils" / "universal_dumper.lua").read_text(encoding="utf-8")
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    move_src = (SPTS_SRC / "movement.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    combat_src = (SPTS_SRC / "services" / "combat_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    dodge_src = (SPTS_SRC / "services" / "dodge_service.lua").read_text(encoding="utf-8")
+    ui_src = (SPTS_SRC / "ui.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    check(
+        "v8.1.0 W1: universal_dumper readJson declared before resolveGameNames",
+        dumper_src.index("local function readJson(") < dumper_src.index("local function resolveGameNames("),
+    )
+    check(
+        "v8.1.0 W1: attachUniversalTab surfaces UI_ERR and UI.UniversalAlive health check exists",
+        'Watcher.recordAction("UI_ERR", "UniversalTab: "' in ui_src
+        and 'Watcher.recordRuntimeError("universal_tab"' in ui_src
+        and "universalAlive = UI.universalCtrl ~= nil" in ui_src
+        and 'record("UI.UniversalAlive"' in watcher_src
+        and "antiBan = State.getAntiBanTelemetry()" in watcher_src,
+    )
+    check(
+        "v8.1.0 W1: Ghost-Step config defaults and State anti-ban telemetry exports",
+        'surv_travel_mode = "Ghost-Step (Safe)"' in cfg_src
+        and "surv_ghost_temp_unequip_weight = true" in cfg_src
+        and "surv_ghost_fly_glide = true" in cfg_src
+        and "function State.recordTravelMetric(" in state_src
+        and "function State.recordPunchReachBlocked(" in state_src
+        and "function State.getAntiBanTelemetry(" in state_src
+        and "ghostRatioPct" in state_src
+        and "watchlistRisk" in state_src,
+    )
+    check(
+        "v8.1.0 W1: Movement Ghost-Step multi-hop, temp weight handler, and FlySpeed<=690 glide",
+        "function Movement.setTempWeightHandler(" in move_src
+        and "function Movement.isEmergencyCall(" in move_src
+        and "for hop = 1, maxHops do" in move_src
+        and "pollArrival(hopPos, 0.32, 22)" in move_src
+        and "math.min(690, math.max(120, serverFlySpeed * 0.96))" in move_src
+        and "GenesisGhostGlide" in move_src
+        and "Movement.setTempWeightHandler(tsState.tempWeightSwitch)" in train_src
+        and "Movement.setTempWeightHandler(nil)" in train_src
+        and "Movement.tpToSafeZone({ emergency = true })" in train_src
+        and "Movement.tpTo(evadeCf, { skyPlatform = true, emergency = true })" in dodge_src,
+    )
+    check(
+        "v8.1.0 W1: Skill_Punch <= 13 reach lock, zero-JK settle guard, and v1.38 cooldowns",
+        "mobDist <= 13" in combat_src
+        and "dist <= 13" in rep_src
+        and "State.recordPunchReachBlocked()" in combat_src
+        and "State.recordPunchReachBlocked()" in rep_src
+        and "< 0.18" in combat_src
+        and "SpherePunch = 1.00" in reg_src
+        and "SoulAttack = 1.00" in reg_src
+        and "BulletPunch = 0.505" in reg_src
+        and "Punch = 0.505" in reg_src
+        and "KillingIntent = 0.20" in reg_src,
     )
 
 
@@ -6996,9 +7064,9 @@ def test_v7_9_6_zero_safezone_traps_and_instant_hop() -> None:
         and "Movement.tpToSafeZone()" not in combat_src
         and "Movement.tpToSafeZone()" not in rep_src
         and "Movement.tpToSafeZone()" not in fling_fn
-        and "Movement.tpToSkyPerch()" in fling_fn
-        and train_src.count("Movement.tpToSafeZone()") == 1
-        and "Movement.tpToSafeZone()" in panic_fn,
+        and "Movement.tpToSkyPerch({ emergency = true })" in fling_fn
+        and train_src.count("Movement.tpToSafeZone(") == 1
+        and "Movement.tpToSafeZone({ emergency = true })" in panic_fn,
     )
 
     # 2. Instant direct Witness Hop, 6.0s hopShieldUntil, LowHP cap, and non-disruptive Crowd scan
@@ -7403,14 +7471,14 @@ def test_v8_0_0_wave1_antiban_survival_and_stability() -> None:
         and "FallenPartsDestroyHeight" in mov_src
         and "fpdh + 25" in mov_src
         and "math.max(floorY," in clamp_fn
-        and "local function computeMaxNativeSkillTpRange(ms)" in mov_src
+        and "local function computeMaxNativeSkillTpRange(ms, overrideWeight)" in mov_src
         and "baseRange = 1850" in mov_src
         and "baseRange = 920" in mov_src
         and "baseRange = 95" in mov_src
         and "* 0.90" in mov_src
-        and "dist <= maxNativeRange" in tp_fn
-        and '{ "Skill_Teleport", safeCf.Position, true }' in tp_fn
-        and '{ "Skill_Teleport", safeCf.Position }' in tp_fn
+        and "remDist <= maxNativeRange" in tp_fn
+        and '{ "Skill_Teleport", hopPos, true }' in tp_fn
+        and '{ "Skill_Teleport", hopPos }' in tp_fn
         and "function Movement.setAirborneFlySyncHandler(fn)" in mov_src
         and "lastAirborneFlyActive = false" in mov_src.split("function Movement.setAirborneFlySyncHandler(fn)", 1)[1].split("end", 1)[0]
         and "notifyAirborneFlySync(true)" in tp_fn
@@ -8208,6 +8276,7 @@ def main() -> int:
     test_v8_0_0_wave4_sovereign_ui_and_release()
     test_v8_0_1_update_138_adaptation()
     test_v8_0_2_wave2_audit_fixes()
+    test_v8_1_0_wave1_universal_and_ghost_step()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

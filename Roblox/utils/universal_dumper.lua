@@ -109,6 +109,27 @@ local function stripEventTitlePrefixes(rawName)
     return s
 end
 
+local function readJson(path)
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local okExists, exists = pcall(isfile, path)
+    if not okExists or not exists then
+        return nil
+    end
+    local okRead, raw = pcall(readfile, path)
+    if not okRead or type(raw) ~= "string" or #raw == 0 then
+        return nil
+    end
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDec and type(decoded) == "table" then
+        return decoded
+    end
+    return nil
+end
+
 local function resolveGameNames()
     local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
@@ -215,27 +236,6 @@ function UniversalDumper.getVersionedDumpDir(placeVersion)
     local verDir = baseDir .. "/v" .. tostring(ver)
     ensureDir(verDir)
     return verDir
-end
-
-local function readJson(path)
-    if type(isfile) ~= "function" or type(readfile) ~= "function" then
-        return nil
-    end
-    local okExists, exists = pcall(isfile, path)
-    if not okExists or not exists then
-        return nil
-    end
-    local okRead, raw = pcall(readfile, path)
-    if not okRead or type(raw) ~= "string" or #raw == 0 then
-        return nil
-    end
-    local okDec, decoded = pcall(function()
-        return HttpService:JSONDecode(raw)
-    end)
-    if okDec and type(decoded) == "table" then
-        return decoded
-    end
-    return nil
 end
 
 local function fnv1a32(str)
