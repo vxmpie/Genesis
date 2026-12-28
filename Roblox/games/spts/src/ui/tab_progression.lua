@@ -53,9 +53,18 @@ function TabProgression.formatLiveEventsRichText()
             break
         end
     end
+    local tcInfo = (type(State.getTimeCoinInfo) == "function" and State.getTimeCoinInfo()) or {}
+    local rankTokMin = (type(State.getRankTokenPerMin) == "function" and State.getRankTokenPerMin()) or 0
+    local tcRate = tonumber(tcInfo.coinsPerHour) or 1
+    local bonusLine = string.format(
+        "Training x2: %s | Time Coin: %d/hr | Token/min: %s",
+        Theme.escapeRichText(snap.weekendStatus or "Unknown"),
+        tcRate,
+        rankTokMin > 0 and State.formatNumber(rankTokMin) or "Measuring..."
+    )
     local lines = {
         string.format('<font color="#F87171"><b>%s</b></font>', Theme.escapeRichText(evBanner)),
-        string.format("Weekend x2 Stats: %s%s", Theme.escapeRichText(snap.weekendStatus or "Unknown"), hasChristmas and " | Double Tokens: 1,000/min" or ""),
+        hasChristmas and (bonusLine .. " (Christmas)") or bonusLine,
     }
     local pilot = CombatService.getChristmasEventPilotStatus()
     if type(pilot) == "table" and pilot.active == true then
@@ -178,10 +187,14 @@ function TabProgression.formatRankProgressRichText()
         squadExtra = gStr
     end
     local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#34D399">Outside SafeZone (Active)</font>'
+    local rankTokMin = (type(State.getRankTokenPerMin) == "function" and State.getRankTokenPerMin()) or 0
+    local repBonus = (type(State.getReputationBonusInfo) == "function" and State.getReputationBonusInfo()) or { text = "None" }
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d)\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
         Theme.escapeRichText(s.Rank),
         State.getRankNumber(),
+        rankTokMin > 0 and State.formatNumber(rankTokMin) or "N/A",
+        Theme.escapeRichText(repBonus.text or "None"),
         aliveMin,
         State.formatNumber(s.TP),
         Theme.escapeRichText(sq.gangName),
@@ -247,6 +260,7 @@ local function buildQuestsSubTab(ctx, box)
 end
 
 local function buildPrioritySubTab(ctx, box)
+    local hub = ctx.hub
     ctx.questPriorityLabel = Theme.enableRichText(box:AddLabel({
         Text = TabProgression.formatQuestPriorityRichText(),
         DoesWrap = true,
@@ -266,6 +280,13 @@ local function buildPrioritySubTab(ctx, box)
             end,
         })
     end
+    hub:addSectionHeader(box, "PERIODIC QUEST GUARD (v1.38)")
+    local etaTog = Theme.addToggle(box, "q_periodic_eta_filter", "Skip Unreachable Daily/Weekly", "Skip Daily/Weekly quests whose estimated ETA exceeds max threshold (prevents Oc/No quests blocking Special/Main quests)")
+    local etaDep = box:AddDependencyBox()
+    Theme.addSlider(etaDep, "q_daily_max_eta_min", "Max Daily ETA", 15, 720, 0, " min")
+    Theme.addSlider(etaDep, "q_weekly_max_eta_min", "Max Weekly ETA", 60, 2880, 0, " min")
+    etaDep:SetupDependencies({ { etaTog, true } })
+    Theme.addToggle(box, "q_auto_periodic_mob", "Auto Periodic Mob Quests (MK1-4)", "Allow Quest Priority Router to farm Daily/Weekly Monster Kill quests (MK1-MK4) in safe zones")
 end
 
 local function buildLiveEventsSubTab(ctx, box)

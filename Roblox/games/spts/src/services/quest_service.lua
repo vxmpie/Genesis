@@ -849,10 +849,17 @@ local function collectPeriodicTargets(questType, dataKey)
         return out
     end
     local info = Registry.getDailyWeeklyInfo()
+    local etaFilter = Config.get("q_periodic_eta_filter") ~= false
+    local maxEtaMin = (questType == "Weekly")
+        and (tonumber(Config.get("q_weekly_max_eta_min")) or 720)
+        or (tonumber(Config.get("q_daily_max_eta_min")) or 120)
+    local allowMob = Config.get("q_auto_periodic_mob") == true
     for qKey, entry in pairs(bag) do
         if type(entry) == "table" and entry.Claim ~= true then
-            local statCode = extractPeriodicStatCode(qKey)
-            if statCode then
+            local keyStr = tostring(qKey)
+            local isMobQuest = string.sub(keyStr, 1, 2) == "MK"
+            local statCode = isMobQuest and nil or extractPeriodicStatCode(qKey)
+            if isMobQuest and allowMob then
                 local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
                 local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
                 if req <= 0 then
@@ -861,20 +868,68 @@ local function collectPeriodicTargets(questType, dataKey)
                 if req > 0 then
                     local met = prog >= req
                     local remaining = math.max(0, req - prog)
-                    local rate = tonumber(State.getRollingRatePerSec(statCode, true)) or 0
-                    local etaSec = (remaining <= 0) and 0 or ((rate > 0) and (remaining / rate) or math.huge)
+                    local estSec = remaining * 2.5
+                    local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
+                    table.insert(out, {
+                        questType = questType,
+                        kind = "extra",
+                        questKey = keyStr,
+                        name = string.format("%s (%s)", questType, keyStr),
+                        statCode = nil,
+                        current = prog,
+                        req = req,
+                        remaining = remaining,
+                        etaSec = estSec,
+                        met = met,
+                        eligible = not met,
+                        infeasible = false,
+                        rateSource = "mob_est",
+                        readinessPct = pct,
+                    })
+                end
+            elseif statCode then
+                local prog = tonumber(entry.Progress or entry.Cur or entry.Value) or 0
+                local req = tonumber(entry.req or entry.Req or entry.Max or entry.Goal) or 0
+                if req <= 0 then
+                    req = findPeriodicReq(info, dataKey, qKey)
+                end
+                if req > 0 then
+                    local met = prog >= req
+                    local remaining = math.max(0, req - prog)
+                    local estRate, rateSrc = 0, "none"
+                    if type(Registry.estimateStatRatePerSec) == "function" then
+                        local r, src = Registry.estimateStatRatePerSec(statCode)
+                        estRate = tonumber(r) or 0
+                        rateSrc = tostring(src or "estimated")
+                    end
+                    if estRate <= 0 then
+                        estRate = tonumber(State.getRollingRatePerSec(statCode, false)) or 0
+                        rateSrc = estRate > 0 and "session" or "none"
+                    end
+                    local curStatVal = tonumber(State.getStat(statCode)) or 0
+                    local etaSec = (remaining <= 0) and 0 or ((estRate > 0) and (remaining / estRate) or math.huge)
+                    if estRate > 0 and remaining > 0 and type(Registry.estimatePiecewiseEta) == "function" then
+                        local okPw, pwSec = pcall(Registry.estimatePiecewiseEta, statCode, curStatVal + remaining, estRate)
+                        if okPw and type(pwSec) == "number" and pwSec >= 0 and pwSec == pwSec then
+                            etaSec = pwSec
+                        end
+                    end
+                    local feasible = (not etaFilter) or (maxEtaMin <= 0) or (etaSec <= (maxEtaMin * 60))
                     local pct = math.min(100, math.floor((prog / req) * 1000) / 10)
                     table.insert(out, {
                         questType = questType,
                         kind = "stat",
-                        name = string.format("%s (%s)", questType, tostring(qKey)),
+                        questKey = keyStr,
+                        name = string.format("%s (%s)", questType, keyStr),
                         statCode = statCode,
                         current = prog,
                         req = req,
                         remaining = remaining,
                         etaSec = etaSec,
                         met = met,
-                        eligible = not met,
+                        eligible = (not met) and feasible,
+                        infeasible = (not met) and (not feasible),
+                        rateSource = rateSrc,
                         readinessPct = pct,
                     })
                 end
@@ -882,6 +937,9 @@ local function collectPeriodicTargets(questType, dataKey)
         end
     end
     table.sort(out, function(a, b)
+        if a.eligible ~= b.eligible then
+            return a.eligible == true
+        end
         local ea = tonumber(a.etaSec) or math.huge
         local eb = tonumber(b.etaSec) or math.huge
         if ea ~= eb then

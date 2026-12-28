@@ -90,6 +90,25 @@ local function isRemoteEventLike(inst)
     return inst:IsA("RemoteEvent") or inst:IsA("UnreliableRemoteEvent")
 end
 
+local function stripEventTitlePrefixes(rawName)
+    local s = tostring(rawName or "")
+    local changed = true
+    while changed do
+        changed = false
+        local stripped = string.gsub(s, "^%s*%b[]%s*", "")
+        if stripped ~= s then
+            s = stripped
+            changed = true
+        end
+        stripped = string.gsub(s, "^%s*%b()%s*", "")
+        if stripped ~= s then
+            s = stripped
+            changed = true
+        end
+    end
+    return s
+end
+
 local function resolveGameNames()
     local fallbackClean = "Place_" .. tostring(game.PlaceId)
     if cachedGameName and cachedCleanName then
@@ -116,16 +135,32 @@ local function resolveGameNames()
         end
     end)
 
-    local clean = string.gsub(rawName, "[^%w_%- ]", "")
-    clean = string.gsub(clean, "%s+", "_")
-    clean = string.gsub(clean, "_+", "_")
-    clean = string.gsub(clean, "^_+", "")
-    clean = string.gsub(clean, "_+$", "")
-    if #clean == 0 then
-        clean = fallbackClean
+    local canonical = nil
+    local guardCfg = readJson(UPDATE_GUARD_PATH)
+    if type(guardCfg) == "table" and type(guardCfg.places) == "table" then
+        local placeEntry = guardCfg.places[tostring(game.PlaceId)]
+        if type(placeEntry) == "table" then
+            local cand = placeEntry.canonicalCleanName or placeEntry.cleanName
+            if type(cand) == "string" and #cand > 0 and string.sub(cand, 1, 6) ~= "Place_" then
+                canonical = cand
+            end
+        end
     end
-    if #clean > 48 then
-        clean = string.sub(clean, 1, 48)
+
+    local clean = canonical
+    if not clean then
+        clean = stripEventTitlePrefixes(rawName)
+        clean = string.gsub(clean, "[^%w_%- ]", "")
+        clean = string.gsub(clean, "%s+", "_")
+        clean = string.gsub(clean, "_+", "_")
+        clean = string.gsub(clean, "^_+", "")
+        clean = string.gsub(clean, "_+$", "")
+        if #clean == 0 then
+            clean = fallbackClean
+        end
+        if #clean > 48 then
+            clean = string.sub(clean, 1, 48)
+        end
     end
 
     cachedGameName = rawName
@@ -1782,6 +1817,13 @@ function UniversalDumper.runFullDump(onStatus, opts)
         if prevVer and prevVer ~= info.placeVersion then
             prevSig = readJson(baseDir .. "/v" .. tostring(prevVer) .. "/Signature.json")
         end
+        if type(prevSig) ~= "table" then
+            local guardCfg = readJson(UPDATE_GUARD_PATH)
+            local pEntry = type(guardCfg) == "table" and type(guardCfg.places) == "table" and guardCfg.places[tostring(info.placeId)] or nil
+            if type(pEntry) == "table" and type(pEntry.lastDumpDir) == "string" and #pEntry.lastDumpDir > 0 then
+                prevSig = readJson(pEntry.lastDumpDir .. "/Signature.json")
+            end
+        end
 
         local diffData = nil
         local changedScriptsPath = nil
@@ -2061,6 +2103,7 @@ function UniversalDumper.checkAndGuardUpdate(opts)
         cfg.places[placeKey] = {
             gameName = info.gameName,
             cleanName = info.cleanName,
+            canonicalCleanName = info.cleanName,
             lastPlaceVersion = curVer,
             updatedIso = info.updatedIso,
             lastCheckedAt = os.date("%Y-%m-%d %X"),
@@ -2083,7 +2126,8 @@ function UniversalDumper.checkAndGuardUpdate(opts)
     if curVer <= 0 or not cfg.enabled or curVer <= prevVer then
         entry.lastCheckedAt = os.date("%Y-%m-%d %X")
         entry.gameName = info.gameName
-        entry.cleanName = info.cleanName
+        entry.canonicalCleanName = entry.canonicalCleanName or entry.cleanName or info.cleanName
+        entry.cleanName = entry.canonicalCleanName
         UniversalDumper.saveGuardConfig(cfg)
         if cfg.enabled == true and entry.pendingAudit == true and cfg.autoPause == true and type(opts.onUpdateDetected) == "function" then
             pcall(opts.onUpdateDetected, {

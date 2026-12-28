@@ -1350,6 +1350,22 @@ function CombatService.getQuestMobZoneId()
             end
         end
     end
+    if Config.get("q_auto_periodic_mob") == true and type(QuestService) == "table" and type(QuestService.getNextPrioritizedTarget) == "function" then
+        local pt = QuestService.getNextPrioritizedTarget()
+        if type(pt) == "table" and pt.kind == "extra" and (pt.questType == "Daily" or pt.questType == "Weekly") and pt.eligible == true then
+            local bestSafeId = nil
+            for _, z in ipairs(zones) do
+                if z.isEventZone ~= true and CombatService.isZoneSafe(z) == true then
+                    if (not bestSafeId) or (tonumber(z.id) or 0) > bestSafeId then
+                        bestSafeId = tonumber(z.id)
+                    end
+                end
+            end
+            if bestSafeId then
+                return bestSafeId
+            end
+        end
+    end
     return nil
 end
 

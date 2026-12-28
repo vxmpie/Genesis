@@ -1405,9 +1405,9 @@ function TrainService.isWeekendX2PivotActive()
 end
 
 local SKILL_LVL_MAX = {
-    BulletPunch = 6,
-    SpherePunch = 10,
-    SoulAttack = 10,
+    BulletPunch = 10,
+    SpherePunch = 21,
+    SoulAttack = 20,
 }
 
 function TrainService.stepAutoMaxSkillLevel()
@@ -1434,20 +1434,51 @@ function TrainService.stepAutoMaxSkillLevel()
     if type(lvlTbl) ~= "table" then
         return false
     end
+    sl.lastLv = sl.lastLv or {}
+    sl.stale = sl.stale or {}
+    sl.backoffUntil = sl.backoffUntil or {}
+    local tops = (type(Registry.getSkillTops) == "function" and Registry.getSkillTops()) or SKILL_LVL_MAX
     for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
-        local maxLv = SKILL_LVL_MAX[skillName] or 10
-        local attempts = sl.attempts[skillName] or 0
+        local maxLv = tonumber(tops[skillName]) or SKILL_LVL_MAX[skillName] or 10
+        local prevLv = sl.lastLv[skillName]
+        if prevLv ~= nil and curLv > prevLv then
+            sl.stale[skillName] = 0
+            sl.backoffUntil[skillName] = 0
+        end
         if curLv >= maxLv then
-            sl.attempts[skillName] = 0
-        elseif attempts < 12 then
-            sl.lastFireAt = now
-            sl.attempts[skillName] = attempts + 1
-            local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
-            if ok then
-                Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d", skillName, curLv, math.min(maxLv, curLv + 1)))
+            sl.stale[skillName] = 0
+            sl.backoffUntil[skillName] = 0
+            sl.lastLv[skillName] = curLv
+        else
+            local backoff = tonumber(sl.backoffUntil[skillName]) or 0
+            if now >= backoff then
+                if prevLv ~= nil and curLv <= prevLv then
+                    local nextStale = (tonumber(sl.stale[skillName]) or 0) + 1
+                    if nextStale >= 2 then
+                        sl.stale[skillName] = 0
+                        sl.backoffUntil[skillName] = now + 120.0
+                        sl.lastLv[skillName] = curLv
+                    else
+                        sl.stale[skillName] = nextStale
+                        sl.lastFireAt = now
+                        sl.lastLv[skillName] = curLv
+                        local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+                        if ok then
+                            Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, curLv, math.min(maxLv, curLv + 1), maxLv))
+                        end
+                        return true
+                    end
+                else
+                    sl.lastFireAt = now
+                    sl.lastLv[skillName] = curLv
+                    local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
+                    if ok then
+                        Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, curLv, math.min(maxLv, curLv + 1), maxLv))
+                    end
+                    return true
+                end
             end
-            return true
         end
     end
     return false
@@ -4761,7 +4792,7 @@ function TrainService.destroy()
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
     v7State.weekendPivotActive = false
-    v7State.skillLvl = { lastFireAt = 0, attempts = {} }
+    v7State.skillLvl = { lastFireAt = 0, attempts = {}, lastLv = {}, stale = {}, backoffUntil = {} }
     State.setActiveTrainStats(nil, nil, nil, nil)
 end
 

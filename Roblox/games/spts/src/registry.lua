@@ -1844,9 +1844,24 @@ function Registry.detectWeekendStatsStatus()
         end
     end
     if result == "Unknown" then
+        local evMulti = tonumber(ReplicatedStorage:GetAttribute("EventBuyMulti")) or 1
+        if evMulti >= 2 then
+            result = "Active (x2)"
+        end
+    end
+    if result == "Unknown" then
         local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
         local sg = pg and pg:FindFirstChild("ScreenGui")
         if sg then
+            local mf = sg:FindFirstChild("MenuFrame")
+            local sf = mf and mf:FindFirstChild("SpecialFrame")
+            local eht = sf and sf:FindFirstChild("EventHeaderTxt")
+            local title = eht and eht:FindFirstChild("Title")
+            if title and title:IsA("TextLabel") and string.find(string.lower(tostring(title.Text or "")), "christmas", 1, true) then
+                result = "Active (x2)"
+            end
+        end
+        if sg and result == "Unknown" then
             for _, child in ipairs(sg:GetChildren()) do
                 if child:IsA("TextLabel") and child.Visible == true and type(child.Text) == "string" then
                     local low = string.lower(child.Text)
@@ -1861,6 +1876,28 @@ function Registry.detectWeekendStatsStatus()
     cache.weekendStatus = result
     cache.weekendStatusAt = now
     return result
+end
+
+function Registry.getSkillTops()
+    local fallback = {
+        BulletPunch = 10,
+        SpherePunch = 21,
+        SoulAttack = 20,
+    }
+    local cds = Registry.getCDS()
+    if type(cds) == "table" and type(cds.SkillTops) == "table" then
+        local out = {}
+        for k, v in pairs(cds.SkillTops) do
+            local n = tonumber(v)
+            if n and n > 0 then
+                out[k] = math.floor(n)
+            end
+        end
+        if next(out) ~= nil then
+            return out
+        end
+    end
+    return fallback
 end
 
 function Registry.getLiveEventsSnapshot()
@@ -2385,6 +2422,27 @@ function Registry.getNextTrainingBreakpoint(statCode)
         nextGive = bestNext.give,
         jumpMult = bestNext.give / safeCurGive,
     }
+end
+
+function Registry.estimateStatRatePerSec(statCode)
+    local stat = tostring(statCode or "")
+    local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
+    if rolling > 0 then
+        return rolling, "rolling"
+    end
+    local curVal = tonumber(State.getStat(stat)) or 0
+    local curGive = 1
+    local tiers = collectTrainingTiers(stat)
+    if type(tiers) == "table" then
+        for _, t in ipairs(tiers) do
+            if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
+                curGive = tonumber(t.give) or curGive
+            end
+        end
+    end
+    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
+    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
+    return math.max(1, curGive * mult * x2Mult), "estimated"
 end
 
 function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)

@@ -35,6 +35,81 @@ local punchHand = "Left"
 local lastSkillAt = {}
 local lastSpecialCastAt = 0
 local blacklistUntil = {}
+local repKillCd = {
+    path = "GenesisHub/cache/rep_kill_cooldowns.json",
+    ttl = 86400,
+    loaded = false,
+    map = {},
+}
+local function loadRepKillCooldowns()
+    if repKillCd.loaded then
+        return
+    end
+    repKillCd.loaded = true
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return
+    end
+    pcall(function()
+        local okEx, exists = pcall(isfile, repKillCd.path)
+        if not okEx or not exists then
+            return
+        end
+        local okRd, raw = pcall(readfile, repKillCd.path)
+        if not okRd or type(raw) ~= "string" or #raw == 0 then
+            return
+        end
+        local decoded = game:GetService("HttpService"):JSONDecode(raw)
+        if type(decoded) == "table" then
+            local nowSec = os.time()
+            for uid, exp in pairs(decoded) do
+                local expNum = tonumber(exp)
+                if expNum and expNum > nowSec then
+                    repKillCd.map[tostring(uid)] = expNum
+                end
+            end
+        end
+    end)
+end
+local function isOnRepKillCooldown(userId)
+    loadRepKillCooldowns()
+    local key = tostring(userId or "")
+    local exp = tonumber(repKillCd.map[key])
+    if not exp then
+        return false
+    end
+    if os.time() >= exp then
+        repKillCd.map[key] = nil
+        return false
+    end
+    return true
+end
+local function recordRepKillCooldown(userId)
+    loadRepKillCooldowns()
+    local nowSec = os.time()
+    local clean = {}
+    for uid, exp in pairs(repKillCd.map) do
+        local expNum = tonumber(exp)
+        if expNum and expNum > nowSec then
+            clean[tostring(uid)] = expNum
+        end
+    end
+    clean[tostring(userId or "")] = nowSec + repKillCd.ttl
+    repKillCd.map = clean
+    if type(writefile) ~= "function" then
+        return
+    end
+    pcall(function()
+        if type(makefolder) == "function" then
+            if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                makefolder("GenesisHub")
+            end
+            if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                makefolder("GenesisHub/cache")
+            end
+        end
+        writefile(repKillCd.path, game:GetService("HttpService"):JSONEncode(clean))
+    end)
+end
 local pvpNetState = {
     remoteHistory = {},
     specialCdUntil = {},
@@ -389,7 +464,7 @@ local function selectBestTarget(unlocked)
         if plr ~= LocalPlayer then
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
+            if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and (not isAlly) then
                 local rep = RepService.getPlayerReputation(plr)
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local char = plr.Character
@@ -606,6 +681,15 @@ function RepService.getServerSummary()
     local skipAllies = Config.get("rep_skip_allies") ~= false
     local heroes, innocents, villains, valid = 0, 0, 0, 0
     local blacklisted = 0
+    local cooldown24h = 0
+
+    loadRepKillCooldowns()
+    local nowSec = os.time()
+    for uid, exp in pairs(repKillCd.map) do
+        if (tonumber(exp) or 0) > nowSec then
+            cooldown24h = cooldown24h + 1
+        end
+    end
 
     for _, untilAt in pairs(blacklistUntil) do
         if untilAt > now then
@@ -625,7 +709,7 @@ function RepService.getServerSummary()
             end
             local blUntil = blacklistUntil[plr.UserId]
             local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
-            if (not blUntil or now >= blUntil) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
+            if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
                     if hum and isSafeToEngage(hum, unlocked) then
@@ -642,6 +726,7 @@ function RepService.getServerSummary()
         villains = villains,
         validTargets = valid,
         blacklisted = blacklisted,
+        cooldown24h = cooldown24h,
         activeTarget = activeTarget and activeTarget.Name or "None",
     }
 end
@@ -728,7 +813,8 @@ function RepService.step()
         if (not activeTarget.Parent) or (not char) or (not hum) or hum.Health <= 0 then
             if hum and hum.Health <= 0 then
                 State.recordRepKill()
-                Watcher.recordAction("REP", "Eliminated " .. activeTarget.Name)
+                recordRepKillCooldown(activeTarget.UserId)
+                Watcher.recordAction("REP", "Eliminated " .. activeTarget.Name .. " (24h CD)")
             end
             clearEngagement()
         elseif isProtectedTarget(activeTarget) or not matchesSide(RepService.getPlayerReputation(activeTarget)) then

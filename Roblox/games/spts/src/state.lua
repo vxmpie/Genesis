@@ -126,7 +126,7 @@ local steadyTokenEvents = {}
 local lastSteadyTokenVal = nil
 local steadyTokenWindowStartAt = 0
 local STEADY_TOKEN_WINDOW_SEC = 300
-local STEADY_TOKEN_BURST_CAP = 2500
+local STEADY_TOKEN_BURST_CAP = 25000
 local timeCoinState = {
     coins = 0,
     perCoin = 3600,
@@ -1433,6 +1433,48 @@ function State.getNextRankReqs()
         req = entry.Req or entry,
         raw = entry,
     }
+end
+
+function State.getRankTokenPerMin()
+    local rankNum = State.getRankNumber()
+    local rankInfo = resolveRankInfoTable()
+    if type(rankInfo) == "table" then
+        local entry = rankInfo[rankNum] or rankInfo[tostring(rankNum)]
+        if type(entry) == "table" then
+            local direct = tonumber(entry.TokenPerMin or entry.TokensPerMin or entry.GiveToken or entry.Tokens)
+            if direct and direct > 0 then
+                return direct
+            end
+        end
+    end
+    local steadyPerSec = State.getSteadyTokenRatePerSec()
+    if steadyPerSec and steadyPerSec > 0 then
+        return math.floor(steadyPerSec * 60 + 0.5)
+    end
+    return 0
+end
+
+function State.getReputationBonusInfo()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local mf = sg and sg:FindFirstChild("MenuFrame")
+    local inf = mf and mf:FindFirstChild("InfoFrame")
+    local card = inf and inf:FindFirstChild("RepBonus_Card")
+    local txtLbl = card and card:FindFirstChild("RepBonus_Txt")
+    if txtLbl and txtLbl:IsA("TextLabel") and type(txtLbl.Text) == "string" and #txtLbl.Text > 0 then
+        return {
+            text = txtLbl.Text,
+            source = "gui",
+            side = (string.find(string.lower(txtLbl.Text), "token", 1, true) ~= nil) and "Good" or "Bad",
+        }
+    end
+    local rep = tonumber(State.getStat("Reputation")) or 0
+    if rep > 0 then
+        return { text = "+5% Tokens/min per title", source = "rule", side = "Good" }
+    elseif rep < 0 then
+        return { text = "+10% PvP DMG/MaxHP/DEF per title", source = "rule", side = "Bad" }
+    end
+    return { text = "None", source = "none", side = "Neutral" }
 end
 
 function State.getMultiplier(statCode)
