@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.1.2",
-    commit = "97b76d3",
-    builtAt = "2026-12-28 15:40",
+    version = "v8.1.3",
+    commit = "6aa1f2d",
+    builtAt = "2026-12-28 19:10",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "6aa1f2d", date = "2026-12-28", message = "fix(spts): v8.1.3 guard ShortQ fallback from hijacking FS upgrades & add Z9 hazard offset" },
+        { hash = "57f0f53", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle for v8.1.2 (97b76d3)" },
         { hash = "97b76d3", date = "2026-12-28", message = "fix(spts): print dynamic BuildInfo version in build.py output" },
         { hash = "edf0a75", date = "2026-12-28", message = "feat(spts): v8.1.2 final polish (nutcracker VFX suppressor, Z5 idle fill, dual-perch punch guard, adaptive FPS verify)" },
         { hash = "cf0f7a5", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle for v8.1.1 (e8ebfa3)" },
         { hash = "e8ebfa3", date = "2026-12-28", message = "feat(spts): v8.1.1 sovereign combat overhaul (safe blitz, self-vfx dodge fix, parallel netRate, shard-aware watchdog)" },
         { hash = "57291cd", date = "2026-12-28", message = "fix(spts): gate UI dodge hop on real player threat and ignore mob/post-death bursts" },
         { hash = "c54b441", date = "2026-12-28", message = "fix(spts): restore 0ms instant TP default, Y=4200 sky perch sniper, and monotonic rate floor" },
-        { hash = "cf50e1a", date = "2026-12-28", message = "fix(spts): fix singular meta.Stat aura cold rate, Registry.getRemoteController typo, and prune dead code" },
-        { hash = "50304a6", date = "2026-12-28", message = "fix(spts): fix quest ETA rate poisoning, x2 dumbbell mob sync, weight-0 tp confirm, skill lvl backoff, and paired button wrapping" },
     },
 }
 end
@@ -12186,7 +12186,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.3 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -16444,6 +16444,8 @@ local function maintainCombatDumbbell()
         TrainService.ensureCombatDumbbellNonBlocking()
         if State.isDumbbellMobSync == true then
             TrainService.syncActiveTrainMetadata("FS", nil)
+        elseif Config.get("cb_hold_dumbbell") == true and TrainService.hasUnlockedDumbbell() == true then
+            State.setActiveTrainStats("FS", nil, "combat_dumbbell", nil)
         end
     else
         TrainService.unequipDumbbellIfNeeded(false)
@@ -20256,7 +20258,18 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
         targetCf = CFrame.new(v3State.getSkySiegeOrbitPos(nextZone.position, now, perchAlt))
     else
         local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
-        targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
+        local standPos = nextZone.position + Vector3.new(0, hoverH, 0)
+        local hz = getUnsafeNeighborHazards(nextZone)
+        if hz and hz.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
+            local hazDir = getNearestHazardDir(nextZone.position, hz) or hz.nearestVec
+            if hazDir then
+                local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
+                if away.Magnitude > 0.05 then
+                    standPos = standPos + (away.Unit * 20)
+                end
+            end
+        end
+        targetCf = CFrame.new(standPos)
     end
     if type(Movement.clampToWorldBounds) == "function" then
         targetCf = Movement.clampToWorldBounds(targetCf)
@@ -20941,7 +20954,7 @@ function CombatService.step()
         else
             v3State.skySiegeActive = false
             v3State.skySiegeZoneId = nil
-            positionNearTarget(zone.position, nil, waitStance)
+            positionNearTarget(zone.position, nil, waitStance, getUnsafeNeighborHazards(zone))
         end
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Blitz Wait (Dumbbell FS)")
@@ -21161,7 +21174,18 @@ function CombatService.step()
                 wakeCf = CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, os.clock(), wakePerchAlt))
             else
                 local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
-                wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
+                local wakeStandPos = zone.position + Vector3.new(0, wakeHover, 0)
+                local hz = getUnsafeNeighborHazards(zone)
+                if hz and hz.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
+                    local hazDir = getNearestHazardDir(zone.position, hz) or hz.nearestVec
+                    if hazDir then
+                        local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
+                        if away.Magnitude > 0.05 then
+                            wakeStandPos = wakeStandPos + (away.Unit * 20)
+                        end
+                    end
+                end
+                wakeCf = CFrame.new(wakeStandPos)
             end
             if type(Movement.clampToWorldBounds) == "function" then
                 wakeCf = Movement.clampToWorldBounds(wakeCf)
@@ -28581,12 +28605,12 @@ function QuestService.getUnderlyingLongTermStat()
             local targets = (bucket == "Main") and QuestService.getMainQuestTargets() or QuestService.getSpecialQuestTargets()
             for _, t in ipairs(targets) do
                 if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 and t.statCode ~= "MS" and t.statCode ~= "JF" then
-                    return t.statCode
+                    return t.statCode, true
                 end
             end
         end
     end
-    return tostring(Config.get("tr_fallback_stat") or "PP")
+    return tostring(Config.get("tr_fallback_stat") or "PP"), false
 end
 
 function QuestService.getSpecialQuestTargets()
@@ -33042,7 +33066,10 @@ function TrainService.syncActiveTrainMetadata(primaryStat, dualStat)
     local _, reason = TrainService.resolveTargetStat()
     local longTermStat = nil
     if reason == "priority_daily" or reason == "priority_weekly" then
-        longTermStat = QuestService.getUnderlyingLongTermStat()
+        local ltStat, isRealQuest = QuestService.getUnderlyingLongTermStat()
+        if isRealQuest == true then
+            longTermStat = ltStat
+        end
     end
     State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
 end
@@ -35876,7 +35903,10 @@ function TrainService.step()
 
     local longTermStat = nil
     if reason == "priority_daily" or reason == "priority_weekly" then
-        longTermStat = QuestService.getUnderlyingLongTermStat()
+        local ltStat, isRealQuest = QuestService.getUnderlyingLongTermStat()
+        if isRealQuest == true then
+            longTermStat = ltStat
+        end
     end
 
     if stat == "FS" then
@@ -36063,16 +36093,16 @@ local function resolveLongTermFallback()
     if trMode == "Quest Priority Auto" or trMode == "Main Quest Auto" or trMode == "Main Quest Only" then
         local okQ, qSvc = pcall(require, "services/quest_service")
         if okQ and type(qSvc) == "table" and type(qSvc.getUnderlyingLongTermStat) == "function" then
-            local okStat, qStat = pcall(qSvc.getUnderlyingLongTermStat)
+            local okStat, qStat, isRealQuest = pcall(qSvc.getUnderlyingLongTermStat)
             if okStat and VALID_STAT_SET[qStat] then
-                return qStat
+                return qStat, (isRealQuest == true)
             end
         end
     end
     if VALID_STAT_SET[State.lastLongTermTrainStat] then
-        return State.lastLongTermTrainStat
+        return State.lastLongTermTrainStat, true
     end
-    return nil
+    return nil, false
 end
 
 -- --- Inspection ---
@@ -36113,12 +36143,13 @@ function UpgradeService.getAllowedStats()
         local seen = {}
         local whitelist = getPriorityWhitelist()
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        local longTermIsQuest = VALID_STAT_SET[longTerm] == true
         if not VALID_STAT_SET[longTerm] then
-            longTerm = resolveLongTermFallback()
+            longTerm, longTermIsQuest = resolveLongTermFallback()
         end
         local syncLabel = "Idle->Priority"
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
-        if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
+        if isShortQuest and longTermIsQuest == true and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
             local ltPrice = UpgradeService.getUpgradeInfo(longTerm)
             if ltPrice > 0 then
                 seen[longTerm] = true
@@ -36176,13 +36207,15 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        local longTermIsQuest = VALID_STAT_SET[longTerm] == true
         if not VALID_STAT_SET[longTerm] then
-            longTerm = resolveLongTermFallback()
+            longTerm, longTermIsQuest = resolveLongTermFallback()
         end
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
-        local anchorPrimary = (isShortQuest and VALID_STAT_SET[longTerm]) and longTerm or primary
+        local divertShortQuest = isShortQuest and longTermIsQuest == true and VALID_STAT_SET[longTerm] and longTerm ~= primary
+        local anchorPrimary = divertShortQuest and longTerm or primary
         local syncLabel = "ROI"
-        if isShortQuest and VALID_STAT_SET[longTerm] and longTerm ~= primary and syncLabel == "ROI" then
+        if divertShortQuest and syncLabel == "ROI" then
             syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
         end
         if (not VALID_STAT_SET[primary]) and VALID_STAT_SET[longTerm] and syncLabel == "ROI" then
@@ -36243,7 +36276,9 @@ function UpgradeService.getAllowedStats()
                     local activeTier = 0
                     if code == anchorPrimary or code == dual then
                         activeTier = 2
-                    elseif code == longTerm then
+                    elseif (longTermIsQuest == true or not VALID_STAT_SET[primary]) and code == longTerm then
+                        activeTier = 1
+                    elseif divertShortQuest and code == primary and (code == "FS" or code == "BT" or code == "PP") then
                         activeTier = 1
                     end
                     local activeBoost = 1.0
@@ -36251,8 +36286,10 @@ function UpgradeService.getAllowedStats()
                         activeBoost = 4.0
                     elseif code == dual then
                         activeBoost = 3.0
-                    elseif code == longTerm then
+                    elseif (longTermIsQuest == true or not VALID_STAT_SET[primary]) and code == longTerm then
                         activeBoost = 2.5
+                    elseif divertShortQuest and code == primary and (code == "FS" or code == "BT" or code == "PP") then
+                        activeBoost = 2.0
                     end
                     local bpBoost = 1.0
                     local bp = (type(Registry.getNextTrainingBreakpoint) == "function")
@@ -43885,7 +43922,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.2"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.3"
 end
 
 function TabSystem.formatHealthRichText()
@@ -44070,10 +44107,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.1.2",
-        Tooltip = "Run automated non-destructive v8.1.2 Final Polish verification probe (~8s)",
+        Text = "Verify v8.1.3",
+        Tooltip = "Run automated non-destructive v8.1.3 ShortQ + Z9 Hazard verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.1.2", "Running automated Final Polish v8.1.2 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.1.3", "Running automated ShortQ + Z9 Hazard v8.1.3 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -44096,10 +44133,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.1.2", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.1.3", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.1.2", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.1.3", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -46431,7 +46468,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.3"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -47081,7 +47118,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.2 already running", nil
+        return false, "Verify v8.1.3 already running", nil
     end
     verifyState.running = true
 
@@ -47101,7 +47138,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.3",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -47326,20 +47363,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.2: %d/%d passed (%d failed)%s",
+            "Verify v8.1.3: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V812", summary)
+        Watcher.recordAction("VERIFY_V813", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.2 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V812_ERR", errMsg)
+        local errMsg = "Verify v8.1.3 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V813_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -48229,7 +48266,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.3",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -48721,7 +48758,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.3",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
