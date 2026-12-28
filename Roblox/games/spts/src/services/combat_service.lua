@@ -4563,21 +4563,6 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
     return best
 end
 
-v3State.tpToSniperLocalPerch = function(zone)
-    if not (zone and zone.position) then
-        return Movement.tpToSkyPerch({ emergency = false })
-    end
-    local perchPos = zone.position + Vector3.new(0, 620, 0)
-    if type(Movement.clampToWorldBounds) == "function" then
-        perchPos = Movement.clampToWorldBounds(CFrame.new(perchPos)).Position
-    end
-    local hrp = State.getHRP()
-    if hrp and (hrp.Position - perchPos).Magnitude <= 28 then
-        return true
-    end
-    return Movement.tpTo(CFrame.new(perchPos), { skyPlatform = true })
-end
-
 local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazards)
     endSoulAttack()
     endKillingIntent()
@@ -4608,7 +4593,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             sniper.lastInvisAt = now
             State.fireRemote({ "Skill_Invisible" })
         end
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cloaking")
         State.setDoing("Sniper: Cloaking for " .. zone.label, "Combat")
@@ -4629,7 +4614,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     if not v3State.isSniperSkillReady(sniperSkillId, meta, now) then
         sniper.phase = "CooldownPerch"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cooldown Perch")
         State.setDoing("Sniper: Cooldown perch (" .. zone.label .. ")", "Combat")
@@ -4659,7 +4644,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
         sniper.phase = "WaitRespawn"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Wait Respawn")
         State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
@@ -4677,7 +4662,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     end
     if allSoftDead then
         sniper.phase = "CooldownPerch"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Confirming Kill")
         State.setDoing("Sniper: Confirming kill (" .. zone.label .. ")", "Combat")
@@ -4688,7 +4673,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     local targetMob = pickBestSafeMob(freshMobs, State.getHRP(), now, hazards, hasUnsafeNeighbor)
     if not targetMob or not targetMob.hrp or not targetMob.hrp.Parent then
         sniper.phase = "WaitRespawn"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         return true
     end
 
@@ -4785,7 +4770,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
     end
-    v3State.tpToSniperLocalPerch(zone)
+    Movement.tpToSkyPerch({ emergency = true })
     sniper.retreats = (sniper.retreats or 0) + 1
     sniper.phase = "Retreated"
     State.setCurrentZone(zone.label)

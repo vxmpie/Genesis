@@ -481,10 +481,17 @@ local function updateKpiGrid(ctx, sharedSnap)
     end
     local dkSub = string.format("[%s]", dkState)
 
-    local ab = type(snap.antiBan) == "table" and snap.antiBan or {}
-    local ghostPct = tonumber(ab.ghostRatioPct) or 100
-    local risk = tostring(ab.watchlistRisk or "SAFE")
-    local abColor = (risk == "ELEVATED") and "danger" or ((risk == "LOW") and "gold" or "active")
+    local isInstantTravel = tostring(Config.get("surv_travel_mode") or "Instant (Fast)") == "Instant (Fast)"
+    local cell2
+    if isInstantTravel then
+        cell2 = { label = "TRAVEL", value = "Instant (0ms)", sub = "Sniper: Sky Perch", color = "active" }
+    else
+        local ab = type(snap.antiBan) == "table" and snap.antiBan or {}
+        local ghostPct = tonumber(ab.ghostRatioPct) or 100
+        local risk = tostring(ab.watchlistRisk or "SAFE")
+        local abColor = (risk == "ELEVATED") and "danger" or ((risk == "LOW") and "gold" or "active")
+        cell2 = { label = "ANTI-BAN", value = string.format("Ghost %.0f%%", ghostPct), sub = "Watchlist: " .. risk, color = abColor }
+    end
 
     local s = type(snap.stats) == "table" and snap.stats or {}
     local tokMin = tonumber(snap.rankTokMin) or 0
@@ -494,7 +501,7 @@ local function updateKpiGrid(ctx, sharedSnap)
 
     pcall(ctx.cmdKpiGrid.setCells, ctx.cmdKpiGrid, {
         { label = "DELTA KEY", value = dkVal, sub = dkSub, color = dkColor },
-        { label = "ANTI-BAN", value = string.format("Ghost %.0f%%", ghostPct), sub = "Watchlist: " .. risk, color = abColor },
+        cell2,
         { label = "ECONOMY", value = State.formatNumber(s.Tokens) .. " Tok", sub = ecoSub, color = "gold" },
         { label = "ADVISOR", value = advTitle, sub = advSub, color = advCol },
     })

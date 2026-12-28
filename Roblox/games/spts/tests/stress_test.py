@@ -5368,7 +5368,8 @@ def test_phase5_v1_35_predictive_and_sniper() -> None:
         and "hpPct < 85" in sniper_block
         and '"Skill_Special", sniperSkillId, aimArg' in sniper_block
         and "Movement.tpToSkyPerch({ emergency = true })" in sniper_block
-        and "v3State.tpToSniperLocalPerch(zone)" in sniper_block
+        and "tpToSniperLocalPerch" not in sniper_block
+        and "tpToSniperLocalPerch" not in combat_src
         and "sniper.retreats = (sniper.retreats or 0) + 1" in sniper_block
         and "Skill_KillingIntent_Start" not in sniper_block
         and "Skill_Punch" not in sniper_block
@@ -6670,7 +6671,9 @@ def test_v8_1_0_wave1_universal_and_ghost_step() -> None:
     )
     check(
         "v8.1.0 W1: Ghost-Step config defaults and State anti-ban telemetry exports",
-        'surv_travel_mode = "Ghost-Step (Safe)"' in cfg_src
+        'surv_travel_mode = "Instant (Fast)"' in cfg_src
+        and "_v811_instant_tp_restored = true" in cfg_src
+        and "decoded._v811_instant_tp_restored ~= true" in cfg_src
         and "surv_ghost_temp_unequip_weight = true" in cfg_src
         and "surv_ghost_fly_glide = true" in cfg_src
         and "function State.recordTravelMetric(" in state_src
@@ -8334,6 +8337,8 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and "pcall(TabCommand.formatQuestEtaRichText, snap)" in cmd_src
         and "pcall(TabCommand.formatCharacterRichText, snap)" in cmd_src
         and "updateKpiGrid(ctx, snap)" in cmd_src
+        and '"Instant (0ms)"' in cmd_src
+        and '"Sniper: Sky Perch"' in cmd_src
         and "Key: " in cmd_src,
     )
     check(
@@ -8379,9 +8384,9 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     if 'elseif kind == "emergency_cframe" then' in state_src:
         emerg_branch = state_src.split('elseif kind == "emergency_cframe" then', 1)[1].split("end\n", 1)[0]
     check(
-        "v8.1.0 Hotfix: Sniper local perch, Ghost-Step tuning, emergency telemetry isolation, Blitz idle FS, and label cleanup",
-        "v3State.tpToSniperLocalPerch = function(zone)" in combat_src
-        and "v3State.tpToSniperLocalPerch(zone)" in combat_src
+        "v8.1.0 Hotfix: Sniper Sky Perch restore, Ghost-Step tuning, emergency telemetry isolation, Blitz idle FS, and label cleanup",
+        "tpToSniperLocalPerch" not in combat_src
+        and "Movement.tpToSkyPerch({ emergency = true })" in combat_src
         and "Blitz Idle: Dumbbell FS (" in combat_src
         and 0 <= combat_top_locals <= 139
         and "maxEmergencyStuds" in state_src
@@ -8408,8 +8413,8 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
     paired_style_block = ui_hub_src.split("local function stylePairedButtonVisuals(btn)", 1)[1].split("function UIHub.addPairedButtons(", 1)[0]
     check(
         "v8.1.0 Live-Audit Fixes: rate poisoning guard, x2 dumbbell mob sync, weight-0 tp poll, skill lvl backoff, paired button truncation",
-        "local isActivelyTraining =" in est_rate_block
-        and "rolling >= (estRate * 0.25)" in est_rate_block
+        "if rolling >= estRate then" in est_rate_block
+        and "estRate * 0.25" not in est_rate_block
         and "estRate > rolling" not in est_rate_block
         and "if rolling > 0 then" not in est_rate_block
         and "Registry.estimateStatRatePerSec(statCode)" in eta_block

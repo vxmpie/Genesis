@@ -2500,8 +2500,7 @@ function Registry.estimateStatRatePerSec(statCode)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end
     local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
-    local isActivelyTraining = (State.activeTrainStat == stat) or (State.activeTrainDualStat == stat)
-    if rolling >= estRate or (isActivelyTraining and rolling >= (estRate * 0.25)) then
+    if rolling >= estRate then
         return rolling, "rolling"
     end
     return estRate, "estimated"

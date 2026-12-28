@@ -53,7 +53,7 @@ local DEFAULTS = {
     surv_auto_respawn = true,
     surv_auto_rejoin = true,
     surv_native_skill_tp = true,
-    surv_travel_mode = "Ghost-Step (Safe)",
+    surv_travel_mode = "Instant (Fast)",
     surv_ghost_temp_unequip_weight = true,
     surv_ghost_fly_glide = true,
     surv_private_auto_rejoin = true,
@@ -234,6 +234,7 @@ local DEFAULTS = {
     _v796_no_safezone_trap_migrated = true,
     _v797_hp_retreat_migrated = true,
     _v800_stealth_defaults_migrated = true,
+    _v811_instant_tp_restored = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -406,6 +407,12 @@ function Config.load()
             values.surv_admin_action = "Server Hop"
         end
         values._v800_stealth_defaults_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v811_instant_tp_restored ~= true then
+        values.surv_travel_mode = "Instant (Fast)"
+        values._v811_instant_tp_restored = true
         dirty = true
         lastChangeAt = os.clock()
     end

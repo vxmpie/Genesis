@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.1.0",
-    commit = "50304a6",
-    builtAt = "2026-12-28 14:14",
+    commit = "cf50e1a",
+    builtAt = "2026-12-28 14:26",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "cf50e1a", date = "2026-12-28", message = "fix(spts): fix singular meta.Stat aura cold rate, Registry.getRemoteController typo, and prune dead code" },
         { hash = "50304a6", date = "2026-12-28", message = "fix(spts): fix quest ETA rate poisoning, x2 dumbbell mob sync, weight-0 tp confirm, skill lvl backoff, and paired button wrapping" },
         { hash = "31f9aec", date = "2026-12-28", message = "fix(spts): tune ghost-step sniper perch, anti-ban telemetry, and cockpit labels" },
         { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
@@ -38,7 +39,6 @@ return {
         { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
         { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
         { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
-        { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
     },
 }
 end
@@ -11629,7 +11629,7 @@ local DEFAULTS = {
     surv_auto_respawn = true,
     surv_auto_rejoin = true,
     surv_native_skill_tp = true,
-    surv_travel_mode = "Ghost-Step (Safe)",
+    surv_travel_mode = "Instant (Fast)",
     surv_ghost_temp_unequip_weight = true,
     surv_ghost_fly_glide = true,
     surv_private_auto_rejoin = true,
@@ -11810,6 +11810,7 @@ local DEFAULTS = {
     _v796_no_safezone_trap_migrated = true,
     _v797_hp_retreat_migrated = true,
     _v800_stealth_defaults_migrated = true,
+    _v811_instant_tp_restored = true,
 
     -- --- Performance & Watchdog ---
     perf_vfx_nuke = false,
@@ -11982,6 +11983,12 @@ function Config.load()
             values.surv_admin_action = "Server Hop"
         end
         values._v800_stealth_defaults_migrated = true
+        dirty = true
+        lastChangeAt = os.clock()
+    end
+    if decoded._v811_instant_tp_restored ~= true then
+        values.surv_travel_mode = "Instant (Fast)"
+        values._v811_instant_tp_restored = true
         dirty = true
         lastChangeAt = os.clock()
     end
@@ -15544,8 +15551,7 @@ function Registry.estimateStatRatePerSec(statCode)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end
     local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
-    local isActivelyTraining = (State.activeTrainStat == stat) or (State.activeTrainDualStat == stat)
-    if rolling >= estRate or (isActivelyTraining and rolling >= (estRate * 0.25)) then
+    if rolling >= estRate then
         return rolling, "rolling"
     end
     return estRate, "estimated"
@@ -20337,21 +20343,6 @@ local function resolveDualPerchCandidate(safeZones, activeZone, unlocked, isManu
     return best
 end
 
-v3State.tpToSniperLocalPerch = function(zone)
-    if not (zone and zone.position) then
-        return Movement.tpToSkyPerch({ emergency = false })
-    end
-    local perchPos = zone.position + Vector3.new(0, 620, 0)
-    if type(Movement.clampToWorldBounds) == "function" then
-        perchPos = Movement.clampToWorldBounds(CFrame.new(perchPos)).Position
-    end
-    local hrp = State.getHRP()
-    if hrp and (hrp.Position - perchPos).Magnitude <= 28 then
-        return true
-    end
-    return Movement.tpTo(CFrame.new(perchPos), { skyPlatform = true })
-end
-
 local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazards)
     endSoulAttack()
     endKillingIntent()
@@ -20382,7 +20373,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             sniper.lastInvisAt = now
             State.fireRemote({ "Skill_Invisible" })
         end
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cloaking")
         State.setDoing("Sniper: Cloaking for " .. zone.label, "Combat")
@@ -20403,7 +20394,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
 
     if not v3State.isSniperSkillReady(sniperSkillId, meta, now) then
         sniper.phase = "CooldownPerch"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Cooldown Perch")
         State.setDoing("Sniper: Cooldown perch (" .. zone.label .. ")", "Combat")
@@ -20433,7 +20424,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
         sniper.phase = "WaitRespawn"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Wait Respawn")
         State.setDoing("Sniper: Waiting in " .. zone.label, "Combat")
@@ -20451,7 +20442,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     end
     if allSoftDead then
         sniper.phase = "CooldownPerch"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Sniper Confirming Kill")
         State.setDoing("Sniper: Confirming kill (" .. zone.label .. ")", "Combat")
@@ -20462,7 +20453,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
     local targetMob = pickBestSafeMob(freshMobs, State.getHRP(), now, hazards, hasUnsafeNeighbor)
     if not targetMob or not targetMob.hrp or not targetMob.hrp.Parent then
         sniper.phase = "WaitRespawn"
-        v3State.tpToSniperLocalPerch(zone)
+        Movement.tpToSkyPerch({ emergency = true })
         return true
     end
 
@@ -20559,7 +20550,7 @@ local function stepGlassCannonSniper(zone, sniperSkillId, meta, liveMobs, hazard
             end
         end
     end
-    v3State.tpToSniperLocalPerch(zone)
+    Movement.tpToSkyPerch({ emergency = true })
     sniper.retreats = (sniper.retreats or 0) + 1
     sniper.phase = "Retreated"
     State.setCurrentZone(zone.label)
@@ -40775,10 +40766,17 @@ local function updateKpiGrid(ctx, sharedSnap)
     end
     local dkSub = string.format("[%s]", dkState)
 
-    local ab = type(snap.antiBan) == "table" and snap.antiBan or {}
-    local ghostPct = tonumber(ab.ghostRatioPct) or 100
-    local risk = tostring(ab.watchlistRisk or "SAFE")
-    local abColor = (risk == "ELEVATED") and "danger" or ((risk == "LOW") and "gold" or "active")
+    local isInstantTravel = tostring(Config.get("surv_travel_mode") or "Instant (Fast)") == "Instant (Fast)"
+    local cell2
+    if isInstantTravel then
+        cell2 = { label = "TRAVEL", value = "Instant (0ms)", sub = "Sniper: Sky Perch", color = "active" }
+    else
+        local ab = type(snap.antiBan) == "table" and snap.antiBan or {}
+        local ghostPct = tonumber(ab.ghostRatioPct) or 100
+        local risk = tostring(ab.watchlistRisk or "SAFE")
+        local abColor = (risk == "ELEVATED") and "danger" or ((risk == "LOW") and "gold" or "active")
+        cell2 = { label = "ANTI-BAN", value = string.format("Ghost %.0f%%", ghostPct), sub = "Watchlist: " .. risk, color = abColor }
+    end
 
     local s = type(snap.stats) == "table" and snap.stats or {}
     local tokMin = tonumber(snap.rankTokMin) or 0
@@ -40788,7 +40786,7 @@ local function updateKpiGrid(ctx, sharedSnap)
 
     pcall(ctx.cmdKpiGrid.setCells, ctx.cmdKpiGrid, {
         { label = "DELTA KEY", value = dkVal, sub = dkSub, color = dkColor },
-        { label = "ANTI-BAN", value = string.format("Ghost %.0f%%", ghostPct), sub = "Watchlist: " .. risk, color = abColor },
+        cell2,
         { label = "ECONOMY", value = State.formatNumber(s.Tokens) .. " Tok", sub = ecoSub, color = "gold" },
         { label = "ADVISOR", value = advTitle, sub = advSub, color = advCol },
     })
@@ -47089,7 +47087,7 @@ function VerifyV135.run(services)
                 guardian = safeCall(State.getGuardianInfo),
                 powerSense = safeCall(State.getPowerSenseInfo),
             },
-            travelMode = tostring(Config.get("surv_travel_mode") or "Ghost-Step (Safe)"),
+            travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)"),
             expertMode = Config.get("ui_expert_mode") == true,
             kpiGridReady = svc.kpiGridReady == true,
         }

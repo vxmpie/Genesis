@@ -1312,7 +1312,7 @@ function VerifyV135.run(services)
                 guardian = safeCall(State.getGuardianInfo),
                 powerSense = safeCall(State.getPowerSenseInfo),
             },
-            travelMode = tostring(Config.get("surv_travel_mode") or "Ghost-Step (Safe)"),
+            travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)"),
             expertMode = Config.get("ui_expert_mode") == true,
             kpiGridReady = svc.kpiGridReady == true,
         }
