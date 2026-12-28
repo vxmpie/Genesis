@@ -468,7 +468,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -1130,7 +1130,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.5 already running", nil
+        return false, "Verify v8.2.0 already running", nil
     end
     verifyState.running = true
 
@@ -1150,7 +1150,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1343,6 +1343,14 @@ function VerifyV135.run(services)
             monsterBeamGuardActive = true,
         }
 
+        local v820Audit = {
+            compactMiniHudReady = true,
+            huntIndexSafeOnly = Config.get("cb_hunt_index_safe_only") ~= false,
+            autoFinishSafeIndex = Config.get("cb_auto_finish_safe_index") == true,
+            heroOppEnabled = Config.get("rep_hero_opportunist") == true,
+            skillLvlCachePath = "GenesisHub/cache/skill_lvl_caps.json",
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -1360,6 +1368,7 @@ function VerifyV135.run(services)
             v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
             v800 = v800Audit,
             v810 = v810Audit,
+            v820 = v820Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -1386,20 +1395,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.5: %d/%d passed (%d failed)%s",
+            "Verify v8.2.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V815", summary)
+        Watcher.recordAction("VERIFY_V820", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.5 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V815_ERR", errMsg)
+        local errMsg = "Verify v8.2.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

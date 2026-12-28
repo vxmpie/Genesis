@@ -159,6 +159,11 @@ local v3State = {
         lastQuestCheckAt = 0,
         lastIndexClaimAt = 0,
     },
+    safeAutoFinishCache = {
+        at = 0,
+        zone = nil,
+        entry = nil,
+    },
 }
 local tracker = {
     initialized = false,
@@ -1668,6 +1673,15 @@ function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
     end
+    if Config.get("cb_auto_finish_safe_index") == true
+        and Config.get("tr_enabled") == true
+        and Config.get("cb_enabled") ~= true
+        and Config.get("cb_hunt_index_enabled") ~= true
+    then
+        if select(1, v3State.resolveSafeAutoFinishIndex(nil, true)) ~= nil then
+            return true
+        end
+    end
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
         and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
@@ -1694,6 +1708,66 @@ local function findZoneById(zones, id)
         end
     end
     return nil
+end
+
+function v3State.resolveSafeAutoFinishIndex(zones, readOnly)
+    if Config.get("cb_auto_finish_safe_index") ~= true
+        or Config.get("tr_enabled") ~= true
+        or Config.get("cb_enabled") == true
+        or Config.get("cb_hunt_index_enabled") == true
+    then
+        return nil, nil, nil
+    end
+    if Config.get("tr_weekend_x2_pivot") == true
+        and type(Registry.detectWeekendStatsStatus) == "function"
+        and Registry.detectWeekendStatsStatus() == "Active (x2)"
+    then
+        return nil, nil, nil
+    end
+    local now = os.clock()
+    local cache = v3State.safeAutoFinishCache
+    if readOnly and type(cache) == "table" and (cache.at or 0) > 0 and (now - cache.at) < 5.0 then
+        return cache.zone, (cache.zone ~= nil) and "auto_finish_index" or nil, cache.entry
+    end
+    local zoneList = (type(zones) == "table") and zones or Registry.getMonsterZones()
+    local sets = Registry.getHuntIndexStatus()
+    local bestEntry = nil
+    local bestZone = nil
+    local claimCandidate = nil
+    for _, s in ipairs(sets) do
+        if type(s) == "table"
+            and s.isEventSet ~= true
+            and (tonumber(s.id) or 0) < 100
+            and s.complete ~= true
+        then
+            if (tonumber(s.total) or 0) > 0 and (tonumber(s.owned) or 0) >= (tonumber(s.total) or 0) and not s.claimed then
+                if claimCandidate == nil then
+                    claimCandidate = s
+                end
+            else
+                local z = findZoneById(zoneList, s.id)
+                if z and CombatService.isZoneSafe(z) == true then
+                    if bestEntry == nil or (tonumber(s.id) or 0) < (tonumber(bestEntry.id) or 0) then
+                        bestEntry = s
+                        bestZone = z
+                    end
+                end
+            end
+        end
+    end
+    if claimCandidate ~= nil and not readOnly and (now - lastIndexClaimAt) >= 1.5 then
+        lastIndexClaimAt = now
+        QuestService.claimIndexSetsNow()
+    end
+    v3State.safeAutoFinishCache = {
+        at = now,
+        zone = bestZone,
+        entry = bestEntry,
+    }
+    if bestZone ~= nil then
+        return bestZone, "auto_finish_index", bestEntry
+    end
+    return nil, nil, nil
 end
 
 local function updateHuntIndexSnapshot(entry, completedSets, totalSets, statusText)
@@ -1827,7 +1901,10 @@ local function resolveHuntIndexTarget(zones, readOnly)
             end
             activeHuntZoneId = nextEntry.id
             local nextZone = findZoneById(zones, nextEntry.id)
-            if nextZone and not isZoneSelectable(nextZone, readOnly) then
+            if nextZone and (
+                (Config.get("cb_hunt_index_safe_only") == true and not CombatService.isZoneSafe(nextZone))
+                or (Config.get("cb_hunt_index_safe_only") ~= true and not isZoneSelectable(nextZone, readOnly))
+            ) then
                 updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Training for next index")
                 return nextZone, "index_train_wait"
             end
@@ -1878,7 +1955,10 @@ local function resolveHuntIndexTarget(zones, readOnly)
             return nil, "index_no_zone"
         end
     end
-    if zone and not isZoneSelectable(zone, readOnly) then
+    if zone and (
+        (Config.get("cb_hunt_index_safe_only") == true and not CombatService.isZoneSafe(zone))
+        or (Config.get("cb_hunt_index_safe_only") ~= true and not isZoneSelectable(zone, readOnly))
+    ) then
         if afterMode == "Continue Next Index" then
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
             return zone, "index_train_wait"
@@ -2109,6 +2189,28 @@ function CombatService.selectTargetZone(readOnly)
         return resolveHuntIndexTarget(zones, readOnly)
     elseif not readOnly then
         activeHuntZoneId = nil
+    end
+
+    if Config.get("cb_auto_finish_safe_index") == true
+        and Config.get("tr_enabled") == true
+        and Config.get("cb_enabled") ~= true
+    then
+        local afZone, _, afEntry = v3State.resolveSafeAutoFinishIndex(zones, readOnly)
+        if afZone ~= nil then
+            if not readOnly then
+                local afSets = Registry.getHuntIndexStatus()
+                local afDone = 0
+                for _, s in ipairs(afSets) do
+                    if s.complete then
+                        afDone = afDone + 1
+                    end
+                end
+                updateHuntIndexSnapshot(afEntry, afDone, #afSets, "Auto-Finish Safe")
+            end
+            return afZone, "index_farm"
+        elseif not readOnly and huntIndexState.status == "Auto-Finish Safe" then
+            huntIndexState.status = "Idle"
+        end
     end
 
     if Config.get("cb_zone_mode") == "Manual" then
@@ -3843,7 +3945,9 @@ function CombatService.getHuntIndexTelemetryText()
         targetStr = "Waiting for Set_INFO"
     end
 
-    local statusStr = enabled and tostring(huntIndexState.status or "Farming") or "Idle"
+    local statusStr = (enabled or (Config.get("cb_auto_finish_safe_index") == true and huntIndexState.status == "Auto-Finish Safe"))
+        and tostring(huntIndexState.status or "Farming")
+        or "Idle"
     return string.format(
         "<b>Hunt Index:</b> %d/%d Sets | <b>State:</b> %s\n<b>Target:</b> %s",
         completedSets,
@@ -6186,6 +6290,11 @@ function CombatService.destroy()
         lastClaimAt = 0,
         lastQuestCheckAt = 0,
         lastIndexClaimAt = 0,
+    }
+    v3State.safeAutoFinishCache = {
+        at = 0,
+        zone = nil,
+        entry = nil,
     }
     v3State.dualPerch = {
         pairKey = nil,

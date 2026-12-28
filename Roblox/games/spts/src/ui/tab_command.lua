@@ -12,7 +12,9 @@ local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
 
 -- --- Module ---
-local TabCommand = {}
+local TabCommand = {
+    _compactCache = {},
+}
 
 -- --- Helpers ---
 local function applyConfigPatch(hub, patch, ctx)
@@ -148,7 +150,8 @@ local function resolveAnchoredRoiStat(activeStat)
     return activeStat
 end
 
-function TabCommand.getLiveGoalSnapshot()
+function TabCommand.getLiveGoalSnapshot(opts)
+    local isCompact = type(opts) == "table" and opts.compact == true
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "Idle")
     local tag, statusState, accent
@@ -170,18 +173,20 @@ function TabCommand.getLiveGoalSnapshot()
 
     local rawHp = tonumber(State.getHpPercent())
     local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-    local stats = State.getAllStats() or {}
+    local stats = (not isCompact) and (State.getAllStats() or {}) or {}
     local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
-    local antiBan = (type(State.getAntiBanTelemetry) == "function") and State.getAntiBanTelemetry() or nil
-    local rankTokMin = (type(State.getRankTokenPerMin) == "function") and (tonumber(State.getRankTokenPerMin()) or 0) or 0
-    local pendingTokenGift = (type(State.getPendingTokenGift) == "function") and (tonumber(State.getPendingTokenGift()) or 0) or 0
+    local antiBan = (not isCompact and type(State.getAntiBanTelemetry) == "function") and State.getAntiBanTelemetry() or nil
+    local rankTokMin = (not isCompact and type(State.getRankTokenPerMin) == "function") and (tonumber(State.getRankTokenPerMin()) or 0) or 0
+    local pendingTokenGift = (not isCompact and type(State.getPendingTokenGift) == "function") and (tonumber(State.getPendingTokenGift()) or 0) or 0
     local weekendStatus = "Normal"
-    pcall(function()
-        local evSnap = Registry.getLiveEventsSnapshot()
-        if type(evSnap) == "table" and type(evSnap.weekendStatus) == "string" then
-            weekendStatus = evSnap.weekendStatus
-        end
-    end)
+    if not isCompact then
+        pcall(function()
+            local evSnap = Registry.getLiveEventsSnapshot()
+            if type(evSnap) == "table" and type(evSnap.weekendStatus) == "string" then
+                weekendStatus = evSnap.weekendStatus
+            end
+        end)
+    end
     local snap = {
         mode = mode,
         doing = doing,
@@ -250,6 +255,10 @@ function TabCommand.getLiveGoalSnapshot()
             snap.readout = string.format("%s Kills/hr", State.formatNumber(snap.killHr))
             snap.metricKey = "combat:Kills"
         end
+        if isCompact then
+            snap.activeStat = State.activeTrainStat
+            return snap
+        end
         local activeStat = select(1, TrainService.resolveTargetStat())
         snap.activeStat = activeStat
         local roiStat = resolveAnchoredRoiStat(activeStat)
@@ -270,9 +279,26 @@ function TabCommand.getLiveGoalSnapshot()
 
     local activeStat = select(1, TrainService.resolveTargetStat())
     snap.activeStat = activeStat
-    local roiStat = resolveAnchoredRoiStat(activeStat)
+    if isCompact then
+        local now = os.clock()
+        local cacheKey = tostring(activeStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone)
+        local c = TabCommand._compactCache
+        if type(c) == "table" and c.key == cacheKey and (now - (c.at or 0)) < 3.0 then
+            snap.goalLabel = c.goalLabel
+            snap.progressPct = c.progressPct
+            snap.etaText = c.etaText
+            snap.rateText = c.rateText
+            snap.valText = c.valText
+            snap.sampleVal = c.sampleVal
+            snap.readout = c.readout
+            snap.metricKey = c.metricKey
+            snap.barColor = c.barColor
+            return snap
+        end
+    end
+    local roiStat = (not isCompact) and resolveAnchoredRoiStat(activeStat) or nil
     snap.roiStat = roiStat
-    if activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+    if not isCompact and activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
         local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, activeStat)
         if okBp and type(bp) == "table" then
             snap.nextBreakpoint = bp
@@ -287,14 +313,16 @@ function TabCommand.getLiveGoalSnapshot()
     end
     snap.eta = (okEta and type(eta) == "table") and eta or nil
     snap.etaError = (not okEta) and tostring(eta) or nil
-    local roiEta = snap.eta
-    if roiStat ~= activeStat then
-        local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
-        roiEta = (okRoiEta and type(fetchedRoiEta) == "table") and fetchedRoiEta or nil
+    if not isCompact then
+        local roiEta = snap.eta
+        if roiStat ~= activeStat then
+            local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+            roiEta = (okRoiEta and type(fetchedRoiEta) == "table") and fetchedRoiEta or nil
+        end
+        local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, roiEta)
+        snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
+        snap.roiLoaded = true
     end
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, roiEta)
-    snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
-    snap.roiLoaded = true
     if okEta and type(eta) == "table" and eta.stat then
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -306,7 +334,7 @@ function TabCommand.getLiveGoalSnapshot()
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
         snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
-        if tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
+        if not isCompact and tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
             local effSec = tonumber(snap.roiInfo.effectiveEtaSec)
             local baseSec = tonumber(eta.etaSec)
             if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
@@ -373,6 +401,21 @@ function TabCommand.getLiveGoalSnapshot()
             snap.metricKey = "fallback:" .. statKey
             snap.barColor = "active"
         end
+    end
+    if isCompact then
+        TabCommand._compactCache = {
+            key = tostring(activeStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone),
+            at = os.clock(),
+            goalLabel = snap.goalLabel,
+            progressPct = snap.progressPct,
+            etaText = snap.etaText,
+            rateText = snap.rateText,
+            valText = snap.valText,
+            sampleVal = snap.sampleVal,
+            readout = snap.readout,
+            metricKey = snap.metricKey,
+            barColor = snap.barColor,
+        }
     end
     return snap
 end

@@ -1013,7 +1013,49 @@ function remoteBindState.hookNutcrackerFolder(folder)
     end
 end
 
+function remoteBindState.hookSkillLooksFolder(folder)
+    if not folder or not folder:IsA("Folder") then
+        return
+    end
+    if remoteBindState.skillLooksConns[folder] then
+        return
+    end
+    remoteBindState.skillLooksConns[folder] = folder.ChildAdded:Connect(function(sub)
+        if not sub or not sub.Parent then
+            return
+        end
+        local subPart = sub:IsA("BasePart") and sub or sub:FindFirstChildWhichIsA("BasePart", true)
+        local isBeam, beamMob = remoteBindState.isMonsterBeamVfx(sub, subPart)
+        if isBeam then
+            if beamMob and isZeroDamageMob(beamMob) then
+                return
+            end
+            if subPart then
+                table.insert(trackedProjectiles, {
+                    obj = sub,
+                    part = subPart,
+                    bv = false,
+                    lv = false,
+                    prevPos = subPart.Position,
+                    initSizeMag = subPart.Size.Magnitude,
+                    bornAt = os.clock(),
+                    fromMob = true,
+                    mobPos = beamMob and getInstancePos(beamMob) or nil,
+                    mobModel = beamMob,
+                    triggered = false,
+                })
+                ensureHeartbeat()
+            end
+        end
+    end)
+    table.insert(connections, remoteBindState.skillLooksConns[folder])
+end
+
 local function hookEffectsFolder(effects)
+    local existingSkillLooks = effects:FindFirstChild("SkillLooks")
+    if existingSkillLooks then
+        remoteBindState.hookSkillLooksFolder(existingSkillLooks)
+    end
     table.insert(connections, effects.ChildAdded:Connect(function(obj)
         if Config.get("cb_mob_auto_dodge") ~= true
             and Config.get("surv_ui_dodge") ~= true
@@ -1029,37 +1071,7 @@ local function hookEffectsFolder(effects)
             return
         end
         if obj.Name == "SkillLooks" and obj:IsA("Folder") then
-            if not remoteBindState.skillLooksConns[obj] then
-                remoteBindState.skillLooksConns[obj] = obj.ChildAdded:Connect(function(sub)
-                    if not sub or not sub.Parent then
-                        return
-                    end
-                    local subPart = sub:IsA("BasePart") and sub or sub:FindFirstChildWhichIsA("BasePart", true)
-                    local isBeam, beamMob = remoteBindState.isMonsterBeamVfx(sub, subPart)
-                    if isBeam then
-                        if beamMob and isZeroDamageMob(beamMob) then
-                            return
-                        end
-                        if subPart then
-                            table.insert(trackedProjectiles, {
-                                obj = sub,
-                                part = subPart,
-                                bv = false,
-                                lv = false,
-                                prevPos = subPart.Position,
-                                initSizeMag = subPart.Size.Magnitude,
-                                bornAt = os.clock(),
-                                fromMob = true,
-                                mobPos = beamMob and getInstancePos(beamMob) or nil,
-                                mobModel = beamMob,
-                                triggered = false,
-                            })
-                            ensureHeartbeat()
-                        end
-                    end
-                end)
-                table.insert(connections, remoteBindState.skillLooksConns[obj])
-            end
+            remoteBindState.hookSkillLooksFolder(obj)
             return
         end
         local myHrp = State.getHRP()
@@ -1696,6 +1708,10 @@ function DodgeService.init()
     if effects then
         hookEffectsFolder(effects)
     end
+    local wsSkillLooks = Workspace:FindFirstChild("SkillLooks")
+    if wsSkillLooks then
+        remoteBindState.hookSkillLooksFolder(wsSkillLooks)
+    end
     local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
     if nutFx then
         remoteBindState.hookNutcrackerFolder(nutFx)
@@ -1705,6 +1721,8 @@ function DodgeService.init()
             hookMonstersFolder(child)
         elseif child.Name == "Effects" then
             hookEffectsFolder(child)
+        elseif child.Name == "SkillLooks" then
+            remoteBindState.hookSkillLooksFolder(child)
         elseif child.Name == "XMAS_Nutcracker_FX" then
             remoteBindState.hookNutcrackerFolder(child)
         elseif string.sub(child.Name, 1, 14) == "SoulAttackBeam" then

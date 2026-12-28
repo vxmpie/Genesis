@@ -121,6 +121,8 @@ local function buildHuntIndexSubTab(ctx, box)
         DoesWrap = true,
     }))
     Theme.addToggle(box, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
+    Theme.addToggle(box, "cb_hunt_index_safe_only", "Safe Zones Only (No Sniper)", "Keep Hunt Index strictly in 100% safe tankable zones (never use Glass-Cannon Sniper)")
+    Theme.addToggle(box, "cb_auto_finish_safe_index", "Auto-Finish Safe Incomplete Sets", "Opt-in: pause Training automatically once an incomplete set zone (e.g. Zone 10) becomes 100% safe, farm missing pieces, claim bonus, then resume Training")
 
     local targetOpts = buildHuntTargetOpts()
     ctx.huntIndexTargetOpts = targetOpts

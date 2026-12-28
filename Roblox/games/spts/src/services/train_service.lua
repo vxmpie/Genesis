@@ -174,6 +174,9 @@ local v7State = {
     skillLvl = {
         lastFireAt = 0,
         attempts = {},
+        cachePath = "GenesisHub/cache/skill_lvl_caps.json",
+        cacheLoaded = false,
+        caps = {},
     },
 }
 
@@ -1448,12 +1451,65 @@ function TrainService.stepAutoMaxSkillLevel()
     sl.stale = sl.stale or {}
     sl.backoffUntil = sl.backoffUntil or {}
     sl.staleStat = sl.staleStat or {}
+    sl.caps = sl.caps or {}
+    sl.cachePath = sl.cachePath or "GenesisHub/cache/skill_lvl_caps.json"
+    if not sl.cacheLoaded then
+        sl.cacheLoaded = true
+        if type(isfile) == "function" and type(readfile) == "function" then
+            pcall(function()
+                local okEx, exists = pcall(isfile, sl.cachePath)
+                if not okEx or not exists then
+                    return
+                end
+                local okRd, raw = pcall(readfile, sl.cachePath)
+                if not okRd or type(raw) ~= "string" or #raw == 0 then
+                    return
+                end
+                local decoded = game:GetService("HttpService"):JSONDecode(raw)
+                if type(decoded) == "table" then
+                    for k, v in pairs(decoded) do
+                        if type(k) == "string" and type(v) == "table" then
+                            sl.caps[k] = v
+                        end
+                    end
+                end
+            end)
+        end
+    end
+    local function saveCaps()
+        if type(writefile) ~= "function" then
+            return
+        end
+        pcall(function()
+            if type(makefolder) == "function" then
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                    makefolder("GenesisHub")
+                end
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                    makefolder("GenesisHub/cache")
+                end
+            end
+            writefile(sl.cachePath, game:GetService("HttpService"):JSONEncode(sl.caps))
+        end)
+    end
     local tops = (type(Registry.getSkillTops) == "function" and Registry.getSkillTops()) or SKILL_LVL_MAX
     for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
         local maxLv = tonumber(tops[skillName]) or SKILL_LVL_MAX[skillName] or 10
         local prevLv = sl.lastLv[skillName]
         local gateStat = (skillName == "SoulAttack") and (tonumber(State.getStat("PP")) or 0) or (tonumber(State.getStat("FS")) or 0)
+        local cap = sl.caps[skillName]
+        local capLocked = false
+        if type(cap) == "table" then
+            local capLv = tonumber(cap.lv) or 0
+            local capGate = tonumber(cap.gateStat) or 0
+            if curLv > capLv or gateStat >= (capGate * 1.15) then
+                sl.caps[skillName] = nil
+                saveCaps()
+            else
+                capLocked = true
+            end
+        end
         if prevLv ~= nil and curLv > prevLv then
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
@@ -1464,7 +1520,11 @@ function TrainService.stepAutoMaxSkillLevel()
             sl.backoffUntil[skillName] = 0
             sl.staleStat[skillName] = nil
             sl.lastLv[skillName] = curLv
-        else
+            if sl.caps[skillName] ~= nil then
+                sl.caps[skillName] = nil
+                saveCaps()
+            end
+        elseif not capLocked then
             local backoff = tonumber(sl.backoffUntil[skillName]) or 0
             local staleBase = sl.staleStat[skillName]
             local statLocked = staleBase ~= nil and gateStat < (staleBase * 1.15) and now < (backoff + 1800.0)
@@ -1476,6 +1536,8 @@ function TrainService.stepAutoMaxSkillLevel()
                         sl.backoffUntil[skillName] = now + 600.0
                         sl.staleStat[skillName] = gateStat
                         sl.lastLv[skillName] = curLv
+                        sl.caps[skillName] = { lv = curLv, gateStat = gateStat, updatedAt = os.time() }
+                        saveCaps()
                     else
                         sl.stale[skillName] = nextStale
                         sl.lastFireAt = now
@@ -4866,7 +4928,16 @@ function TrainService.destroy()
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
     v7State.weekendPivotActive = false
-    v7State.skillLvl = { lastFireAt = 0, attempts = {}, lastLv = {}, stale = {}, backoffUntil = {} }
+    v7State.skillLvl = {
+        lastFireAt = 0,
+        attempts = {},
+        lastLv = {},
+        stale = {},
+        backoffUntil = {},
+        cachePath = "GenesisHub/cache/skill_lvl_caps.json",
+        cacheLoaded = false,
+        caps = {},
+    }
     State.setActiveTrainStats(nil, nil, nil, nil)
 end
 

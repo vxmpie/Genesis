@@ -317,6 +317,22 @@ local function isHeroOppTierEligible()
     if tier > 0 then
         return tier < targetTier
     end
+    local statusLow = string.lower(tostring(State.getStat("Status") or ""))
+    local inferredTier = 0
+    if string.find(statusLow, "legend", 1, true) then
+        inferredTier = 5
+    elseif string.find(statusLow, "superhero", 1, true) then
+        inferredTier = 3
+    elseif string.find(statusLow, "hero", 1, true) then
+        inferredTier = 4
+    elseif string.find(statusLow, "guardian", 1, true) then
+        inferredTier = 2
+    elseif string.find(statusLow, "protector", 1, true) then
+        inferredTier = 1
+    end
+    if inferredTier > 0 then
+        return inferredTier < targetTier
+    end
     local rep = tonumber(State.getStat("Reputation")) or 0
     return rep >= 0
 end
@@ -347,10 +363,17 @@ local function findHeroOppCandidate(unlocked)
                     local maxHp = State.getPlayerRealMaxHp(hum)
                     local invisAttr = plr:GetAttribute("SPTS_Invisible")
                     local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-                    local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
-                    local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
-                    if fsOneShot or ppMelt then
-                        return plr
+                    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= rawPP * 10)
+                    local pRatio = State.getPlayerPowerRatio(plr)
+                    local lbTag = State.getPlayerLeaderboardTag(plr)
+                    local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
+                    local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
+                    if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
+                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
+                        local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
+                        if fsOneShot or ppMelt then
+                            return plr
+                        end
                     end
                 end
             end
@@ -517,6 +540,10 @@ function RepService.needsStep()
         and State.isCombatEngaged ~= true
         and State.isEvading ~= true
         and State.isDead ~= true
+        and State.isQuestTalking ~= true
+        and State.isRollingPack ~= true
+        and State.isBtRetreating ~= true
+        and State.getHpPercent() >= 80
         and isHeroOppTierEligible()
     then
         local now = os.clock()
