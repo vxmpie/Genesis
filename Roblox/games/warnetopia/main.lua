@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "d58a5d6",
-    builtAt = "2026-12-28 12:20",
+    commit = "84435d1",
+    builtAt = "2026-12-28 12:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
+        { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
+        { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
+        { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
         { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
         { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
-        { hash = "5d2cd32", date = "2026-12-28", message = "feat(spts): v8.0.1 Update 1.38 adaptation (periodic ETA filter, SkillTops, 24h rep CD, dumper canonical name)" },
-        { hash = "2c05aa8", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
-        { hash = "51eb001", date = "2026-12-27", message = "fix(spts): v8.0.0 wave 4.1 final polish (offer f2p guard, oled layout, delta identity, fps cap, verify audit)" },
-        { hash = "588a77a", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
     },
 }
 end
@@ -2390,6 +2390,183 @@ local function buildSkillCdStrip(box, opts)
         end)
     end
     function ctrl:destroy()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildKpiGrid(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 46)), 38, 72)
+    local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 4)), 2, 10)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "KPI: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setCells(cells)
+            local list = type(cells) == "table" and cells or {}
+            local parts = {}
+            for i = 1, 4 do
+                local c = list[i]
+                if type(c) == "table" then
+                    table.insert(parts, string.format("%s: %s (%s)", tostring(c.label or "-"), tostring(c.value or "--"), tostring(c.sub or "")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " | ") or "KPI: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisKpiGrid"
+    root.Size = UDim2.new(1, 0, 0, (rowHeight * 2) + gapPx)
+    root.BackgroundTransparency = 1
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootLayout = Instance.new("UIListLayout")
+    rootLayout.FillDirection = Enum.FillDirection.Vertical
+    rootLayout.Padding = UDim.new(0, gapPx)
+    rootLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    rootLayout.Parent = root
+
+    local fontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+    local cards = table.create(4)
+    local halfOffset = math.ceil(gapPx / 2)
+    for rowIdx = 1, 2 do
+        local row = Instance.new("Frame")
+        row.Name = "KpiRow_" .. tostring(rowIdx)
+        row.Size = UDim2.new(1, 0, 0, rowHeight)
+        row.BackgroundTransparency = 1
+        row.LayoutOrder = rowIdx
+        row.Parent = root
+
+        for colIdx = 1, 2 do
+            local idx = ((rowIdx - 1) * 2) + colIdx
+            local card = Instance.new("Frame")
+            card.Name = "KpiCell_" .. tostring(idx)
+            card.Size = UDim2.new(0.5, -halfOffset, 1, 0)
+            card.Position = (colIdx == 1) and UDim2.fromOffset(0, 0) or UDim2.new(0.5, gapPx - halfOffset, 0, 0)
+            card.BackgroundColor3 = Color3.fromHex("0F131C")
+            card.BorderSizePixel = 0
+            card.ClipsDescendants = true
+            card.Parent = row
+
+            local cc = Instance.new("UICorner")
+            cc.CornerRadius = UDim.new(0, 5)
+            cc.Parent = card
+
+            local cs = Instance.new("UIStroke")
+            cs.Color = Color3.fromHex("252B3B")
+            cs.Thickness = 1
+            cs.Parent = card
+
+            local bar = Instance.new("Frame")
+            bar.Name = "AccentBar"
+            bar.Size = UDim2.new(0, 2, 1, 0)
+            bar.Position = UDim2.fromOffset(0, 0)
+            bar.BackgroundColor3 = resolveSemanticColor("gold", "F5B82E")
+            bar.BorderSizePixel = 0
+            bar.Parent = card
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -12, 0, 11)
+            lbl.Position = UDim2.fromOffset(8, 3)
+            lbl.BackgroundTransparency = 1
+            lbl.FontFace = fontFace
+            lbl.TextSize = 10
+            lbl.TextColor3 = Color3.fromHex("94A3B8")
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextTruncate = Enum.TextTruncate.AtEnd
+            lbl.TextWrapped = false
+            lbl.Text = "-"
+            lbl.Parent = card
+
+            local val = Instance.new("TextLabel")
+            val.Size = UDim2.new(1, -12, 0, 16)
+            val.Position = UDim2.fromOffset(8, 14)
+            val.BackgroundTransparency = 1
+            val.FontFace = fontFace
+            val.TextSize = 13
+            val.TextColor3 = Color3.fromHex("F1F5F9")
+            val.TextXAlignment = Enum.TextXAlignment.Left
+            val.TextTruncate = Enum.TextTruncate.AtEnd
+            val.TextWrapped = false
+            val.Text = "--"
+            val.Parent = card
+
+            local sub = Instance.new("TextLabel")
+            sub.Size = UDim2.new(1, -12, 0, 12)
+            sub.Position = UDim2.fromOffset(8, 30)
+            sub.BackgroundTransparency = 1
+            sub.FontFace = fontFace
+            sub.TextSize = 10
+            sub.TextColor3 = Color3.fromHex("64748B")
+            sub.TextXAlignment = Enum.TextXAlignment.Left
+            sub.TextTruncate = Enum.TextTruncate.AtEnd
+            sub.TextWrapped = false
+            sub.Text = ""
+            sub.Parent = card
+
+            cards[idx] = { frame = card, bar = bar, label = lbl, value = val, sub = sub }
+        end
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setCells(cells)
+        local list = type(cells) == "table" and cells or {}
+        local sigParts = {}
+        for i = 1, 4 do
+            local c = list[i]
+            if type(c) == "table" then
+                sigParts[i] = tostring(c.label or "") .. "|" .. tostring(c.value or "") .. "|" .. tostring(c.sub or "") .. "|" .. tostring(c.color or "")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, 4 do
+                local slot = cards[i]
+                local c = list[i]
+                if type(c) == "table" then
+                    local col = resolveSemanticColor(c.color or "gold", "F5B82E")
+                    slot.label.Text = string.upper(tostring(c.label or ""))
+                    slot.value.Text = tostring(c.value or "--")
+                    slot.value.TextColor3 = col
+                    slot.sub.Text = tostring(c.sub or "")
+                    slot.bar.BackgroundColor3 = col
+                    slot.frame.Visible = true
+                else
+                    slot.frame.Visible = false
+                end
+            end
+        end)
+    end
+    function ctrl:destroy()
+        elevateIdentity()
         pcall(function()
             if root and root.Parent then
                 root:Destroy()
@@ -4880,6 +5057,13 @@ function UIHub.create(opts)
     function hub:addSkillCdStrip(box, stripOpts)
         self:ensureIdentity()
         local ctrl = buildSkillCdStrip(box, stripOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addKpiGrid(box, gridOpts)
+        self:ensureIdentity()
+        local ctrl = buildKpiGrid(box, gridOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
@@ -8687,6 +8871,115 @@ local function escapeRichText(str)
     return s
 end
 
+local function attachDeltaKeySection(hub, box, opts)
+    if type(opts) ~= "table" or type(opts.getDeltaKeyStatus) ~= "function" or not box then
+        return { refresh = function() end }
+    end
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider("Delta Key Timer")
+    end
+
+    local dkLabel = box:AddLabel({
+        Text = "Delta Key: Loading...",
+        DoesWrap = true,
+    })
+    if type(dkLabel) == "table" and dkLabel.TextLabel and typeof(dkLabel.TextLabel) == "Instance" then
+        pcall(function()
+            dkLabel.TextLabel.RichText = true
+        end)
+    end
+
+    local lastSig = ""
+    local function render(force)
+        local ok, dk = pcall(opts.getDeltaKeyStatus, force == true)
+        if not ok or type(dk) ~= "table" then
+            return nil
+        end
+        local st = tostring(dk.state or "UNTRACKED")
+        local col = "#94A3B8"
+        if st == "ARMED" then
+            col = "#34D399"
+        elseif st == "WARNING" then
+            col = "#F59E0B"
+        elseif st == "LOCKED" or st == "EXPIRED_LOCKED" then
+            col = "#EF4444"
+        end
+        local bufMin = math.floor((tonumber(dk.lockBufferSec) or 1800) / 60)
+        local src = tostring(dk.source or "untracked")
+        local shortTxt = tostring(dk.shortText or "Untracked")
+        local txt = string.format(
+            '<font color="%s"><b>[%s]</b></font> %s | Lock %dm | %s',
+            col,
+            escapeRichText(st),
+            escapeRichText(shortTxt),
+            bufMin,
+            escapeRichText(src)
+        )
+        if force == true or txt ~= lastSig then
+            lastSig = txt
+            if dkLabel and type(dkLabel.SetText) == "function" then
+                pcall(dkLabel.SetText, dkLabel, txt)
+            end
+        end
+        return dk
+    end
+
+    local resetBtn = {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            if type(opts.onResetDeltaKey) ~= "function" then
+                return
+            end
+            local okCall, okRes, status = pcall(opts.onResetDeltaKey)
+            render(true)
+            local okFlag = okCall and okRes == true
+            hub:notify(
+                "Delta Key Timer",
+                okFlag and ("Reset 24h timer (" .. tostring(type(status) == "table" and status.shortText or "24h left") .. ")") or "Failed to reset Delta key timer",
+                3,
+                okFlag and "shield" or "alert-triangle"
+            )
+        end,
+    }
+    local syncBtn = {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk",
+        Func = function()
+            local dk = nil
+            if type(opts.onSyncDeltaKey) == "function" then
+                local okCall, res = pcall(opts.onSyncDeltaKey)
+                if okCall and type(res) == "table" then
+                    dk = res
+                end
+            end
+            dk = render(true) or dk
+            if type(dk) == "table" then
+                hub:notify(
+                    "Delta Key Timer",
+                    string.format("[%s] %s (%s)", tostring(dk.state or "UNTRACKED"), tostring(dk.shortText or "Untracked"), tostring(dk.source or "untracked")),
+                    3,
+                    dk.locked and "alert-triangle" or "check"
+                )
+            end
+        end,
+    }
+    if type(hub.addPairedButtons) == "function" then
+        hub:addPairedButtons(box, resetBtn, syncBtn)
+    else
+        box:AddButton(resetBtn)
+        box:AddButton(syncBtn)
+    end
+
+    render(false)
+    return {
+        refresh = function()
+            render(false)
+        end,
+    }
+end
+
 local function isStaffPlayer(plr)
     if not plr or plr == LocalPlayer then
         return false, nil
@@ -9808,6 +10101,7 @@ function UniversalTab.attach(hub, opts)
             DoesWrap = true,
         })
 
+        pro.deltaKey = attachDeltaKeySection(hub, inspBox, opts)
         attachUpdateGuardControls(hub, inspBox, Dumper, opts)
 
         inspBox:AddButton({
@@ -11026,6 +11320,9 @@ function UniversalTab.attach(hub, opts)
                     if telText ~= pro.lastTelemetryText then
                         pro.lastTelemetryText = telText
                         pcall(pro.telemetryLabel.SetText, pro.telemetryLabel, telText)
+                    end
+                    if pro.deltaKey and type(pro.deltaKey.refresh) == "function" then
+                        pcall(pro.deltaKey.refresh)
                     end
                 end
             end

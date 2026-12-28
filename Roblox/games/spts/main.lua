@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.0.2",
-    commit = "d688801",
-    builtAt = "2026-12-28 12:36",
+    version = "v8.1.0",
+    commit = "84435d1",
+    builtAt = "2026-12-28 12:55",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
+        { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
         { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
         { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
         { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
         { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
-        { hash = "5d2cd32", date = "2026-12-28", message = "feat(spts): v8.0.1 Update 1.38 adaptation (periodic ETA filter, SkillTops, 24h rep CD, dumper canonical name)" },
-        { hash = "2c05aa8", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
     },
 }
 end
@@ -2390,6 +2390,183 @@ local function buildSkillCdStrip(box, opts)
         end)
     end
     function ctrl:destroy()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
+local function buildKpiGrid(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 46)), 38, 72)
+    local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 4)), 2, 10)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "KPI: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setCells(cells)
+            local list = type(cells) == "table" and cells or {}
+            local parts = {}
+            for i = 1, 4 do
+                local c = list[i]
+                if type(c) == "table" then
+                    table.insert(parts, string.format("%s: %s (%s)", tostring(c.label or "-"), tostring(c.value or "--"), tostring(c.sub or "")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " | ") or "KPI: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisKpiGrid"
+    root.Size = UDim2.new(1, 0, 0, (rowHeight * 2) + gapPx)
+    root.BackgroundTransparency = 1
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootLayout = Instance.new("UIListLayout")
+    rootLayout.FillDirection = Enum.FillDirection.Vertical
+    rootLayout.Padding = UDim.new(0, gapPx)
+    rootLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    rootLayout.Parent = root
+
+    local fontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+    local cards = table.create(4)
+    local halfOffset = math.ceil(gapPx / 2)
+    for rowIdx = 1, 2 do
+        local row = Instance.new("Frame")
+        row.Name = "KpiRow_" .. tostring(rowIdx)
+        row.Size = UDim2.new(1, 0, 0, rowHeight)
+        row.BackgroundTransparency = 1
+        row.LayoutOrder = rowIdx
+        row.Parent = root
+
+        for colIdx = 1, 2 do
+            local idx = ((rowIdx - 1) * 2) + colIdx
+            local card = Instance.new("Frame")
+            card.Name = "KpiCell_" .. tostring(idx)
+            card.Size = UDim2.new(0.5, -halfOffset, 1, 0)
+            card.Position = (colIdx == 1) and UDim2.fromOffset(0, 0) or UDim2.new(0.5, gapPx - halfOffset, 0, 0)
+            card.BackgroundColor3 = Color3.fromHex("0F131C")
+            card.BorderSizePixel = 0
+            card.ClipsDescendants = true
+            card.Parent = row
+
+            local cc = Instance.new("UICorner")
+            cc.CornerRadius = UDim.new(0, 5)
+            cc.Parent = card
+
+            local cs = Instance.new("UIStroke")
+            cs.Color = Color3.fromHex("252B3B")
+            cs.Thickness = 1
+            cs.Parent = card
+
+            local bar = Instance.new("Frame")
+            bar.Name = "AccentBar"
+            bar.Size = UDim2.new(0, 2, 1, 0)
+            bar.Position = UDim2.fromOffset(0, 0)
+            bar.BackgroundColor3 = resolveSemanticColor("gold", "F5B82E")
+            bar.BorderSizePixel = 0
+            bar.Parent = card
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -12, 0, 11)
+            lbl.Position = UDim2.fromOffset(8, 3)
+            lbl.BackgroundTransparency = 1
+            lbl.FontFace = fontFace
+            lbl.TextSize = 10
+            lbl.TextColor3 = Color3.fromHex("94A3B8")
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextTruncate = Enum.TextTruncate.AtEnd
+            lbl.TextWrapped = false
+            lbl.Text = "-"
+            lbl.Parent = card
+
+            local val = Instance.new("TextLabel")
+            val.Size = UDim2.new(1, -12, 0, 16)
+            val.Position = UDim2.fromOffset(8, 14)
+            val.BackgroundTransparency = 1
+            val.FontFace = fontFace
+            val.TextSize = 13
+            val.TextColor3 = Color3.fromHex("F1F5F9")
+            val.TextXAlignment = Enum.TextXAlignment.Left
+            val.TextTruncate = Enum.TextTruncate.AtEnd
+            val.TextWrapped = false
+            val.Text = "--"
+            val.Parent = card
+
+            local sub = Instance.new("TextLabel")
+            sub.Size = UDim2.new(1, -12, 0, 12)
+            sub.Position = UDim2.fromOffset(8, 30)
+            sub.BackgroundTransparency = 1
+            sub.FontFace = fontFace
+            sub.TextSize = 10
+            sub.TextColor3 = Color3.fromHex("64748B")
+            sub.TextXAlignment = Enum.TextXAlignment.Left
+            sub.TextTruncate = Enum.TextTruncate.AtEnd
+            sub.TextWrapped = false
+            sub.Text = ""
+            sub.Parent = card
+
+            cards[idx] = { frame = card, bar = bar, label = lbl, value = val, sub = sub }
+        end
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setCells(cells)
+        local list = type(cells) == "table" and cells or {}
+        local sigParts = {}
+        for i = 1, 4 do
+            local c = list[i]
+            if type(c) == "table" then
+                sigParts[i] = tostring(c.label or "") .. "|" .. tostring(c.value or "") .. "|" .. tostring(c.sub or "") .. "|" .. tostring(c.color or "")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, 4 do
+                local slot = cards[i]
+                local c = list[i]
+                if type(c) == "table" then
+                    local col = resolveSemanticColor(c.color or "gold", "F5B82E")
+                    slot.label.Text = string.upper(tostring(c.label or ""))
+                    slot.value.Text = tostring(c.value or "--")
+                    slot.value.TextColor3 = col
+                    slot.sub.Text = tostring(c.sub or "")
+                    slot.bar.BackgroundColor3 = col
+                    slot.frame.Visible = true
+                else
+                    slot.frame.Visible = false
+                end
+            end
+        end)
+    end
+    function ctrl:destroy()
+        elevateIdentity()
         pcall(function()
             if root and root.Parent then
                 root:Destroy()
@@ -4880,6 +5057,13 @@ function UIHub.create(opts)
     function hub:addSkillCdStrip(box, stripOpts)
         self:ensureIdentity()
         local ctrl = buildSkillCdStrip(box, stripOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addKpiGrid(box, gridOpts)
+        self:ensureIdentity()
+        local ctrl = buildKpiGrid(box, gridOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end
@@ -8687,6 +8871,115 @@ local function escapeRichText(str)
     return s
 end
 
+local function attachDeltaKeySection(hub, box, opts)
+    if type(opts) ~= "table" or type(opts.getDeltaKeyStatus) ~= "function" or not box then
+        return { refresh = function() end }
+    end
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider("Delta Key Timer")
+    end
+
+    local dkLabel = box:AddLabel({
+        Text = "Delta Key: Loading...",
+        DoesWrap = true,
+    })
+    if type(dkLabel) == "table" and dkLabel.TextLabel and typeof(dkLabel.TextLabel) == "Instance" then
+        pcall(function()
+            dkLabel.TextLabel.RichText = true
+        end)
+    end
+
+    local lastSig = ""
+    local function render(force)
+        local ok, dk = pcall(opts.getDeltaKeyStatus, force == true)
+        if not ok or type(dk) ~= "table" then
+            return nil
+        end
+        local st = tostring(dk.state or "UNTRACKED")
+        local col = "#94A3B8"
+        if st == "ARMED" then
+            col = "#34D399"
+        elseif st == "WARNING" then
+            col = "#F59E0B"
+        elseif st == "LOCKED" or st == "EXPIRED_LOCKED" then
+            col = "#EF4444"
+        end
+        local bufMin = math.floor((tonumber(dk.lockBufferSec) or 1800) / 60)
+        local src = tostring(dk.source or "untracked")
+        local shortTxt = tostring(dk.shortText or "Untracked")
+        local txt = string.format(
+            '<font color="%s"><b>[%s]</b></font> %s | Lock %dm | %s',
+            col,
+            escapeRichText(st),
+            escapeRichText(shortTxt),
+            bufMin,
+            escapeRichText(src)
+        )
+        if force == true or txt ~= lastSig then
+            lastSig = txt
+            if dkLabel and type(dkLabel.SetText) == "function" then
+                pcall(dkLabel.SetText, dkLabel, txt)
+            end
+        end
+        return dk
+    end
+
+    local resetBtn = {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            if type(opts.onResetDeltaKey) ~= "function" then
+                return
+            end
+            local okCall, okRes, status = pcall(opts.onResetDeltaKey)
+            render(true)
+            local okFlag = okCall and okRes == true
+            hub:notify(
+                "Delta Key Timer",
+                okFlag and ("Reset 24h timer (" .. tostring(type(status) == "table" and status.shortText or "24h left") .. ")") or "Failed to reset Delta key timer",
+                3,
+                okFlag and "shield" or "alert-triangle"
+            )
+        end,
+    }
+    local syncBtn = {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk",
+        Func = function()
+            local dk = nil
+            if type(opts.onSyncDeltaKey) == "function" then
+                local okCall, res = pcall(opts.onSyncDeltaKey)
+                if okCall and type(res) == "table" then
+                    dk = res
+                end
+            end
+            dk = render(true) or dk
+            if type(dk) == "table" then
+                hub:notify(
+                    "Delta Key Timer",
+                    string.format("[%s] %s (%s)", tostring(dk.state or "UNTRACKED"), tostring(dk.shortText or "Untracked"), tostring(dk.source or "untracked")),
+                    3,
+                    dk.locked and "alert-triangle" or "check"
+                )
+            end
+        end,
+    }
+    if type(hub.addPairedButtons) == "function" then
+        hub:addPairedButtons(box, resetBtn, syncBtn)
+    else
+        box:AddButton(resetBtn)
+        box:AddButton(syncBtn)
+    end
+
+    render(false)
+    return {
+        refresh = function()
+            render(false)
+        end,
+    }
+end
+
 local function isStaffPlayer(plr)
     if not plr or plr == LocalPlayer then
         return false, nil
@@ -9808,6 +10101,7 @@ function UniversalTab.attach(hub, opts)
             DoesWrap = true,
         })
 
+        pro.deltaKey = attachDeltaKeySection(hub, inspBox, opts)
         attachUpdateGuardControls(hub, inspBox, Dumper, opts)
 
         inspBox:AddButton({
@@ -11027,6 +11321,9 @@ function UniversalTab.attach(hub, opts)
                         pro.lastTelemetryText = telText
                         pcall(pro.telemetryLabel.SetText, pro.telemetryLabel, telText)
                     end
+                    if pro.deltaKey and type(pro.deltaKey.refresh) == "function" then
+                        pcall(pro.deltaKey.refresh)
+                    end
                 end
             end
             if state.render3dOff and afkOverlayLabel then
@@ -11513,6 +11810,7 @@ local DEFAULTS = {
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     wh_auto_recover = true,
+    ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,
 }
@@ -11867,7 +12165,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.0.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -37909,6 +38207,27 @@ function State.getRankTokenPerMin()
     if rt.loaded == true and (tonumber(rt.effectivePerMin) or 0) > 0 then
         return math.floor(rt.effectivePerMin + 0.5)
     end
+    local okGui, guiPerMin = pcall(function()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local sg = pg and pg:FindFirstChild("ScreenGui")
+        local btn = sg and sg:FindFirstChild("CurrentGemImgBtn")
+        local info = btn and btn:FindFirstChild("InfoTxt")
+        if info and info:IsA("TextLabel") and type(info.Text) == "string" and #info.Text > 0 then
+            local plain = string.gsub(info.Text, "<[^>]+>", "")
+            local rawNum = string.match(plain, "%+([%d,]+)%s+every%s+minute")
+            if rawNum then
+                local cleaned = string.gsub(rawNum, ",", "")
+                local parsed = tonumber(cleaned)
+                if parsed and parsed > 0 then
+                    return math.floor(parsed + 0.5)
+                end
+            end
+        end
+        return nil
+    end)
+    if okGui and guiPerMin and guiPerMin > 0 then
+        return guiPerMin
+    end
     local rankNum = State.getRankNumber()
     local rankInfo = resolveRankInfoTable()
     if type(rankInfo) == "table" then
@@ -39543,7 +39862,9 @@ local function buildMobBlitzSubTab(ctx, box)
     end
 
     local sweepMaxZone = math.max(10, #Registry.getMonsterZones() + 5)
-    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, sweepMaxZone, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
+    local sweepExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(sweepExpertDep, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, sweepMaxZone, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
+    Theme.bindDependency(hub, sweepExpertDep, { { "ui_expert_mode", true } })
 
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
@@ -39682,6 +40003,10 @@ local function buildPvpRepSubTab(ctx, box)
     local hopDep = hub:addDependencyBox(box)
     Theme.addSlider(hopDep, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
     Theme.bindDependency(hub, hopDep, { { hopTog or "rep_hop_when_empty", true } })
+    local heroOppTog = Theme.addToggle(box, "rep_hero_opportunist", "Hero Rep Opportunist (+5%/tier)", "Opportunistically hunt safe villains for Hero Rep token bonus")
+    local heroOppDep = hub:addDependencyBox(box)
+    Theme.addSlider(heroOppDep, "rep_hero_target_tier", "Hero Opp Target Tier", 1, 7, 0, "")
+    Theme.bindDependency(hub, heroOppDep, { { heroOppTog or "rep_hero_opportunist", true } })
 end
 
 local function buildStanceSkillsSubTab(ctx, box)
@@ -39695,7 +40020,9 @@ local function buildStanceSkillsSubTab(ctx, box)
             Config.set("cb_position_mode", tostring(val))
         end,
     })
-    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs", nil, "Used by Hover Above and Auto Smart when hovering")
+    local hoverExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(hoverExpertDep, "cb_hover_height", "Hover Height", 18, 48, 0, " studs", nil, "Used by Hover Above and Auto Smart when hovering")
+    Theme.bindDependency(hub, hoverExpertDep, { { "ui_expert_mode", true } })
     hub:addSectionHeader(box, "SKILL ROTATION")
     local skillModeDd = box:AddDropdown("cb_skill_mode", {
         Values = { "Auto Smart", "Manual" },
@@ -39826,8 +40153,10 @@ local function buildSafetySubTab(ctx, box)
     local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Ring 1: Anti-Report)", "Hides loud VFX (KillingIntent/Void Ball), prefers ground-level FS Orbit, and sidesteps visual witnesses without hopping")
     local stealthDep = hub:addDependencyBox(box)
     Theme.addToggle(stealthDep, "cb_stealth_witness_sidestep", "Sidestep Witnessed Zone", "Skip to another witness-free safe mob zone for 45s when any stranger enters Witness Radius (never hops)")
-    Theme.addSlider(stealthDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
     Theme.bindDependency(hub, stealthDep, { { stealthTog or "cb_stealth_mode", true } })
+    local stealthExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(stealthExpertDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
+    Theme.bindDependency(hub, stealthExpertDep, { { stealthTog or "cb_stealth_mode", true }, { "ui_expert_mode", true } })
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
     hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {
@@ -40106,6 +40435,18 @@ function TabCommand.getLiveGoalSnapshot()
 
     local rawHp = tonumber(State.getHpPercent())
     local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local stats = State.getAllStats() or {}
+    local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+    local antiBan = (type(State.getAntiBanTelemetry) == "function") and State.getAntiBanTelemetry() or nil
+    local rankTokMin = (type(State.getRankTokenPerMin) == "function") and (tonumber(State.getRankTokenPerMin()) or 0) or 0
+    local pendingTokenGift = (type(State.getPendingTokenGift) == "function") and (tonumber(State.getPendingTokenGift()) or 0) or 0
+    local weekendStatus = "Normal"
+    pcall(function()
+        local evSnap = Registry.getLiveEventsSnapshot()
+        if type(evSnap) == "table" and type(evSnap.weekendStatus) == "string" then
+            weekendStatus = evSnap.weekendStatus
+        end
+    end)
     local snap = {
         mode = mode,
         doing = doing,
@@ -40126,6 +40467,17 @@ function TabCommand.getLiveGoalSnapshot()
         killHr = 0,
         shardHr = 0,
         activeStat = nil,
+        eta = nil,
+        roiStat = nil,
+        roiInfo = nil,
+        roiLoaded = false,
+        stats = stats,
+        deltaKey = dk,
+        antiBan = antiBan,
+        rankTokMin = rankTokMin,
+        pendingTokenGift = pendingTokenGift,
+        weekendStatus = weekendStatus,
+        nextBreakpoint = nil,
     }
 
     if snap.isCombat then
@@ -40161,11 +40513,34 @@ function TabCommand.getLiveGoalSnapshot()
             snap.readout = string.format("%s Kills/hr", State.formatNumber(snap.killHr))
             snap.metricKey = "combat:Kills"
         end
+        local activeStat = select(1, TrainService.resolveTargetStat())
+        snap.activeStat = activeStat
+        local roiStat = resolveAnchoredRoiStat(activeStat)
+        snap.roiStat = roiStat
+        local okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+        snap.eta = okRoiEta and roiEta or nil
+        local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, snap.eta)
+        snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
+        snap.roiLoaded = true
+        if activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, activeStat)
+            if okBp and type(bp) == "table" then
+                snap.nextBreakpoint = bp
+            end
+        end
         return snap
     end
 
     local activeStat = select(1, TrainService.resolveTargetStat())
     snap.activeStat = activeStat
+    local roiStat = resolveAnchoredRoiStat(activeStat)
+    snap.roiStat = roiStat
+    if activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, activeStat)
+        if okBp and type(bp) == "table" then
+            snap.nextBreakpoint = bp
+        end
+    end
     local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
     local okEta, eta = false, nil
     if okZp and type(zpEta) == "table" then
@@ -40173,6 +40548,15 @@ function TabCommand.getLiveGoalSnapshot()
     else
         okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
     end
+    snap.eta = (okEta and type(eta) == "table") and eta or nil
+    local roiEta = snap.eta
+    if roiStat ~= activeStat then
+        local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+        roiEta = (okRoiEta and type(fetchedRoiEta) == "table") and fetchedRoiEta or nil
+    end
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, roiEta)
+    snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
+    snap.roiLoaded = true
     if okEta and type(eta) == "table" and eta.stat then
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -40184,15 +40568,11 @@ function TabCommand.getLiveGoalSnapshot()
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
         snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
-        local roiStat = resolveAnchoredRoiStat(activeStat)
-        if tostring(roiStat) == tostring(eta.stat) then
-            local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
-            if okRoi and type(roiInfo) == "table" then
-                local effSec = tonumber(roiInfo.effectiveEtaSec)
-                local baseSec = tonumber(eta.etaSec)
-                if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
-                    snap.valText = snap.valText .. string.format(" (Eff %s)", State.formatDuration(effSec))
-                end
+        if tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
+            local effSec = tonumber(snap.roiInfo.effectiveEtaSec)
+            local baseSec = tonumber(eta.etaSec)
+            if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                snap.valText = snap.valText .. string.format(" (Eff %s)", State.formatDuration(effSec))
             end
         end
         snap.sampleVal = rateHr
@@ -40255,16 +40635,16 @@ local function resolveHeroState(sharedSnap)
         + (tonumber(State.uiDodgeCount) or 0)
         + (tonumber(State.mobDodgeCount) or 0)
     local traceTxt = Theme.escapeRichText(TabCommand.resolveDecisionTrace())
-    local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+    local dk = snap.deltaKey or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
     local dkLine = ""
     if type(dk) == "table" then
         if dk.locked == true then
-            dkLine = ' | <font color="#EF4444"><b>KEY-LOCK</b></font>'
+            dkLine = ' | <font color="#EF4444"><b>' .. Theme.escapeRichText(dk.shortText or "KEY-LOCK") .. '</b></font>'
         elseif dk.state == "WARNING" then
             local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
             dkLine = string.format(' | <font color="#F59E0B"><b>WARN %dm</b></font>', wm)
         elseif dk.state == "ARMED" then
-            dkLine = ' | <font color="#34D399"><b>KEY OK</b></font>'
+            dkLine = ' | <font color="#34D399"><b>Key: ' .. Theme.escapeRichText(dk.shortText or "OK") .. '</b></font>'
         end
     end
 
@@ -40300,17 +40680,105 @@ local function resolveHeroState(sharedSnap)
     }
 end
 
-function TabCommand.formatQuestEtaRichText()
-    local activeStat = select(1, TrainService.resolveTargetStat())
-    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
-    local okEta, eta = false, nil
-    if okZp and type(zpEta) == "table" then
-        okEta, eta = true, zpEta
+function TabCommand.resolveNextBestAction(snap)
+    local s = type(snap) == "table" and snap or {}
+    local dk = type(s.deltaKey) == "table" and s.deltaKey or {}
+    if dk.locked == true then
+        return "KEY-LOCK ACTIVE", "Renew Delta key now", "danger"
+    end
+    if dk.state == "WARNING" then
+        local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+        return string.format("Key Warn %dm", wm), "Prepare key renewal", "gold"
+    end
+    local giftAmt = tonumber(s.pendingTokenGift) or 0
+    if giftAmt > 0 then
+        return "Claim 4x Gift", "+" .. State.formatNumber(giftAmt) .. " Tokens ready", "active"
+    end
+    if tostring(s.weekendStatus or "") == "Active (x2)" and type(s.nextBreakpoint) == "table" then
+        local bpLabel = tostring(s.nextBreakpoint.label or s.nextBreakpoint.stat or "Next Zone")
+        return "x2 Pivot: " .. tostring(s.activeStat or "Train"), bpLabel, "blitz"
+    end
+    local evSnap = nil
+    pcall(function()
+        evSnap = Registry.getLiveEventsSnapshot()
+    end)
+    if type(evSnap) == "table" and type(evSnap.quests) == "table" then
+        for _, q in ipairs(evSnap.quests) do
+            if type(q) == "table" and q.claimed ~= true then
+                if q.readyToClaim == true then
+                    return "Claim Special", tostring(q.name or q.id or "Event"), "active"
+                end
+                if tostring(q.id or "") == "FrostWraithQuest" and (tonumber(q.readinessPct) or 0) >= 85 then
+                    return "FrostWraith Ready", string.format("%.0f%% ready", tonumber(q.readinessPct) or 0), "blitz"
+                end
+            end
+        end
+    end
+    if Config.get("rep_hero_opportunist") == true then
+        local okG, gInfo = pcall(State.getGuardianInfo)
+        if okG and type(gInfo) == "table" and gInfo.powerSenseUnlocked == true then
+            return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
+        end
+    end
+    if type(s.goalLabel) == "string" and #s.goalLabel > 0 and s.goalLabel ~= "Quest Goals Met" then
+        return tostring(s.goalLabel), string.format("%.0f%% | ETA %s", tonumber(s.progressPct) or 0, tostring(s.etaText or "?")), "gold"
+    end
+    return "Farm " .. tostring(s.activeStat or "Best"), tostring(s.rateText or "Active"), "active"
+end
+
+local function updateKpiGrid(ctx, sharedSnap)
+    if not ctx or not ctx.cmdKpiGrid or type(ctx.cmdKpiGrid.setCells) ~= "function" then
+        return
+    end
+    local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
+    local dk = type(snap.deltaKey) == "table" and snap.deltaKey or {}
+    local dkVal = tostring(dk.shortText or "Untracked")
+    local dkState = tostring(dk.state or "UNTRACKED")
+    local dkColor = "muted"
+    if dk.locked == true then
+        dkColor = "danger"
+    elseif dkState == "WARNING" then
+        dkColor = "gold"
+    elseif dkState == "ARMED" then
+        dkColor = "active"
+    end
+    local dkSub = string.format("[%s]", dkState)
+
+    local ab = type(snap.antiBan) == "table" and snap.antiBan or {}
+    local ghostPct = tonumber(ab.ghostRatioPct) or 100
+    local risk = tostring(ab.watchlistRisk or "SAFE")
+    local abColor = (risk == "ELEVATED") and "danger" or ((risk == "LOW") and "gold" or "active")
+
+    local s = type(snap.stats) == "table" and snap.stats or {}
+    local tokMin = tonumber(snap.rankTokMin) or 0
+    local ecoSub = string.format("+%s/m | %s Shd", State.formatNumber(tokMin), State.formatNumber(s.Shards))
+
+    local advTitle, advSub, advCol = TabCommand.resolveNextBestAction(snap)
+
+    pcall(ctx.cmdKpiGrid.setCells, ctx.cmdKpiGrid, {
+        { label = "DELTA KEY", value = dkVal, sub = dkSub, color = dkColor },
+        { label = "ANTI-BAN", value = string.format("Ghost %.0f%%", ghostPct), sub = "Watchlist: " .. risk, color = abColor },
+        { label = "ECONOMY", value = State.formatNumber(s.Tokens) .. " Tok", sub = ecoSub, color = "gold" },
+        { label = "ADVISOR", value = advTitle, sub = advSub, color = advCol },
+    })
+end
+
+function TabCommand.formatQuestEtaRichText(sharedSnap)
+    local eta = nil
+    if type(sharedSnap) == "table" and sharedSnap.roiLoaded == true then
+        eta = sharedSnap.eta
     else
-        okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        local activeStat = (type(sharedSnap) == "table" and sharedSnap.activeStat) or select(1, TrainService.resolveTargetStat())
+        local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+        if okZp and type(zpEta) == "table" then
+            eta = zpEta
+        else
+            local okEta, fetchedEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+            eta = (okEta and type(fetchedEta) == "table") and fetchedEta or nil
+        end
     end
     local lines = {}
-    if okEta and type(eta) == "table" then
+    if type(eta) == "table" then
         local qLabel = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -40440,8 +40908,8 @@ local function formatWalletReadinessLine()
     return upText .. " | " .. packText
 end
 
-function TabCommand.formatCharacterRichText()
-    local s = State.getAllStats() or {}
+function TabCommand.formatCharacterRichText(sharedSnap)
+    local s = (type(sharedSnap) == "table" and type(sharedSnap.stats) == "table") and sharedSnap.stats or (State.getAllStats() or {})
     local rawDmg = tonumber(State.getDamageMultiplier())
     local dmgMult = Theme.isFiniteNum(rawDmg) and rawDmg or 1
     local tc = State.getTimeCoinInfo() or {}
@@ -40469,21 +40937,27 @@ function TabCommand.formatCharacterRichText()
         )
     end
     local readinessLine = formatWalletReadinessLine()
-    local activeStat = select(1, TrainService.resolveTargetStat())
-    local roiStat = resolveAnchoredRoiStat(activeStat)
-    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
-    local okEta, activeEta = false, nil
-    if okZp and type(zpEta) == "table" then
-        okEta, activeEta = true, zpEta
+    local roiInfo = nil
+    if type(sharedSnap) == "table" and sharedSnap.roiLoaded == true then
+        roiInfo = sharedSnap.roiInfo
     else
-        okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        local activeStat = select(1, TrainService.resolveTargetStat())
+        local roiStat = resolveAnchoredRoiStat(activeStat)
+        local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+        local okEta, activeEta = false, nil
+        if okZp and type(zpEta) == "table" then
+            okEta, activeEta = true, zpEta
+        else
+            okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        end
+        local okRoiEta, roiEta = okEta, activeEta
+        if roiStat ~= activeStat then
+            okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+        end
+        local okRoi, fetchedRoi = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
+        roiInfo = (okRoi and type(fetchedRoi) == "table") and fetchedRoi or nil
     end
-    local okRoiEta, roiEta = okEta, activeEta
-    if roiStat ~= activeStat then
-        okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
-    end
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
-    local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
+    local roiLine = (type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
         '<font color="#94A3B8"><b>POWER &amp; RANK</b></font>\n<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS %s | BT %s | PP %s\nMS %s | JF %s\n\n<font color="#94A3B8"><b>WALLET &amp; ROI</b></font>\nTokens %s | Shards %s\n%s\n%s\n%s\n\n<font color="#94A3B8"><b>BOOSTS</b></font>\n<font color="#94A3B8">%s | %s</font>',
         State.formatNumber(s.TP),
@@ -40586,7 +41060,8 @@ end
 local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
     local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
-    local heroInit = resolveHeroState()
+    local initSnap = TabCommand.getLiveGoalSnapshot()
+    local heroInit = resolveHeroState(initSnap)
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
@@ -40596,6 +41071,37 @@ local function buildHeroAndControls(ctx, tab)
         statusState = heroInit.state,
         accent = heroInit.accent,
         metrics = heroInit.metrics,
+    })
+    ctx.cmdKpiGrid = hub:addKpiGrid(opsBox, {})
+    updateKpiGrid(ctx, initSnap)
+    hub:addPairedButtons(opsBox, {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            local ok, status = State.resetDeltaKeyTimer(86400, "manual_reset")
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Reset 24h timer (" .. tostring(status and status.shortText or "24h left") .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk (synced by PC Watchdog ADB)",
+        Func = function()
+            local status = State.getDeltaKeyStatus(true)
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                string.format("[%s] %s (%s)", tostring(status.state), tostring(status.shortText), tostring(status.source)),
+                3,
+                status.locked and "alert-triangle" or "check"
+            )
+        end,
     })
 
     local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
@@ -40644,6 +41150,8 @@ local function buildHeroAndControls(ctx, tab)
             ctx.miniHudPill:setVisible(val)
         end
     end)
+
+    Theme.addToggle(ctrlBox, "ui_expert_mode", "Expert Mode (All Tuning)", "Show advanced low-level sliders and tuning knobs across tabs")
 
     local _, panicBtn = hub:addPairedButtons(ctrlBox, {
         Text = "Reset",
@@ -41104,6 +41612,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
             ctx.cmdHeroCard:setMetrics(h.metrics)
         end)
     end
+    updateKpiGrid(ctx, snap)
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
@@ -41134,13 +41643,13 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
     if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
         lastRefreshAt["cmdTier2"] = now
         if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
-            local ok, txt = pcall(TabCommand.formatQuestEtaRichText)
+            local ok, txt = pcall(TabCommand.formatQuestEtaRichText, snap)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("cmdQuest", ctx.cmdQuestLabel, txt)
             end
         end
         if ctx.cmdCharLabel and Theme.isLabelVisible(ctx.cmdCharLabel) then
-            local ok, txt = pcall(TabCommand.formatCharacterRichText)
+            local ok, txt = pcall(TabCommand.formatCharacterRichText, snap)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, txt)
             end
@@ -41354,12 +41863,21 @@ function TabProgression.formatRankProgressRichText()
     local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#34D399">Outside SafeZone (Active)</font>'
     local rankTokMin = (type(State.getRankTokenPerMin) == "function" and State.getRankTokenPerMin()) or 0
     local repBonus = (type(State.getReputationBonusInfo) == "function" and State.getReputationBonusInfo()) or { text = "None" }
+    local gInfo = (type(State.getGuardianInfo) == "function" and State.getGuardianInfo()) or nil
+    local gLine = "Guardian: Syncing..."
+    if type(gInfo) == "table" then
+        local m1 = string.format("M1 %d/%d", math.floor(tonumber(gInfo.mission1Pts) or 0), math.floor(tonumber(gInfo.mission1Goal) or 500))
+        local m2 = string.format("M2 %d/%dm", math.floor(tonumber(gInfo.mission2Min) or 0), math.floor(tonumber(gInfo.mission2Goal) or 300))
+        local psTag = (gInfo.powerSenseUnlocked == true) and "UNLOCKED" or "Locked"
+        gLine = string.format("Guardian: %s | %s | PowerSense: %s", m1, m2, psTag)
+    end
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
         Theme.escapeRichText(s.Rank),
         State.getRankNumber(),
         rankTokMin > 0 and State.formatNumber(rankTokMin) or "N/A",
         Theme.escapeRichText(repBonus.text or "None"),
+        Theme.escapeRichText(gLine),
         aliveMin,
         State.formatNumber(s.TP),
         Theme.escapeRichText(sq.gangName),
@@ -41389,6 +41907,7 @@ local function buildQuestsSubTab(ctx, box)
     Theme.addToggle(box, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
+    Theme.addToggle(box, "q_auto_token_gift", "Auto Claim 4x Token Gift (v1.38)", "Automatically claim pending v1.38 4x Token Gift rewards")
 
     hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
@@ -41447,10 +41966,10 @@ local function buildPrioritySubTab(ctx, box)
     end
     hub:addSectionHeader(box, "PERIODIC QUEST GUARD (v1.38)")
     local etaTog = Theme.addToggle(box, "q_periodic_eta_filter", "Skip Unreachable Daily/Weekly", "Skip Daily/Weekly quests whose estimated ETA exceeds max threshold (prevents Oc/No quests blocking Special/Main quests)")
-    local etaDep = box:AddDependencyBox()
+    local etaDep = hub:addDependencyBox(box)
     Theme.addSlider(etaDep, "q_daily_max_eta_min", "Max Daily ETA", 15, 720, 0, " min")
     Theme.addSlider(etaDep, "q_weekly_max_eta_min", "Max Weekly ETA", 60, 2880, 0, " min")
-    etaDep:SetupDependencies({ { etaTog, true } })
+    Theme.bindDependency(hub, etaDep, { { etaTog or "q_periodic_eta_filter", true }, { "ui_expert_mode", true } })
     Theme.addToggle(box, "q_auto_periodic_mob", "Auto Periodic Mob Quests (MK1-4)", "Allow Quest Priority Router to farm Daily/Weekly Monster Kill quests (MK1-MK4) in safe zones")
 end
 
@@ -41642,7 +42161,8 @@ local function buildMultipliersSubTab(ctx, box)
     end
     Theme.bindDependency(hub, prioDep, { { showPrioTog or "up_show_prio_ui", true } })
 
-    box:AddInput("up_token_reserve", {
+    local upExpertDep = hub:addDependencyBox(box)
+    upExpertDep:AddInput("up_token_reserve", {
         Default = tostring(Config.get("up_token_reserve") or 0),
         Text = "Keep Tokens Buffer",
         Numeric = true,
@@ -41651,6 +42171,7 @@ local function buildMultipliersSubTab(ctx, box)
             Config.set("up_token_reserve", math.max(0, tonumber(val) or 0))
         end,
     })
+    Theme.bindDependency(hub, upExpertDep, { { "ui_expert_mode", true } })
 
     hub:addSectionHeader(box, "MANUAL UPGRADES")
     ctx.upgradeBtns = {}
@@ -42257,6 +42778,18 @@ local function buildStealthBootSubTab(ctx, box)
     end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
+    box:AddDropdown("surv_travel_mode", {
+        Values = { "Ghost-Step (Safe)", "Instant (Fast)" },
+        Default = Config.get("surv_travel_mode") or "Ghost-Step (Safe)",
+        Text = "Travel Mode",
+        Tooltip = "Ghost-Step prioritizes native teleport and fly glide to reduce raw CFrame jumps",
+        Callback = function(val)
+            Config.set("surv_travel_mode", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
+    Theme.addToggle(box, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 
     hub:addSectionHeader(box, "BOOT & WORLD (ONE-TIME)")
@@ -42309,7 +42842,7 @@ local function buildEvadeCounterSubTab(ctx, box)
     local uiDodgeDep = hub:addDependencyBox(box)
     Theme.addSlider(uiDodgeDep, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
     Theme.addSlider(uiDodgeDep, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
-    Theme.bindDependency(hub, uiDodgeDep, { { uiDodgeTog or "surv_ui_dodge", true } })
+    Theme.bindDependency(hub, uiDodgeDep, { { uiDodgeTog or "surv_ui_dodge", true }, { "ui_expert_mode", true } })
 
     local counterTog = Theme.addToggle(box, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
     local counterDep = hub:addDependencyBox(box)
@@ -42374,7 +42907,9 @@ end
 local function buildServerHopBox(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
-    Theme.addSlider(box, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
+    local hopExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(hopExpertDep, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
+    Theme.bindDependency(hub, hopExpertDep, { { "ui_expert_mode", true } })
     box:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
         Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
@@ -42391,7 +42926,6 @@ local function buildServerHopBox(ctx, box)
 
     local crowdTog = Theme.addToggle(box, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
     local crowdDep = hub:addDependencyBox(box)
-    Theme.addSlider(crowdDep, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
     crowdDep:AddDropdown("surv_crowd_hop_fallback", {
         Values = { "Smart (Lower Only)", "Strict (<= Cap Only)", "Always Lowest" },
         Default = Config.get("surv_crowd_hop_fallback"),
@@ -42401,12 +42935,15 @@ local function buildServerHopBox(ctx, box)
         end,
     })
     Theme.bindDependency(hub, crowdDep, { { crowdTog or "surv_crowd_hop_enabled", true } })
+    local crowdExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(crowdExpertDep, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
+    Theme.bindDependency(hub, crowdExpertDep, { { crowdTog or "surv_crowd_hop_enabled", true }, { "ui_expert_mode", true } })
 
     local griefTog = Theme.addToggle(box, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
     local griefDep = hub:addDependencyBox(box)
     Theme.addSlider(griefDep, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
     Theme.addSlider(griefDep, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
-    Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true } })
+    Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true }, { "ui_expert_mode", true } })
 
     hub:addSectionHeader(box, "PRIVATE SERVER FORTRESS")
     Theme.addToggle(box, "surv_private_auto_rejoin", "Auto-Rejoin Private Code", "Rejoin saved 6-digit Reserved Private Server JoinCode after unexpected disconnect")
@@ -42532,6 +43069,12 @@ local function resolveRadarHeroState(plr)
         estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
+    if info.guardedBy then
+        gcTag = gcTag .. ' <font color="#EF4444"><b>[GUARDED]</b></font>'
+    end
+    if (tonumber(info.powerSenseAlpha) or 0) > 0 then
+        gcTag = gcTag .. ' <font color="#60A5FA"><b>[SENSE]</b></font>'
+    end
     local metrics = string.format(
         "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s",
         Theme.escapeRichText(info.status),
@@ -42607,10 +43150,17 @@ local function updateThreatList(ctx)
                 tag = "[MOD]"
                 isHostile = true
                 color = "danger"
+            elseif type(info) == "table" and info.guardedBy then
+                tag = "[GUARDED]"
+                isHostile = true
+                color = "danger"
             elseif (not isAllySafe) and ((okEnemy and isEnemy == true) or (okBlack and isBlack == true) or (okRev and isRev == true)) then
                 tag = "[ENEMY]"
                 isHostile = true
                 color = "danger"
+            elseif type(info) == "table" and (tonumber(info.powerSenseAlpha) or 0) > 0 then
+                tag = "[SENSE]"
+                color = "info"
             elseif type(info) == "table" and info.verdict == "YOU CAN 1-SHOT (FS)" then
                 tag = "[1-SHOT]"
                 color = "active"
@@ -43118,7 +43668,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.0.2"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -43303,10 +43853,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.0.2",
-        Tooltip = "Run automated non-destructive v8.0.2 Sovereign release verification probe (~8s)",
+        Text = "Verify v8.1.0",
+        Tooltip = "Run automated non-destructive v8.1.0 Sovereign Apex verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.0.2", "Running automated Sovereign v8.0.2 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.1.0", "Running automated Sovereign Apex v8.1.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -43321,16 +43871,18 @@ local function buildDiagnosticsSubTab(ctx, box)
                     KillLogService = KillLogService,
                     RadarService = RadarService,
                     PerfService = PerfService,
+                    universalAlive = ctx.universalCtrl ~= nil,
+                    kpiGridReady = ctx.cmdKpiGrid ~= nil,
                     getChromeDiagnostics = function()
                         return hub:getChromeDiagnostics()
                     end,
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.0.2", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.1.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.0.2", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.1.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -43441,7 +43993,7 @@ local function buildPilotSubTab(ctx, box)
     local zpTog = Theme.addToggle(box, "tr_auto_push_next_zone", "Auto-Push Next Monster Zone", "Temporarily train the missing BT/PP/FS stat when Next Locked Zone reaches readiness threshold, then auto-resume farming")
     local zpDep = hub:addDependencyBox(box)
     Theme.addSlider(zpDep, "tr_zone_push_min_pct", "Zone-Push Min Readiness", 50, 99, 0, "%")
-    Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true } })
+    Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true }, { "ui_expert_mode", true } })
     Theme.addToggle(box, "tr_weekend_x2_pivot", "Weekend x2 Auto-Pivot", "Pause Shard Blitz/Dumbbell-Mob-Sync during Weekend x2 to maximize 2x stat gains, then resume on weekdays")
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
@@ -43505,10 +44057,12 @@ local function buildBtLadderSubTab(ctx, box)
     local retreatTog = Theme.addToggle(box, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
     local retreatDep = hub:addDependencyBox(box)
     Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
-    Theme.addSlider(retreatDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
-    Theme.addSlider(retreatDep, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
     Theme.addSlider(retreatDep, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     Theme.bindDependency(hub, retreatDep, { { retreatTog or "tr_bt_hp_retreat", true } })
+    local retreatExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(retreatExpertDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
+    Theme.addSlider(retreatExpertDep, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
+    Theme.bindDependency(hub, retreatExpertDep, { { retreatTog or "tr_bt_hp_retreat", true }, { "ui_expert_mode", true } })
 end
 
 local function buildDualAuxSubTab(ctx, box)
@@ -43539,6 +44093,7 @@ local function buildDualAuxSubTab(ctx, box)
     end)
     hub:addSectionHeader(box, "CONCURRENT MS / JF")
     Theme.addToggle(box, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
+    Theme.addToggle(box, "tr_ms_jf_use_afk_pad", "Use AFK Gym Pad (1.5s MS / 0.5s JF)", "Use gym AFK pad cadence for faster MS/JF training when applicable")
     box:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
         Default = Config.get("tr_ms_jf_method"),
@@ -44309,6 +44864,8 @@ local function updateMiniHud(ctx, perf, sharedSnap)
             elseif dk.state == "WARNING" then
                 local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
                 dkTag = string.format(" | WARN %dm", wm)
+            elseif dk.tracked == true and type(dk.shortText) == "string" and #dk.shortText > 0 then
+                dkTag = " | Key " .. string.gsub(dk.shortText, "%s+left$", "")
             end
         end
 
@@ -44456,7 +45013,11 @@ local function updateAfkOverlay(ctx, perf, sharedSnap)
                     local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
                     ov:setKeyBadge(string.format("WARN %dm", wm), "gold")
                 elseif dk.state == "ARMED" then
-                    ov:setKeyBadge("KEY OK", "active")
+                    if type(dk.shortText) == "string" and #dk.shortText > 0 then
+                        ov:setKeyBadge("KEY " .. string.gsub(dk.shortText, "%s+left$", ""), "active")
+                    else
+                        ov:setKeyBadge("KEY OK", "active")
+                    end
                 else
                     ov:setKeyBadge("", "muted")
                 end
@@ -44601,6 +45162,15 @@ local function attachUniversalTab(hub, ctx)
             getFps = function()
                 local perf = Watcher.getPerfSnapshot()
                 return tonumber(perf and perf.fps) or 0
+            end,
+            getDeltaKeyStatus = function(force)
+                return State.getDeltaKeyStatus(force == true)
+            end,
+            onResetDeltaKey = function()
+                return State.resetDeltaKeyTimer(86400, "manual_reset")
+            end,
+            onSyncDeltaKey = function()
+                return State.getDeltaKeyStatus(true)
             end,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
@@ -45643,7 +46213,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -45714,6 +46284,9 @@ local function buildSummaryChecks(report)
         and type(pwAudit.PP) == "table" and isFiniteNumber(pwAudit.PP.piecewiseEtaSec)
     record("piecewiseEtaValid", pwOk, pwAudit)
     record("clampToWorldBoundsAvailable", v720p3.clampToWorldBoundsAvailable == true, v720p3.clampToWorldBoundsAvailable)
+    if type(report.v810) == "table" then
+        record("universalAlive", report.v810.universalAlive == true, report.v810.universalAlive)
+    end
 
     return checks, passed, failed
 end
@@ -46289,7 +46862,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.0.2 already running", nil
+        return false, "Verify v8.1.0 already running", nil
     end
     verifyState.running = true
 
@@ -46309,7 +46882,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -46468,6 +47041,28 @@ function VerifyV135.run(services)
             },
         }
 
+        local universalAlive = (svc.universalAlive == true)
+        if svc.universalAlive == nil and type(stReport) == "table" and type(stReport.checks) == "table" then
+            for _, ch in ipairs(stReport.checks) do
+                if ch.name == "UI.UniversalAlive" then
+                    universalAlive = (ch.ok == true)
+                end
+            end
+        end
+        local v810Audit = {
+            universalAlive = universalAlive,
+            antiBan = safeCall(State.getAntiBanTelemetry),
+            v138Live = {
+                rankTokensPerMin = safeCall(State.getRankTokenPerMin),
+                pendingTokenGift = safeCall(State.getPendingTokenGift),
+                guardian = safeCall(State.getGuardianInfo),
+                powerSense = safeCall(State.getPowerSenseInfo),
+            },
+            travelMode = tostring(Config.get("surv_travel_mode") or "Ghost-Step (Safe)"),
+            expertMode = Config.get("ui_expert_mode") == true,
+            kpiGridReady = svc.kpiGridReady == true,
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -46484,6 +47079,7 @@ function VerifyV135.run(services)
             v780 = collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
             v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
             v800 = v800Audit,
+            v810 = v810Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             health = health,
@@ -46509,20 +47105,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.0.2: %d/%d passed (%d failed)%s",
+            "Verify v8.1.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V802", summary)
+        Watcher.recordAction("VERIFY_V810", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.0.2 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V802_ERR", errMsg)
+        local errMsg = "Verify v8.1.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V810_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -47354,7 +47950,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -47846,7 +48442,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
