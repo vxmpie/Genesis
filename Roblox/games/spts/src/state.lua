@@ -678,38 +678,71 @@ local function refreshTotalPowerLeaderboard(now)
                 end
             end
 
+            local function isPaginationControl(desc)
+                local cur = desc
+                while cur and cur ~= part do
+                    local cn = tostring(cur.Name or "")
+                    if cn == "PageBar" or cn == "DeepPage" or cn == "Prev_Btn" or cn == "Next_Btn" or cn == "Places_Txt" or string.sub(cn, 1, 8) == "FreeTab_" then
+                        return true
+                    end
+                    cur = cur.Parent
+                end
+                return false
+            end
+
+            local function isPaginationText(rawTxt)
+                local s = string.lower(string.match(tostring(rawTxt or ""), "^%s*(.-)%s*$") or "")
+                if #s == 0 or s == "<" or s == ">" or s == "loading..." then
+                    return true
+                end
+                if string.match(s, "^page%s*%d+") ~= nil
+                    or string.match(s, "^places%s*%d+%s*%-%s*%d+") ~= nil
+                    or string.match(s, "^%d+%s*%-%s*%d+$") ~= nil
+                    or string.match(s, "^no%s+more%s+places") ~= nil
+                    or string.match(s, "^these%s+places") ~= nil
+                then
+                    return true
+                end
+                return false
+            end
+
+            local deepPage = part:FindFirstChild("DeepPage", true)
+            local isPagedAway = (deepPage ~= nil and deepPage:IsA("GuiObject") and deepPage.Visible == true)
+
             local sf = part:FindFirstChild("ScrollingFrame", true)
             local root = sf or part
             for _, desc in ipairs(root:GetDescendants()) do
-                if desc:IsA("TextLabel") then
+                if desc:IsA("TextLabel") and (not isPaginationControl(desc)) then
                     local nm = string.lower(tostring(desc.Name or ""))
                     local txt = tostring(desc.Text or "")
-                    local nameIdx = string.match(nm, "^name(%d+)$")
-                    local scoreIdx = string.match(nm, "^score(%d+)$")
-                    if nameIdx then
-                        if #txt > 0 then
-                            indexedNames[nameIdx] = txt
-                        end
-                    elseif scoreIdx then
-                        local pVal = parseScoreLabel(desc)
-                        if pVal then
-                            indexedPowers[scoreIdx] = pVal
-                        end
-                    elseif #txt > 0 then
-                        local parentKey = desc.Parent
-                        if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
-                            rowNames[parentKey] = txt
-                        elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                    if not isPaginationText(txt) then
+                        local nameIdx = string.match(nm, "^name(%d+)$")
+                        local scoreIdx = string.match(nm, "^score(%d+)$")
+                        if nameIdx then
+                            if #txt > 0 then
+                                indexedNames[nameIdx] = txt
+                            end
+                        elseif scoreIdx then
                             local pVal = parseScoreLabel(desc)
                             if pVal then
-                                rowPowers[parentKey] = pVal
+                                indexedPowers[scoreIdx] = pVal
                             end
-                        else
-                            local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
-                            if rawName and rawScore then
-                                local pVal = State.parseShorthand(rawScore)
-                                if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
-                                    storeEntry(rawName, pVal)
+                        elseif #txt > 0 then
+                            local parentKey = desc.Parent
+                            if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
+                                rowNames[parentKey] = txt
+                            elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                                local pVal = parseScoreLabel(desc)
+                                if pVal then
+                                    rowPowers[parentKey] = pVal
+                                end
+                            else
+                                local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
+                                if rawName and rawScore then
+                                    local pVal = State.parseShorthand(rawScore)
+                                    if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
+                                        storeEntry(rawName, pVal)
+                                    end
                                 end
                             end
                         end
@@ -729,33 +762,44 @@ local function refreshTotalPowerLeaderboard(now)
                     storeEntry(rawName, pVal)
                 end
             end
-            return outMap, outCount
+            return outMap, outCount, isPagedAway
         end
 
-        tpMap, tpCount = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
-        fsMap, fsCount = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
-        btMap, btCount = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
-        ppMap, ppCount = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
+        local tpPaged, fsPaged, btPaged, ppPaged
+        tpMap, tpCount, tpPaged = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
+        fsMap, fsCount, fsPaged = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
+        btMap, btCount, btPaged = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
+        ppMap, ppCount, ppPaged = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
+        powerIntelCache.lastPaged = { tp = tpPaged == true, fs = fsPaged == true, bt = btPaged == true, pp = ppPaged == true }
     end)
     local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
-    if tpCount > 0 or (powerIntelCache.lbCount or 0) == 0 then
+    local paged = type(powerIntelCache.lastPaged) == "table" and powerIntelCache.lastPaged or {}
+    local finalTpCount = powerIntelCache.lbCount or 0
+    local finalFsCount = prevCounts.fs or 0
+    local finalBtCount = prevCounts.bt or 0
+    local finalPpCount = prevCounts.pp or 0
+    if (tpCount > 0 and (not paged.tp or tpCount >= (powerIntelCache.lbCount or 0))) or (powerIntelCache.lbCount or 0) == 0 then
         powerIntelCache.lbMap = tpMap
         powerIntelCache.lbCount = tpCount
+        finalTpCount = tpCount
     end
-    if fsCount > 0 or (prevCounts.fs or 0) == 0 then
+    if (fsCount > 0 and (not paged.fs or fsCount >= (prevCounts.fs or 0))) or (prevCounts.fs or 0) == 0 then
         powerIntelCache.fsMap = fsMap
+        finalFsCount = fsCount
     end
-    if btCount > 0 or (prevCounts.bt or 0) == 0 then
+    if (btCount > 0 and (not paged.bt or btCount >= (prevCounts.bt or 0))) or (prevCounts.bt or 0) == 0 then
         powerIntelCache.btMap = btMap
+        finalBtCount = btCount
     end
-    if ppCount > 0 or (prevCounts.pp or 0) == 0 then
+    if (ppCount > 0 and (not paged.pp or ppCount >= (prevCounts.pp or 0))) or (prevCounts.pp or 0) == 0 then
         powerIntelCache.ppMap = ppMap
+        finalPpCount = ppCount
     end
     powerIntelCache.boardCounts = {
-        tp = powerIntelCache.lbCount or 0,
-        fs = (fsCount > 0) and fsCount or (prevCounts.fs or 0),
-        bt = (btCount > 0) and btCount or (prevCounts.bt or 0),
-        pp = (ppCount > 0) and ppCount or (prevCounts.pp or 0),
+        tp = finalTpCount,
+        fs = finalFsCount,
+        bt = finalBtCount,
+        pp = finalPpCount,
     }
 end
 
@@ -766,6 +810,88 @@ function State.getLeaderboardBoardCounts()
         fs = tonumber(bc.fs) or 0,
         bt = tonumber(bc.bt) or 0,
         pp = tonumber(bc.pp) or 0,
+    }
+end
+
+function State.getPlayerLeaderboardTag(plr)
+    if not plr or typeof(plr) ~= "Instance" then
+        return nil
+    end
+    local okBoard, chatBoard = pcall(function()
+        return plr:GetAttribute("ChatTagBoard")
+    end)
+    local okRank, chatRank = pcall(function()
+        return plr:GetAttribute("ChatTagRank")
+    end)
+    local okWorld, worldRank = pcall(function()
+        return plr:GetAttribute("WorldRank")
+    end)
+    local okVis, tagVis = pcall(function()
+        return plr:GetAttribute("Show_TPLbPos_ChatTag")
+    end)
+    local board = nil
+    local place = nil
+    if okBoard and type(chatBoard) == "string" and #chatBoard > 0 and okRank and type(chatRank) == "number" and chatRank > 0 then
+        board = chatBoard
+        place = math.floor(chatRank)
+    elseif okWorld and type(worldRank) == "number" and worldRank > 0 then
+        board = "TP"
+        place = math.floor(worldRank)
+    end
+    if not place or place < 1 or place > 1000 then
+        return nil
+    end
+    local mod100 = place % 100
+    local mod10 = place % 10
+    local ord = "th"
+    if mod100 < 11 or mod100 > 13 then
+        if mod10 == 1 then
+            ord = "st"
+        elseif mod10 == 2 then
+            ord = "nd"
+        elseif mod10 == 3 then
+            ord = "rd"
+        end
+    end
+    local tierColor = "#B9C8DC"
+    if place <= 10 then
+        tierColor = "#FF0000"
+    elseif place <= 50 then
+        tierColor = "#00FFFF"
+    elseif place <= 100 then
+        tierColor = "#00FF00"
+    elseif place <= 250 then
+        tierColor = "#BE82FF"
+    elseif place <= 500 then
+        tierColor = "#FFA53C"
+    end
+    local labelBoard = (board and #board > 0) and (board .. " ") or ""
+    return {
+        board = board or "TP",
+        place = place,
+        text = "[" .. labelBoard .. tostring(place) .. ord .. "]",
+        tierColor = tierColor,
+        tagVisible = (okVis and tagVis == true) or false,
+    }
+end
+
+function State.getLeaderboardTagSummary()
+    local rankedCount = 0
+    local otherRankedCount = 0
+    local localTag = State.getPlayerLeaderboardTag(Players.LocalPlayer)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local tag = State.getPlayerLeaderboardTag(plr)
+        if tag ~= nil then
+            rankedCount = rankedCount + 1
+            if plr ~= Players.LocalPlayer then
+                otherRankedCount = otherRankedCount + 1
+            end
+        end
+    end
+    return {
+        rankedCount = rankedCount,
+        otherRankedCount = otherRankedCount,
+        localTag = localTag,
     }
 end
 

@@ -61,7 +61,7 @@ def collect_build_info(repo_root: Path) -> dict:
 
     return {
         "app": "SPTS",
-        "version": "v8.1.4",
+        "version": "v8.1.5",
         "commit": commit,
         "builtAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "repo": "vxmpie/Genesis",

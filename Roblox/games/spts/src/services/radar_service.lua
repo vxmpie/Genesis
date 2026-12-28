@@ -52,6 +52,10 @@ function RadarService.getPlayerList()
             if State.getPlayerGuardian(plr) ~= nil then
                 table.insert(tags, "[GUARDED]")
             end
+            local lbTag = State.getPlayerLeaderboardTag(plr)
+            if lbTag and type(lbTag.text) == "string" and #lbTag.text > 0 then
+                table.insert(tags, lbTag.text)
+            end
             if plr:GetAttribute("IsModerator") == true then
                 table.insert(tags, "[MOD]")
             end
@@ -62,6 +66,7 @@ function RadarService.getPlayerList()
                 name = plr.Name,
                 displayName = plr.DisplayName,
                 dist = dist,
+                lbTag = lbTag,
                 label = label,
             })
         end
@@ -170,6 +175,9 @@ function RadarService.inspectPlayer(plr)
 
     local guardianPlr = State.getPlayerGuardian(plr)
     local senseAlpha = State.getPowerSenseAlpha(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local isNonAlly = (not State.isFriendCached(plr, false)) and (not KillLogService.isAllySquadMember(plr))
+    local topRankedThreat = (lbTag ~= nil) and isNonAlly and (not inSafeZone)
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
     if inSafeZone then
@@ -227,6 +235,10 @@ function RadarService.inspectPlayer(plr)
         end
     end
 
+    if topRankedThreat and verdict == "UNKNOWN" and lbTag.place <= 100 then
+        verdict = "HIGH REFLECT / DANGER"
+        verdictColor = "#F87171"
+    end
     return {
         name = plr.Name,
         displayName = plr.DisplayName,
@@ -252,6 +264,8 @@ function RadarService.inspectPlayer(plr)
         guardedBy = guardianPlr and guardianPlr.Name or nil,
         guardianPlayer = guardianPlr,
         powerSenseAlpha = senseAlpha,
+        lbTag = lbTag,
+        topRankedThreat = topRankedThreat,
     }
 end
 
@@ -278,7 +292,15 @@ function RadarService.formatInspectText(plr)
     elseif info.estBT ~= nil and info.estBT > 0 then
         estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
+    local lbTagMarkup = ""
+    if info.lbTag and type(info.lbTag.text) == "string" and #info.lbTag.text > 0 then
+        local lbCol = tostring(info.lbTag.tierColor or "#B9C8DC")
+        lbTagMarkup = string.format(' <font color="%s"><b>%s</b></font>', lbCol, State.escapeRichText(info.lbTag.text))
+    end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
+    if info.topRankedThreat == true then
+        gcTag = gcTag .. " [TOP-1000]"
+    end
     if info.guardedBy then
         gcTag = gcTag .. " [GUARDED: " .. State.escapeRichText(info.guardedBy) .. "]"
     end
@@ -286,11 +308,12 @@ function RadarService.formatInspectText(plr)
         gcTag = gcTag .. " [SENSE]"
     end
     return string.format(
-        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
+        '<font color="%s"><b>%s (%s) - %s</b></font>%s\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
         info.verdictColor,
         State.escapeRichText(info.name),
         State.escapeRichText(info.displayName),
         distStr,
+        lbTagMarkup,
         info.verdictColor,
         State.escapeRichText(info.verdict),
         State.escapeRichText(info.status),

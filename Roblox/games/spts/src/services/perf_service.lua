@@ -28,6 +28,8 @@ local SKILL_DEBRIS_NAMES = {
     ImpactFlash = true,
     Afterimage = true,
     SpecialSkillVFX_Point = true,
+    SphereBurst = true,
+    LaserBeam = true,
 }
 
 local PHASE2_LIMITS = {
@@ -94,6 +96,7 @@ local cpuKillState = {
     disabledPowerSenseGui = nil,
     disabledSkillLooks = {},
     nutcrackerFxConn = nil,
+    prevChatTagSetting = nil,
 }
 
 -- --- Helpers ---
@@ -447,6 +450,23 @@ local function sweepEffectExpiryQueue(now)
         local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
         if nutFx then
             for _, child in ipairs(nutFx:GetChildren()) do
+                local seenAt = cpuKillState.effectFirstSeenAt[child]
+                if seenAt == nil then
+                    cpuKillState.effectFirstSeenAt[child] = now
+                elseif (now - seenAt) >= PHASE2_LIMITS.STALE_EFFECT_TTL_SEC then
+                    pcall(function()
+                        child:Destroy()
+                    end)
+                    cpuKillState.effectFirstSeenAt[child] = nil
+                    nukedCount = nukedCount + 1
+                    cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    count = count + 1
+                end
+            end
+        end
+        local directLooks = Workspace:FindFirstChild("SkillLooks")
+        if directLooks then
+            for _, child in ipairs(directLooks:GetChildren()) do
                 local seenAt = cpuKillState.effectFirstSeenAt[child]
                 if seenAt == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
@@ -1123,6 +1143,22 @@ function PerfService.applyStreamerPrivacy(enabled)
         local cur = type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideNameOnBoards or nil
         if cur ~= privacyApplied then
             State.fireRemote({ "Setting", "HideNameOnBoards", privacyApplied })
+        end
+        local curChatTag = type(data) == "table" and type(data.Settings) == "table" and data.Settings.Show_TPLbPos_ChatTag
+        if curChatTag == nil and LocalPlayer then
+            curChatTag = LocalPlayer:GetAttribute("Show_TPLbPos_ChatTag")
+        end
+        if privacyApplied then
+            cpuKillState.prevChatTagSetting = curChatTag
+            if curChatTag ~= false then
+                State.fireRemote({ "Setting", "Show_TPLbPos_ChatTag", false })
+            end
+        else
+            local restoreVal = cpuKillState.prevChatTagSetting
+            cpuKillState.prevChatTagSetting = nil
+            if restoreVal == true then
+                State.fireRemote({ "Setting", "Show_TPLbPos_ChatTag", true })
+            end
         end
     end)
 
@@ -1837,6 +1873,12 @@ function PerfService.destroy()
         end
         pcall(function()
             StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, true)
+        end)
+        pcall(function()
+            if cpuKillState.prevChatTagSetting == true then
+                State.fireRemote({ "Setting", "Show_TPLbPos_ChatTag", true })
+            end
+            cpuKillState.prevChatTagSetting = nil
         end)
     end
     suppressScreenGuiPopups(false)

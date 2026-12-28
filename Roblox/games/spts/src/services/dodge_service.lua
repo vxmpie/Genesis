@@ -72,6 +72,8 @@ local BLAST_NAME_PATTERNS = {
     "gate",
     "hammer",
     "sword",
+    "energysphere",
+    "sphereburst",
 }
 
 local IGNORED_COSMETIC_VFX = {
@@ -97,6 +99,11 @@ local remoteBindState = {
     nutcrackerConn = nil,
     lastEventLogAt = {},
     lastMobName = "None",
+    lastNpcBeamAt = 0,
+    lastNpcBeamStartPos = nil,
+    lastNpcBeamDir = nil,
+    lastNpcBeamNpc = nil,
+    skillLooksConns = {},
 }
 local trackedProjectiles = {}
 
@@ -317,7 +324,10 @@ function remoteBindState.isSelfSkillEffectName(name)
     end
     if name == "Orb"
         or name == "Sphere"
+        or name == "SphereBurst"
         or name == "VFX"
+        or name == "Look"
+        or name == "SkillLooks"
         or name == "SwordModel"
         or name == "ShockwaveRing"
         or name == "SlashTimeStop"
@@ -338,8 +348,56 @@ function remoteBindState.isSelfSkillEffectName(name)
     then
         return true
     end
+    if string.match(name, "^EnergySphere%d+$") ~= nil then
+        return true
+    end
     return string.sub(name, 1, 14) == "HellfrostReap_"
         or string.sub(name, 1, 11) == "Nutcracker_"
+end
+
+function remoteBindState.isMonsterBeamVfx(obj, part)
+    local objName = obj and tostring(obj.Name or "") or ""
+    local partName = part and tostring(part.Name or "") or ""
+    local objLow = string.lower(objName)
+    local partLow = string.lower(partName)
+    if string.find(objLow, "monsterbeam", 1, true) ~= nil
+        or string.find(partLow, "monsterbeam", 1, true) ~= nil
+        or objName == "LaserBeam"
+        or partName == "LaserBeam"
+    then
+        return true, remoteBindState.lastNpcBeamNpc
+    end
+    local isLookObj = (objName == "Look") or (partName == "Look")
+    if not isLookObj and obj and obj.Parent and obj.Parent.Name == "SkillLooks" then
+        isLookObj = true
+    end
+    if not isLookObj then
+        return false, nil
+    end
+    if (os.clock() - (tonumber(remoteBindState.lastNpcBeamAt) or 0)) > 0.60 then
+        return false, nil
+    end
+    local startPos = remoteBindState.lastNpcBeamStartPos
+    local vfxPos = (part and part.Position) or (obj and getInstancePos(obj)) or nil
+    if typeof(startPos) == "Vector3" and typeof(vfxPos) == "Vector3" then
+        local delta = vfxPos - startPos
+        local distStart = delta.Magnitude
+        if distStart <= 45 then
+            return true, remoteBindState.lastNpcBeamNpc
+        end
+        local dir = remoteBindState.lastNpcBeamDir
+        if typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
+            local proj = delta:Dot(dir)
+            if proj >= -10 and proj <= 350 then
+                local closest = startPos + dir * math.max(0, proj)
+                if (vfxPos - closest).Magnitude <= 24 then
+                    return true, remoteBindState.lastNpcBeamNpc
+                end
+            end
+        end
+        return false, nil
+    end
+    return true, remoteBindState.lastNpcBeamNpc
 end
 
 local function isNearLiveMob(pos, maxDist)
@@ -970,6 +1028,40 @@ local function hookEffectsFolder(effects)
         if IGNORED_COSMETIC_VFX[obj.Name] then
             return
         end
+        if obj.Name == "SkillLooks" and obj:IsA("Folder") then
+            if not remoteBindState.skillLooksConns[obj] then
+                remoteBindState.skillLooksConns[obj] = obj.ChildAdded:Connect(function(sub)
+                    if not sub or not sub.Parent then
+                        return
+                    end
+                    local subPart = sub:IsA("BasePart") and sub or sub:FindFirstChildWhichIsA("BasePart", true)
+                    local isBeam, beamMob = remoteBindState.isMonsterBeamVfx(sub, subPart)
+                    if isBeam then
+                        if beamMob and isZeroDamageMob(beamMob) then
+                            return
+                        end
+                        if subPart then
+                            table.insert(trackedProjectiles, {
+                                obj = sub,
+                                part = subPart,
+                                bv = false,
+                                lv = false,
+                                prevPos = subPart.Position,
+                                initSizeMag = subPart.Size.Magnitude,
+                                bornAt = os.clock(),
+                                fromMob = true,
+                                mobPos = beamMob and getInstancePos(beamMob) or nil,
+                                mobModel = beamMob,
+                                triggered = false,
+                            })
+                            ensureHeartbeat()
+                        end
+                    end
+                end)
+                table.insert(connections, remoteBindState.skillLooksConns[obj])
+            end
+            return
+        end
         local myHrp = State.getHRP()
         if not myHrp then
             return
@@ -990,6 +1082,29 @@ local function hookEffectsFolder(effects)
         end
         local distToMe = (part.Position - myHrp.Position).Magnitude
         local now = os.clock()
+        local isMobBeamVfx, beamMobModel = remoteBindState.isMonsterBeamVfx(obj, part)
+        if isMobBeamVfx then
+            local nearBeamMob, nearBeamMobPos, nearBeamMobModel = isNearLiveMob(part.Position, 24)
+            local ownerMob = beamMobModel or nearBeamMobModel
+            if ownerMob and isZeroDamageMob(ownerMob) then
+                return
+            end
+            table.insert(trackedProjectiles, {
+                obj = obj,
+                part = part,
+                bv = false,
+                lv = false,
+                prevPos = part.Position,
+                initSizeMag = part.Size.Magnitude,
+                bornAt = now,
+                fromMob = true,
+                mobPos = nearBeamMob and nearBeamMobPos or (ownerMob and getInstancePos(ownerMob) or nil),
+                mobModel = ownerMob,
+                triggered = false,
+            })
+            ensureHeartbeat()
+            return
+        end
         local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
         local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
         local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
@@ -1061,6 +1176,10 @@ local function handleRemoteClientEvent(...)
         local startPos = data.startPosition
         local dir = data.direction
         local maxDist = tonumber(data.maxDistance) or 60
+        remoteBindState.lastNpcBeamAt = os.clock()
+        remoteBindState.lastNpcBeamStartPos = typeof(startPos) == "Vector3" and startPos or nil
+        remoteBindState.lastNpcBeamDir = (typeof(dir) == "Vector3" and dir.Magnitude > 0.01) and dir.Unit or nil
+        remoteBindState.lastNpcBeamNpc = typeof(data.npc) == "Instance" and data.npc or nil
         if typeof(startPos) == "Vector3" and typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
             local seg = dir.Unit * maxDist
             local lenSq = seg:Dot(seg)
@@ -1764,6 +1883,11 @@ function DodgeService.destroy()
     end
     remoteBindState.remote = nil
     remoteBindState.lastMobName = "None"
+    remoteBindState.lastNpcBeamAt = 0
+    remoteBindState.lastNpcBeamStartPos = nil
+    remoteBindState.lastNpcBeamDir = nil
+    remoteBindState.lastNpcBeamNpc = nil
+    remoteBindState.skillLooksConns = {}
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0

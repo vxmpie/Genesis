@@ -487,7 +487,12 @@ function TabCommand.resolveNextBestAction(snap)
             return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
         end
     end
-    if type(s.goalLabel) == "string" and #s.goalLabel > 0 and s.goalLabel ~= "Quest Goals Met" then
+    if type(s.goalLabel) == "string"
+        and #s.goalLabel > 0
+        and s.goalLabel ~= "Quest Goals Met"
+        and not string.find(s.goalLabel, "ETA-Filtered", 1, true)
+        and s.goalLabel ~= "ETA Error"
+    then
         return tostring(s.goalLabel), string.format("%.0f%% | ETA %s", tonumber(s.progressPct) or 0, tostring(s.etaText or "?")), "gold"
     end
     return "Farm " .. tostring(s.activeStat or "Best"), tostring(s.rateText or "Active"), "active"
