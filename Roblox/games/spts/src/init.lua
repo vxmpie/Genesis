@@ -122,7 +122,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.2 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.3 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()

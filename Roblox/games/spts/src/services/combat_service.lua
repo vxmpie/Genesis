@@ -661,6 +661,8 @@ local function maintainCombatDumbbell()
         TrainService.ensureCombatDumbbellNonBlocking()
         if State.isDumbbellMobSync == true then
             TrainService.syncActiveTrainMetadata("FS", nil)
+        elseif Config.get("cb_hold_dumbbell") == true and TrainService.hasUnlockedDumbbell() == true then
+            State.setActiveTrainStats("FS", nil, "combat_dumbbell", nil)
         end
     else
         TrainService.unequipDumbbellIfNeeded(false)
@@ -4473,7 +4475,18 @@ function v3State.trySameTickPreWarp(zone, liveMobs, now)
         targetCf = CFrame.new(v3State.getSkySiegeOrbitPos(nextZone.position, now, perchAlt))
     else
         local hoverH = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
-        targetCf = CFrame.new(nextZone.position + Vector3.new(0, hoverH, 0))
+        local standPos = nextZone.position + Vector3.new(0, hoverH, 0)
+        local hz = getUnsafeNeighborHazards(nextZone)
+        if hz and hz.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
+            local hazDir = getNearestHazardDir(nextZone.position, hz) or hz.nearestVec
+            if hazDir then
+                local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
+                if away.Magnitude > 0.05 then
+                    standPos = standPos + (away.Unit * 20)
+                end
+            end
+        end
+        targetCf = CFrame.new(standPos)
     end
     if type(Movement.clampToWorldBounds) == "function" then
         targetCf = Movement.clampToWorldBounds(targetCf)
@@ -5158,7 +5171,7 @@ function CombatService.step()
         else
             v3State.skySiegeActive = false
             v3State.skySiegeZoneId = nil
-            positionNearTarget(zone.position, nil, waitStance)
+            positionNearTarget(zone.position, nil, waitStance, getUnsafeNeighborHazards(zone))
         end
         State.setCurrentZone(zone.label)
         State.setCombatTarget("Blitz Wait (Dumbbell FS)")
@@ -5378,7 +5391,18 @@ function CombatService.step()
                 wakeCf = CFrame.new(v3State.getSkySiegeOrbitPos(zone.position, os.clock(), wakePerchAlt))
             else
                 local wakeHover = math.clamp(tonumber(Config.get("cb_hover_height")) or 26, 18, 48)
-                wakeCf = CFrame.new(zone.position + Vector3.new(0, wakeHover, 0))
+                local wakeStandPos = zone.position + Vector3.new(0, wakeHover, 0)
+                local hz = getUnsafeNeighborHazards(zone)
+                if hz and hz.hasHazard and Config.get("cb_avoid_unsafe_neighbor") == true then
+                    local hazDir = getNearestHazardDir(zone.position, hz) or hz.nearestVec
+                    if hazDir then
+                        local away = Vector3.new(-hazDir.X, 0, -hazDir.Z)
+                        if away.Magnitude > 0.05 then
+                            wakeStandPos = wakeStandPos + (away.Unit * 20)
+                        end
+                    end
+                end
+                wakeCf = CFrame.new(wakeStandPos)
             end
             if type(Movement.clampToWorldBounds) == "function" then
                 wakeCf = Movement.clampToWorldBounds(wakeCf)

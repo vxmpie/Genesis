@@ -1923,7 +1923,10 @@ function TrainService.syncActiveTrainMetadata(primaryStat, dualStat)
     local _, reason = TrainService.resolveTargetStat()
     local longTermStat = nil
     if reason == "priority_daily" or reason == "priority_weekly" then
-        longTermStat = QuestService.getUnderlyingLongTermStat()
+        local ltStat, isRealQuest = QuestService.getUnderlyingLongTermStat()
+        if isRealQuest == true then
+            longTermStat = ltStat
+        end
     end
     State.setActiveTrainStats(primaryStat, dualStat, reason, longTermStat)
 end
@@ -4757,7 +4760,10 @@ function TrainService.step()
 
     local longTermStat = nil
     if reason == "priority_daily" or reason == "priority_weekly" then
-        longTermStat = QuestService.getUnderlyingLongTermStat()
+        local ltStat, isRealQuest = QuestService.getUnderlyingLongTermStat()
+        if isRealQuest == true then
+            longTermStat = ltStat
+        end
     end
 
     if stat == "FS" then

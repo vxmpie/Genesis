@@ -77,16 +77,16 @@ local function resolveLongTermFallback()
     if trMode == "Quest Priority Auto" or trMode == "Main Quest Auto" or trMode == "Main Quest Only" then
         local okQ, qSvc = pcall(require, "services/quest_service")
         if okQ and type(qSvc) == "table" and type(qSvc.getUnderlyingLongTermStat) == "function" then
-            local okStat, qStat = pcall(qSvc.getUnderlyingLongTermStat)
+            local okStat, qStat, isRealQuest = pcall(qSvc.getUnderlyingLongTermStat)
             if okStat and VALID_STAT_SET[qStat] then
-                return qStat
+                return qStat, (isRealQuest == true)
             end
         end
     end
     if VALID_STAT_SET[State.lastLongTermTrainStat] then
-        return State.lastLongTermTrainStat
+        return State.lastLongTermTrainStat, true
     end
-    return nil
+    return nil, false
 end
 
 -- --- Inspection ---
@@ -127,12 +127,13 @@ function UpgradeService.getAllowedStats()
         local seen = {}
         local whitelist = getPriorityWhitelist()
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        local longTermIsQuest = VALID_STAT_SET[longTerm] == true
         if not VALID_STAT_SET[longTerm] then
-            longTerm = resolveLongTermFallback()
+            longTerm, longTermIsQuest = resolveLongTermFallback()
         end
         local syncLabel = "Idle->Priority"
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
-        if isShortQuest and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
+        if isShortQuest and longTermIsQuest == true and VALID_STAT_SET[longTerm] and whitelist[longTerm] and longTerm ~= primary then
             local ltPrice = UpgradeService.getUpgradeInfo(longTerm)
             if ltPrice > 0 then
                 seen[longTerm] = true
@@ -190,13 +191,15 @@ function UpgradeService.getAllowedStats()
     if buyMode == "Smart ROI (Min ETA)" then
         local seen = {}
         local primary, dual, trainReason, longTerm = State.getRecentTrainStats(20)
+        local longTermIsQuest = VALID_STAT_SET[longTerm] == true
         if not VALID_STAT_SET[longTerm] then
-            longTerm = resolveLongTermFallback()
+            longTerm, longTermIsQuest = resolveLongTermFallback()
         end
         local isShortQuest = (trainReason == "priority_daily" or trainReason == "priority_weekly")
-        local anchorPrimary = (isShortQuest and VALID_STAT_SET[longTerm]) and longTerm or primary
+        local divertShortQuest = isShortQuest and longTermIsQuest == true and VALID_STAT_SET[longTerm] and longTerm ~= primary
+        local anchorPrimary = divertShortQuest and longTerm or primary
         local syncLabel = "ROI"
-        if isShortQuest and VALID_STAT_SET[longTerm] and longTerm ~= primary and syncLabel == "ROI" then
+        if divertShortQuest and syncLabel == "ROI" then
             syncLabel = string.format("%s(ShortQ)->%s", tostring(primary or "?"), longTerm)
         end
         if (not VALID_STAT_SET[primary]) and VALID_STAT_SET[longTerm] and syncLabel == "ROI" then
@@ -257,7 +260,9 @@ function UpgradeService.getAllowedStats()
                     local activeTier = 0
                     if code == anchorPrimary or code == dual then
                         activeTier = 2
-                    elseif code == longTerm then
+                    elseif (longTermIsQuest == true or not VALID_STAT_SET[primary]) and code == longTerm then
+                        activeTier = 1
+                    elseif divertShortQuest and code == primary and (code == "FS" or code == "BT" or code == "PP") then
                         activeTier = 1
                     end
                     local activeBoost = 1.0
@@ -265,8 +270,10 @@ function UpgradeService.getAllowedStats()
                         activeBoost = 4.0
                     elseif code == dual then
                         activeBoost = 3.0
-                    elseif code == longTerm then
+                    elseif (longTermIsQuest == true or not VALID_STAT_SET[primary]) and code == longTerm then
                         activeBoost = 2.5
+                    elseif divertShortQuest and code == primary and (code == "FS" or code == "BT" or code == "PP") then
+                        activeBoost = 2.0
                     end
                     local bpBoost = 1.0
                     local bp = (type(Registry.getNextTrainingBreakpoint) == "function")

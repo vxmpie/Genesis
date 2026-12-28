@@ -1014,12 +1014,12 @@ function QuestService.getUnderlyingLongTermStat()
             local targets = (bucket == "Main") and QuestService.getMainQuestTargets() or QuestService.getSpecialQuestTargets()
             for _, t in ipairs(targets) do
                 if t.eligible == true and type(t.statCode) == "string" and #t.statCode > 0 and t.statCode ~= "MS" and t.statCode ~= "JF" then
-                    return t.statCode
+                    return t.statCode, true
                 end
             end
         end
     end
-    return tostring(Config.get("tr_fallback_stat") or "PP")
+    return tostring(Config.get("tr_fallback_stat") or "PP"), false
 end
 
 function QuestService.getSpecialQuestTargets()
