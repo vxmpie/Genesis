@@ -18,11 +18,24 @@ local TabProgression = {}
 function TabProgression.formatQuestPriorityRichText()
     local nextTarget = QuestService.getNextPrioritizedTarget()
     if not nextTarget then
+        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+        local skipped = (okSum and type(sum) == "table" and tonumber(sum.totalSkipped)) or 0
+        if skipped > 0 then
+            local dSkip = tonumber(sum.dailySkipped) or 0
+            local wSkip = tonumber(sum.weeklySkipped) or 0
+            return string.format(
+                '<font color="#F5B82E"><b>Quest Priority Router</b></font>\nActive Target: Fallback (ETA Filter skipped D:%d / W:%d)',
+                dSkip,
+                wSkip
+            )
+        end
         return '<font color="#34D399"><b>Quest Priority Router</b></font>\nActive Target: All eligible quests complete'
     end
     local okEta, eta = pcall(QuestService.getActiveTrainingEta)
     local line = "Quest Goal: Active"
-    if okEta and type(eta) == "table" and eta.stat then
+    if not okEta then
+        line = "Goal: ETA unavailable (" .. Theme.escapeRichText(tostring(eta)) .. ")"
+    elseif type(eta) == "table" and eta.stat then
         local rateHr = (tonumber(eta.ratePerSec) or 0) * 3600
         line = string.format(
             "Goal: %s %s / %s | %s/h | ETA: %s",
@@ -158,7 +171,8 @@ end
 
 function TabProgression.formatRankProgressRichText()
     local s = State.getAllStats()
-    local aliveMin = math.floor((tonumber(s.AliveTime) or 0) / 60)
+    local aliveMin = math.max(0, math.floor(tonumber(s.AliveTime) or 0))
+    local aliveTxt = State.formatDuration(aliveMin * 60) .. string.format(" (%dm)", aliveMin)
     local sq = State.getSquadPointsInfo()
     local squadExtra = ""
     local okGang, gStr = pcall(function()
@@ -198,13 +212,13 @@ function TabProgression.formatRankProgressRichText()
         gLine = string.format("Guardian: %s | %s | PowerSense: %s", m1, m2, psTag)
     end
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %s | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
         Theme.escapeRichText(s.Rank),
         State.getRankNumber(),
         rankTokMin > 0 and State.formatNumber(rankTokMin) or "N/A",
         Theme.escapeRichText(repBonus.text or "None"),
         Theme.escapeRichText(gLine),
-        aliveMin,
+        Theme.escapeRichText(aliveTxt),
         State.formatNumber(s.TP),
         Theme.escapeRichText(sq.gangName),
         Theme.escapeRichText(squadExtra),

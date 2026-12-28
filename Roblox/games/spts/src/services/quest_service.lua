@@ -974,6 +974,38 @@ function QuestService.getWeeklyQuestTargets()
     return collectPeriodicTargets("Weekly", "WeeklyQuest")
 end
 
+function QuestService.getPeriodicFilterSummary()
+    local daily = collectPeriodicTargets("Daily", "DailyQuest")
+    local weekly = collectPeriodicTargets("Weekly", "WeeklyQuest")
+    local dailyEligible, dailySkipped = 0, 0
+    local weeklyEligible, weeklySkipped = 0, 0
+    for _, row in ipairs(daily) do
+        if type(row) == "table" then
+            if row.eligible == true then
+                dailyEligible = dailyEligible + 1
+            elseif row.infeasible == true then
+                dailySkipped = dailySkipped + 1
+            end
+        end
+    end
+    for _, row in ipairs(weekly) do
+        if type(row) == "table" then
+            if row.eligible == true then
+                weeklyEligible = weeklyEligible + 1
+            elseif row.infeasible == true then
+                weeklySkipped = weeklySkipped + 1
+            end
+        end
+    end
+    return {
+        dailyEligible = dailyEligible,
+        dailySkipped = dailySkipped,
+        weeklyEligible = weeklyEligible,
+        weeklySkipped = weeklySkipped,
+        totalSkipped = dailySkipped + weeklySkipped,
+    }
+end
+
 function QuestService.getMainQuestTargets()
     local out = {}
     local curNo = State.getStat("MainQuestNo")
@@ -1192,9 +1224,10 @@ function QuestService.getActiveTrainingEta(activeStat)
     end
     local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
     local ratePerSec = tonumber(State.getRollingRatePerSec(statCode)) or 0
-    local estRate = (type(Registry.estimateStatRatePerSec) == "function")
-        and (tonumber(select(1, Registry.estimateStatRatePerSec(statCode))) or 0)
+    local rawEstRate = (type(Registry.estimateStatRatePerSec) == "function")
+        and Registry.estimateStatRatePerSec(statCode)
         or 0
+    local estRate = tonumber(rawEstRate) or 0
     if ratePerSec <= 0 or (estRate > 0 and ((State.activeTrainStat ~= statCode and State.activeTrainDualStat ~= statCode) or ratePerSec < estRate * 0.25)) then
         ratePerSec = math.max(ratePerSec, estRate)
     end

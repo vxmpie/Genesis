@@ -1827,7 +1827,20 @@ function UniversalDumper.runFullDump(onStatus, opts)
 
         local diffData = nil
         local changedScriptsPath = nil
-        if type(prevSig) == "table" then
+        local existingDiffPath = dumpDir .. "/UpdateDiff.json"
+        local existingChangedPath = dumpDir .. "/ChangedScripts.json"
+        local hasExistingDiff = false
+        local hasExistingChanged = false
+        if type(isfile) == "function" then
+            local okEx, ex = pcall(isfile, existingDiffPath)
+            hasExistingDiff = okEx and ex == true
+            local okCh, exCh = pcall(isfile, existingChangedPath)
+            hasExistingChanged = okCh and exCh == true
+        end
+        local curVer = tonumber(info.placeVersion) or 0
+        local effectivePrevVer = prevVer or (type(prevSig) == "table" and tonumber(prevSig.placeVersion)) or nil
+        local preserveExistingDiff = (effectivePrevVer == curVer) and hasExistingDiff
+        if not preserveExistingDiff and type(prevSig) == "table" then
             diffData = computeUpdateDiff(prevSig, signature)
             diffSummaryOut = diffData.summaryCounts
         end
@@ -1835,8 +1848,10 @@ function UniversalDumper.runFullDump(onStatus, opts)
         report("Writing Signature & diff files to " .. dumpDir .. "...")
         saveJson(dumpDir .. "/Signature.json", signature)
         signature = nil
-        if diffData then
-            saveJson(dumpDir .. "/UpdateDiff.json", diffData)
+        if preserveExistingDiff then
+            changedScriptsPath = hasExistingChanged and existingChangedPath or nil
+        elseif diffData then
+            saveJson(existingDiffPath, diffData)
             local scriptByPath = {}
             for _, scr in ipairs(decompileData.scripts or {}) do
                 if type(scr) == "table" and scr.path then
@@ -1869,7 +1884,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 end
             end
             if #addedOut > 0 or #changedOut > 0 then
-                changedScriptsPath = dumpDir .. "/ChangedScripts.json"
+                changedScriptsPath = existingChangedPath
                 saveJson(changedScriptsPath, {
                     prevVersion = diffData.prevVersion,
                     newVersion = diffData.newVersion,
@@ -1916,7 +1931,7 @@ function UniversalDumper.runFullDump(onStatus, opts)
                 Decompile = dumpDir .. "/Decompile.json",
                 AttributesAndValues = dumpDir .. "/AttributesAndValues.json",
                 Signature = dumpDir .. "/Signature.json",
-                UpdateDiff = diffData and (dumpDir .. "/UpdateDiff.json") or nil,
+                UpdateDiff = (diffData or preserveExistingDiff) and existingDiffPath or nil,
                 ChangedScripts = changedScriptsPath,
                 RemoteSpy = dumpDir .. "/RemoteSpy.json",
             },

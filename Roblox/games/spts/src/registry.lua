@@ -2490,7 +2490,9 @@ function Registry.estimateStatRatePerSec(statCode)
             bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
         end
         local cadence = 1.0
-        if stat == "MS" then
+        if stat == "BT" then
+            cadence = 0.82
+        elseif stat == "MS" then
             cadence = useAfkPad and 0.65 or 0.50
         elseif stat == "JF" then
             cadence = useAfkPad and 1.50 or 0.50
@@ -2500,7 +2502,7 @@ function Registry.estimateStatRatePerSec(statCode)
         cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end
     local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
-    if rolling >= estRate then
+    if rolling > 0 and rolling >= (estRate * 0.20) then
         return rolling, "rolling"
     end
     return estRate, "estimated"

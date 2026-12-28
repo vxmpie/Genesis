@@ -1402,15 +1402,20 @@ function State.getNextRankReqs()
     if type(rankInfo) ~= "table" then
         return nil
     end
-    local entry = rankInfo[nextNum] or rankInfo[tostring(nextNum)]
-    if type(entry) ~= "table" then
+    local curEntry = rankInfo[rankNum] or rankInfo[tostring(rankNum)]
+    local nextEntry = rankInfo[nextNum] or rankInfo[tostring(nextNum)]
+    if type(nextEntry) ~= "table" then
         return nil
     end
+    local reqTbl = (type(curEntry) == "table" and type(curEntry.NextRankReq) == "table" and curEntry.NextRankReq)
+        or (type(nextEntry.NextRankReq) == "table" and nextEntry.NextRankReq)
+        or nextEntry.Req
+        or nextEntry
     return {
         nextRankNum = nextNum,
-        nickname = tostring(entry.Nickname or ("Rank #" .. tostring(nextNum))),
-        req = entry.Req or entry,
-        raw = entry,
+        nickname = tostring(nextEntry.Nickname or ("Rank #" .. tostring(nextNum))),
+        req = reqTbl,
+        raw = nextEntry,
     }
 end
 
@@ -2136,6 +2141,10 @@ function State.getRollingRatePerSec(statCode, strictRolling)
         return perHour / 3600
     end
     return 0
+end
+
+function State.getSteadyTokenBurstCap()
+    return STEADY_TOKEN_BURST_CAP
 end
 
 function State.getSteadyTokenRatePerSec()

@@ -264,7 +264,7 @@ local function buildStanceSkillsSubTab(ctx, box)
 
     Theme.addToggle(box, "cb_use_punch_fallback", "Punch Dip-In Fallback", "Dip in to punch if ranged skills are locked or on cooldown")
     Theme.addToggle(box, "cb_use_killing_intent", "Auto Killing Intent (PvE)", "Disables Invisibility while active; defeats monsters within 30 studs when PP > 1,000x zone PP (auto-suppresses when a Stealth visual witness is within radius)")
-    Theme.addToggle(box, "cb_auto_max_skill_lvl", "Auto Max Skill LVL", "When Skill_LVL_Selector_Pass is owned, step BulletPunch (6), SpherePunch (10), and SoulAttack (10) up automatically")
+    Theme.addToggle(box, "cb_auto_max_skill_lvl", "Auto Max Skill LVL", "Automatically level up BulletPunch (10), SpherePunch (21), and SoulAttack (20) to max unlocked tier if you own Skill LVL Selector pass")
     Theme.addToggle(box, "cb_hold_dumbbell", "Hold Dumbbell While Farming", "Equip your best Dumbbell (FS) while casting AoE skills on mobs, and lift at Dumbbell Fallback Spot during respawns or HP retreat")
     Theme.addToggle(box, "cb_predictive_combat", "Predictive Combat (0.65s Soft-Dead)", "Parallel cooldown target splitting with 0.65s Soft-Dead Lock on guaranteed 1-shot casts")
 

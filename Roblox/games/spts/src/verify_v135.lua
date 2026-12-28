@@ -468,7 +468,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.3"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.4"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -542,6 +542,18 @@ local function buildSummaryChecks(report)
     if type(report.v810) == "table" then
         record("universalAlive", report.v810.universalAlive == true, report.v810.universalAlive)
     end
+    local activeReason = tostring(report.phase3 and report.phase3.activeTrainReason or "")
+    local isQuestPriorityReason = (activeReason == "priority_daily"
+        or activeReason == "priority_weekly"
+        or activeReason == "priority_main"
+        or activeReason == "priority_special")
+    local activeGoalObj = (type(pwAudit.activeGoal) == "table" and pwAudit.activeGoal) or nil
+    local etaAliveOk = (not isQuestPriorityReason)
+        or (activeGoalObj ~= nil and type(activeGoalObj.etaText) == "string" and #activeGoalObj.etaText > 0)
+    record("activeQuestEtaAlive", etaAliveOk, {
+        activeTrainReason = activeReason,
+        etaText = activeGoalObj and activeGoalObj.etaText or nil,
+    })
 
     return checks, passed, failed
 end
@@ -1118,7 +1130,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.3 already running", nil
+        return false, "Verify v8.1.4 already running", nil
     end
     verifyState.running = true
 
@@ -1138,7 +1150,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.3",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.4",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1283,8 +1295,10 @@ function VerifyV135.run(services)
         end
         local v138Audit = {
             skillTops = safeCall(Registry.getSkillTops),
-            steadyTokenBurstCap = 25000,
+            steadyTokenBurstCap = safeCall(State.getSteadyTokenBurstCap) or 0,
             rankTokenPerMin = safeCall(State.getRankTokenPerMin),
+            nextRankReqs = safeCall(State.getNextRankReqs),
+            periodicFilter = safeCall(questSvc and questSvc.getPeriodicFilterSummary),
             repBonus = safeCall(State.getReputationBonusInfo),
             dailyTargets = tostring(dailyElig) .. " / " .. tostring(dailySkip),
             dailyEligible = dailyElig,
@@ -1363,20 +1377,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.3: %d/%d passed (%d failed)%s",
+            "Verify v8.1.4: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V813", summary)
+        Watcher.recordAction("VERIFY_V814", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.3 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V813_ERR", errMsg)
+        local errMsg = "Verify v8.1.4 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V814_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

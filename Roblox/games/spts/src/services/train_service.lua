@@ -91,6 +91,7 @@ local tsState = {
     lastFlyExitAt = 0,
     lastSptsTimerResetAt = 0,
     lastRejoinBlockLogAt = 0,
+    rejoinBlockSuppressedCount = 0,
     lastWarpLogAt = 0,
     lastWarpStatKey = "",
     lastCrowdScanAt = 0,
@@ -1479,10 +1480,7 @@ function TrainService.stepAutoMaxSkillLevel()
                         sl.stale[skillName] = nextStale
                         sl.lastFireAt = now
                         sl.lastLv[skillName] = curLv
-                        local ok = State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
-                        if ok then
-                            Watcher.recordAction("SKILL", string.format("Auto Skill LVL: %s %d -> %d (max %d)", skillName, curLv, math.min(maxLv, curLv + 1), maxLv))
-                        end
+                        State.fireRemote({ "ChangeSkillLVL_Request", skillName, "Next" })
                         return true
                     end
                 else
@@ -1840,8 +1838,8 @@ function TrainService.getNextRankETA()
     end
     if aliveReq > 0 then
         local curAlive = State.getStat("AliveTime")
-        local remMin = math.max(0, math.ceil((aliveReq - curAlive) / 60))
-        table.insert(parts, remMin <= 0 and "AliveTime Done" or ("Alive ~" .. tostring(remMin) .. "m"))
+        local remMin = math.max(0, math.ceil(aliveReq - curAlive))
+        table.insert(parts, remMin <= 0 and "AliveTime Done" or ("Alive ~" .. State.formatDuration(remMin * 60)))
     end
     return string.format("Next Rank (%s): %s", nextRank.nickname, #parts > 0 and table.concat(parts, " | ") or "Ready")
 end
@@ -3939,9 +3937,14 @@ local function ensureRejoinBlocker()
         end,
         onBlocked = function()
             local now = os.clock()
-            if (now - tsState.lastRejoinBlockLogAt) >= 30 then
+            if (now - tsState.lastRejoinBlockLogAt) >= 600 then
+                local sup = tsState.rejoinBlockSuppressedCount or 0
                 tsState.lastRejoinBlockLogAt = now
-                Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request")
+                tsState.rejoinBlockSuppressedCount = 0
+                local suffix = sup > 0 and string.format(" (x%d suppressed)", sup) or ""
+                Watcher.recordAction("AFK", "Blocked SPTS 15m Rejoin_Request" .. suffix)
+            else
+                tsState.rejoinBlockSuppressedCount = (tsState.rejoinBlockSuppressedCount or 0) + 1
             end
         end,
     }
@@ -4819,6 +4822,7 @@ function TrainService.destroy()
     hopShieldUntil = 0
     State.isHopShieldActive = false
     tsState.lastWeightFireAt = 0
+    tsState.rejoinBlockSuppressedCount = 0
     lastConcurrentMsJfAt = 0
     rejoinBlockerInstalled = false
     cachedResetTimerConn = nil

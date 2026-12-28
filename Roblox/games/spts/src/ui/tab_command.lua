@@ -286,6 +286,7 @@ function TabCommand.getLiveGoalSnapshot()
         okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
     end
     snap.eta = (okEta and type(eta) == "table") and eta or nil
+    snap.etaError = (not okEta) and tostring(eta) or nil
     local roiEta = snap.eta
     if roiStat ~= activeStat then
         local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
@@ -331,18 +332,47 @@ function TabCommand.getLiveGoalSnapshot()
         snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
         snap.barColor = "gold"
         snap.metricKey = "quest_extra:" .. snap.goalLabel
+    elseif not okEta then
+        local statKey = tostring(activeStat or "FS")
+        local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
+        local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
+        snap.progressPct = 0
+        snap.goalLabel = "ETA Error"
+        snap.etaText = "ETA Error"
+        snap.valText = "ETA Error"
+        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+        snap.sampleVal = rateHr
+        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+        snap.metricKey = "eta_error:" .. statKey
+        snap.barColor = "danger"
     else
         local statKey = tostring(activeStat or "FS")
         local rateSec = tonumber(State.getRollingRatePerSec(statKey)) or 0
         local rateHr = (Theme.isFiniteNum(rateSec) and rateSec > 0) and (rateSec * 3600) or 0
-        snap.progressPct = 100
-        snap.goalLabel = "Quest Goals Met"
-        snap.valText = statKey .. " Fallback"
-        snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
-        snap.sampleVal = rateHr
-        snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
-        snap.metricKey = "fallback:" .. statKey
-        snap.barColor = "active"
+        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+        local skipped = (okSum and type(sum) == "table" and tonumber(sum.totalSkipped)) or 0
+        if skipped > 0 then
+            local fallbackStat = tostring(Config.get("tr_fallback_stat") or statKey)
+            local dSkip = tonumber(sum.dailySkipped) or 0
+            local wSkip = tonumber(sum.weeklySkipped) or 0
+            snap.progressPct = 100
+            snap.goalLabel = "ETA-Filtered -> " .. fallbackStat .. " Fallback"
+            snap.valText = string.format("Skipped D:%d / W:%d", dSkip, wSkip)
+            snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+            snap.sampleVal = rateHr
+            snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+            snap.metricKey = "filtered_fallback:" .. statKey
+            snap.barColor = "gold"
+        else
+            snap.progressPct = 100
+            snap.goalLabel = "Quest Goals Met"
+            snap.valText = statKey .. " Fallback"
+            snap.rateText = string.format("%s +%s/hr", statKey, State.formatNumber(rateHr))
+            snap.sampleVal = rateHr
+            snap.readout = string.format("+%s/hr", State.formatNumber(rateHr))
+            snap.metricKey = "fallback:" .. statKey
+            snap.barColor = "active"
+        end
     end
     return snap
 end
@@ -509,8 +539,10 @@ end
 
 function TabCommand.formatQuestEtaRichText(sharedSnap)
     local eta = nil
+    local etaErr = nil
     if type(sharedSnap) == "table" and sharedSnap.roiLoaded == true then
         eta = sharedSnap.eta
+        etaErr = sharedSnap.etaError
     else
         local activeStat = (type(sharedSnap) == "table" and sharedSnap.activeStat) or select(1, TrainService.resolveTargetStat())
         local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
@@ -518,7 +550,11 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
             eta = zpEta
         else
             local okEta, fetchedEta = pcall(QuestService.getActiveTrainingEta, activeStat)
-            eta = (okEta and type(fetchedEta) == "table") and fetchedEta or nil
+            if okEta then
+                eta = (type(fetchedEta) == "table") and fetchedEta or nil
+            else
+                etaErr = tostring(fetchedEta)
+            end
         end
     end
     local lines = {}
@@ -565,8 +601,24 @@ function TabCommand.formatQuestEtaRichText(sharedSnap)
             table.insert(lines, string.format('<font color="#60A5FA"><b>%s</b></font>', qLabel))
             table.insert(lines, string.format('<font color="#F5B82E"><b>Goal: %s</b></font>', Theme.escapeRichText(eta.etaText or "Mob Kills")))
         end
+    elseif etaErr then
+        table.insert(lines, string.format('<font color="#F87171"><b>ETA Error: %s</b></font>', Theme.escapeRichText(etaErr)))
     else
-        table.insert(lines, '<font color="#34D399"><b>All prioritized quest goals met</b></font>')
+        local okSum, sum = pcall(QuestService.getPeriodicFilterSummary)
+        local skipped = (okSum and type(sum) == "table" and tonumber(sum.totalSkipped)) or 0
+        if skipped > 0 then
+            local fallbackStat = tostring(Config.get("tr_fallback_stat") or "PP")
+            local dSkip = tonumber(sum.dailySkipped) or 0
+            local wSkip = tonumber(sum.weeklySkipped) or 0
+            table.insert(lines, string.format(
+                '<font color="#F5B82E"><b>ETA-Filtered -&gt; %s Fallback (D:%d / W:%d skipped)</b></font>',
+                Theme.escapeRichText(fallbackStat),
+                dSkip,
+                wSkip
+            ))
+        else
+            table.insert(lines, '<font color="#34D399"><b>All prioritized quest goals met</b></font>')
+        end
     end
 
     local okReady, isReady = pcall(QuestService.isMainQuestReady)
