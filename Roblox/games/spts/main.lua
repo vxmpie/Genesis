@@ -25,20 +25,20 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.0.2",
-    commit = "d58a5d6",
-    builtAt = "2026-12-28 12:20",
+    commit = "d688801",
+    builtAt = "2026-12-28 12:36",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "d688801", date = "2026-12-28", message = "feat(spts): v8.1.0 wave 2 v1.38 mirrors, guardian/powersense/hero-rep, cpu caching, and orbit hotfix" },
+        { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
         { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
         { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
         { hash = "5d2cd32", date = "2026-12-28", message = "feat(spts): v8.0.1 Update 1.38 adaptation (periodic ETA filter, SkillTops, 24h rep CD, dumper canonical name)" },
         { hash = "2c05aa8", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
-        { hash = "51eb001", date = "2026-12-27", message = "fix(spts): v8.0.0 wave 4.1 final polish (offer f2p guard, oled layout, delta identity, fps cap, verify audit)" },
-        { hash = "588a77a", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
     },
 }
 end
@@ -11302,6 +11302,7 @@ local DEFAULTS = {
     tr_dual_bt_pp_fly = false,
     tr_concurrent_ms_jf = false,
     tr_ms_jf_method = "Remote",
+    tr_ms_jf_use_afk_pad = true,
     tr_target_fs = "1B",
     tr_target_bt = "1B",
     tr_target_pp = "1B",
@@ -11368,6 +11369,7 @@ local DEFAULTS = {
     surv_strict_stealth = true,
     surv_threat_alert_action = "Alert Only",
     surv_f2p_guard = true,
+    surv_auto_guard_squad = false,
     squad_prevent_ally_dmg = true,
     squad_hide_online = false,
     squad_hide_power = false,
@@ -11435,6 +11437,8 @@ local DEFAULTS = {
     rep_train_when_empty = true,
     rep_hop_when_empty = false,
     rep_hop_cooldown = 45,
+    rep_hero_opportunist = false,
+    rep_hero_target_tier = 5,
 
     -- --- Quests & Upgrades ---
     q_auto_main = true,
@@ -11443,6 +11447,7 @@ local DEFAULTS = {
     q_auto_weekly = true,
     q_auto_collection = true,
     q_auto_index = true,
+    q_auto_token_gift = true,
     q_periodic_eta_filter = true,
     q_daily_max_eta_min = 120,
     q_weekly_max_eta_min = 720,
@@ -12709,6 +12714,8 @@ local cache = {
     weekendStatusAt = 0,
     liveEvents = nil,
     liveEventsAt = 0,
+    coldRateCache = {},
+    bestAuraPctCache = { at = 0, byStat = {} },
 }
 
 -- --- Safe Native Module Loader ---
@@ -12883,6 +12890,8 @@ function Registry.refresh()
     cache.weekendStatusAt = 0
     cache.liveEvents = nil
     cache.liveEventsAt = 0
+    cache.coldRateCache = {}
+    cache.bestAuraPctCache = { at = 0, byStat = {} }
     Registry.invalidateSkillCache()
     Registry.ensurePopulated()
 end
@@ -15107,6 +15116,21 @@ function Registry.estimateStatRatePerSec(statCode)
     if rolling > 0 then
         return rolling, "rolling"
     end
+    local now = os.clock()
+    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
+    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
+    local useAfkPad = false
+    pcall(function()
+        local cfg = require("config")
+        if type(cfg) == "table" and type(cfg.get) == "function" then
+            useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
+        end
+    end)
+    local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad)
+    local cachedEntry = cache.coldRateCache[stat]
+    if cachedEntry and cachedEntry.key == cacheKey and (now - cachedEntry.at) < 5.0 then
+        return cachedEntry.rate, "estimated"
+    end
     local curVal = tonumber(State.getStat(stat)) or 0
     local curGive = 1
     local tiers = collectTrainingTiers(stat)
@@ -15117,8 +15141,6 @@ function Registry.estimateStatRatePerSec(statCode)
             end
         end
     end
-    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
-    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
     local fullFieldMap = {
         FS = "FistStrength",
         BT = "BodyToughness",
@@ -15134,30 +15156,45 @@ function Registry.estimateStatRatePerSec(statCode)
         if type(data.PassiveBonus) == "table" then
             passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
         end
-        local itemCfg = Registry.getItemConfig()
-        local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-        if type(data.Items) == "table" and itemsMeta then
-            for itemId, qty in pairs(data.Items) do
-                if (tonumber(qty) or 0) > 0 then
-                    local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
-                    if type(meta) == "table" and meta.Type == "Aura" then
-                        local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
-                            or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
-                            or (type(meta.Bonus) == "table" and meta.Bonus)
-                            or nil
-                        if bonusTbl then
-                            local auraPct = tonumber(bonusTbl[fullField] or bonusTbl[stat]) or 0
-                            if auraPct > bestAuraPct then
-                                bestAuraPct = auraPct
+        if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
+            local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
+            local itemCfg = Registry.getItemConfig()
+            local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+            if type(data.Items) == "table" and itemsMeta then
+                for itemId, qty in pairs(data.Items) do
+                    if (tonumber(qty) or 0) > 0 then
+                        local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                        if type(meta) == "table" and meta.Type == "Aura" then
+                            local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                                or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                                or (type(meta.Bonus) == "table" and meta.Bonus)
+                                or nil
+                            if bonusTbl then
+                                for sCode, sFull in pairs(fullFieldMap) do
+                                    local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
+                                    if auraPct > (byStat[sCode] or 0) then
+                                        byStat[sCode] = auraPct
+                                    end
+                                end
                             end
                         end
                     end
                 end
             end
+            cache.bestAuraPctCache = { at = now, byStat = byStat }
         end
+        bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
+    end
+    local cadence = 1.0
+    if stat == "MS" then
+        cadence = useAfkPad and 0.65 or 0.50
+    elseif stat == "JF" then
+        cadence = useAfkPad and 1.50 or 0.50
     end
     local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
-    return math.max(1, curGive * mult * x2Mult * gearMult), "estimated"
+    local estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
+    cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
+    return estRate, "estimated"
 end
 
 function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
@@ -25244,6 +25281,9 @@ local cpuKillState = {
     staleEffectsPurged = 0,
     hideXpPopupsApplied = false,
     fpsCapManagedBy3d = false,
+    lastV138FxSweepAt = 0,
+    disabledPowerSenseGui = nil,
+    disabledSkillLooks = {},
 }
 
 -- --- Helpers ---
@@ -25446,6 +25486,98 @@ function cpuKillState.isActivePlayerAuraOrSkill(inst)
         end
     end
     return false
+end
+
+function cpuKillState.sweepV138Fx(now)
+    if (now - (cpuKillState.lastV138FxSweepAt or 0)) < 3.0 then
+        return
+    end
+    cpuKillState.lastV138FxSweepAt = now
+    if not shouldVfxNuke() then
+        return
+    end
+    local psActive = false
+    pcall(function()
+        local info = State.getPowerSenseInfo()
+        psActive = type(info) == "table" and info.active == true
+    end)
+    pcall(function()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local psNames = pg and pg:FindFirstChild("PowerSense_Names")
+        if psNames and psNames:IsA("LayerCollector") then
+            if not psActive then
+                if cpuKillState.disabledPowerSenseGui == nil then
+                    cpuKillState.disabledPowerSenseGui = { inst = psNames, enabled = psNames.Enabled }
+                end
+                psNames.Enabled = false
+            elseif cpuKillState.disabledPowerSenseGui and cpuKillState.disabledPowerSenseGui.inst == psNames then
+                psNames.Enabled = cpuKillState.disabledPowerSenseGui.enabled
+                cpuKillState.disabledPowerSenseGui = nil
+            end
+        end
+    end)
+    pcall(function()
+        local psLocal = Workspace:FindFirstChild("PowerSense_Local")
+        if psLocal and not psActive then
+            for _, desc in ipairs(psLocal:GetDescendants()) do
+                if desc:IsA("Highlight") and desc.Enabled == true then
+                    if cpuKillState.disabledSkillLooks[desc] == nil then
+                        cpuKillState.disabledSkillLooks[desc] = true
+                    end
+                    desc.Enabled = false
+                end
+            end
+        end
+    end)
+    for inst in pairs(cpuKillState.disabledSkillLooks) do
+        if not inst or not inst.Parent then
+            cpuKillState.disabledSkillLooks[inst] = nil
+        end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            for _, desc in ipairs(plr.Character:GetDescendants()) do
+                if string.find(desc.Name, "SkillLook", 1, true) ~= nil then
+                    if desc:IsA("ParticleEmitter") and desc.Enabled == true then
+                        if cpuKillState.disabledSkillLooks[desc] == nil then
+                            cpuKillState.disabledSkillLooks[desc] = true
+                        end
+                        desc.Enabled = false
+                    else
+                        for _, child in ipairs(desc:GetDescendants()) do
+                            if child:IsA("ParticleEmitter") and child.Enabled == true then
+                                if cpuKillState.disabledSkillLooks[child] == nil then
+                                    cpuKillState.disabledSkillLooks[child] = true
+                                end
+                                child.Enabled = false
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function cpuKillState.restoreV138Fx()
+    if cpuKillState.disabledPowerSenseGui then
+        local entry = cpuKillState.disabledPowerSenseGui
+        if entry.inst and entry.inst.Parent then
+            pcall(function()
+                entry.inst.Enabled = entry.enabled
+            end)
+        end
+        cpuKillState.disabledPowerSenseGui = nil
+    end
+    for inst, wasEnabled in pairs(cpuKillState.disabledSkillLooks) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Enabled = wasEnabled
+            end)
+        end
+        cpuKillState.disabledSkillLooks[inst] = nil
+    end
+    cpuKillState.lastV138FxSweepAt = 0
 end
 
 local function sweepEffectExpiryQueue(now)
@@ -26790,6 +26922,7 @@ function PerfService.stepFast()
     end
     sweepEffectExpiryQueue(now)
     sweepDropConnQueue(now, false)
+    cpuKillState.sweepV138Fx(now)
     if (now - lastGcStepAt) >= 60.0 then
         lastGcStepAt = now
         PerfService.purgeRuntimeGarbage()
@@ -26842,6 +26975,7 @@ function PerfService.destroy()
     suppressScreenGuiPopups(false)
     suppressXpPopupFrames(false)
     cpuKillState.hideXpPopupsApplied = false
+    cpuKillState.restoreV138Fx()
     restoreLighting()
     restoreMapFx()
     if renderDisabled then
@@ -26916,6 +27050,14 @@ local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
+local lastTokenGiftClaimAt = 0
+local prioritizedCache = { at = 0, key = "", result = nil }
+
+local function invalidatePrioritizedCache()
+    prioritizedCache.at = 0
+    prioritizedCache.key = ""
+    prioritizedCache.result = nil
+end
 
 local function isSurvivalBusy()
     return State.isDead == true
@@ -27545,6 +27687,7 @@ function QuestService.claimMainNow(force)
     if succeeded then
         mainFailStreak = 0
         mainBackoffUntil = 0
+        invalidatePrioritizedCache()
         Watcher.recordAction("QUEST", "Claimed Sath Main Quest #" .. tostring(nextNo))
         return true
     end
@@ -27692,6 +27835,7 @@ local function claimPeriodic(remoteTag, dataKey)
                 end
             end
             if claimed > 0 then
+                invalidatePrioritizedCache()
                 Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
             end
         end)
@@ -27940,12 +28084,27 @@ function QuestService.getSpecialQuestTargets()
 end
 
 local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
+    local now = os.clock()
     local order = {
         tostring(Config.get("q_priority_1") or "Daily"),
         tostring(Config.get("q_priority_2") or "Main"),
         tostring(Config.get("q_priority_3") or "Weekly"),
         tostring(Config.get("q_priority_4") or "Special"),
     }
+    local cacheKey = table.concat({
+        tostring(filterStat or "*"),
+        tostring(skipConcurrentRemoteMsJf == true),
+        table.concat(order, ","),
+        tostring(Config.get("tr_concurrent_ms_jf") == true),
+        tostring(Config.get("tr_ms_jf_method") or "Remote"),
+        tostring(Config.get("tr_fallback_stat") or "PP"),
+        tostring(Config.get("event_auto_farm_enabled") == true),
+        tostring(Config.get("q_auto_periodic_mob") == true),
+        tostring(State.getStat("MainQuestNo")),
+    }, "|")
+    if prioritizedCache.key == cacheKey and prioritizedCache.at > 0 and (now - prioritizedCache.at) < 1.0 then
+        return prioritizedCache.result
+    end
     local getterMap = {
         Daily = QuestService.getDailyQuestTargets,
         Main = QuestService.getMainQuestTargets,
@@ -27980,6 +28139,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local skipMsJf = skipConcurrentRemoteMsJf == true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
+    local chosen = nil
     for _, bucket in ipairs(order) do
         local targets = bucketTargets[bucket]
         if targets then
@@ -27990,12 +28150,19 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     and (t.statCode == "MS" or t.statCode == "JF")
                     and not (concurrentMsJfBlocked and isExemptBucket)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
-                    return t
+                    chosen = t
+                    break
                 end
             end
         end
+        if chosen then
+            break
+        end
     end
-    return nil
+    prioritizedCache.at = now
+    prioritizedCache.key = cacheKey
+    prioritizedCache.result = chosen
+    return chosen
 end
 
 function QuestService.getNextPrioritizedTarget()
@@ -28505,6 +28672,7 @@ function QuestService.claimSpecialQuestNow(targetQuestId)
     end
     local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance, readyQuestId, true)
     if okTalk and isSpecialQuestStateSatisfied(readyQuestId, true) then
+        invalidatePrioritizedCache()
         Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
         return true
     end
@@ -28781,6 +28949,14 @@ end
 function QuestService.stepAuto()
     local now = os.clock()
     dismissStarterPackPopupIfVisible(now)
+    if Config.get("q_auto_token_gift") ~= false then
+        local amt = tonumber(State.getPendingTokenGift()) or 0
+        if amt > 0 and (now - lastTokenGiftClaimAt) >= 15.0 then
+            lastTokenGiftClaimAt = now
+            State.fireRemote({ "TokenGift_Request", "Claim" })
+            Watcher.recordAction("TOKEN_GIFT", "Claiming v1.38 Token Gift (+" .. State.formatNumber(amt) .. ")")
+        end
+    end
     if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
@@ -28850,6 +29026,8 @@ function QuestService.destroy()
     lastSpecialAcceptAt = 0
     specialAcceptBackoffUntil = {}
     specialClaimBackoffUntil = {}
+    lastTokenGiftClaimAt = 0
+    invalidatePrioritizedCache()
 end
 
 return QuestService
@@ -28907,6 +29085,9 @@ function RadarService.getPlayerList()
             end
             if KillLogService.isEnemySquadMember(plr) then
                 table.insert(tags, "[ENEMY]")
+            end
+            if State.getPlayerGuardian(plr) ~= nil then
+                table.insert(tags, "[GUARDED]")
             end
             if plr:GetAttribute("IsModerator") == true then
                 table.insert(tags, "[MOD]")
@@ -29024,6 +29205,8 @@ function RadarService.inspectPlayer(plr)
         or (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
+    local guardianPlr = State.getPlayerGuardian(plr)
+    local senseAlpha = State.getPowerSenseAlpha(plr)
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
     if inSafeZone then
@@ -29064,6 +29247,22 @@ function RadarService.inspectPlayer(plr)
             end
         end
     end
+    if senseAlpha and senseAlpha > 0 and (not inSafeZone) and verdict == "UNKNOWN" then
+        verdict = "YOU CAN 1-SHOT (FS)"
+        verdictColor = "#4ADE80"
+        powerSource = powerSource or "PowerSense"
+    end
+    if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) then
+        local gChar = guardianPlr.Character
+        local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
+        local gMaxHp = gHum and State.getPlayerRealMaxHp(gHum) or 0
+        if gMaxHp <= 0 or localFS < (gMaxHp * 2) then
+            if verdict == "YOU CAN 1-SHOT (FS)" or verdict == "YOU CAN MELT (PP)" or verdict == "EVEN FIGHT" then
+                verdict = "HIGH REFLECT / DANGER"
+                verdictColor = "#F87171"
+            end
+        end
+    end
 
     return {
         name = plr.Name,
@@ -29087,6 +29286,9 @@ function RadarService.inspectPlayer(plr)
         equipped = equipped,
         verdict = verdict,
         verdictColor = verdictColor,
+        guardedBy = guardianPlr and guardianPlr.Name or nil,
+        guardianPlayer = guardianPlr,
+        powerSenseAlpha = senseAlpha,
     }
 end
 
@@ -29114,6 +29316,12 @@ function RadarService.formatInspectText(plr)
         estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
+    if info.guardedBy then
+        gcTag = gcTag .. " [GUARDED: " .. State.escapeRichText(info.guardedBy) .. "]"
+    end
+    if info.powerSenseAlpha and info.powerSenseAlpha > 0 then
+        gcTag = gcTag .. " [SENSE]"
+    end
     return string.format(
         '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
         info.verdictColor,
@@ -29365,6 +29573,16 @@ local counter = {
     lastSoulRefreshAt = 0,
     killingIntentActive = false,
 }
+local heroOppState = {
+    active = false,
+    target = nil,
+    startedAt = 0,
+    lastScanAt = 0,
+    cooldownUntil = 0,
+    returnCf = nil,
+    savedSwitches = nil,
+    hasCandidate = false,
+}
 
 -- --- Helpers ---
 local function isSkillReady(skillName)
@@ -29491,9 +29709,40 @@ local function formatTargetHp(hum)
     return string.format("%d%% / %s", pct, State.formatNumber(realMax > 0 and realMax or 100))
 end
 
-local function isSafeToEngage(hum, unlocked)
+local function isGuardianTrap(plr)
+    if not plr then
+        return false
+    end
+    local guardianPlr = State.getPlayerGuardian(plr)
+    if not guardianPlr or guardianPlr == LocalPlayer then
+        return false
+    end
+    local gChar = guardianPlr.Character
+    local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
+    if not gHum or gHum.Health <= 0 then
+        return false
+    end
+    local gMaxHp = State.getPlayerRealMaxHp(gHum)
+    if gMaxHp <= 0 then
+        return true
+    end
+    local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
+    local myFS = State.getStat("FS") * State.getDamageMultiplier()
+    return myFS < (gMaxHp * safetyMult)
+end
+
+local function isSafeToEngage(hum, unlocked, plr)
+    if plr and isGuardianTrap(plr) then
+        return false
+    end
     if Config.get("rep_safe_only") ~= true then
         return true
+    end
+    if plr then
+        local senseAlpha = State.getPowerSenseAlpha(plr)
+        if senseAlpha and senseAlpha > 0 then
+            return true
+        end
     end
     local maxHp = State.getPlayerRealMaxHp(hum)
     if maxHp <= 0 then
@@ -29506,6 +29755,55 @@ local function isSafeToEngage(hum, unlocked)
         return true
     end
     return false
+end
+
+local function isHeroOppTierEligible()
+    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local bonus = State.getReputationBonusInfo()
+    local tier = tonumber(bonus and bonus.tier) or 0
+    if tier > 0 then
+        return tier < targetTier
+    end
+    local rep = tonumber(State.getStat("Reputation")) or 0
+    return rep >= 0
+end
+
+local function findHeroOppCandidate(unlocked)
+    local now = os.clock()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local myFS = State.getStat("FS") * State.getDamageMultiplier()
+    local rawPP = State.getStat("PP")
+    local hasSoul = unlocked and unlocked.SoulAttack == true
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local blUntil = blacklistUntil[plr.UserId]
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil)
+                and (not isOnRepKillCooldown(plr.UserId))
+                and (not skipFriends or not State.isFriendCached(plr, true))
+                and (not isAlly)
+                and State.getPlayerGuardian(plr) == nil
+                and RepService.getPlayerReputation(plr) < 0
+                and not isProtectedTarget(plr)
+            then
+                local char = plr.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and hum.Health > 0 then
+                    local maxHp = State.getPlayerRealMaxHp(hum)
+                    local invisAttr = plr:GetAttribute("SPTS_Invisible")
+                    local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+                    local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
+                    local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
+                    if fsOneShot or ppMelt then
+                        return plr
+                    end
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function matchesSide(rep)
@@ -29629,11 +29927,57 @@ local function endCounter(restorePos)
     end
 end
 
+local function endHeroOpp(restorePos)
+    endSoulAttack()
+    endKillingIntent()
+    State.isCombatEngaged = false
+    State.setCombatTarget("None")
+    lastSettingKey = nil
+    local retCf = heroOppState.returnCf
+    local saved = heroOppState.savedSwitches
+    heroOppState.active = false
+    heroOppState.target = nil
+    heroOppState.startedAt = 0
+    heroOppState.returnCf = nil
+    heroOppState.savedSwitches = nil
+    heroOppState.hasCandidate = false
+    heroOppState.cooldownUntil = os.clock() + 25.0
+    if Config.get("rep_enabled") ~= true and type(saved) == "table" then
+        applyDamageSwitches(saved.DmgHeroes, saved.DmgVillains, saved.DmgInnocents)
+    end
+    if restorePos and retCf and not State.isDead then
+        Movement.tpTo(retCf, { skyPlatform = true })
+    end
+end
+
 function RepService.needsStep()
-    return Config.get("rep_enabled") == true
+    if Config.get("rep_enabled") == true
         or counter.target ~= nil
         or State.isCounterAttacking == true
         or activeTarget ~= nil
+        or heroOppState.active == true
+    then
+        return true
+    end
+    if Config.get("rep_enabled") ~= true
+        and Config.get("rep_hero_opportunist") == true
+        and State.isCombatEngaged ~= true
+        and State.isEvading ~= true
+        and State.isDead ~= true
+        and isHeroOppTierEligible()
+    then
+        local now = os.clock()
+        if now >= heroOppState.cooldownUntil then
+            if (now - heroOppState.lastScanAt) >= 5.0 then
+                heroOppState.lastScanAt = now
+                heroOppState.hasCandidate = findHeroOppCandidate(Registry.getUnlockedSkills()) ~= nil
+            end
+            if heroOppState.hasCandidate then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
@@ -29709,7 +30053,7 @@ local function selectBestTarget(unlocked)
                     local char = plr.Character
                     local hum = char and char:FindFirstChildOfClass("Humanoid")
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                    if hum and hrp and isSafeToEngage(hum, unlocked) then
+                    if hum and hrp and isSafeToEngage(hum, unlocked, plr) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                         local realMax = State.getPlayerRealMaxHp(hum)
                 local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
@@ -29954,7 +30298,7 @@ function RepService.getServerSummary()
             if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
-                    if hum and isSafeToEngage(hum, unlocked) then
+                    if hum and isSafeToEngage(hum, unlocked, plr) then
                         valid = valid + 1
                     end
                 end
@@ -30029,6 +30373,61 @@ function RepService.step()
         State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
         attackPlayer(cTarget, cHrp, unlocked)
         return true
+    end
+
+    if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible())) then
+        if not heroOppState.active then
+            local cand = findHeroOppCandidate(unlocked)
+            if cand then
+                local myHrp = State.getHRP()
+                local data = State.getClientData()
+                local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+                heroOppState.savedSwitches = {
+                    DmgHeroes = settings and settings.DmgHeroes == true or false,
+                    DmgVillains = (not settings or settings.DmgVillains == nil) and true or (settings.DmgVillains == true),
+                    DmgInnocents = settings and settings.DmgInnocents == true or false,
+                }
+                heroOppState.returnCf = myHrp and myHrp.CFrame or nil
+                heroOppState.target = cand
+                heroOppState.startedAt = now
+                heroOppState.active = true
+                lastSettingKey = "HeroOpp"
+                applyDamageSwitches(false, true, false)
+                Watcher.recordAction("REP_OPP", "Sniping villain " .. cand.Name .. " for Good Rep")
+            else
+                heroOppState.hasCandidate = false
+            end
+        end
+        if heroOppState.active then
+            local tPlr = heroOppState.target
+            local tChar = tPlr and tPlr.Character
+            local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+            local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+            if State.isDead or (now - heroOppState.startedAt) >= 4.0 then
+                endHeroOpp(true)
+                return false
+            elseif (not tPlr) or (not tPlr.Parent) or (not tChar) or (not tHum) or tHum.Health <= 0 then
+                if tPlr and tHum and tHum.Health <= 0 then
+                    State.recordRepKill()
+                    recordRepKillCooldown(tPlr.UserId)
+                    Watcher.recordAction("REP_OPP", "Eliminated villain " .. tPlr.Name .. " (+Good Rep)")
+                end
+                endHeroOpp(true)
+                return false
+            elseif isProtectedTarget(tPlr) or State.getPlayerGuardian(tPlr) ~= nil or (not tHrp) then
+                endHeroOpp(true)
+                return false
+            end
+            State.isCombatEngaged = true
+            TrainService.unequipTrainingLocks()
+            TrainService.unequipChainIfNeeded()
+            TrainService.unequipDumbbellIfNeeded(false)
+            positionForPvP(tHrp)
+            State.setCombatTarget(string.format("[HERO-OPP] %s (%s)", tPlr.Name, formatTargetHp(tHum)))
+            State.setDoing("Hero Rep Snipe: " .. tPlr.Name, "Rep")
+            attackPlayer(tPlr, tHrp, unlocked)
+            return true
+        end
     end
 
     if Config.get("rep_enabled") ~= true then
@@ -30133,6 +30532,16 @@ function RepService.destroy()
     pvpNetState.specialCdUntil = {}
     pvpNetState.lastSpecialKey = nil
     endCounter(false)
+    if heroOppState.active then
+        endHeroOpp(false)
+    else
+        heroOppState.target = nil
+        heroOppState.returnCf = nil
+        heroOppState.savedSwitches = nil
+        heroOppState.hasCandidate = false
+        heroOppState.cooldownUntil = 0
+        heroOppState.lastScanAt = 0
+    end
     clearEngagement()
     lastSettingKey = nil
     emptySinceAt = 0
@@ -30258,6 +30667,8 @@ local tsState = {
     staffRetryAt = {},
     flySyncManaged = false,
     lastSyncedFlyVal = nil,
+    lastGuardSquadCheckAt = 0,
+    lastGuardSquadFireAt = 0,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -32651,16 +33062,21 @@ local function trainMSorJF(statKey)
         })
     end
     local method = tostring(Config.get("tr_ms_jf_method") or "Remote")
-    if method == "Gym AFK" then
+    local usePadCfg = Config.get("tr_ms_jf_use_afk_pad")
+    local wantAfkPad = (usePadCfg == true)
+        or method == "AFK Gym Pad"
+        or method == "Gym AFK"
+        or (Config.get("surv_strict_stealth") == true and usePadCfg ~= false)
+    if wantAfkPad then
         local pads = Registry.getAfkPads(statKey)
         local chosen = pads[1]
         if chosen then
             local hrp = State.getHRP()
             if hrp and (hrp.Position - chosen.Position).Magnitude > 6 then
-                Movement.tpTo(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
+                Movement.tpTo(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false, allowNativeSkillTp = true })
             end
             State.setCurrentZone("Gym " .. statKey .. " Pad")
-            State.setDoing("Training " .. statKey .. " (Gym AFK)", "Train " .. statKey)
+            State.setDoing("Training " .. statKey .. " (AFK Gym Pad)", "Train " .. statKey)
             State.setFarmAnchor(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), statKey, nil, "Gym " .. statKey .. " Pad")
             return
         end
@@ -34250,6 +34666,50 @@ function TrainService.syncF2pGiftGuard()
     return ok
 end
 
+function tsState.stepAutoGuardSquad()
+    if Config.get("surv_auto_guard_squad") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if (now - (tsState.lastGuardSquadCheckAt or 0)) < 5.0 then
+        return false
+    end
+    tsState.lastGuardSquadCheckAt = now
+    if State.isDead or State.isEvading or Movement.isInSafeZone() then
+        return false
+    end
+    local gInfo = State.getGuardianInfo()
+    if (not gInfo) or gInfo.unlocked ~= true or gInfo.guardingName ~= nil then
+        return false
+    end
+    if (now - (tsState.lastGuardSquadFireAt or 0)) < 15.0 then
+        return false
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local safePart = Registry.getSafeZonePart()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and KillLogService.isSameSquadMember(plr) then
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hum and hum.Health > 0 and hrp then
+                local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
+                    or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+                if (not inSafe) and (hrp.Position - myHrp.Position).Magnitude <= 56 then
+                    tsState.lastGuardSquadFireAt = now
+                    State.fireRemote({ "Guardian_Request", plr })
+                    Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. plr.Name)
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
     ensureRejoinBlocker()
@@ -34564,6 +35024,7 @@ function TrainService.stepSurvival()
     end
 
     enforceBloxyStealthGuard()
+    tsState.stepAutoGuardSquad()
     TrainService.stepAutoMaxSkillLevel()
 
     local skills = Registry.getUnlockedSkills()
@@ -36114,6 +36575,39 @@ local timeCoinState = {
     offers = {},
     lastOfferAt = 0,
 }
+local function createV138State()
+    return {
+        rankTokens = {
+            rates = {},
+            eventMulti = 1,
+            repTier = 0,
+            repBonusPerTier = 0,
+            effectivePerMin = 0,
+            loaded = false,
+        },
+        tokenGift = {
+            pendingAmount = 0,
+            claimed = false,
+            lastOfferAt = 0,
+        },
+        guardian = {
+            unlocked = false,
+            guardingName = nil,
+            guardedByName = nil,
+            mission1Pts = 0,
+            mission1Goal = 500,
+            mission2Min = 0,
+            mission2Goal = 300,
+            powerSenseUnlocked = false,
+            activeLinks = {},
+        },
+        powerSense = {
+            active = false,
+            targets = setmetatable({}, { __mode = "k" }),
+        },
+    }
+end
+local v138State = createV138State()
 local powerIntelCache = {
     lbMap = {},
     fsMap = {},
@@ -37411,6 +37905,10 @@ function State.getNextRankReqs()
 end
 
 function State.getRankTokenPerMin()
+    local rt = v138State.rankTokens
+    if rt.loaded == true and (tonumber(rt.effectivePerMin) or 0) > 0 then
+        return math.floor(rt.effectivePerMin + 0.5)
+    end
     local rankNum = State.getRankNumber()
     local rankInfo = resolveRankInfoTable()
     if type(rankInfo) == "table" then
@@ -37430,6 +37928,23 @@ function State.getRankTokenPerMin()
 end
 
 function State.getReputationBonusInfo()
+    local rt = v138State.rankTokens
+    if rt.loaded == true and (tonumber(rt.repTier) or 0) ~= 0 then
+        local tier = tonumber(rt.repTier) or 0
+        local perTier = tonumber(rt.repBonusPerTier) or 0
+        local side = tier > 0 and "Good" or "Bad"
+        local bonusPct = math.floor(math.abs(tier) * perTier * 100 + 0.5)
+        local text = tier > 0
+            and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, tier)
+            or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(tier))
+        return {
+            text = text,
+            source = "server",
+            side = side,
+            tier = tier,
+            bonusPct = bonusPct,
+        }
+    end
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local mf = sg and sg:FindFirstChild("MenuFrame")
@@ -37441,15 +37956,93 @@ function State.getReputationBonusInfo()
             text = txtLbl.Text,
             source = "gui",
             side = (string.find(string.lower(txtLbl.Text), "token", 1, true) ~= nil) and "Good" or "Bad",
+            tier = 0,
+            bonusPct = 0,
         }
     end
     local rep = tonumber(State.getStat("Reputation")) or 0
     if rep > 0 then
-        return { text = "+5% Tokens/min per title", source = "rule", side = "Good" }
+        return { text = "+5% Tokens/min per title", source = "rule", side = "Good", tier = 0, bonusPct = 0 }
     elseif rep < 0 then
-        return { text = "+10% PvP DMG/MaxHP/DEF per title", source = "rule", side = "Bad" }
+        return { text = "+10% PvP DMG/MaxHP/DEF per title", source = "rule", side = "Bad", tier = 0, bonusPct = 0 }
     end
-    return { text = "None", source = "none", side = "Neutral" }
+    return { text = "None", source = "none", side = "Neutral", tier = 0, bonusPct = 0 }
+end
+
+function State.getPendingTokenGift()
+    return tonumber(v138State.tokenGift.pendingAmount) or 0
+end
+
+function State.getGuardianInfo()
+    local g = v138State.guardian
+    local now = os.clock()
+    local activeCount = 0
+    for uid, entry in pairs(g.activeLinks) do
+        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 25 or (not entry.guardian) or (not entry.guardian.Parent) then
+            g.activeLinks[uid] = nil
+        else
+            activeCount = activeCount + 1
+        end
+    end
+    return {
+        unlocked = g.unlocked == true,
+        guardingName = g.guardingName,
+        guardedByName = g.guardedByName,
+        mission1Pts = tonumber(g.mission1Pts) or 0,
+        mission1Goal = math.max(1, tonumber(g.mission1Goal) or 500),
+        mission2Min = tonumber(g.mission2Min) or 0,
+        mission2Goal = math.max(1, tonumber(g.mission2Goal) or 300),
+        powerSenseUnlocked = g.powerSenseUnlocked == true,
+        activeLinkCount = activeCount,
+    }
+end
+
+function State.getPlayerGuardian(plr)
+    if not plr then
+        return nil
+    end
+    local uid = plr.UserId
+    if uid == nil then
+        return nil
+    end
+    local links = v138State.guardian.activeLinks
+    local now = os.clock()
+    for keyUid, entry in pairs(links) do
+        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 25 or (not entry.guardian) or (not entry.guardian.Parent) then
+            links[keyUid] = nil
+        end
+    end
+    local found = links[uid]
+    if found and found.guardian and found.guardian.Parent then
+        return found.guardian
+    end
+    return nil
+end
+
+function State.getPowerSenseInfo()
+    local ps = v138State.powerSense
+    local count = 0
+    for plr, alpha in pairs(ps.targets) do
+        if plr and plr.Parent and (tonumber(alpha) or 0) > 0 then
+            count = count + 1
+        end
+    end
+    return {
+        active = ps.active == true,
+        count = count,
+    }
+end
+
+function State.getPowerSenseAlpha(plr)
+    local ps = v138State.powerSense
+    if ps.active ~= true or not plr then
+        return nil
+    end
+    local alpha = tonumber(ps.targets[plr])
+    if alpha and alpha > 0 then
+        return alpha
+    end
+    return nil
 end
 
 function State.getMultiplier(statCode)
@@ -37865,6 +38458,9 @@ function State.recordTravelMetric(kind, distStuds)
     elseif kind == "fly_glide" then
         antiBanStats.flyGlideCount = antiBanStats.flyGlideCount + 1
     elseif kind == "raw_cframe" then
+        if d < 45 then
+            return
+        end
         antiBanStats.rawCframeCount = antiBanStats.rawCframeCount + 1
         antiBanStats.lastRawCframeAt = os.clock()
         if d > antiBanStats.maxRawCframeStuds then
@@ -38333,6 +38929,104 @@ local function onMirroredClientEvent(...)
         elseif action == "ItemRemoved" and type(payload) == "string" and type(mirroredData.Items) == "table" then
             mirroredData.Items[payload] = nil
         end
+    elseif ev == "RankTokens_Handler" then
+        local rates = args[2]
+        local eventMulti = tonumber(args[3]) or 1
+        local repTier = tonumber(args[4]) or 0
+        local repBonusPerTier = tonumber(args[5]) or 0
+        local baseMax = 0
+        local copiedRates = {}
+        if type(rates) == "table" then
+            for k, v in pairs(rates) do
+                local nv = tonumber(v) or 0
+                copiedRates[k] = nv
+                if nv > baseMax then
+                    baseMax = nv
+                end
+            end
+        end
+        local multRep = (repTier > 0) and (1 + repTier * repBonusPerTier) or 1
+        v138State.rankTokens.rates = copiedRates
+        v138State.rankTokens.eventMulti = eventMulti
+        v138State.rankTokens.repTier = repTier
+        v138State.rankTokens.repBonusPerTier = repBonusPerTier
+        v138State.rankTokens.effectivePerMin = baseMax * eventMulti * multRep
+        v138State.rankTokens.loaded = baseMax > 0
+    elseif ev == "TokenGift_Handler" then
+        local action = args[2]
+        local amount = tonumber(args[3]) or 0
+        if action == "Offer" and amount > 0 then
+            v138State.tokenGift.pendingAmount = amount
+            v138State.tokenGift.claimed = false
+            v138State.tokenGift.lastOfferAt = os.clock()
+        elseif action == "Claimed" then
+            v138State.tokenGift.pendingAmount = 0
+            v138State.tokenGift.claimed = true
+        end
+    elseif ev == "GuardianState_Handler" then
+        local g = v138State.guardian
+        g.unlocked = args[2] == true
+        g.mission1Pts = tonumber(args[3]) or 0
+        g.mission1Goal = math.max(1, tonumber(args[4]) or 500)
+        g.guardingName = (type(args[5]) == "string" and #args[5] > 0) and args[5] or nil
+        g.guardedByName = (type(args[6]) == "string" and #args[6] > 0) and args[6] or nil
+        local m2 = args[9]
+        if type(m2) == "table" then
+            g.mission2Min = tonumber(m2.Minutes) or 0
+            g.mission2Goal = math.max(1, tonumber(m2.Goal) or 300)
+            g.powerSenseUnlocked = m2.Has == true
+        end
+    elseif ev == "GuardianLink" or ev == "GuardianHit" then
+        local function resolvePlayerRef(ref)
+            if typeof(ref) == "Instance" and ref:IsA("Player") then
+                return ref
+            elseif type(ref) == "number" then
+                local okP, plrObj = pcall(Players.GetPlayerByUserId, Players, ref)
+                return okP and plrObj or nil
+            elseif type(ref) == "string" and #ref > 0 then
+                return Players:FindFirstChild(ref)
+            end
+            return nil
+        end
+        local links = v138State.guardian.activeLinks
+        local guardPlr = resolvePlayerRef(args[2])
+        local protectedRef = args[3]
+        if protectedRef == nil or protectedRef == false or protectedRef == "" then
+            if guardPlr then
+                links[guardPlr.UserId] = nil
+                for uid, entry in pairs(links) do
+                    if entry and entry.guardian == guardPlr then
+                        links[uid] = nil
+                    end
+                end
+            end
+        else
+            local protectedPlr = resolvePlayerRef(protectedRef)
+            if guardPlr and protectedPlr and guardPlr ~= protectedPlr then
+                links[protectedPlr.UserId] = {
+                    guardian = guardPlr,
+                    seenAt = os.clock(),
+                }
+            elseif protectedPlr then
+                links[protectedPlr.UserId] = nil
+            end
+        end
+    elseif ev == "PowerSense_Handler" then
+        local ps = v138State.powerSense
+        ps.active = args[2] == true
+        local rebuilt = setmetatable({}, { __mode = "k" })
+        if ps.active and type(args[3]) == "table" then
+            for _, entry in ipairs(args[3]) do
+                if type(entry) == "table" then
+                    local plr = entry[1] or entry.player or entry.Player
+                    local alpha = tonumber(entry[2] or entry.alpha or entry.Alpha) or 0
+                    if typeof(plr) == "Instance" and plr:IsA("Player") and alpha > 0 then
+                        rebuilt[plr] = alpha
+                    end
+                end
+            end
+        end
+        ps.targets = rebuilt
     end
 end
 
@@ -38644,6 +39338,7 @@ function State.init()
         offers = {},
         lastOfferAt = 0,
     }
+    v138State = createV138State()
     State.captureBaseline()
 
     local remote = State.getRemote()
@@ -38758,6 +39453,7 @@ function State.destroy()
         maxRawCframeStuds = 0,
         lastRawCframeAt = 0,
     }
+    v138State = createV138State()
     State.resetRollingSamples()
 end
 
@@ -46712,6 +47408,13 @@ function Watcher.dumpNow()
         nextZoneReadiness = nextZoneReadiness,
         combatPhase5 = combatPhase5,
         antiBan = State.getAntiBanTelemetry(),
+        v138Live = {
+            rankTokensPerMin = State.getRankTokenPerMin(),
+            repBonus = State.getReputationBonusInfo(),
+            guardian = State.getGuardianInfo(),
+            powerSense = State.getPowerSenseInfo(),
+            pendingTokenGift = State.getPendingTokenGift(),
+        },
         perfStats = perfStats,
         killLogSummary = {
             available = KillLogService.isAvailable(),
