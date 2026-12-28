@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "SPTS",
     version = "v8.1.0",
-    commit = "d23a628",
-    builtAt = "2026-12-28 13:31",
+    commit = "31f9aec",
+    builtAt = "2026-12-28 13:50",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "31f9aec", date = "2026-12-28", message = "fix(spts): tune ghost-step sniper perch, anti-ban telemetry, and cockpit labels" },
         { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
         { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
         { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
@@ -38,7 +39,6 @@ return {
         { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
-        { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
     },
 }
 end
@@ -3981,13 +3981,30 @@ local function stylePairedButtonVisuals(btn)
                 cpad.PaddingRight = UDim.new(0, 2)
             end
         end
+        local fontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
         if btn.Label and typeof(btn.Label) == "Instance" and btn.Label:IsA("TextLabel") then
             btn.Label.Size = UDim2.new(1, -4, 1, 0)
             btn.Label.TextTruncate = Enum.TextTruncate.AtEnd
             btn.Label.TextWrapped = false
             btn.Label.TextScaled = false
-            btn.Label.TextSize = 12
-            btn.Label.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+            btn.Label.TextSize = 11
+            btn.Label.FontFace = fontFace
+        end
+        local roots = { btn.Base, btn.Content, btn.Button, btn.Holder, btn.Frame }
+        for i = 1, 5 do
+            local root = roots[i]
+            if typeof(root) == "Instance" then
+                for _, desc in ipairs(root:GetDescendants()) do
+                    if desc:IsA("TextLabel") then
+                        desc.Size = UDim2.new(1, -4, 1, 0)
+                        desc.TextTruncate = Enum.TextTruncate.AtEnd
+                        desc.TextWrapped = false
+                        desc.TextScaled = false
+                        desc.TextSize = 11
+                        desc.FontFace = fontFace
+                    end
+                end
+            end
         end
     end)
 end
@@ -12751,14 +12768,32 @@ function Movement.tpTo(targetCFrame, opts)
                 local okTmp = pcall(tempWeightHandler, 0)
                 if okTmp then
                     unequippedTemp = true
-                    task.wait(0.08)
-                    maxNativeRange = computeMaxNativeSkillTpRange(ms, 0)
+                    local liveW = eqW
+                    local polled = 0
+                    while polled < 0.36 do
+                        if State.isDead or State.paused or State.isEvading then
+                            break
+                        end
+                        task.wait(0.04)
+                        polled = polled + 0.04
+                        local okPoll, wPoll = pcall(State.getServerMovementStats)
+                        if okPoll and type(wPoll) == "number" then
+                            liveW = wPoll
+                            if liveW == 0 then
+                                break
+                            end
+                        end
+                    end
+                    maxNativeRange = computeMaxNativeSkillTpRange(ms, liveW)
                 end
             end
 
             if maxNativeRange > 0 then
                 ghostAttempted = true
                 local maxHops = nonBlocking and 1 or 2
+                if (not nonBlocking) and dist > 2600 and (not State.isCombatEngaged) then
+                    maxHops = 3
+                end
                 pcall(function()
                     for hop = 1, maxHops do
                         local curHrp = State.getHRP()
@@ -15443,10 +15478,6 @@ end
 
 function Registry.estimateStatRatePerSec(statCode)
     local stat = tostring(statCode or "")
-    local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
-    if rolling > 0 then
-        return rolling, "rolling"
-    end
     local now = os.clock()
     local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
     local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
@@ -15459,72 +15490,80 @@ function Registry.estimateStatRatePerSec(statCode)
     end)
     local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad)
     local cachedEntry = cache.coldRateCache[stat]
+    local estRate = nil
     if cachedEntry and cachedEntry.key == cacheKey and (now - cachedEntry.at) < 5.0 then
-        return cachedEntry.rate, "estimated"
+        estRate = cachedEntry.rate
     end
-    local curVal = tonumber(State.getStat(stat)) or 0
-    local curGive = 1
-    local tiers = collectTrainingTiers(stat)
-    if type(tiers) == "table" then
-        for _, t in ipairs(tiers) do
-            if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
-                curGive = tonumber(t.give) or curGive
+    if estRate == nil then
+        local curVal = tonumber(State.getStat(stat)) or 0
+        local curGive = 1
+        local tiers = collectTrainingTiers(stat)
+        if type(tiers) == "table" then
+            for _, t in ipairs(tiers) do
+                if curVal >= (tonumber(t.req) or 0) and (tonumber(t.give) or 0) > curGive then
+                    curGive = tonumber(t.give) or curGive
+                end
             end
         end
-    end
-    local fullFieldMap = {
-        FS = "FistStrength",
-        BT = "BodyToughness",
-        PP = "PsychicPower",
-        MS = "MovementSpeed",
-        JF = "JumpForce",
-    }
-    local fullField = fullFieldMap[stat] or stat
-    local passPct = 0
-    local bestAuraPct = 0
-    local data = State.getClientData()
-    if type(data) == "table" then
-        if type(data.PassiveBonus) == "table" then
-            passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
-        end
-        if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
-            local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
-            local itemCfg = Registry.getItemConfig()
-            local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-            if type(data.Items) == "table" and itemsMeta then
-                for itemId, qty in pairs(data.Items) do
-                    if (tonumber(qty) or 0) > 0 then
-                        local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
-                        if type(meta) == "table" and meta.Type == "Aura" then
-                            local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
-                                or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
-                                or (type(meta.Bonus) == "table" and meta.Bonus)
-                                or nil
-                            if bonusTbl then
-                                for sCode, sFull in pairs(fullFieldMap) do
-                                    local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
-                                    if auraPct > (byStat[sCode] or 0) then
-                                        byStat[sCode] = auraPct
+        local fullFieldMap = {
+            FS = "FistStrength",
+            BT = "BodyToughness",
+            PP = "PsychicPower",
+            MS = "MovementSpeed",
+            JF = "JumpForce",
+        }
+        local fullField = fullFieldMap[stat] or stat
+        local passPct = 0
+        local bestAuraPct = 0
+        local data = State.getClientData()
+        if type(data) == "table" then
+            if type(data.PassiveBonus) == "table" then
+                passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
+            end
+            if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
+                local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
+                local itemCfg = Registry.getItemConfig()
+                local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+                if type(data.Items) == "table" and itemsMeta then
+                    for itemId, qty in pairs(data.Items) do
+                        if (tonumber(qty) or 0) > 0 then
+                            local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                            if type(meta) == "table" and meta.Type == "Aura" then
+                                local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                                    or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                                    or (type(meta.Bonus) == "table" and meta.Bonus)
+                                    or nil
+                                if bonusTbl then
+                                    for sCode, sFull in pairs(fullFieldMap) do
+                                        local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
+                                        if auraPct > (byStat[sCode] or 0) then
+                                            byStat[sCode] = auraPct
+                                        end
                                     end
                                 end
                             end
                         end
                     end
                 end
+                cache.bestAuraPctCache = { at = now, byStat = byStat }
             end
-            cache.bestAuraPctCache = { at = now, byStat = byStat }
+            bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
         end
-        bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
+        local cadence = 1.0
+        if stat == "MS" then
+            cadence = useAfkPad and 0.65 or 0.50
+        elseif stat == "JF" then
+            cadence = useAfkPad and 1.50 or 0.50
+        end
+        local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
+        estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
+        cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     end
-    local cadence = 1.0
-    if stat == "MS" then
-        cadence = useAfkPad and 0.65 or 0.50
-    elseif stat == "JF" then
-        cadence = useAfkPad and 1.50 or 0.50
+    local rolling = tonumber(State.getRollingRatePerSec(stat, true)) or 0
+    local isActivelyTraining = (State.activeTrainStat == stat) or (State.activeTrainDualStat == stat)
+    if rolling >= estRate or (isActivelyTraining and rolling >= (estRate * 0.25)) then
+        return rolling, "rolling"
     end
-    local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
-    local estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
-    cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
     return estRate, "estimated"
 end
 
@@ -20646,6 +20685,7 @@ function CombatService.step()
 
     if Config.get("tr_enabled") == true
         and Config.get("cb_enabled") ~= true
+        and State.isDumbbellMobSync ~= true
         and type(TrainService.isWeekendX2PivotActive) == "function"
         and TrainService.isWeekendX2PivotActive()
     then
@@ -28556,7 +28596,13 @@ function QuestService.getActiveTrainingEta(activeStat)
         }
     end
     local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
-    local ratePerSec = State.getRollingRatePerSec(statCode)
+    local ratePerSec = tonumber(State.getRollingRatePerSec(statCode)) or 0
+    local estRate = (type(Registry.estimateStatRatePerSec) == "function")
+        and (tonumber(select(1, Registry.estimateStatRatePerSec(statCode))) or 0)
+        or 0
+    if ratePerSec <= 0 or (estRate > 0 and ((State.activeTrainStat ~= statCode and State.activeTrainDualStat ~= statCode) or ratePerSec < estRate * 0.25)) then
+        ratePerSec = math.max(ratePerSec, estRate)
+    end
     local curStatVal = tonumber(State.getStat(statCode)) or 0
     local isAbsoluteGoal = (target.questType == "Main")
         or (target.questType == "Special" and target.fromStart ~= true)
@@ -32324,10 +32370,10 @@ function TrainService.isWeekendX2PivotActive()
     local active = (status == "Active (x2)")
     if active and not v7State.weekendPivotActive then
         v7State.weekendPivotActive = true
-        Watcher.recordAction("WEEKEND", "Weekend x2 active: pausing Blitz/Dumbbell-Mob-Sync for pure stat training")
+        Watcher.recordAction("WEEKEND", "Weekend x2 active: pausing standalone Blitz/Hunt (keeping Dumbbell-Mob-Sync active)")
     elseif (not active) and v7State.weekendPivotActive then
         v7State.weekendPivotActive = false
-        Watcher.recordAction("WEEKEND", "Weekend x2 ended: restoring Blitz/Dumbbell-Mob-Sync")
+        Watcher.recordAction("WEEKEND", "Weekend x2 ended: restoring standalone Blitz/Hunt")
     end
     return active
 end
@@ -32365,27 +32411,34 @@ function TrainService.stepAutoMaxSkillLevel()
     sl.lastLv = sl.lastLv or {}
     sl.stale = sl.stale or {}
     sl.backoffUntil = sl.backoffUntil or {}
+    sl.staleStat = sl.staleStat or {}
     local tops = (type(Registry.getSkillTops) == "function" and Registry.getSkillTops()) or SKILL_LVL_MAX
     for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
         local maxLv = tonumber(tops[skillName]) or SKILL_LVL_MAX[skillName] or 10
         local prevLv = sl.lastLv[skillName]
+        local gateStat = (skillName == "SoulAttack") and (tonumber(State.getStat("PP")) or 0) or (tonumber(State.getStat("FS")) or 0)
         if prevLv ~= nil and curLv > prevLv then
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
+            sl.staleStat[skillName] = nil
         end
         if curLv >= maxLv then
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
+            sl.staleStat[skillName] = nil
             sl.lastLv[skillName] = curLv
         else
             local backoff = tonumber(sl.backoffUntil[skillName]) or 0
-            if now >= backoff then
+            local staleBase = sl.staleStat[skillName]
+            local statLocked = staleBase ~= nil and gateStat < (staleBase * 1.15) and now < (backoff + 1800.0)
+            if now >= backoff and not statLocked then
                 if prevLv ~= nil and curLv <= prevLv then
                     local nextStale = (tonumber(sl.stale[skillName]) or 0) + 1
                     if nextStale >= 2 then
                         sl.stale[skillName] = 0
-                        sl.backoffUntil[skillName] = now + 120.0
+                        sl.backoffUntil[skillName] = now + 600.0
+                        sl.staleStat[skillName] = gateStat
                         sl.lastLv[skillName] = curLv
                     else
                         sl.stale[skillName] = nextStale
@@ -32414,9 +32467,6 @@ end
 
 function TrainService.shouldDumbbellFarmMobs()
     if Config.get("tr_enabled") ~= true or Config.get("tr_dumbbell_farm_mobs") ~= true then
-        return false
-    end
-    if TrainService.isWeekendX2PivotActive() then
         return false
     end
     local stat = select(1, TrainService.resolveTargetStat())

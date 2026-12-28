@@ -1409,10 +1409,10 @@ function TrainService.isWeekendX2PivotActive()
     local active = (status == "Active (x2)")
     if active and not v7State.weekendPivotActive then
         v7State.weekendPivotActive = true
-        Watcher.recordAction("WEEKEND", "Weekend x2 active: pausing Blitz/Dumbbell-Mob-Sync for pure stat training")
+        Watcher.recordAction("WEEKEND", "Weekend x2 active: pausing standalone Blitz/Hunt (keeping Dumbbell-Mob-Sync active)")
     elseif (not active) and v7State.weekendPivotActive then
         v7State.weekendPivotActive = false
-        Watcher.recordAction("WEEKEND", "Weekend x2 ended: restoring Blitz/Dumbbell-Mob-Sync")
+        Watcher.recordAction("WEEKEND", "Weekend x2 ended: restoring standalone Blitz/Hunt")
     end
     return active
 end
@@ -1450,27 +1450,34 @@ function TrainService.stepAutoMaxSkillLevel()
     sl.lastLv = sl.lastLv or {}
     sl.stale = sl.stale or {}
     sl.backoffUntil = sl.backoffUntil or {}
+    sl.staleStat = sl.staleStat or {}
     local tops = (type(Registry.getSkillTops) == "function" and Registry.getSkillTops()) or SKILL_LVL_MAX
     for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
         local maxLv = tonumber(tops[skillName]) or SKILL_LVL_MAX[skillName] or 10
         local prevLv = sl.lastLv[skillName]
+        local gateStat = (skillName == "SoulAttack") and (tonumber(State.getStat("PP")) or 0) or (tonumber(State.getStat("FS")) or 0)
         if prevLv ~= nil and curLv > prevLv then
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
+            sl.staleStat[skillName] = nil
         end
         if curLv >= maxLv then
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
+            sl.staleStat[skillName] = nil
             sl.lastLv[skillName] = curLv
         else
             local backoff = tonumber(sl.backoffUntil[skillName]) or 0
-            if now >= backoff then
+            local staleBase = sl.staleStat[skillName]
+            local statLocked = staleBase ~= nil and gateStat < (staleBase * 1.15) and now < (backoff + 1800.0)
+            if now >= backoff and not statLocked then
                 if prevLv ~= nil and curLv <= prevLv then
                     local nextStale = (tonumber(sl.stale[skillName]) or 0) + 1
                     if nextStale >= 2 then
                         sl.stale[skillName] = 0
-                        sl.backoffUntil[skillName] = now + 120.0
+                        sl.backoffUntil[skillName] = now + 600.0
+                        sl.staleStat[skillName] = gateStat
                         sl.lastLv[skillName] = curLv
                     else
                         sl.stale[skillName] = nextStale
@@ -1499,9 +1506,6 @@ end
 
 function TrainService.shouldDumbbellFarmMobs()
     if Config.get("tr_enabled") ~= true or Config.get("tr_dumbbell_farm_mobs") ~= true then
-        return false
-    end
-    if TrainService.isWeekendX2PivotActive() then
         return false
     end
     local stat = select(1, TrainService.resolveTargetStat())

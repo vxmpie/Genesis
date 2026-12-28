@@ -8066,7 +8066,7 @@ def test_v8_0_1_update_138_adaptation() -> None:
         train_locals <= 160
         and "Registry.getSkillTops()" in train_src
         and "attempts < 12" not in train_src
-        and "sl.backoffUntil[skillName] = now + 120.0" in train_src
+        and "sl.backoffUntil[skillName] = now + 600.0" in train_src
         and "BulletPunch = 10" in train_src
         and "SpherePunch = 21" in train_src
         and "SoulAttack = 20" in train_src,
@@ -8393,6 +8393,46 @@ def test_v8_1_0_wave3_cockpit_and_release() -> None:
         and 'string.gsub(zoneLabel, " %([^)]*%)$", "")' in cmd_src
         and 'string.gsub(zoneLabel, " %- .*$", "")' in cmd_src,
         f"combat_service.<chunk>={combat_top_locals}",
+    )
+
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    train_funcs = dict(analyze_luau_function_locals(SPTS_SRC / "services" / "train_service.lua"))
+    train_top_locals = train_funcs.get("<chunk>", -1)
+    est_rate_block = reg_src.split("function Registry.estimateStatRatePerSec(", 1)[1].split("function Registry.estimatePiecewiseEta(", 1)[0]
+    eta_block = quest_src.split("function QuestService.getActiveTrainingEta(", 1)[1].split("function QuestService.getProgressText(", 1)[0]
+    db_farm_block = train_src.split("function TrainService.shouldDumbbellFarmMobs()", 1)[1].split("function TrainService.shouldCombatDumbbellFallback()", 1)[0]
+    skill_lvl_block = train_src.split("function TrainService.stepAutoMaxSkillLevel()", 1)[1].split("function TrainService.shouldDumbbellFarmMobs()", 1)[0]
+    weekend_guard_block = combat_src.split("function CombatService.step()", 1)[1].split('if Config.get("cb_hunt_index_enabled") == true', 1)[0]
+    paired_style_block = ui_hub_src.split("local function stylePairedButtonVisuals(btn)", 1)[1].split("function UIHub.addPairedButtons(", 1)[0]
+    check(
+        "v8.1.0 Live-Audit Fixes: rate poisoning guard, x2 dumbbell mob sync, weight-0 tp poll, skill lvl backoff, paired button truncation",
+        "local isActivelyTraining =" in est_rate_block
+        and "rolling >= (estRate * 0.25)" in est_rate_block
+        and "estRate > rolling" not in est_rate_block
+        and "if rolling > 0 then" not in est_rate_block
+        and "Registry.estimateStatRatePerSec(statCode)" in eta_block
+        and "ratePerSec < estRate * 0.25" in eta_block
+        and "isWeekendX2PivotActive()" not in db_farm_block
+        and "State.isDumbbellMobSync ~= true" in weekend_guard_block
+        and "keeping Dumbbell-Mob-Sync active" in train_src
+        and "while polled < 0.36 do" in move_src
+        and "task.wait(0.04)" in move_src
+        and "computeMaxNativeSkillTpRange(ms, liveW)" in move_src
+        and "dist > 2600" in move_src
+        and "maxHops = 3" in move_src
+        and "sl.staleStat" in skill_lvl_block
+        and "now + 600.0" in skill_lvl_block
+        and "staleBase * 1.15" in skill_lvl_block
+        and "root:GetDescendants()" in paired_style_block
+        and "desc.TextWrapped = false" in paired_style_block
+        and "desc.TextTruncate = Enum.TextTruncate.AtEnd" in paired_style_block
+        and "desc.TextSize = 11" in paired_style_block
+        and 0 <= train_top_locals <= 141
+        and 0 <= combat_top_locals <= 139
+        and 0 <= utab_attach_locals < 125,
+        f"train={train_top_locals}, combat={combat_top_locals}, utab={utab_attach_locals}",
     )
 
 

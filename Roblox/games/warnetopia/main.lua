@@ -25,12 +25,13 @@ __modules["build_info"] = function(require)
 return {
     app = "Warnetopia",
     version = "v33",
-    commit = "d23a628",
-    builtAt = "2026-12-28 13:31",
+    commit = "31f9aec",
+    builtAt = "2026-12-28 13:50",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "31f9aec", date = "2026-12-28", message = "fix(spts): tune ghost-step sniper perch, anti-ban telemetry, and cockpit labels" },
         { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
         { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
         { hash = "8e602e8", date = "2026-12-28", message = "chore(spts): rebuild v8.0.2 bundle for v8.1.0 wave 2 (d688801)" },
@@ -38,7 +39,6 @@ return {
         { hash = "2d8227e", date = "2026-12-28", message = "chore(spts): rebuild SPTS v8.0.2 and Warnetopia bundles for v8.1.0 wave 1 (d58a5d6)" },
         { hash = "d58a5d6", date = "2026-12-28", message = "fix(spts): v8.1.0 wave 1 universal tab resurrection, ghost-step anti-ban travel, and v1.38 cooldowns" },
         { hash = "f8d5b05", date = "2026-12-28", message = "build(spts): rebuild v8.0.2 bundle from 21c5ee6" },
-        { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
     },
 }
 end
@@ -3981,13 +3981,30 @@ local function stylePairedButtonVisuals(btn)
                 cpad.PaddingRight = UDim.new(0, 2)
             end
         end
+        local fontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
         if btn.Label and typeof(btn.Label) == "Instance" and btn.Label:IsA("TextLabel") then
             btn.Label.Size = UDim2.new(1, -4, 1, 0)
             btn.Label.TextTruncate = Enum.TextTruncate.AtEnd
             btn.Label.TextWrapped = false
             btn.Label.TextScaled = false
-            btn.Label.TextSize = 12
-            btn.Label.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+            btn.Label.TextSize = 11
+            btn.Label.FontFace = fontFace
+        end
+        local roots = { btn.Base, btn.Content, btn.Button, btn.Holder, btn.Frame }
+        for i = 1, 5 do
+            local root = roots[i]
+            if typeof(root) == "Instance" then
+                for _, desc in ipairs(root:GetDescendants()) do
+                    if desc:IsA("TextLabel") then
+                        desc.Size = UDim2.new(1, -4, 1, 0)
+                        desc.TextTruncate = Enum.TextTruncate.AtEnd
+                        desc.TextWrapped = false
+                        desc.TextScaled = false
+                        desc.TextSize = 11
+                        desc.FontFace = fontFace
+                    end
+                end
+            end
         end
     end)
 end

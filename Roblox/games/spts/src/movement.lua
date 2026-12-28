@@ -421,14 +421,32 @@ function Movement.tpTo(targetCFrame, opts)
                 local okTmp = pcall(tempWeightHandler, 0)
                 if okTmp then
                     unequippedTemp = true
-                    task.wait(0.08)
-                    maxNativeRange = computeMaxNativeSkillTpRange(ms, 0)
+                    local liveW = eqW
+                    local polled = 0
+                    while polled < 0.36 do
+                        if State.isDead or State.paused or State.isEvading then
+                            break
+                        end
+                        task.wait(0.04)
+                        polled = polled + 0.04
+                        local okPoll, wPoll = pcall(State.getServerMovementStats)
+                        if okPoll and type(wPoll) == "number" then
+                            liveW = wPoll
+                            if liveW == 0 then
+                                break
+                            end
+                        end
+                    end
+                    maxNativeRange = computeMaxNativeSkillTpRange(ms, liveW)
                 end
             end
 
             if maxNativeRange > 0 then
                 ghostAttempted = true
                 local maxHops = nonBlocking and 1 or 2
+                if (not nonBlocking) and dist > 2600 and (not State.isCombatEngaged) then
+                    maxHops = 3
+                end
                 pcall(function()
                     for hop = 1, maxHops do
                         local curHrp = State.getHRP()

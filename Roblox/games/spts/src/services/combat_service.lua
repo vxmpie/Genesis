@@ -4895,6 +4895,7 @@ function CombatService.step()
 
     if Config.get("tr_enabled") == true
         and Config.get("cb_enabled") ~= true
+        and State.isDumbbellMobSync ~= true
         and type(TrainService.isWeekendX2PivotActive) == "function"
         and TrainService.isWeekendX2PivotActive()
     then

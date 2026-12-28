@@ -3934,13 +3934,30 @@ local function stylePairedButtonVisuals(btn)
                 cpad.PaddingRight = UDim.new(0, 2)
             end
         end
+        local fontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
         if btn.Label and typeof(btn.Label) == "Instance" and btn.Label:IsA("TextLabel") then
             btn.Label.Size = UDim2.new(1, -4, 1, 0)
             btn.Label.TextTruncate = Enum.TextTruncate.AtEnd
             btn.Label.TextWrapped = false
             btn.Label.TextScaled = false
-            btn.Label.TextSize = 12
-            btn.Label.FontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+            btn.Label.TextSize = 11
+            btn.Label.FontFace = fontFace
+        end
+        local roots = { btn.Base, btn.Content, btn.Button, btn.Holder, btn.Frame }
+        for i = 1, 5 do
+            local root = roots[i]
+            if typeof(root) == "Instance" then
+                for _, desc in ipairs(root:GetDescendants()) do
+                    if desc:IsA("TextLabel") then
+                        desc.Size = UDim2.new(1, -4, 1, 0)
+                        desc.TextTruncate = Enum.TextTruncate.AtEnd
+                        desc.TextWrapped = false
+                        desc.TextScaled = false
+                        desc.TextSize = 11
+                        desc.FontFace = fontFace
+                    end
+                end
+            end
         end
     end)
 end

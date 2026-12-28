@@ -1191,7 +1191,13 @@ function QuestService.getActiveTrainingEta(activeStat)
         }
     end
     local remaining = math.max(0, (tonumber(target.req) or 0) - (tonumber(target.current) or 0))
-    local ratePerSec = State.getRollingRatePerSec(statCode)
+    local ratePerSec = tonumber(State.getRollingRatePerSec(statCode)) or 0
+    local estRate = (type(Registry.estimateStatRatePerSec) == "function")
+        and (tonumber(select(1, Registry.estimateStatRatePerSec(statCode))) or 0)
+        or 0
+    if ratePerSec <= 0 or (estRate > 0 and ((State.activeTrainStat ~= statCode and State.activeTrainDualStat ~= statCode) or ratePerSec < estRate * 0.25)) then
+        ratePerSec = math.max(ratePerSec, estRate)
+    end
     local curStatVal = tonumber(State.getStat(statCode)) or 0
     local isAbsoluteGoal = (target.questType == "Main")
         or (target.questType == "Special" and target.fromStart ~= true)
