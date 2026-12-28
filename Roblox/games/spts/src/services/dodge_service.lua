@@ -285,6 +285,63 @@ local function hasNearbyNonAllyPlayer(pos, maxDist, requireOutsideSafe)
     return false
 end
 
+function remoteBindState.hasNearbyDangerousPlayer(pos, maxDist, requireOutsideSafe)
+    if not pos then
+        return false
+    end
+    local limit = tonumber(maxDist) or 650
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer
+            and plr.Character
+            and not State.isFriendCached(plr, false)
+            and not KillLogService.isAllySquadMember(plr)
+        then
+            local pChar = plr.Character
+            local pInSafe = requireOutsideSafe == true
+                and (pChar:FindFirstChild("SafeZoneShield") ~= nil or pChar:FindFirstChildOfClass("ForceField") ~= nil)
+            local pHum = pChar:FindFirstChildOfClass("Humanoid")
+            local pHrp = pChar:FindFirstChild("HumanoidRootPart")
+            if (not pInSafe) and pHum and pHum.Health > 0 and pHrp and (pHrp.Position - pos).Magnitude <= limit then
+                if not canEndurePlayerAttack(plr, 0, "Projectile") then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+function remoteBindState.isSelfSkillEffectName(name)
+    if type(name) ~= "string" or #name == 0 then
+        return false
+    end
+    if name == "Orb"
+        or name == "Sphere"
+        or name == "VFX"
+        or name == "SwordModel"
+        or name == "ShockwaveRing"
+        or name == "SlashTimeStop"
+        or name == "SlashSkill"
+        or name == "PosionOrb"
+        or name == "FireAtk"
+        or name == "Afterimage"
+        or name == "GroundCrack"
+        or name == "EffectEmit"
+        or name == "Impact"
+        or name == "Wind"
+        or name == "Blast_Sound"
+        or name == "Shell"
+        or name == "Ghost"
+        or name == "Nutcracker"
+        or name == "Bitten"
+        or name == "NutFire"
+    then
+        return true
+    end
+    return string.sub(name, 1, 14) == "HellfrostReap_"
+        or string.sub(name, 1, 11) == "Nutcracker_"
+end
+
 local function isNearLiveMob(pos, maxDist)
     local monsters = Workspace:FindFirstChild("Monsters")
     if not monsters then
@@ -506,7 +563,7 @@ local function triggerPlayerSkyBlink(threatPart, attackerName, reason)
     local isFarm = (State.isCombatEngaged == true) or (State.isCombatRetreating == true) or (State.activeMode == "Combat")
     local proxAction = tostring(Config.get(isFarm and "surv_prox_farm_action" or "surv_prox_train_action") or "")
     local isKnownAttacker = type(attackerName) == "string" and #attackerName > 0 and attackerName ~= "Unknown"
-    local hasPlayerThreat = isKnownAttacker or hasNearbyNonAllyPlayer(myHrp.Position, 750, true)
+    local hasPlayerThreat = isKnownAttacker or remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 750, true)
     local wantHop = hasPlayerThreat
         and (not isRepOrCounterActive())
         and (proxAction == "Server Hop")
@@ -560,6 +617,12 @@ local function tryCounterOrDodgePlayer(attackerPlr, threatPart, reason, projSize
     end
     if attackerPlr == nil then
         if Config.get("surv_ui_dodge") == true then
+            if reason == "Projectile" or reason == "ExplosionAoE" or reason == "Nutcracker:FX" then
+                local myHrp = State.getHRP()
+                if not (myHrp ~= nil and remoteBindState.hasNearbyDangerousPlayer(myHrp.Position, 650, true) == true) then
+                    return false
+                end
+            end
             triggerPlayerSkyBlink(threatPart, "Unknown", reason)
             return true
         end
@@ -849,11 +912,19 @@ function remoteBindState.hookNutcrackerFolder(folder)
             local toMe = myHrp.Position - part.Position
             local movingAway = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) < -0.2
             local approachingMe = vel.Magnitude >= 8 and toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) > 0.2
-            if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 and (distToMe <= 14 or movingAway) then
-                return
+            local hasDangerNearby = remoteBindState.hasNearbyDangerousPlayer(part.Position, 650, true)
+            if (now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby) then
+                if isCombatAutomationActive()
+                    or distToMe <= 24
+                    or select(1, isNearLiveMob(part.Position, 55))
+                    or movingAway
+                    or remoteBindState.isSelfSkillEffectName(obj.Name)
+                    or remoteBindState.isSelfSkillEffectName(part.Name)
+                then
+                    return
+                end
             end
-            local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
-            if distToMe <= 24 and hasEnemyNearby then
+            if distToMe <= 24 and hasDangerNearby then
                 local attacker = resolveProjectileAttacker(part.Position, nil)
                 if attacker == LocalPlayer then
                     return
@@ -910,7 +981,7 @@ local function hookEffectsFolder(effects)
                 local expPos = expInst.Position
                 if (expPos - myHrp.Position).Magnitude <= 48
                     and not select(1, isNearLiveMob(expPos, 18))
-                    and hasNearbyNonAllyPlayer(expPos, 650)
+                    and remoteBindState.hasNearbyDangerousPlayer(expPos, 650, true)
                 then
                     tryCounterOrDodgePlayer(resolveProjectileAttacker(expPos, nil), nil, "ExplosionAoE", tonumber(expInst.BlastRadius) or 0)
                 end
@@ -923,17 +994,22 @@ local function hookEffectsFolder(effects)
         local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
         local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
         local toMe = myHrp.Position - part.Position
-        local hasEnemyNearby = hasNearbyNonAllyPlayer(part.Position, 650)
-        if (now - (State.lastSelfProjectileAt or 0)) <= 0.85 then
-            local movingAwayFromMe = distToMe <= 8
-                and vel.Magnitude >= 8
-                and toMe.Magnitude > 0.01
-                and vel.Unit:Dot(toMe.Unit) < -0.2
-            if (not hasEnemyNearby) or movingAwayFromMe then
+        local hasDangerNearby = remoteBindState.hasNearbyDangerousPlayer(part.Position, 650, true)
+        local movingAwayFromMe = vel.Magnitude >= 8
+            and toMe.Magnitude > 0.01
+            and vel.Unit:Dot(toMe.Unit) < -0.2
+        if (now - (State.lastSelfProjectileAt or 0)) <= 1.5 and (not hasDangerNearby) then
+            if isCombatAutomationActive()
+                or distToMe <= 24
+                or select(1, isNearLiveMob(part.Position, 55))
+                or movingAwayFromMe
+                or remoteBindState.isSelfSkillEffectName(obj.Name)
+                or remoteBindState.isSelfSkillEffectName(part.Name)
+            then
                 return
             end
         end
-        if (not hasEnemyNearby) and distToMe <= 12 and vel.Magnitude >= 8 then
+        if (not hasDangerNearby) and distToMe <= 12 and vel.Magnitude >= 8 then
             if toMe.Magnitude > 0.01 and vel.Unit:Dot(toMe.Unit) <= 0.1 then
                 return
             end
@@ -943,7 +1019,7 @@ local function hookEffectsFolder(effects)
         if isBlastPart
             and distToMe <= 48
             and (not fromMob)
-            and hasEnemyNearby
+            and hasDangerNearby
         then
             local attacker = resolveProjectileAttacker(part.Position, nil)
             tryCounterOrDodgePlayer(attacker, part, "ExplosionAoE", part.Size.Magnitude)

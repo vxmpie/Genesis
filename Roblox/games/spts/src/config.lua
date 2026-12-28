@@ -157,6 +157,7 @@ local DEFAULTS = {
     cb_hold_dumbbell = false,
     cb_predictive_combat = true,
     cb_glass_cannon_sniper = false,
+    cb_blitz_sniper_weave = false,
 
     -- --- Auto Reputation / PvP Hunter ---
     rep_enabled = false,

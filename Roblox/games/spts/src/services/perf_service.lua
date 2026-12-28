@@ -442,6 +442,25 @@ local function sweepEffectExpiryQueue(now)
             end
         end
     end
+    if shouldVfxNuke() then
+        local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
+        if nutFx then
+            for _, child in ipairs(nutFx:GetChildren()) do
+                local seenAt = cpuKillState.effectFirstSeenAt[child]
+                if seenAt == nil then
+                    cpuKillState.effectFirstSeenAt[child] = now
+                elseif (now - seenAt) >= PHASE2_LIMITS.STALE_EFFECT_TTL_SEC then
+                    pcall(function()
+                        child:Destroy()
+                    end)
+                    cpuKillState.effectFirstSeenAt[child] = nil
+                    nukedCount = nukedCount + 1
+                    cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    count = count + 1
+                end
+            end
+        end
+    end
     return count
 end
 
@@ -620,6 +639,7 @@ local function cleanEffectsFolder()
     if shouldVfxNuke() then
         cleaned = cleaned + cleanSpecialFolder("SpecialSkillVFX_Local")
         cleaned = cleaned + cleanSpecialFolder("SpecialChainLinks")
+        cleaned = cleaned + cleanSpecialFolder("XMAS_Nutcracker_FX")
         cleaned = cleaned + cleanDirectSkillDebris()
     end
     return cleaned

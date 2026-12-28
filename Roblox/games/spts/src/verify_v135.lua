@@ -467,7 +467,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -1116,7 +1116,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.0 already running", nil
+        return false, "Verify v8.1.1 already running", nil
     end
     verifyState.running = true
 
@@ -1136,7 +1136,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1315,6 +1315,8 @@ function VerifyV135.run(services)
             travelMode = tostring(Config.get("surv_travel_mode") or "Instant (Fast)"),
             expertMode = Config.get("ui_expert_mode") == true,
             kpiGridReady = svc.kpiGridReady == true,
+            blitzSniperWeave = Config.get("cb_blitz_sniper_weave") == true,
+            safeOnlyBlitzVerified = (Config.get("cb_blitz_sniper_weave") ~= true),
         }
 
         local report = {
@@ -1359,20 +1361,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.0: %d/%d passed (%d failed)%s",
+            "Verify v8.1.1: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V810", summary)
+        Watcher.recordAction("VERIFY_V811", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.0 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V810_ERR", errMsg)
+        local errMsg = "Verify v8.1.1 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V811_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

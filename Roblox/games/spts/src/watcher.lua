@@ -78,6 +78,13 @@ local rateWatchdog = {
         ratioPct = 100,
         stalledSec = 0,
     },
+    dualShards = {
+        peakRatePerSec = 0,
+        peakWindow = {},
+        lastSampleAt = 0,
+        currentRatePerSec = 0,
+        ratioPct = 100,
+    },
 }
 
 -- --- Helpers ---
@@ -549,8 +556,53 @@ function Watcher.stepRateWatchdog()
     local monitorDualKills = (State.isDumbbellMobSync == true)
     local dropThresholdPct = tonumber(Config.get("wh_stall_drop_pct")) or 60
     local minStallSec = tonumber(Config.get("wh_stall_min_sec")) or 300
+
+    local ds = rateWatchdog.dualShards
+    local shardsHealthy = false
+    if State.isDumbbellMobSync == true or State.activeMode == "Combat" then
+        local curShardRate = tonumber(State.getRollingRatePerSec("Shards", true)) or 0
+        if curShardRate ~= curShardRate or curShardRate == math.huge or curShardRate < 0 then
+            curShardRate = 0
+        end
+        if (now - ds.lastSampleAt) >= 1.0 then
+            ds.lastSampleAt = now
+            table.insert(ds.peakWindow, { t = now, rate = curShardRate })
+        end
+        local sPruned = {}
+        local sPeak = 0
+        for _, entry in ipairs(ds.peakWindow) do
+            if (now - entry.t) <= 600 then
+                table.insert(sPruned, entry)
+                if entry.rate > sPeak then
+                    sPeak = entry.rate
+                end
+            end
+        end
+        ds.peakWindow = sPruned
+        if curShardRate > sPeak then
+            sPeak = curShardRate
+        end
+        ds.currentRatePerSec = curShardRate
+        ds.peakRatePerSec = sPeak
+        local sRatio = (sPeak > 0) and ((curShardRate / sPeak) * 100) or (curShardRate > 0 and 100 or 0)
+        ds.ratioPct = math.floor(sRatio * 10) / 10
+        shardsHealthy = (sPeak > 0 and curShardRate > 0 and ds.ratioPct >= 65)
+    else
+        ds.peakRatePerSec = 0
+        ds.peakWindow = {}
+        ds.lastSampleAt = 0
+        ds.currentRatePerSec = 0
+        ds.ratioPct = 100
+    end
+
     local zeroAfterWarmup = (curRate == 0) and ((now - sessStart) >= 45 or peakRate > 0)
     local rateDropped = (peakRate > 0) and (ratioPct < dropThresholdPct)
+    local killsShiftedHealthy = false
+    if activeStat == "Kills" and shardsHealthy and (zeroAfterWarmup or rateDropped) then
+        zeroAfterWarmup = false
+        rateDropped = false
+        killsShiftedHealthy = true
+    end
 
     local dk = rateWatchdog.dualKills
     local dualStalled = false
@@ -586,14 +638,20 @@ function Watcher.stepRateWatchdog()
         local kZero = (curKillRate == 0) and ((now - sessStart) >= 45 or kPeak > 0)
         local kDrop = (kPeak > 0) and (dk.ratioPct < dropThresholdPct)
         if kZero or kDrop then
-            if dk.degradedSinceAt == 0 then
-                dk.degradedSinceAt = now
-            end
-            dk.stalledSec = math.floor(now - dk.degradedSinceAt)
-            if dk.stalledSec >= minStallSec then
-                dualStalled = (curKillRate <= 0)
-                dualDegraded = not dualStalled
-                dualReason = string.format("Kills rate %.1f%% of 10m peak for %ds", dk.ratioPct, dk.stalledSec)
+            if shardsHealthy then
+                dk.degradedSinceAt = 0
+                dk.stalledSec = 0
+                killsShiftedHealthy = true
+            else
+                if dk.degradedSinceAt == 0 then
+                    dk.degradedSinceAt = now
+                end
+                dk.stalledSec = math.floor(now - dk.degradedSinceAt)
+                if dk.stalledSec >= minStallSec then
+                    dualStalled = (curKillRate <= 0)
+                    dualDegraded = not dualStalled
+                    dualReason = string.format("Kills rate %.1f%% of 10m peak for %ds", dk.ratioPct, dk.stalledSec)
+                end
             end
         else
             dk.degradedSinceAt = 0
@@ -698,7 +756,7 @@ function Watcher.stepRateWatchdog()
         rateWatchdog.softHealAttemptedAt = 0
         rateWatchdog.stalledSec = 0
         rateWatchdog.status = "OK"
-        rateWatchdog.reason = "Healthy"
+        rateWatchdog.reason = killsShiftedHealthy and "Kills shifted (Shards healthy)" or "Healthy"
     end
 end
 
@@ -819,7 +877,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -1311,7 +1369,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
