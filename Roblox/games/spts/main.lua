@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.0.1",
-    commit = "5d2cd32",
-    builtAt = "2026-12-28 10:22",
+    version = "v8.0.2",
+    commit = "21c5ee6",
+    builtAt = "2026-12-28 10:41",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "21c5ee6", date = "2026-12-28", message = "fix(spts): v8.0.2 wave 2 audit fixes for MK1-4 quests, cold-stat aura rate, and x2 hunt deferral" },
+        { hash = "432801a", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle v8.0.1 (5d2cd32)" },
         { hash = "5d2cd32", date = "2026-12-28", message = "feat(spts): v8.0.1 Update 1.38 adaptation (periodic ETA filter, SkillTops, 24h rep CD, dumper canonical name)" },
         { hash = "2c05aa8", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
         { hash = "51eb001", date = "2026-12-27", message = "fix(spts): v8.0.0 wave 4.1 final polish (offer f2p guard, oled layout, delta identity, fps cap, verify audit)" },
         { hash = "588a77a", date = "2026-12-27", message = "build(spts): rebuild v8.0.0 main.lua and warnetopia bundle" },
         { hash = "aa47ebe", date = "2026-12-27", message = "feat(spts): v8.0.0 sovereign ui/ux mobile overhaul, live visualizers, and release parity" },
         { hash = "65a673e", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3.1" },
-        { hash = "cda94f5", date = "2026-12-27", message = "fix(spts): v8.0 wave 3.1 audit blockers (specialnpc path, offer-setbuy handshake, sticky leg weight cap, rc touchingquestpart)" },
-        { hash = "0d3fdb0", date = "2026-12-27", message = "build(spts): rebuild bundle for v8.0 wave 3" },
     },
 }
 end
@@ -11859,7 +11859,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.0.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.0.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -14924,7 +14924,45 @@ function Registry.estimateStatRatePerSec(statCode)
     end
     local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
     local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
-    return math.max(1, curGive * mult * x2Mult), "estimated"
+    local fullFieldMap = {
+        FS = "FistStrength",
+        BT = "BodyToughness",
+        PP = "PsychicPower",
+        MS = "MovementSpeed",
+        JF = "JumpForce",
+    }
+    local fullField = fullFieldMap[stat] or stat
+    local passPct = 0
+    local bestAuraPct = 0
+    local data = State.getClientData()
+    if type(data) == "table" then
+        if type(data.PassiveBonus) == "table" then
+            passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
+        end
+        local itemCfg = Registry.getItemConfig()
+        local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+        if type(data.Items) == "table" and itemsMeta then
+            for itemId, qty in pairs(data.Items) do
+                if (tonumber(qty) or 0) > 0 then
+                    local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                    if type(meta) == "table" and meta.Type == "Aura" then
+                        local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                            or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                            or (type(meta.Bonus) == "table" and meta.Bonus)
+                            or nil
+                        if bonusTbl then
+                            local auraPct = tonumber(bonusTbl[fullField] or bonusTbl[stat]) or 0
+                            if auraPct > bestAuraPct then
+                                bestAuraPct = auraPct
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
+    return math.max(1, curGive * mult * x2Mult * gearMult), "estimated"
 end
 
 function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)
@@ -16473,30 +16511,28 @@ local function isMobQuestHintText(txt)
 end
 
 function CombatService.getQuestMobZoneId()
+    local zones = Registry.getMonsterZones()
     local qInfo = Registry.getQuestInfo()
     local nextNo = State.getStat("MainQuestNo") + 1
     local q = type(qInfo) == "table" and (qInfo[nextNo] or qInfo[tostring(nextNo)]) or nil
-    if type(q) ~= "table" then
-        return nil
-    end
-    local reqs = Registry.parseMainQuestReqs(q)
-    if #reqs == 0 then
-        return nil
-    end
-    local zones = Registry.getMonsterZones()
-    for _, r in ipairs(reqs) do
-        if r.kind == "extra" and not r.met then
-            local kLower = string.lower(tostring(r.key or ""))
-            local hLower = string.lower(tostring(r.headerTxt or ""))
-            local combined = kLower .. " " .. hLower
-            for _, z in ipairs(zones) do
-                local zLower = string.lower(tostring(z.name or ""))
-                if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
-                    return z.id
+    if type(q) == "table" then
+        local reqs = Registry.parseMainQuestReqs(q)
+        if #reqs > 0 then
+            for _, r in ipairs(reqs) do
+                if r.kind == "extra" and not r.met then
+                    local kLower = string.lower(tostring(r.key or ""))
+                    local hLower = string.lower(tostring(r.headerTxt or ""))
+                    local combined = kLower .. " " .. hLower
+                    for _, z in ipairs(zones) do
+                        local zLower = string.lower(tostring(z.name or ""))
+                        if (#zLower > 0) and (string.find(zLower, kLower, 1, true) or string.find(kLower, zLower, 1, true) or string.find(hLower, zLower, 1, true)) then
+                            return z.id
+                        end
+                    end
+                    if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
+                        return zones[1].id
+                    end
                 end
-            end
-            if #zones > 0 and (not isNonMobQuestText(combined)) and isMobQuestHintText(combined) then
-                return zones[1].id
             end
         end
     end
@@ -20029,6 +20065,7 @@ function CombatService.step()
     if Config.get("cb_hunt_index_enabled") == true
         and Config.get("cb_enabled") ~= true
         and Config.get("tr_enabled") == true
+        and Config.get("tr_weekend_x2_pivot") == true
     then
         local snap = Registry.getLiveEventsSnapshot and Registry.getLiveEventsSnapshot() or nil
         if snap and snap.weekendStatus == "Active (x2)" then
@@ -38311,6 +38348,10 @@ function State.init()
         updatedAt = 0,
         loaded = false,
         passes = {},
+        rows = {},
+        sells = {},
+        offers = {},
+        lastOfferAt = 0,
     }
     State.captureBaseline()
 
@@ -42081,7 +42122,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.0.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.0.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -42266,10 +42307,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.0.1",
-        Tooltip = "Run automated non-destructive v8.0.1 Sovereign release verification probe (~8s)",
+        Text = "Verify v8.0.2",
+        Tooltip = "Run automated non-destructive v8.0.2 Sovereign release verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.0.1", "Running automated Sovereign v8.0.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.0.2", "Running automated Sovereign v8.0.2 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -42290,10 +42331,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.0.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.0.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.0.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.0.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -44601,7 +44642,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -45247,7 +45288,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.0.1 already running", nil
+        return false, "Verify v8.0.2 already running", nil
     end
     verifyState.running = true
 
@@ -45267,7 +45308,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -45419,6 +45460,11 @@ function VerifyV135.run(services)
             dailyEligible = dailyElig,
             dailySkipped = dailySkip,
             weekendX2Status = safeCall(Registry.detectWeekendStatsStatus),
+            estimatedColdRates = {
+                FS = safeCall(Registry.estimateStatRatePerSec, "FS"),
+                BT = safeCall(Registry.estimateStatRatePerSec, "BT"),
+                PP = safeCall(Registry.estimateStatRatePerSec, "PP"),
+            },
         }
 
         local report = {
@@ -45462,20 +45508,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.0.1: %d/%d passed (%d failed)%s",
+            "Verify v8.0.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V801", summary)
+        Watcher.recordAction("VERIFY_V802", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.0.1 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V801_ERR", errMsg)
+        local errMsg = "Verify v8.0.2 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V802_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -46307,7 +46353,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -46782,7 +46828,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
