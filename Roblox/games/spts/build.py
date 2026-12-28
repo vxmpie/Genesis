@@ -210,7 +210,8 @@ def main() -> int:
     modules = [name for name, _ in collect_modules(base_dir, src_dir)]
     bundle_path = build_bundle(base_dir)
     size_kb = bundle_path.stat().st_size / 1024.0
-    print(f"[BUILD] Generated {bundle_path} (version = v8.1.1, {size_kb:.1f} KB, {len(modules)} modules: {', '.join(modules)})")
+    build_ver = collect_build_info(base_dir.parent.parent.parent)["version"]
+    print(f"[BUILD] Generated {bundle_path} (version = {build_ver}, {size_kb:.1f} KB, {len(modules)} modules: {', '.join(modules)})")
 
     if args.push:
         push_to_device(bundle_path, logo_path)
