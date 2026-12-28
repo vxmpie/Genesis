@@ -568,7 +568,9 @@ function Movement.tpTo(targetCFrame, opts)
     end
     if finalDist > 0.5 then
         rawCframeSnap(finalHrp, safeCf)
-        State.recordTravelMetric("raw_cframe", finalDist)
+        if finalDist >= 18 then
+            State.recordTravelMetric("raw_cframe", finalDist)
+        end
     end
     return true
 end

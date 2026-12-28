@@ -1975,7 +1975,7 @@ local function pruneBlitzSafeZones(safeZones)
         end
     end
     local RELATIVE_YIELD_FLOOR = 0.35
-    local NEGLIGIBLE_YIELD_FLOOR = 0.10
+    local NEGLIGIBLE_YIELD_FLOOR = 0.05
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -3773,6 +3773,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     if (not skySiege)
         and (not kiMeltingClose)
+        and not (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true)
         and skillsFired < MAX_SKILLS_PER_TICK
         and (posMode == "FS Orbit (Close)" or posMode == "Melee Dip")
         and (not soulAttacking)

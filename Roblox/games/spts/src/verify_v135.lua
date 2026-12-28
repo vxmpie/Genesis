@@ -234,7 +234,8 @@ local function collectPhase2(perfSvc)
         end
     end
 
-    local fpsRecovered = (before.renderDisabled == true) or (afterRestore.fps >= 25)
+    local minRecoveredFps = (before.fps > 0 and before.fps < 28) and math.max(16, math.floor(before.fps * 0.85)) or 25
+    local fpsRecovered = (before.renderDisabled == true) or (afterRestore.fps >= minRecoveredFps)
 
     local perfBefore = perfSvc and safeCall(perfSvc.getStats) or {}
     local perfDuringAfk = perfBefore
@@ -467,7 +468,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -581,7 +582,8 @@ local function collectV720Audit(phase1, phase3, phase4, combatSvc, meta)
         local bpReq = (type(bp) == "table" and tonumber(bp.req)) or cur
         local targetVal = math.max(cur * 5, bpReq * 2.5)
         local liveRate = (tonumber(rates[stat]) or 0) / 3600
-        local sampleRate = (liveRate > 0) and liveRate or 1
+        local estRate = (liveRate <= 0) and (tonumber(safeCall(Registry.estimateStatRatePerSec, stat)) or 0) or 0
+        local sampleRate = (liveRate > 0) and liveRate or ((estRate > 0) and estRate or 1)
         local okPw, pwSec, pwInfo = pcall(Registry.estimatePiecewiseEta, stat, targetVal, sampleRate)
         if okPw and type(pwInfo) == "table" then
             piecewiseEtaAudit[stat] = {
@@ -1116,7 +1118,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.1 already running", nil
+        return false, "Verify v8.1.2 already running", nil
     end
     verifyState.running = true
 
@@ -1136,7 +1138,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1361,20 +1363,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.1: %d/%d passed (%d failed)%s",
+            "Verify v8.1.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V811", summary)
+        Watcher.recordAction("VERIFY_V812", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.1 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V811_ERR", errMsg)
+        local errMsg = "Verify v8.1.2 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V812_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

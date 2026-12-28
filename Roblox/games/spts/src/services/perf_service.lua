@@ -93,6 +93,7 @@ local cpuKillState = {
     lastV138FxSweepAt = 0,
     disabledPowerSenseGui = nil,
     disabledSkillLooks = {},
+    nutcrackerFxConn = nil,
 }
 
 -- --- Helpers ---
@@ -549,6 +550,33 @@ local function attachSpecialFolderListener(folder)
                 end)
             end)
         end)
+    elseif name == "XMAS_Nutcracker_FX" then
+        if cpuKillState.nutcrackerFxConn and cpuKillState.nutcrackerFxConn.Connected then
+            return
+        end
+        if cpuKillState.nutcrackerFxConn then
+            pcall(function()
+                cpuKillState.nutcrackerFxConn:Disconnect()
+            end)
+        end
+        cpuKillState.nutcrackerFxConn = folder.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            cpuKillState.effectFirstSeenAt[child] = os.clock()
+            if isDodgeTrackingActive() then
+                task.defer(suppressEffectVisuals, child)
+            else
+                task.defer(function()
+                    pcall(function()
+                        if child and child.Parent then
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end)
+                end)
+            end
+        end)
     end
 end
 
@@ -564,6 +592,10 @@ local function ensureSpecialFolderListeners()
     if cl then
         attachSpecialFolderListener(cl)
     end
+    local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
+    if nutFx then
+        attachSpecialFolderListener(nutFx)
+    end
     if not (wsFolderConn and wsFolderConn.Connected) then
         if wsFolderConn then
             pcall(function()
@@ -575,7 +607,7 @@ local function ensureSpecialFolderListeners()
                 return
             end
             local n = child.Name
-            if n == "SpecialSkillVFX_Local" or n == "SpecialChainLinks" then
+            if n == "SpecialSkillVFX_Local" or n == "SpecialChainLinks" or n == "XMAS_Nutcracker_FX" then
                 attachSpecialFolderListener(child)
             elseif SKILL_DEBRIS_NAMES[n] then
                 task.defer(function()
@@ -609,6 +641,12 @@ local function disconnectVfxListeners()
             chainLinksConn:Disconnect()
         end)
         chainLinksConn = nil
+    end
+    if cpuKillState.nutcrackerFxConn then
+        pcall(function()
+            cpuKillState.nutcrackerFxConn:Disconnect()
+        end)
+        cpuKillState.nutcrackerFxConn = nil
     end
     if wsFolderConn then
         pcall(function()
