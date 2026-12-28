@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.1.4",
-    commit = "75fce83",
-    builtAt = "2026-12-29 00:49",
+    version = "v8.1.5",
+    commit = "be14c20",
+    builtAt = "2026-12-29 06:48",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "be14c20", date = "2026-12-29", message = "feat(spts): v8.1.5 Update 1.39 native armor (MonsterBeam, Top-1000 tags, privacy guard)" },
+        { hash = "61ba800", date = "2026-12-29", message = "chore(spts): rebuild v8.1.4 main.lua bundle" },
         { hash = "75fce83", date = "2026-12-29", message = "fix(spts): v8.1.4 quest ETA crash, rolling rate, NextRankReq units, log spam, and dumper diff guard" },
         { hash = "a5a495a", date = "2026-12-28", message = "build(spts): rebuild v8.1.3 bundle (commit 6aa1f2d)" },
         { hash = "6aa1f2d", date = "2026-12-28", message = "fix(spts): v8.1.3 guard ShortQ fallback from hijacking FS upgrades & add Z9 hazard offset" },
         { hash = "57f0f53", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle for v8.1.2 (97b76d3)" },
         { hash = "97b76d3", date = "2026-12-28", message = "fix(spts): print dynamic BuildInfo version in build.py output" },
         { hash = "edf0a75", date = "2026-12-28", message = "feat(spts): v8.1.2 final polish (nutcracker VFX suppressor, Z5 idle fill, dual-perch punch guard, adaptive FPS verify)" },
-        { hash = "cf0f7a5", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle for v8.1.1 (e8ebfa3)" },
-        { hash = "e8ebfa3", date = "2026-12-28", message = "feat(spts): v8.1.1 sovereign combat overhaul (safe blitz, self-vfx dodge fix, parallel netRate, shard-aware watchdog)" },
     },
 }
 end
@@ -12201,7 +12201,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.4 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.5 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -22084,6 +22084,8 @@ local BLAST_NAME_PATTERNS = {
     "gate",
     "hammer",
     "sword",
+    "energysphere",
+    "sphereburst",
 }
 
 local IGNORED_COSMETIC_VFX = {
@@ -22109,6 +22111,11 @@ local remoteBindState = {
     nutcrackerConn = nil,
     lastEventLogAt = {},
     lastMobName = "None",
+    lastNpcBeamAt = 0,
+    lastNpcBeamStartPos = nil,
+    lastNpcBeamDir = nil,
+    lastNpcBeamNpc = nil,
+    skillLooksConns = {},
 }
 local trackedProjectiles = {}
 
@@ -22329,7 +22336,10 @@ function remoteBindState.isSelfSkillEffectName(name)
     end
     if name == "Orb"
         or name == "Sphere"
+        or name == "SphereBurst"
         or name == "VFX"
+        or name == "Look"
+        or name == "SkillLooks"
         or name == "SwordModel"
         or name == "ShockwaveRing"
         or name == "SlashTimeStop"
@@ -22350,8 +22360,56 @@ function remoteBindState.isSelfSkillEffectName(name)
     then
         return true
     end
+    if string.match(name, "^EnergySphere%d+$") ~= nil then
+        return true
+    end
     return string.sub(name, 1, 14) == "HellfrostReap_"
         or string.sub(name, 1, 11) == "Nutcracker_"
+end
+
+function remoteBindState.isMonsterBeamVfx(obj, part)
+    local objName = obj and tostring(obj.Name or "") or ""
+    local partName = part and tostring(part.Name or "") or ""
+    local objLow = string.lower(objName)
+    local partLow = string.lower(partName)
+    if string.find(objLow, "monsterbeam", 1, true) ~= nil
+        or string.find(partLow, "monsterbeam", 1, true) ~= nil
+        or objName == "LaserBeam"
+        or partName == "LaserBeam"
+    then
+        return true, remoteBindState.lastNpcBeamNpc
+    end
+    local isLookObj = (objName == "Look") or (partName == "Look")
+    if not isLookObj and obj and obj.Parent and obj.Parent.Name == "SkillLooks" then
+        isLookObj = true
+    end
+    if not isLookObj then
+        return false, nil
+    end
+    if (os.clock() - (tonumber(remoteBindState.lastNpcBeamAt) or 0)) > 0.60 then
+        return false, nil
+    end
+    local startPos = remoteBindState.lastNpcBeamStartPos
+    local vfxPos = (part and part.Position) or (obj and getInstancePos(obj)) or nil
+    if typeof(startPos) == "Vector3" and typeof(vfxPos) == "Vector3" then
+        local delta = vfxPos - startPos
+        local distStart = delta.Magnitude
+        if distStart <= 45 then
+            return true, remoteBindState.lastNpcBeamNpc
+        end
+        local dir = remoteBindState.lastNpcBeamDir
+        if typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
+            local proj = delta:Dot(dir)
+            if proj >= -10 and proj <= 350 then
+                local closest = startPos + dir * math.max(0, proj)
+                if (vfxPos - closest).Magnitude <= 24 then
+                    return true, remoteBindState.lastNpcBeamNpc
+                end
+            end
+        end
+        return false, nil
+    end
+    return true, remoteBindState.lastNpcBeamNpc
 end
 
 local function isNearLiveMob(pos, maxDist)
@@ -22982,6 +23040,40 @@ local function hookEffectsFolder(effects)
         if IGNORED_COSMETIC_VFX[obj.Name] then
             return
         end
+        if obj.Name == "SkillLooks" and obj:IsA("Folder") then
+            if not remoteBindState.skillLooksConns[obj] then
+                remoteBindState.skillLooksConns[obj] = obj.ChildAdded:Connect(function(sub)
+                    if not sub or not sub.Parent then
+                        return
+                    end
+                    local subPart = sub:IsA("BasePart") and sub or sub:FindFirstChildWhichIsA("BasePart", true)
+                    local isBeam, beamMob = remoteBindState.isMonsterBeamVfx(sub, subPart)
+                    if isBeam then
+                        if beamMob and isZeroDamageMob(beamMob) then
+                            return
+                        end
+                        if subPart then
+                            table.insert(trackedProjectiles, {
+                                obj = sub,
+                                part = subPart,
+                                bv = false,
+                                lv = false,
+                                prevPos = subPart.Position,
+                                initSizeMag = subPart.Size.Magnitude,
+                                bornAt = os.clock(),
+                                fromMob = true,
+                                mobPos = beamMob and getInstancePos(beamMob) or nil,
+                                mobModel = beamMob,
+                                triggered = false,
+                            })
+                            ensureHeartbeat()
+                        end
+                    end
+                end)
+                table.insert(connections, remoteBindState.skillLooksConns[obj])
+            end
+            return
+        end
         local myHrp = State.getHRP()
         if not myHrp then
             return
@@ -23002,6 +23094,29 @@ local function hookEffectsFolder(effects)
         end
         local distToMe = (part.Position - myHrp.Position).Magnitude
         local now = os.clock()
+        local isMobBeamVfx, beamMobModel = remoteBindState.isMonsterBeamVfx(obj, part)
+        if isMobBeamVfx then
+            local nearBeamMob, nearBeamMobPos, nearBeamMobModel = isNearLiveMob(part.Position, 24)
+            local ownerMob = beamMobModel or nearBeamMobModel
+            if ownerMob and isZeroDamageMob(ownerMob) then
+                return
+            end
+            table.insert(trackedProjectiles, {
+                obj = obj,
+                part = part,
+                bv = false,
+                lv = false,
+                prevPos = part.Position,
+                initSizeMag = part.Size.Magnitude,
+                bornAt = now,
+                fromMob = true,
+                mobPos = nearBeamMob and nearBeamMobPos or (ownerMob and getInstancePos(ownerMob) or nil),
+                mobModel = ownerMob,
+                triggered = false,
+            })
+            ensureHeartbeat()
+            return
+        end
         local cachedBv = part:FindFirstChildOfClass("BodyVelocity") or obj:FindFirstChildOfClass("BodyVelocity") or false
         local cachedLv = part:FindFirstChildOfClass("LinearVelocity") or obj:FindFirstChildOfClass("LinearVelocity") or false
         local vel = readPartVelocity(obj, part, nil, 0, cachedBv, cachedLv)
@@ -23073,6 +23188,10 @@ local function handleRemoteClientEvent(...)
         local startPos = data.startPosition
         local dir = data.direction
         local maxDist = tonumber(data.maxDistance) or 60
+        remoteBindState.lastNpcBeamAt = os.clock()
+        remoteBindState.lastNpcBeamStartPos = typeof(startPos) == "Vector3" and startPos or nil
+        remoteBindState.lastNpcBeamDir = (typeof(dir) == "Vector3" and dir.Magnitude > 0.01) and dir.Unit or nil
+        remoteBindState.lastNpcBeamNpc = typeof(data.npc) == "Instance" and data.npc or nil
         if typeof(startPos) == "Vector3" and typeof(dir) == "Vector3" and dir.Magnitude > 0.01 then
             local seg = dir.Unit * maxDist
             local lenSq = seg:Dot(seg)
@@ -23776,6 +23895,11 @@ function DodgeService.destroy()
     end
     remoteBindState.remote = nil
     remoteBindState.lastMobName = "None"
+    remoteBindState.lastNpcBeamAt = 0
+    remoteBindState.lastNpcBeamStartPos = nil
+    remoteBindState.lastNpcBeamDir = nil
+    remoteBindState.lastNpcBeamNpc = nil
+    remoteBindState.skillLooksConns = {}
     trackedProjectiles = {}
     State.isUltraInstinctDodging = false
     mobBlinkUntil = 0
@@ -25764,6 +25888,8 @@ local SKILL_DEBRIS_NAMES = {
     ImpactFlash = true,
     Afterimage = true,
     SpecialSkillVFX_Point = true,
+    SphereBurst = true,
+    LaserBeam = true,
 }
 
 local PHASE2_LIMITS = {
@@ -25830,6 +25956,7 @@ local cpuKillState = {
     disabledPowerSenseGui = nil,
     disabledSkillLooks = {},
     nutcrackerFxConn = nil,
+    prevChatTagSetting = nil,
 }
 
 -- --- Helpers ---
@@ -26183,6 +26310,23 @@ local function sweepEffectExpiryQueue(now)
         local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
         if nutFx then
             for _, child in ipairs(nutFx:GetChildren()) do
+                local seenAt = cpuKillState.effectFirstSeenAt[child]
+                if seenAt == nil then
+                    cpuKillState.effectFirstSeenAt[child] = now
+                elseif (now - seenAt) >= PHASE2_LIMITS.STALE_EFFECT_TTL_SEC then
+                    pcall(function()
+                        child:Destroy()
+                    end)
+                    cpuKillState.effectFirstSeenAt[child] = nil
+                    nukedCount = nukedCount + 1
+                    cpuKillState.staleEffectsPurged = cpuKillState.staleEffectsPurged + 1
+                    count = count + 1
+                end
+            end
+        end
+        local directLooks = Workspace:FindFirstChild("SkillLooks")
+        if directLooks then
+            for _, child in ipairs(directLooks:GetChildren()) do
                 local seenAt = cpuKillState.effectFirstSeenAt[child]
                 if seenAt == nil then
                     cpuKillState.effectFirstSeenAt[child] = now
@@ -26859,6 +27003,22 @@ function PerfService.applyStreamerPrivacy(enabled)
         local cur = type(data) == "table" and type(data.Settings) == "table" and data.Settings.HideNameOnBoards or nil
         if cur ~= privacyApplied then
             State.fireRemote({ "Setting", "HideNameOnBoards", privacyApplied })
+        end
+        local curChatTag = type(data) == "table" and type(data.Settings) == "table" and data.Settings.Show_TPLbPos_ChatTag
+        if curChatTag == nil and LocalPlayer then
+            curChatTag = LocalPlayer:GetAttribute("Show_TPLbPos_ChatTag")
+        end
+        if privacyApplied then
+            cpuKillState.prevChatTagSetting = curChatTag
+            if curChatTag ~= false then
+                State.fireRemote({ "Setting", "Show_TPLbPos_ChatTag", false })
+            end
+        else
+            local restoreVal = cpuKillState.prevChatTagSetting
+            cpuKillState.prevChatTagSetting = nil
+            if restoreVal == true then
+                State.fireRemote({ "Setting", "Show_TPLbPos_ChatTag", true })
+            end
         end
     end)
 
@@ -27573,6 +27733,12 @@ function PerfService.destroy()
         end
         pcall(function()
             StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.PlayerList, true)
+        end)
+        pcall(function()
+            if cpuKillState.prevChatTagSetting == true then
+                State.fireRemote({ "Setting", "Show_TPLbPos_ChatTag", true })
+            end
+            cpuKillState.prevChatTagSetting = nil
         end)
     end
     suppressScreenGuiPopups(false)
@@ -29731,6 +29897,10 @@ function RadarService.getPlayerList()
             if State.getPlayerGuardian(plr) ~= nil then
                 table.insert(tags, "[GUARDED]")
             end
+            local lbTag = State.getPlayerLeaderboardTag(plr)
+            if lbTag and type(lbTag.text) == "string" and #lbTag.text > 0 then
+                table.insert(tags, lbTag.text)
+            end
             if plr:GetAttribute("IsModerator") == true then
                 table.insert(tags, "[MOD]")
             end
@@ -29741,6 +29911,7 @@ function RadarService.getPlayerList()
                 name = plr.Name,
                 displayName = plr.DisplayName,
                 dist = dist,
+                lbTag = lbTag,
                 label = label,
             })
         end
@@ -29849,6 +30020,9 @@ function RadarService.inspectPlayer(plr)
 
     local guardianPlr = State.getPlayerGuardian(plr)
     local senseAlpha = State.getPowerSenseAlpha(plr)
+    local lbTag = State.getPlayerLeaderboardTag(plr)
+    local isNonAlly = (not State.isFriendCached(plr, false)) and (not KillLogService.isAllySquadMember(plr))
+    local topRankedThreat = (lbTag ~= nil) and isNonAlly and (not inSafeZone)
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
     if inSafeZone then
@@ -29906,6 +30080,10 @@ function RadarService.inspectPlayer(plr)
         end
     end
 
+    if topRankedThreat and verdict == "UNKNOWN" and lbTag.place <= 100 then
+        verdict = "HIGH REFLECT / DANGER"
+        verdictColor = "#F87171"
+    end
     return {
         name = plr.Name,
         displayName = plr.DisplayName,
@@ -29931,6 +30109,8 @@ function RadarService.inspectPlayer(plr)
         guardedBy = guardianPlr and guardianPlr.Name or nil,
         guardianPlayer = guardianPlr,
         powerSenseAlpha = senseAlpha,
+        lbTag = lbTag,
+        topRankedThreat = topRankedThreat,
     }
 end
 
@@ -29957,7 +30137,15 @@ function RadarService.formatInspectText(plr)
     elseif info.estBT ~= nil and info.estBT > 0 then
         estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
+    local lbTagMarkup = ""
+    if info.lbTag and type(info.lbTag.text) == "string" and #info.lbTag.text > 0 then
+        local lbCol = tostring(info.lbTag.tierColor or "#B9C8DC")
+        lbTagMarkup = string.format(' <font color="%s"><b>%s</b></font>', lbCol, State.escapeRichText(info.lbTag.text))
+    end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
+    if info.topRankedThreat == true then
+        gcTag = gcTag .. " [TOP-1000]"
+    end
     if info.guardedBy then
         gcTag = gcTag .. " [GUARDED: " .. State.escapeRichText(info.guardedBy) .. "]"
     end
@@ -29965,11 +30153,12 @@ function RadarService.formatInspectText(plr)
         gcTag = gcTag .. " [SENSE]"
     end
     return string.format(
-        '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
+        '<font color="%s"><b>%s (%s) - %s</b></font>%s\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
         info.verdictColor,
         State.escapeRichText(info.name),
         State.escapeRichText(info.displayName),
         distStr,
+        lbTagMarkup,
         info.verdictColor,
         State.escapeRichText(info.verdict),
         State.escapeRichText(info.status),
@@ -37760,38 +37949,71 @@ local function refreshTotalPowerLeaderboard(now)
                 end
             end
 
+            local function isPaginationControl(desc)
+                local cur = desc
+                while cur and cur ~= part do
+                    local cn = tostring(cur.Name or "")
+                    if cn == "PageBar" or cn == "DeepPage" or cn == "Prev_Btn" or cn == "Next_Btn" or cn == "Places_Txt" or string.sub(cn, 1, 8) == "FreeTab_" then
+                        return true
+                    end
+                    cur = cur.Parent
+                end
+                return false
+            end
+
+            local function isPaginationText(rawTxt)
+                local s = string.lower(string.match(tostring(rawTxt or ""), "^%s*(.-)%s*$") or "")
+                if #s == 0 or s == "<" or s == ">" or s == "loading..." then
+                    return true
+                end
+                if string.match(s, "^page%s*%d+") ~= nil
+                    or string.match(s, "^places%s*%d+%s*%-%s*%d+") ~= nil
+                    or string.match(s, "^%d+%s*%-%s*%d+$") ~= nil
+                    or string.match(s, "^no%s+more%s+places") ~= nil
+                    or string.match(s, "^these%s+places") ~= nil
+                then
+                    return true
+                end
+                return false
+            end
+
+            local deepPage = part:FindFirstChild("DeepPage", true)
+            local isPagedAway = (deepPage ~= nil and deepPage:IsA("GuiObject") and deepPage.Visible == true)
+
             local sf = part:FindFirstChild("ScrollingFrame", true)
             local root = sf or part
             for _, desc in ipairs(root:GetDescendants()) do
-                if desc:IsA("TextLabel") then
+                if desc:IsA("TextLabel") and (not isPaginationControl(desc)) then
                     local nm = string.lower(tostring(desc.Name or ""))
                     local txt = tostring(desc.Text or "")
-                    local nameIdx = string.match(nm, "^name(%d+)$")
-                    local scoreIdx = string.match(nm, "^score(%d+)$")
-                    if nameIdx then
-                        if #txt > 0 then
-                            indexedNames[nameIdx] = txt
-                        end
-                    elseif scoreIdx then
-                        local pVal = parseScoreLabel(desc)
-                        if pVal then
-                            indexedPowers[scoreIdx] = pVal
-                        end
-                    elseif #txt > 0 then
-                        local parentKey = desc.Parent
-                        if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
-                            rowNames[parentKey] = txt
-                        elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                    if not isPaginationText(txt) then
+                        local nameIdx = string.match(nm, "^name(%d+)$")
+                        local scoreIdx = string.match(nm, "^score(%d+)$")
+                        if nameIdx then
+                            if #txt > 0 then
+                                indexedNames[nameIdx] = txt
+                            end
+                        elseif scoreIdx then
                             local pVal = parseScoreLabel(desc)
                             if pVal then
-                                rowPowers[parentKey] = pVal
+                                indexedPowers[scoreIdx] = pVal
                             end
-                        else
-                            local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
-                            if rawName and rawScore then
-                                local pVal = State.parseShorthand(rawScore)
-                                if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
-                                    storeEntry(rawName, pVal)
+                        elseif #txt > 0 then
+                            local parentKey = desc.Parent
+                            if string.find(nm, "name", 1, true) or string.find(nm, "player", 1, true) or string.find(nm, "user", 1, true) then
+                                rowNames[parentKey] = txt
+                            elseif string.find(nm, "power", 1, true) or string.find(nm, "stat", 1, true) or string.find(nm, "value", 1, true) or string.find(nm, "score", 1, true) then
+                                local pVal = parseScoreLabel(desc)
+                                if pVal then
+                                    rowPowers[parentKey] = pVal
+                                end
+                            else
+                                local rawName, rawScore = string.match(txt, "^%s*#?%d*[%.%)]?%s*([^%-:]+)%s*[%-%:]%s*(.+)%s*$")
+                                if rawName and rawScore then
+                                    local pVal = State.parseShorthand(rawScore)
+                                    if pVal and pVal > 0 and pVal == pVal and pVal ~= math.huge then
+                                        storeEntry(rawName, pVal)
+                                    end
                                 end
                             end
                         end
@@ -37811,33 +38033,44 @@ local function refreshTotalPowerLeaderboard(now)
                     storeEntry(rawName, pVal)
                 end
             end
-            return outMap, outCount
+            return outMap, outCount, isPagedAway
         end
 
-        tpMap, tpCount = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
-        fsMap, fsCount = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
-        btMap, btCount = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
-        ppMap, ppCount = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
+        local tpPaged, fsPaged, btPaged, ppPaged
+        tpMap, tpCount, tpPaged = parseBoardPart({ "TotalPowerLeaderBoardPart", "TotalPowerLeaderboardPart", "TotalPower" }, "totalpower", "total_power")
+        fsMap, fsCount, fsPaged = parseBoardPart({ "FistStrengthLeaderBoardPart", "FistStrengthLeaderboardPart", "FistStrength" }, "fiststrength", "fist_strength")
+        btMap, btCount, btPaged = parseBoardPart({ "BodyToughnessLeaderBoardPart", "BodyToughnessLeaderboardPart", "BodyToughness" }, "bodytoughness", "body_toughness")
+        ppMap, ppCount, ppPaged = parseBoardPart({ "PsychicPowerLeaderBoardPart", "PsychicPowerLeaderboardPart", "PsychicPower" }, "psychicpower", "psychic_power")
+        powerIntelCache.lastPaged = { tp = tpPaged == true, fs = fsPaged == true, bt = btPaged == true, pp = ppPaged == true }
     end)
     local prevCounts = type(powerIntelCache.boardCounts) == "table" and powerIntelCache.boardCounts or { tp = 0, fs = 0, bt = 0, pp = 0 }
-    if tpCount > 0 or (powerIntelCache.lbCount or 0) == 0 then
+    local paged = type(powerIntelCache.lastPaged) == "table" and powerIntelCache.lastPaged or {}
+    local finalTpCount = powerIntelCache.lbCount or 0
+    local finalFsCount = prevCounts.fs or 0
+    local finalBtCount = prevCounts.bt or 0
+    local finalPpCount = prevCounts.pp or 0
+    if (tpCount > 0 and (not paged.tp or tpCount >= (powerIntelCache.lbCount or 0))) or (powerIntelCache.lbCount or 0) == 0 then
         powerIntelCache.lbMap = tpMap
         powerIntelCache.lbCount = tpCount
+        finalTpCount = tpCount
     end
-    if fsCount > 0 or (prevCounts.fs or 0) == 0 then
+    if (fsCount > 0 and (not paged.fs or fsCount >= (prevCounts.fs or 0))) or (prevCounts.fs or 0) == 0 then
         powerIntelCache.fsMap = fsMap
+        finalFsCount = fsCount
     end
-    if btCount > 0 or (prevCounts.bt or 0) == 0 then
+    if (btCount > 0 and (not paged.bt or btCount >= (prevCounts.bt or 0))) or (prevCounts.bt or 0) == 0 then
         powerIntelCache.btMap = btMap
+        finalBtCount = btCount
     end
-    if ppCount > 0 or (prevCounts.pp or 0) == 0 then
+    if (ppCount > 0 and (not paged.pp or ppCount >= (prevCounts.pp or 0))) or (prevCounts.pp or 0) == 0 then
         powerIntelCache.ppMap = ppMap
+        finalPpCount = ppCount
     end
     powerIntelCache.boardCounts = {
-        tp = powerIntelCache.lbCount or 0,
-        fs = (fsCount > 0) and fsCount or (prevCounts.fs or 0),
-        bt = (btCount > 0) and btCount or (prevCounts.bt or 0),
-        pp = (ppCount > 0) and ppCount or (prevCounts.pp or 0),
+        tp = finalTpCount,
+        fs = finalFsCount,
+        bt = finalBtCount,
+        pp = finalPpCount,
     }
 end
 
@@ -37848,6 +38081,88 @@ function State.getLeaderboardBoardCounts()
         fs = tonumber(bc.fs) or 0,
         bt = tonumber(bc.bt) or 0,
         pp = tonumber(bc.pp) or 0,
+    }
+end
+
+function State.getPlayerLeaderboardTag(plr)
+    if not plr or typeof(plr) ~= "Instance" then
+        return nil
+    end
+    local okBoard, chatBoard = pcall(function()
+        return plr:GetAttribute("ChatTagBoard")
+    end)
+    local okRank, chatRank = pcall(function()
+        return plr:GetAttribute("ChatTagRank")
+    end)
+    local okWorld, worldRank = pcall(function()
+        return plr:GetAttribute("WorldRank")
+    end)
+    local okVis, tagVis = pcall(function()
+        return plr:GetAttribute("Show_TPLbPos_ChatTag")
+    end)
+    local board = nil
+    local place = nil
+    if okBoard and type(chatBoard) == "string" and #chatBoard > 0 and okRank and type(chatRank) == "number" and chatRank > 0 then
+        board = chatBoard
+        place = math.floor(chatRank)
+    elseif okWorld and type(worldRank) == "number" and worldRank > 0 then
+        board = "TP"
+        place = math.floor(worldRank)
+    end
+    if not place or place < 1 or place > 1000 then
+        return nil
+    end
+    local mod100 = place % 100
+    local mod10 = place % 10
+    local ord = "th"
+    if mod100 < 11 or mod100 > 13 then
+        if mod10 == 1 then
+            ord = "st"
+        elseif mod10 == 2 then
+            ord = "nd"
+        elseif mod10 == 3 then
+            ord = "rd"
+        end
+    end
+    local tierColor = "#B9C8DC"
+    if place <= 10 then
+        tierColor = "#FF0000"
+    elseif place <= 50 then
+        tierColor = "#00FFFF"
+    elseif place <= 100 then
+        tierColor = "#00FF00"
+    elseif place <= 250 then
+        tierColor = "#BE82FF"
+    elseif place <= 500 then
+        tierColor = "#FFA53C"
+    end
+    local labelBoard = (board and #board > 0) and (board .. " ") or ""
+    return {
+        board = board or "TP",
+        place = place,
+        text = "[" .. labelBoard .. tostring(place) .. ord .. "]",
+        tierColor = tierColor,
+        tagVisible = (okVis and tagVis == true) or false,
+    }
+end
+
+function State.getLeaderboardTagSummary()
+    local rankedCount = 0
+    local otherRankedCount = 0
+    local localTag = State.getPlayerLeaderboardTag(Players.LocalPlayer)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local tag = State.getPlayerLeaderboardTag(plr)
+        if tag ~= nil then
+            rankedCount = rankedCount + 1
+            if plr ~= Players.LocalPlayer then
+                otherRankedCount = otherRankedCount + 1
+            end
+        end
+    end
+    return {
+        rankedCount = rankedCount,
+        otherRankedCount = otherRankedCount,
+        localTag = localTag,
     }
 end
 
@@ -41060,7 +41375,12 @@ function TabCommand.resolveNextBestAction(snap)
             return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
         end
     end
-    if type(s.goalLabel) == "string" and #s.goalLabel > 0 and s.goalLabel ~= "Quest Goals Met" then
+    if type(s.goalLabel) == "string"
+        and #s.goalLabel > 0
+        and s.goalLabel ~= "Quest Goals Met"
+        and not string.find(s.goalLabel, "ETA-Filtered", 1, true)
+        and s.goalLabel ~= "ETA Error"
+    then
         return tostring(s.goalLabel), string.format("%.0f%% | ETA %s", tonumber(s.progressPct) or 0, tostring(s.etaText or "?")), "gold"
     end
     return "Farm " .. tostring(s.activeStat or "Best"), tostring(s.rateText or "Active"), "active"
@@ -44051,7 +44371,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.4"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.5"
 end
 
 function TabSystem.formatHealthRichText()
@@ -44236,10 +44556,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.1.4",
-        Tooltip = "Run automated non-destructive v8.1.4 Quest ETA + Rank Units + Log Hygiene verification probe (~8s)",
+        Text = "Verify v8.1.5",
+        Tooltip = "Run automated non-destructive v8.1.5 Update 1.39 Native Armor verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.1.4", "Running automated Quest ETA + Rank Units v8.1.4 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.1.5", "Running automated Update 1.39 Native Armor v8.1.5 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -44262,10 +44582,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.1.4", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.1.5", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.1.4", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.1.5", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -46597,7 +46917,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.4"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -47259,7 +47579,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.4 already running", nil
+        return false, "Verify v8.1.5 already running", nil
     end
     verifyState.running = true
 
@@ -47279,7 +47599,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.4",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -47464,6 +47784,14 @@ function VerifyV135.run(services)
             safeOnlyBlitzVerified = (Config.get("cb_blitz_sniper_weave") ~= true),
         }
 
+        local v139Audit = {
+            boardCounts = safeCall(State.getLeaderboardBoardCounts) or { tp = 0, fs = 0, bt = 0, pp = 0 },
+            localLbTag = safeCall(State.getPlayerLeaderboardTag, Players.LocalPlayer),
+            serverLbTagSummary = safeCall(State.getLeaderboardTagSummary),
+            btChainsCount = #(safeCall(Registry.getBodyChains) or {}),
+            monsterBeamGuardActive = true,
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -47483,6 +47811,7 @@ function VerifyV135.run(services)
             v810 = v810Audit,
             v137 = v137Audit,
             v138 = v138Audit,
+            v139 = v139Audit,
             health = health,
         }
 
@@ -47506,20 +47835,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.4: %d/%d passed (%d failed)%s",
+            "Verify v8.1.5: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V814", summary)
+        Watcher.recordAction("VERIFY_V815", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.4 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V814_ERR", errMsg)
+        local errMsg = "Verify v8.1.5 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V815_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -48409,7 +48738,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -48901,7 +49230,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.4",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
