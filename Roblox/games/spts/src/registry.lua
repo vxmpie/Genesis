@@ -32,6 +32,8 @@ local cache = {
     weekendStatusAt = 0,
     liveEvents = nil,
     liveEventsAt = 0,
+    coldRateCache = {},
+    bestAuraPctCache = { at = 0, byStat = {} },
 }
 
 -- --- Safe Native Module Loader ---
@@ -206,6 +208,8 @@ function Registry.refresh()
     cache.weekendStatusAt = 0
     cache.liveEvents = nil
     cache.liveEventsAt = 0
+    cache.coldRateCache = {}
+    cache.bestAuraPctCache = { at = 0, byStat = {} }
     Registry.invalidateSkillCache()
     Registry.ensurePopulated()
 end
@@ -2430,6 +2434,21 @@ function Registry.estimateStatRatePerSec(statCode)
     if rolling > 0 then
         return rolling, "rolling"
     end
+    local now = os.clock()
+    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
+    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
+    local useAfkPad = false
+    pcall(function()
+        local cfg = require("config")
+        if type(cfg) == "table" and type(cfg.get) == "function" then
+            useAfkPad = cfg.get("tr_ms_jf_use_afk_pad") == true
+        end
+    end)
+    local cacheKey = tostring(mult) .. ":" .. tostring(x2Mult) .. ":" .. tostring(useAfkPad)
+    local cachedEntry = cache.coldRateCache[stat]
+    if cachedEntry and cachedEntry.key == cacheKey and (now - cachedEntry.at) < 5.0 then
+        return cachedEntry.rate, "estimated"
+    end
     local curVal = tonumber(State.getStat(stat)) or 0
     local curGive = 1
     local tiers = collectTrainingTiers(stat)
@@ -2440,8 +2459,6 @@ function Registry.estimateStatRatePerSec(statCode)
             end
         end
     end
-    local mult = math.max(1, tonumber(State.getMultiplier(stat)) or 1)
-    local x2Mult = (Registry.detectWeekendStatsStatus() == "Active (x2)") and 2 or 1
     local fullFieldMap = {
         FS = "FistStrength",
         BT = "BodyToughness",
@@ -2457,30 +2474,45 @@ function Registry.estimateStatRatePerSec(statCode)
         if type(data.PassiveBonus) == "table" then
             passPct = tonumber(data.PassiveBonus[fullField] or data.PassiveBonus[stat]) or 0
         end
-        local itemCfg = Registry.getItemConfig()
-        local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
-        if type(data.Items) == "table" and itemsMeta then
-            for itemId, qty in pairs(data.Items) do
-                if (tonumber(qty) or 0) > 0 then
-                    local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
-                    if type(meta) == "table" and meta.Type == "Aura" then
-                        local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
-                            or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
-                            or (type(meta.Bonus) == "table" and meta.Bonus)
-                            or nil
-                        if bonusTbl then
-                            local auraPct = tonumber(bonusTbl[fullField] or bonusTbl[stat]) or 0
-                            if auraPct > bestAuraPct then
-                                bestAuraPct = auraPct
+        if (cache.bestAuraPctCache.at or 0) <= 0 or (now - cache.bestAuraPctCache.at) >= 15.0 then
+            local byStat = { FS = 0, BT = 0, PP = 0, MS = 0, JF = 0 }
+            local itemCfg = Registry.getItemConfig()
+            local itemsMeta = type(itemCfg) == "table" and type(itemCfg.Items) == "table" and itemCfg.Items or nil
+            if type(data.Items) == "table" and itemsMeta then
+                for itemId, qty in pairs(data.Items) do
+                    if (tonumber(qty) or 0) > 0 then
+                        local meta = itemsMeta[itemId] or itemsMeta[tostring(itemId)]
+                        if type(meta) == "table" and meta.Type == "Aura" then
+                            local bonusTbl = (type(meta.Stats) == "table" and meta.Stats)
+                                or (type(meta.PassiveBonus) == "table" and meta.PassiveBonus)
+                                or (type(meta.Bonus) == "table" and meta.Bonus)
+                                or nil
+                            if bonusTbl then
+                                for sCode, sFull in pairs(fullFieldMap) do
+                                    local auraPct = tonumber(bonusTbl[sFull] or bonusTbl[sCode]) or 0
+                                    if auraPct > (byStat[sCode] or 0) then
+                                        byStat[sCode] = auraPct
+                                    end
+                                end
                             end
                         end
                     end
                 end
             end
+            cache.bestAuraPctCache = { at = now, byStat = byStat }
         end
+        bestAuraPct = tonumber(cache.bestAuraPctCache.byStat[stat]) or 0
+    end
+    local cadence = 1.0
+    if stat == "MS" then
+        cadence = useAfkPad and 0.65 or 0.50
+    elseif stat == "JF" then
+        cadence = useAfkPad and 1.50 or 0.50
     end
     local gearMult = math.clamp(1.0 + math.max(0, passPct) / 100.0 + math.max(0, bestAuraPct) / 100.0, 1.0, 25.0)
-    return math.max(1, curGive * mult * x2Mult * gearMult), "estimated"
+    local estRate = math.max(1, curGive * mult * x2Mult * gearMult * cadence)
+    cache.coldRateCache[stat] = { at = now, key = cacheKey, rate = estRate }
+    return estRate, "estimated"
 end
 
 function Registry.estimatePiecewiseEta(statCode, targetVal, currentRatePerSec)

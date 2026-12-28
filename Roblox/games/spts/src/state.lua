@@ -148,6 +148,39 @@ local timeCoinState = {
     offers = {},
     lastOfferAt = 0,
 }
+local function createV138State()
+    return {
+        rankTokens = {
+            rates = {},
+            eventMulti = 1,
+            repTier = 0,
+            repBonusPerTier = 0,
+            effectivePerMin = 0,
+            loaded = false,
+        },
+        tokenGift = {
+            pendingAmount = 0,
+            claimed = false,
+            lastOfferAt = 0,
+        },
+        guardian = {
+            unlocked = false,
+            guardingName = nil,
+            guardedByName = nil,
+            mission1Pts = 0,
+            mission1Goal = 500,
+            mission2Min = 0,
+            mission2Goal = 300,
+            powerSenseUnlocked = false,
+            activeLinks = {},
+        },
+        powerSense = {
+            active = false,
+            targets = setmetatable({}, { __mode = "k" }),
+        },
+    }
+end
+local v138State = createV138State()
 local powerIntelCache = {
     lbMap = {},
     fsMap = {},
@@ -1445,6 +1478,10 @@ function State.getNextRankReqs()
 end
 
 function State.getRankTokenPerMin()
+    local rt = v138State.rankTokens
+    if rt.loaded == true and (tonumber(rt.effectivePerMin) or 0) > 0 then
+        return math.floor(rt.effectivePerMin + 0.5)
+    end
     local rankNum = State.getRankNumber()
     local rankInfo = resolveRankInfoTable()
     if type(rankInfo) == "table" then
@@ -1464,6 +1501,23 @@ function State.getRankTokenPerMin()
 end
 
 function State.getReputationBonusInfo()
+    local rt = v138State.rankTokens
+    if rt.loaded == true and (tonumber(rt.repTier) or 0) ~= 0 then
+        local tier = tonumber(rt.repTier) or 0
+        local perTier = tonumber(rt.repBonusPerTier) or 0
+        local side = tier > 0 and "Good" or "Bad"
+        local bonusPct = math.floor(math.abs(tier) * perTier * 100 + 0.5)
+        local text = tier > 0
+            and string.format("+%d%% Tokens/min (Tier %d)", bonusPct, tier)
+            or string.format("+%d%% PvP DMG/MaxHP/DEF (Tier %d)", bonusPct, math.abs(tier))
+        return {
+            text = text,
+            source = "server",
+            side = side,
+            tier = tier,
+            bonusPct = bonusPct,
+        }
+    end
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local mf = sg and sg:FindFirstChild("MenuFrame")
@@ -1475,15 +1529,93 @@ function State.getReputationBonusInfo()
             text = txtLbl.Text,
             source = "gui",
             side = (string.find(string.lower(txtLbl.Text), "token", 1, true) ~= nil) and "Good" or "Bad",
+            tier = 0,
+            bonusPct = 0,
         }
     end
     local rep = tonumber(State.getStat("Reputation")) or 0
     if rep > 0 then
-        return { text = "+5% Tokens/min per title", source = "rule", side = "Good" }
+        return { text = "+5% Tokens/min per title", source = "rule", side = "Good", tier = 0, bonusPct = 0 }
     elseif rep < 0 then
-        return { text = "+10% PvP DMG/MaxHP/DEF per title", source = "rule", side = "Bad" }
+        return { text = "+10% PvP DMG/MaxHP/DEF per title", source = "rule", side = "Bad", tier = 0, bonusPct = 0 }
     end
-    return { text = "None", source = "none", side = "Neutral" }
+    return { text = "None", source = "none", side = "Neutral", tier = 0, bonusPct = 0 }
+end
+
+function State.getPendingTokenGift()
+    return tonumber(v138State.tokenGift.pendingAmount) or 0
+end
+
+function State.getGuardianInfo()
+    local g = v138State.guardian
+    local now = os.clock()
+    local activeCount = 0
+    for uid, entry in pairs(g.activeLinks) do
+        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 25 or (not entry.guardian) or (not entry.guardian.Parent) then
+            g.activeLinks[uid] = nil
+        else
+            activeCount = activeCount + 1
+        end
+    end
+    return {
+        unlocked = g.unlocked == true,
+        guardingName = g.guardingName,
+        guardedByName = g.guardedByName,
+        mission1Pts = tonumber(g.mission1Pts) or 0,
+        mission1Goal = math.max(1, tonumber(g.mission1Goal) or 500),
+        mission2Min = tonumber(g.mission2Min) or 0,
+        mission2Goal = math.max(1, tonumber(g.mission2Goal) or 300),
+        powerSenseUnlocked = g.powerSenseUnlocked == true,
+        activeLinkCount = activeCount,
+    }
+end
+
+function State.getPlayerGuardian(plr)
+    if not plr then
+        return nil
+    end
+    local uid = plr.UserId
+    if uid == nil then
+        return nil
+    end
+    local links = v138State.guardian.activeLinks
+    local now = os.clock()
+    for keyUid, entry in pairs(links) do
+        if (not entry) or (now - (tonumber(entry.seenAt) or 0)) > 25 or (not entry.guardian) or (not entry.guardian.Parent) then
+            links[keyUid] = nil
+        end
+    end
+    local found = links[uid]
+    if found and found.guardian and found.guardian.Parent then
+        return found.guardian
+    end
+    return nil
+end
+
+function State.getPowerSenseInfo()
+    local ps = v138State.powerSense
+    local count = 0
+    for plr, alpha in pairs(ps.targets) do
+        if plr and plr.Parent and (tonumber(alpha) or 0) > 0 then
+            count = count + 1
+        end
+    end
+    return {
+        active = ps.active == true,
+        count = count,
+    }
+end
+
+function State.getPowerSenseAlpha(plr)
+    local ps = v138State.powerSense
+    if ps.active ~= true or not plr then
+        return nil
+    end
+    local alpha = tonumber(ps.targets[plr])
+    if alpha and alpha > 0 then
+        return alpha
+    end
+    return nil
 end
 
 function State.getMultiplier(statCode)
@@ -1899,6 +2031,9 @@ function State.recordTravelMetric(kind, distStuds)
     elseif kind == "fly_glide" then
         antiBanStats.flyGlideCount = antiBanStats.flyGlideCount + 1
     elseif kind == "raw_cframe" then
+        if d < 45 then
+            return
+        end
         antiBanStats.rawCframeCount = antiBanStats.rawCframeCount + 1
         antiBanStats.lastRawCframeAt = os.clock()
         if d > antiBanStats.maxRawCframeStuds then
@@ -2367,6 +2502,104 @@ local function onMirroredClientEvent(...)
         elseif action == "ItemRemoved" and type(payload) == "string" and type(mirroredData.Items) == "table" then
             mirroredData.Items[payload] = nil
         end
+    elseif ev == "RankTokens_Handler" then
+        local rates = args[2]
+        local eventMulti = tonumber(args[3]) or 1
+        local repTier = tonumber(args[4]) or 0
+        local repBonusPerTier = tonumber(args[5]) or 0
+        local baseMax = 0
+        local copiedRates = {}
+        if type(rates) == "table" then
+            for k, v in pairs(rates) do
+                local nv = tonumber(v) or 0
+                copiedRates[k] = nv
+                if nv > baseMax then
+                    baseMax = nv
+                end
+            end
+        end
+        local multRep = (repTier > 0) and (1 + repTier * repBonusPerTier) or 1
+        v138State.rankTokens.rates = copiedRates
+        v138State.rankTokens.eventMulti = eventMulti
+        v138State.rankTokens.repTier = repTier
+        v138State.rankTokens.repBonusPerTier = repBonusPerTier
+        v138State.rankTokens.effectivePerMin = baseMax * eventMulti * multRep
+        v138State.rankTokens.loaded = baseMax > 0
+    elseif ev == "TokenGift_Handler" then
+        local action = args[2]
+        local amount = tonumber(args[3]) or 0
+        if action == "Offer" and amount > 0 then
+            v138State.tokenGift.pendingAmount = amount
+            v138State.tokenGift.claimed = false
+            v138State.tokenGift.lastOfferAt = os.clock()
+        elseif action == "Claimed" then
+            v138State.tokenGift.pendingAmount = 0
+            v138State.tokenGift.claimed = true
+        end
+    elseif ev == "GuardianState_Handler" then
+        local g = v138State.guardian
+        g.unlocked = args[2] == true
+        g.mission1Pts = tonumber(args[3]) or 0
+        g.mission1Goal = math.max(1, tonumber(args[4]) or 500)
+        g.guardingName = (type(args[5]) == "string" and #args[5] > 0) and args[5] or nil
+        g.guardedByName = (type(args[6]) == "string" and #args[6] > 0) and args[6] or nil
+        local m2 = args[9]
+        if type(m2) == "table" then
+            g.mission2Min = tonumber(m2.Minutes) or 0
+            g.mission2Goal = math.max(1, tonumber(m2.Goal) or 300)
+            g.powerSenseUnlocked = m2.Has == true
+        end
+    elseif ev == "GuardianLink" or ev == "GuardianHit" then
+        local function resolvePlayerRef(ref)
+            if typeof(ref) == "Instance" and ref:IsA("Player") then
+                return ref
+            elseif type(ref) == "number" then
+                local okP, plrObj = pcall(Players.GetPlayerByUserId, Players, ref)
+                return okP and plrObj or nil
+            elseif type(ref) == "string" and #ref > 0 then
+                return Players:FindFirstChild(ref)
+            end
+            return nil
+        end
+        local links = v138State.guardian.activeLinks
+        local guardPlr = resolvePlayerRef(args[2])
+        local protectedRef = args[3]
+        if protectedRef == nil or protectedRef == false or protectedRef == "" then
+            if guardPlr then
+                links[guardPlr.UserId] = nil
+                for uid, entry in pairs(links) do
+                    if entry and entry.guardian == guardPlr then
+                        links[uid] = nil
+                    end
+                end
+            end
+        else
+            local protectedPlr = resolvePlayerRef(protectedRef)
+            if guardPlr and protectedPlr and guardPlr ~= protectedPlr then
+                links[protectedPlr.UserId] = {
+                    guardian = guardPlr,
+                    seenAt = os.clock(),
+                }
+            elseif protectedPlr then
+                links[protectedPlr.UserId] = nil
+            end
+        end
+    elseif ev == "PowerSense_Handler" then
+        local ps = v138State.powerSense
+        ps.active = args[2] == true
+        local rebuilt = setmetatable({}, { __mode = "k" })
+        if ps.active and type(args[3]) == "table" then
+            for _, entry in ipairs(args[3]) do
+                if type(entry) == "table" then
+                    local plr = entry[1] or entry.player or entry.Player
+                    local alpha = tonumber(entry[2] or entry.alpha or entry.Alpha) or 0
+                    if typeof(plr) == "Instance" and plr:IsA("Player") and alpha > 0 then
+                        rebuilt[plr] = alpha
+                    end
+                end
+            end
+        end
+        ps.targets = rebuilt
     end
 end
 
@@ -2678,6 +2911,7 @@ function State.init()
         offers = {},
         lastOfferAt = 0,
     }
+    v138State = createV138State()
     State.captureBaseline()
 
     local remote = State.getRemote()
@@ -2792,6 +3026,7 @@ function State.destroy()
         maxRawCframeStuds = 0,
         lastRawCframeAt = 0,
     }
+    v138State = createV138State()
     State.resetRollingSamples()
 end
 

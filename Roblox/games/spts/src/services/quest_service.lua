@@ -45,6 +45,14 @@ local lastSpecialAcceptAt = 0
 local specialAcceptBackoffUntil = {}
 local specialClaimBackoffUntil = {}
 local lastStarterPackDismissAt = 0
+local lastTokenGiftClaimAt = 0
+local prioritizedCache = { at = 0, key = "", result = nil }
+
+local function invalidatePrioritizedCache()
+    prioritizedCache.at = 0
+    prioritizedCache.key = ""
+    prioritizedCache.result = nil
+end
 
 local function isSurvivalBusy()
     return State.isDead == true
@@ -674,6 +682,7 @@ function QuestService.claimMainNow(force)
     if succeeded then
         mainFailStreak = 0
         mainBackoffUntil = 0
+        invalidatePrioritizedCache()
         Watcher.recordAction("QUEST", "Claimed Sath Main Quest #" .. tostring(nextNo))
         return true
     end
@@ -821,6 +830,7 @@ local function claimPeriodic(remoteTag, dataKey)
                 end
             end
             if claimed > 0 then
+                invalidatePrioritizedCache()
                 Watcher.recordAction("QUEST", string.format("Claimed %d %s quest(s)", claimed, remoteTag))
             end
         end)
@@ -1069,12 +1079,27 @@ function QuestService.getSpecialQuestTargets()
 end
 
 local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
+    local now = os.clock()
     local order = {
         tostring(Config.get("q_priority_1") or "Daily"),
         tostring(Config.get("q_priority_2") or "Main"),
         tostring(Config.get("q_priority_3") or "Weekly"),
         tostring(Config.get("q_priority_4") or "Special"),
     }
+    local cacheKey = table.concat({
+        tostring(filterStat or "*"),
+        tostring(skipConcurrentRemoteMsJf == true),
+        table.concat(order, ","),
+        tostring(Config.get("tr_concurrent_ms_jf") == true),
+        tostring(Config.get("tr_ms_jf_method") or "Remote"),
+        tostring(Config.get("tr_fallback_stat") or "PP"),
+        tostring(Config.get("event_auto_farm_enabled") == true),
+        tostring(Config.get("q_auto_periodic_mob") == true),
+        tostring(State.getStat("MainQuestNo")),
+    }, "|")
+    if prioritizedCache.key == cacheKey and prioritizedCache.at > 0 and (now - prioritizedCache.at) < 1.0 then
+        return prioritizedCache.result
+    end
     local getterMap = {
         Daily = QuestService.getDailyQuestTargets,
         Main = QuestService.getMainQuestTargets,
@@ -1109,6 +1134,7 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
     local skipMsJf = skipConcurrentRemoteMsJf == true
         and Config.get("tr_concurrent_ms_jf") == true
         and tostring(Config.get("tr_ms_jf_method") or "Remote") == "Remote"
+    local chosen = nil
     for _, bucket in ipairs(order) do
         local targets = bucketTargets[bucket]
         if targets then
@@ -1119,12 +1145,19 @@ local function findPrioritizedTarget(filterStat, skipConcurrentRemoteMsJf)
                     and (t.statCode == "MS" or t.statCode == "JF")
                     and not (concurrentMsJfBlocked and isExemptBucket)
                 if t.eligible == true and not isSkippedMsJf and (filterStat == nil or t.statCode == filterStat) then
-                    return t
+                    chosen = t
+                    break
                 end
             end
         end
+        if chosen then
+            break
+        end
     end
-    return nil
+    prioritizedCache.at = now
+    prioritizedCache.key = cacheKey
+    prioritizedCache.result = chosen
+    return chosen
 end
 
 function QuestService.getNextPrioritizedTarget()
@@ -1634,6 +1667,7 @@ function QuestService.claimSpecialQuestNow(targetQuestId)
     end
     local okTalk = runSpecialNpcTalkSequence(readyNpc.key, readyNpc.talkDistance, readyQuestId, true)
     if okTalk and isSpecialQuestStateSatisfied(readyQuestId, true) then
+        invalidatePrioritizedCache()
         Watcher.recordAction("EVENT_QUEST", "Claimed Special Quest via " .. tostring(readyNpc.key))
         return true
     end
@@ -1910,6 +1944,14 @@ end
 function QuestService.stepAuto()
     local now = os.clock()
     dismissStarterPackPopupIfVisible(now)
+    if Config.get("q_auto_token_gift") ~= false then
+        local amt = tonumber(State.getPendingTokenGift()) or 0
+        if amt > 0 and (now - lastTokenGiftClaimAt) >= 15.0 then
+            lastTokenGiftClaimAt = now
+            State.fireRemote({ "TokenGift_Request", "Claim" })
+            Watcher.recordAction("TOKEN_GIFT", "Claiming v1.38 Token Gift (+" .. State.formatNumber(amt) .. ")")
+        end
+    end
     if Config.get("q_auto_main") == true and (not isClaimingMain) and (not isSurvivalBusy()) and now >= mainBackoffUntil and (now - lastMainAttemptAt) >= 4.0 then
         local _, q = getNextMainQuest()
         if isMainQuestReady(q) then
@@ -1979,6 +2021,8 @@ function QuestService.destroy()
     lastSpecialAcceptAt = 0
     specialAcceptBackoffUntil = {}
     specialClaimBackoffUntil = {}
+    lastTokenGiftClaimAt = 0
+    invalidatePrioritizedCache()
 end
 
 return QuestService

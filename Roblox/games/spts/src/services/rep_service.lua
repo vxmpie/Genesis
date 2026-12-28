@@ -126,6 +126,16 @@ local counter = {
     lastSoulRefreshAt = 0,
     killingIntentActive = false,
 }
+local heroOppState = {
+    active = false,
+    target = nil,
+    startedAt = 0,
+    lastScanAt = 0,
+    cooldownUntil = 0,
+    returnCf = nil,
+    savedSwitches = nil,
+    hasCandidate = false,
+}
 
 -- --- Helpers ---
 local function isSkillReady(skillName)
@@ -252,9 +262,40 @@ local function formatTargetHp(hum)
     return string.format("%d%% / %s", pct, State.formatNumber(realMax > 0 and realMax or 100))
 end
 
-local function isSafeToEngage(hum, unlocked)
+local function isGuardianTrap(plr)
+    if not plr then
+        return false
+    end
+    local guardianPlr = State.getPlayerGuardian(plr)
+    if not guardianPlr or guardianPlr == LocalPlayer then
+        return false
+    end
+    local gChar = guardianPlr.Character
+    local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
+    if not gHum or gHum.Health <= 0 then
+        return false
+    end
+    local gMaxHp = State.getPlayerRealMaxHp(gHum)
+    if gMaxHp <= 0 then
+        return true
+    end
+    local safetyMult = tonumber(Config.get("rep_fs_safety_mult")) or 1.5
+    local myFS = State.getStat("FS") * State.getDamageMultiplier()
+    return myFS < (gMaxHp * safetyMult)
+end
+
+local function isSafeToEngage(hum, unlocked, plr)
+    if plr and isGuardianTrap(plr) then
+        return false
+    end
     if Config.get("rep_safe_only") ~= true then
         return true
+    end
+    if plr then
+        local senseAlpha = State.getPowerSenseAlpha(plr)
+        if senseAlpha and senseAlpha > 0 then
+            return true
+        end
     end
     local maxHp = State.getPlayerRealMaxHp(hum)
     if maxHp <= 0 then
@@ -267,6 +308,55 @@ local function isSafeToEngage(hum, unlocked)
         return true
     end
     return false
+end
+
+local function isHeroOppTierEligible()
+    local targetTier = tonumber(Config.get("rep_hero_target_tier")) or 5
+    local bonus = State.getReputationBonusInfo()
+    local tier = tonumber(bonus and bonus.tier) or 0
+    if tier > 0 then
+        return tier < targetTier
+    end
+    local rep = tonumber(State.getStat("Reputation")) or 0
+    return rep >= 0
+end
+
+local function findHeroOppCandidate(unlocked)
+    local now = os.clock()
+    local skipFriends = Config.get("rep_skip_friends") ~= false
+    local skipAllies = Config.get("rep_skip_allies") ~= false
+    local myFS = State.getStat("FS") * State.getDamageMultiplier()
+    local rawPP = State.getStat("PP")
+    local hasSoul = unlocked and unlocked.SoulAttack == true
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local blUntil = blacklistUntil[plr.UserId]
+            local isAlly = skipAllies and KillLogService.isAllySquadMember(plr)
+            if (not blUntil or now >= blUntil)
+                and (not isOnRepKillCooldown(plr.UserId))
+                and (not skipFriends or not State.isFriendCached(plr, true))
+                and (not isAlly)
+                and State.getPlayerGuardian(plr) == nil
+                and RepService.getPlayerReputation(plr) < 0
+                and not isProtectedTarget(plr)
+            then
+                local char = plr.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if hum and hrp and hum.Health > 0 then
+                    local maxHp = State.getPlayerRealMaxHp(hum)
+                    local invisAttr = plr:GetAttribute("SPTS_Invisible")
+                    local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
+                    local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
+                    local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
+                    if fsOneShot or ppMelt then
+                        return plr
+                    end
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function matchesSide(rep)
@@ -390,11 +480,57 @@ local function endCounter(restorePos)
     end
 end
 
+local function endHeroOpp(restorePos)
+    endSoulAttack()
+    endKillingIntent()
+    State.isCombatEngaged = false
+    State.setCombatTarget("None")
+    lastSettingKey = nil
+    local retCf = heroOppState.returnCf
+    local saved = heroOppState.savedSwitches
+    heroOppState.active = false
+    heroOppState.target = nil
+    heroOppState.startedAt = 0
+    heroOppState.returnCf = nil
+    heroOppState.savedSwitches = nil
+    heroOppState.hasCandidate = false
+    heroOppState.cooldownUntil = os.clock() + 25.0
+    if Config.get("rep_enabled") ~= true and type(saved) == "table" then
+        applyDamageSwitches(saved.DmgHeroes, saved.DmgVillains, saved.DmgInnocents)
+    end
+    if restorePos and retCf and not State.isDead then
+        Movement.tpTo(retCf, { skyPlatform = true })
+    end
+end
+
 function RepService.needsStep()
-    return Config.get("rep_enabled") == true
+    if Config.get("rep_enabled") == true
         or counter.target ~= nil
         or State.isCounterAttacking == true
         or activeTarget ~= nil
+        or heroOppState.active == true
+    then
+        return true
+    end
+    if Config.get("rep_enabled") ~= true
+        and Config.get("rep_hero_opportunist") == true
+        and State.isCombatEngaged ~= true
+        and State.isEvading ~= true
+        and State.isDead ~= true
+        and isHeroOppTierEligible()
+    then
+        local now = os.clock()
+        if now >= heroOppState.cooldownUntil then
+            if (now - heroOppState.lastScanAt) >= 5.0 then
+                heroOppState.lastScanAt = now
+                heroOppState.hasCandidate = findHeroOppCandidate(Registry.getUnlockedSkills()) ~= nil
+            end
+            if heroOppState.hasCandidate then
+                return true
+            end
+        end
+    end
+    return false
 end
 
 function RepService.engageCounterTarget(attackerPlr, timeoutSec, reason)
@@ -470,7 +606,7 @@ local function selectBestTarget(unlocked)
                     local char = plr.Character
                     local hum = char and char:FindFirstChildOfClass("Humanoid")
                     local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                    if hum and hrp and isSafeToEngage(hum, unlocked) then
+                    if hum and hrp and isSafeToEngage(hum, unlocked, plr) then
                         local dist = myHrp and (hrp.Position - myHrp.Position).Magnitude or 0
                         local realMax = State.getPlayerRealMaxHp(hum)
                 local score = (realMax > 0 and realMax or 100) + (dist * 0.25)
@@ -715,7 +851,7 @@ function RepService.getServerSummary()
             if (not blUntil or now >= blUntil) and (not isOnRepKillCooldown(plr.UserId)) and (not skipFriends or not State.isFriendCached(plr, true)) and not isAlly then
                 if matchesSide(rep) and not isProtectedTarget(plr) then
                     local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
-                    if hum and isSafeToEngage(hum, unlocked) then
+                    if hum and isSafeToEngage(hum, unlocked, plr) then
                         valid = valid + 1
                     end
                 end
@@ -790,6 +926,61 @@ function RepService.step()
         State.setDoing("Counter-Attack: " .. cTarget.Name, "Counter")
         attackPlayer(cTarget, cHrp, unlocked)
         return true
+    end
+
+    if Config.get("rep_enabled") ~= true and (heroOppState.active == true or (Config.get("rep_hero_opportunist") == true and now >= heroOppState.cooldownUntil and isHeroOppTierEligible())) then
+        if not heroOppState.active then
+            local cand = findHeroOppCandidate(unlocked)
+            if cand then
+                local myHrp = State.getHRP()
+                local data = State.getClientData()
+                local settings = type(data) == "table" and type(data.Settings) == "table" and data.Settings or nil
+                heroOppState.savedSwitches = {
+                    DmgHeroes = settings and settings.DmgHeroes == true or false,
+                    DmgVillains = (not settings or settings.DmgVillains == nil) and true or (settings.DmgVillains == true),
+                    DmgInnocents = settings and settings.DmgInnocents == true or false,
+                }
+                heroOppState.returnCf = myHrp and myHrp.CFrame or nil
+                heroOppState.target = cand
+                heroOppState.startedAt = now
+                heroOppState.active = true
+                lastSettingKey = "HeroOpp"
+                applyDamageSwitches(false, true, false)
+                Watcher.recordAction("REP_OPP", "Sniping villain " .. cand.Name .. " for Good Rep")
+            else
+                heroOppState.hasCandidate = false
+            end
+        end
+        if heroOppState.active then
+            local tPlr = heroOppState.target
+            local tChar = tPlr and tPlr.Character
+            local tHum = tChar and tChar:FindFirstChildOfClass("Humanoid")
+            local tHrp = tChar and tChar:FindFirstChild("HumanoidRootPart")
+            if State.isDead or (now - heroOppState.startedAt) >= 4.0 then
+                endHeroOpp(true)
+                return false
+            elseif (not tPlr) or (not tPlr.Parent) or (not tChar) or (not tHum) or tHum.Health <= 0 then
+                if tPlr and tHum and tHum.Health <= 0 then
+                    State.recordRepKill()
+                    recordRepKillCooldown(tPlr.UserId)
+                    Watcher.recordAction("REP_OPP", "Eliminated villain " .. tPlr.Name .. " (+Good Rep)")
+                end
+                endHeroOpp(true)
+                return false
+            elseif isProtectedTarget(tPlr) or State.getPlayerGuardian(tPlr) ~= nil or (not tHrp) then
+                endHeroOpp(true)
+                return false
+            end
+            State.isCombatEngaged = true
+            TrainService.unequipTrainingLocks()
+            TrainService.unequipChainIfNeeded()
+            TrainService.unequipDumbbellIfNeeded(false)
+            positionForPvP(tHrp)
+            State.setCombatTarget(string.format("[HERO-OPP] %s (%s)", tPlr.Name, formatTargetHp(tHum)))
+            State.setDoing("Hero Rep Snipe: " .. tPlr.Name, "Rep")
+            attackPlayer(tPlr, tHrp, unlocked)
+            return true
+        end
     end
 
     if Config.get("rep_enabled") ~= true then
@@ -894,6 +1085,16 @@ function RepService.destroy()
     pvpNetState.specialCdUntil = {}
     pvpNetState.lastSpecialKey = nil
     endCounter(false)
+    if heroOppState.active then
+        endHeroOpp(false)
+    else
+        heroOppState.target = nil
+        heroOppState.returnCf = nil
+        heroOppState.savedSwitches = nil
+        heroOppState.hasCandidate = false
+        heroOppState.cooldownUntil = 0
+        heroOppState.lastScanAt = 0
+    end
     clearEngagement()
     lastSettingKey = nil
     emptySinceAt = 0

@@ -873,6 +873,13 @@ function Watcher.dumpNow()
         nextZoneReadiness = nextZoneReadiness,
         combatPhase5 = combatPhase5,
         antiBan = State.getAntiBanTelemetry(),
+        v138Live = {
+            rankTokensPerMin = State.getRankTokenPerMin(),
+            repBonus = State.getReputationBonusInfo(),
+            guardian = State.getGuardianInfo(),
+            powerSense = State.getPowerSenseInfo(),
+            pendingTokenGift = State.getPendingTokenGift(),
+        },
         perfStats = perfStats,
         killLogSummary = {
             available = KillLogService.isAvailable(),

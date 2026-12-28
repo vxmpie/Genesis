@@ -90,6 +90,9 @@ local cpuKillState = {
     staleEffectsPurged = 0,
     hideXpPopupsApplied = false,
     fpsCapManagedBy3d = false,
+    lastV138FxSweepAt = 0,
+    disabledPowerSenseGui = nil,
+    disabledSkillLooks = {},
 }
 
 -- --- Helpers ---
@@ -292,6 +295,98 @@ function cpuKillState.isActivePlayerAuraOrSkill(inst)
         end
     end
     return false
+end
+
+function cpuKillState.sweepV138Fx(now)
+    if (now - (cpuKillState.lastV138FxSweepAt or 0)) < 3.0 then
+        return
+    end
+    cpuKillState.lastV138FxSweepAt = now
+    if not shouldVfxNuke() then
+        return
+    end
+    local psActive = false
+    pcall(function()
+        local info = State.getPowerSenseInfo()
+        psActive = type(info) == "table" and info.active == true
+    end)
+    pcall(function()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local psNames = pg and pg:FindFirstChild("PowerSense_Names")
+        if psNames and psNames:IsA("LayerCollector") then
+            if not psActive then
+                if cpuKillState.disabledPowerSenseGui == nil then
+                    cpuKillState.disabledPowerSenseGui = { inst = psNames, enabled = psNames.Enabled }
+                end
+                psNames.Enabled = false
+            elseif cpuKillState.disabledPowerSenseGui and cpuKillState.disabledPowerSenseGui.inst == psNames then
+                psNames.Enabled = cpuKillState.disabledPowerSenseGui.enabled
+                cpuKillState.disabledPowerSenseGui = nil
+            end
+        end
+    end)
+    pcall(function()
+        local psLocal = Workspace:FindFirstChild("PowerSense_Local")
+        if psLocal and not psActive then
+            for _, desc in ipairs(psLocal:GetDescendants()) do
+                if desc:IsA("Highlight") and desc.Enabled == true then
+                    if cpuKillState.disabledSkillLooks[desc] == nil then
+                        cpuKillState.disabledSkillLooks[desc] = true
+                    end
+                    desc.Enabled = false
+                end
+            end
+        end
+    end)
+    for inst in pairs(cpuKillState.disabledSkillLooks) do
+        if not inst or not inst.Parent then
+            cpuKillState.disabledSkillLooks[inst] = nil
+        end
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            for _, desc in ipairs(plr.Character:GetDescendants()) do
+                if string.find(desc.Name, "SkillLook", 1, true) ~= nil then
+                    if desc:IsA("ParticleEmitter") and desc.Enabled == true then
+                        if cpuKillState.disabledSkillLooks[desc] == nil then
+                            cpuKillState.disabledSkillLooks[desc] = true
+                        end
+                        desc.Enabled = false
+                    else
+                        for _, child in ipairs(desc:GetDescendants()) do
+                            if child:IsA("ParticleEmitter") and child.Enabled == true then
+                                if cpuKillState.disabledSkillLooks[child] == nil then
+                                    cpuKillState.disabledSkillLooks[child] = true
+                                end
+                                child.Enabled = false
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+function cpuKillState.restoreV138Fx()
+    if cpuKillState.disabledPowerSenseGui then
+        local entry = cpuKillState.disabledPowerSenseGui
+        if entry.inst and entry.inst.Parent then
+            pcall(function()
+                entry.inst.Enabled = entry.enabled
+            end)
+        end
+        cpuKillState.disabledPowerSenseGui = nil
+    end
+    for inst, wasEnabled in pairs(cpuKillState.disabledSkillLooks) do
+        if inst and inst.Parent then
+            pcall(function()
+                inst.Enabled = wasEnabled
+            end)
+        end
+        cpuKillState.disabledSkillLooks[inst] = nil
+    end
+    cpuKillState.lastV138FxSweepAt = 0
 end
 
 local function sweepEffectExpiryQueue(now)
@@ -1636,6 +1731,7 @@ function PerfService.stepFast()
     end
     sweepEffectExpiryQueue(now)
     sweepDropConnQueue(now, false)
+    cpuKillState.sweepV138Fx(now)
     if (now - lastGcStepAt) >= 60.0 then
         lastGcStepAt = now
         PerfService.purgeRuntimeGarbage()
@@ -1688,6 +1784,7 @@ function PerfService.destroy()
     suppressScreenGuiPopups(false)
     suppressXpPopupFrames(false)
     cpuKillState.hideXpPopupsApplied = false
+    cpuKillState.restoreV138Fx()
     restoreLighting()
     restoreMapFx()
     if renderDisabled then

@@ -8177,6 +8177,100 @@ def test_v8_0_2_wave2_audit_fixes() -> None:
     )
 
 
+def test_v8_1_0_wave2_v138_mechanics_and_cpu() -> None:
+    cfg_src = (SPTS_SRC / "config.lua").read_text(encoding="utf-8")
+    state_src = (SPTS_SRC / "state.lua").read_text(encoding="utf-8")
+    reg_src = (SPTS_SRC / "registry.lua").read_text(encoding="utf-8")
+    quest_src = (SPTS_SRC / "services" / "quest_service.lua").read_text(encoding="utf-8")
+    train_src = (SPTS_SRC / "services" / "train_service.lua").read_text(encoding="utf-8")
+    radar_src = (SPTS_SRC / "services" / "radar_service.lua").read_text(encoding="utf-8")
+    rep_src = (SPTS_SRC / "services" / "rep_service.lua").read_text(encoding="utf-8")
+    perf_src = (SPTS_SRC / "services" / "perf_service.lua").read_text(encoding="utf-8")
+    watcher_src = (SPTS_SRC / "watcher.lua").read_text(encoding="utf-8")
+
+    check(
+        "v8.1.0 W2 Config: new v1.38 defaults present",
+        "q_auto_token_gift = true" in cfg_src
+        and "tr_ms_jf_use_afk_pad = true" in cfg_src
+        and "surv_auto_guard_squad = false" in cfg_src
+        and "rep_hero_opportunist = false" in cfg_src
+        and "rep_hero_target_tier = 5" in cfg_src,
+    )
+    check(
+        "v8.1.0 W2 State: raw_cframe < 45 stud guard + 4 v1.38 server mirrors and getters",
+        "if d < 45 then" in state_src
+        and '"RankTokens_Handler"' in state_src
+        and '"TokenGift_Handler"' in state_src
+        and '"GuardianState_Handler"' in state_src
+        and '"GuardianLink"' in state_src
+        and '"GuardianHit"' in state_src
+        and '"PowerSense_Handler"' in state_src
+        and "function State.getPendingTokenGift()" in state_src
+        and "function State.getGuardianInfo()" in state_src
+        and "function State.getPlayerGuardian(plr)" in state_src
+        and "function State.getPowerSenseInfo()" in state_src
+        and "function State.getPowerSenseAlpha(plr)" in state_src
+        and 'source = "server"' in state_src,
+    )
+    check(
+        "v8.1.0 W2 Registry: coldRateCache + bestAuraPctCache + cadence calibration",
+        "coldRateCache = {}" in reg_src
+        and "bestAuraPctCache" in reg_src
+        and "0.65" in reg_src
+        and "1.50" in reg_src
+        and "cache.coldRateCache[stat]" in reg_src,
+    )
+    check(
+        "v8.1.0 W2 QuestService: prioritizedCache + TokenGift_Request auto-claim",
+        "prioritizedCache" in quest_src
+        and "invalidatePrioritizedCache()" in quest_src
+        and '"TokenGift_Request", "Claim"' in quest_src
+        and 'Config.get("q_auto_token_gift")' in quest_src,
+    )
+    train_top_locals = sum(1 for ln in train_src.splitlines() if ln.startswith("local "))
+    check(
+        "v8.1.0 W2 TrainService: tr_ms_jf_use_afk_pad + surv_auto_guard_squad + local cap <= 141",
+        'Config.get("tr_ms_jf_use_afk_pad")' in train_src
+        and "tsState.stepAutoGuardSquad()" in train_src
+        and '"Guardian_Request"' in train_src
+        and train_top_locals <= 141,
+        f"train_top_locals={train_top_locals}",
+    )
+    check(
+        "v8.1.0 W2 RadarService: [GUARDED] tag + guardedBy + powerSenseAlpha",
+        "[GUARDED]" in radar_src
+        and "guardedBy = guardianPlr" in radar_src
+        and "powerSenseAlpha = senseAlpha" in radar_src
+        and "State.getPlayerGuardian(plr)" in radar_src
+        and "State.getPowerSenseAlpha(plr)" in radar_src,
+    )
+    check(
+        "v8.1.0 W2 RepService: guardian trap skip + PowerSense confirm + rep_hero_opportunist",
+        "isGuardianTrap(plr)" in rep_src
+        and "State.getPowerSenseAlpha(plr)" in rep_src
+        and 'Config.get("rep_hero_opportunist")' in rep_src
+        and 'Config.get("rep_hero_target_tier")' in rep_src
+        and "heroOppState" in rep_src,
+    )
+    perf_top_locals = sum(1 for ln in perf_src.splitlines() if ln.startswith("local "))
+    check(
+        "v8.1.0 W2 PerfService: PowerSense_Local / PowerSense_Names / SkillLook FX hygiene + local cap <= 99",
+        "PowerSense_Local" in perf_src
+        and "PowerSense_Names" in perf_src
+        and "SkillLook" in perf_src
+        and "cpuKillState.sweepV138Fx(now)" in perf_src
+        and "cpuKillState.restoreV138Fx()" in perf_src
+        and perf_top_locals <= 99,
+        f"perf_top_locals={perf_top_locals}",
+    )
+    check(
+        "v8.1.0 W2 Watcher: v138Live export inside dumpNow",
+        "v138Live = {" in watcher_src
+        and "rankTokensPerMin = State.getRankTokenPerMin()" in watcher_src
+        and "pendingTokenGift = State.getPendingTokenGift()" in watcher_src,
+    )
+
+
 def main() -> int:
     print("=== Genesis Hub SPTS v8.0.2 & Universal Dumper v2 Stress Test ===")
     test_hygiene()
@@ -8277,6 +8371,7 @@ def main() -> int:
     test_v8_0_1_update_138_adaptation()
     test_v8_0_2_wave2_audit_fixes()
     test_v8_1_0_wave1_universal_and_ghost_step()
+    test_v8_1_0_wave2_v138_mechanics_and_cpu()
     test_luau_undefined_globals()
     test_luau_syntax_and_varargs()
     print(f"=== Summary: {len(PASSED)} passed, {len(FAILURES)} failed ===")

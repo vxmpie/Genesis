@@ -112,6 +112,8 @@ local tsState = {
     staffRetryAt = {},
     flySyncManaged = false,
     lastSyncedFlyVal = nil,
+    lastGuardSquadCheckAt = 0,
+    lastGuardSquadFireAt = 0,
 }
 local isHopping = false
 local hopShieldUntil = 0
@@ -2505,16 +2507,21 @@ local function trainMSorJF(statKey)
         })
     end
     local method = tostring(Config.get("tr_ms_jf_method") or "Remote")
-    if method == "Gym AFK" then
+    local usePadCfg = Config.get("tr_ms_jf_use_afk_pad")
+    local wantAfkPad = (usePadCfg == true)
+        or method == "AFK Gym Pad"
+        or method == "Gym AFK"
+        or (Config.get("surv_strict_stealth") == true and usePadCfg ~= false)
+    if wantAfkPad then
         local pads = Registry.getAfkPads(statKey)
         local chosen = pads[1]
         if chosen then
             local hrp = State.getHRP()
             if hrp and (hrp.Position - chosen.Position).Magnitude > 6 then
-                Movement.tpTo(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false })
+                Movement.tpTo(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), { skyPlatform = false, allowNativeSkillTp = true })
             end
             State.setCurrentZone("Gym " .. statKey .. " Pad")
-            State.setDoing("Training " .. statKey .. " (Gym AFK)", "Train " .. statKey)
+            State.setDoing("Training " .. statKey .. " (AFK Gym Pad)", "Train " .. statKey)
             State.setFarmAnchor(CFrame.new(chosen.Position + Vector3.new(0, 3.2, 0)), statKey, nil, "Gym " .. statKey .. " Pad")
             return
         end
@@ -4104,6 +4111,50 @@ function TrainService.syncF2pGiftGuard()
     return ok
 end
 
+function tsState.stepAutoGuardSquad()
+    if Config.get("surv_auto_guard_squad") ~= true then
+        return false
+    end
+    local now = os.clock()
+    if (now - (tsState.lastGuardSquadCheckAt or 0)) < 5.0 then
+        return false
+    end
+    tsState.lastGuardSquadCheckAt = now
+    if State.isDead or State.isEvading or Movement.isInSafeZone() then
+        return false
+    end
+    local gInfo = State.getGuardianInfo()
+    if (not gInfo) or gInfo.unlocked ~= true or gInfo.guardingName ~= nil then
+        return false
+    end
+    if (now - (tsState.lastGuardSquadFireAt or 0)) < 15.0 then
+        return false
+    end
+    local myHrp = State.getHRP()
+    if not myHrp then
+        return false
+    end
+    local safePart = Registry.getSafeZonePart()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and KillLogService.isSameSquadMember(plr) then
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if hum and hum.Health > 0 and hrp then
+                local inSafe = (char:FindFirstChild("SafeZoneShield") ~= nil)
+                    or (safePart ~= nil and Movement.isInsideBox(hrp.Position, safePart, 1.5))
+                if (not inSafe) and (hrp.Position - myHrp.Position).Magnitude <= 56 then
+                    tsState.lastGuardSquadFireAt = now
+                    State.fireRemote({ "Guardian_Request", plr })
+                    Watcher.recordAction("GUARDIAN", "Auto-guarding squadmate " .. plr.Name)
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 function TrainService.stepSurvival()
     _G.GenesisAutoRejoinEnabled = Config.get("surv_auto_rejoin") ~= false
     ensureRejoinBlocker()
@@ -4418,6 +4469,7 @@ function TrainService.stepSurvival()
     end
 
     enforceBloxyStealthGuard()
+    tsState.stepAutoGuardSquad()
     TrainService.stepAutoMaxSkillLevel()
 
     local skills = Registry.getUnlockedSkills()

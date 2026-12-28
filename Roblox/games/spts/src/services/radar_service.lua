@@ -49,6 +49,9 @@ function RadarService.getPlayerList()
             if KillLogService.isEnemySquadMember(plr) then
                 table.insert(tags, "[ENEMY]")
             end
+            if State.getPlayerGuardian(plr) ~= nil then
+                table.insert(tags, "[GUARDED]")
+            end
             if plr:GetAttribute("IsModerator") == true then
                 table.insert(tags, "[MOD]")
             end
@@ -165,6 +168,8 @@ function RadarService.inspectPlayer(plr)
         or (estTotalPower ~= nil and maxHp > 0 and estTotalPower >= maxHp * 5)
     local enemyCanMeltUs = enemyInvisPP ~= nil and rawLocalPP > 0 and enemyInvisPP >= (rawLocalPP * PVP_SOUL_DRAIN_RATIO)
 
+    local guardianPlr = State.getPlayerGuardian(plr)
+    local senseAlpha = State.getPowerSenseAlpha(plr)
     local verdict = "UNKNOWN"
     local verdictColor = "#94A3B8"
     if inSafeZone then
@@ -205,6 +210,22 @@ function RadarService.inspectPlayer(plr)
             end
         end
     end
+    if senseAlpha and senseAlpha > 0 and (not inSafeZone) and verdict == "UNKNOWN" then
+        verdict = "YOU CAN 1-SHOT (FS)"
+        verdictColor = "#4ADE80"
+        powerSource = powerSource or "PowerSense"
+    end
+    if guardianPlr and guardianPlr ~= LocalPlayer and (not inSafeZone) then
+        local gChar = guardianPlr.Character
+        local gHum = gChar and gChar:FindFirstChildOfClass("Humanoid")
+        local gMaxHp = gHum and State.getPlayerRealMaxHp(gHum) or 0
+        if gMaxHp <= 0 or localFS < (gMaxHp * 2) then
+            if verdict == "YOU CAN 1-SHOT (FS)" or verdict == "YOU CAN MELT (PP)" or verdict == "EVEN FIGHT" then
+                verdict = "HIGH REFLECT / DANGER"
+                verdictColor = "#F87171"
+            end
+        end
+    end
 
     return {
         name = plr.Name,
@@ -228,6 +249,9 @@ function RadarService.inspectPlayer(plr)
         equipped = equipped,
         verdict = verdict,
         verdictColor = verdictColor,
+        guardedBy = guardianPlr and guardianPlr.Name or nil,
+        guardianPlayer = guardianPlr,
+        powerSenseAlpha = senseAlpha,
     }
 end
 
@@ -255,6 +279,12 @@ function RadarService.formatInspectText(plr)
         estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
+    if info.guardedBy then
+        gcTag = gcTag .. " [GUARDED: " .. State.escapeRichText(info.guardedBy) .. "]"
+    end
+    if info.powerSenseAlpha and info.powerSenseAlpha > 0 then
+        gcTag = gcTag .. " [SENSE]"
+    end
     return string.format(
         '<font color="%s"><b>%s (%s) - %s</b></font>\nVerdict: <font color="%s"><b>%s</b></font>\nStatus: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s',
         info.verdictColor,
