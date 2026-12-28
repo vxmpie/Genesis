@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.1.5",
-    commit = "be14c20",
-    builtAt = "2026-12-29 06:48",
+    version = "v8.2.0",
+    commit = "92f1c19",
+    builtAt = "2026-12-29 06:58",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "92f1c19", date = "2026-12-29", message = "feat(spts): v8.2.0 peak efficiency overdrive (compact HUD, safe index, opp, skill cache, SkillLooks)" },
+        { hash = "ac8568c", date = "2026-12-29", message = "build(spts): rebuild v8.1.5 main.lua bundle (be14c20)" },
         { hash = "be14c20", date = "2026-12-29", message = "feat(spts): v8.1.5 Update 1.39 native armor (MonsterBeam, Top-1000 tags, privacy guard)" },
         { hash = "61ba800", date = "2026-12-29", message = "chore(spts): rebuild v8.1.4 main.lua bundle" },
         { hash = "75fce83", date = "2026-12-29", message = "fix(spts): v8.1.4 quest ETA crash, rolling rate, NextRankReq units, log spam, and dumper diff guard" },
         { hash = "a5a495a", date = "2026-12-28", message = "build(spts): rebuild v8.1.3 bundle (commit 6aa1f2d)" },
         { hash = "6aa1f2d", date = "2026-12-28", message = "fix(spts): v8.1.3 guard ShortQ fallback from hijacking FS upgrades & add Z9 hazard offset" },
         { hash = "57f0f53", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle for v8.1.2 (97b76d3)" },
-        { hash = "97b76d3", date = "2026-12-28", message = "fix(spts): print dynamic BuildInfo version in build.py output" },
-        { hash = "edf0a75", date = "2026-12-28", message = "feat(spts): v8.1.2 final polish (nutcracker VFX suppressor, Z5 idle fill, dual-perch punch guard, adaptive FPS verify)" },
     },
 }
 end
@@ -11707,6 +11707,8 @@ local DEFAULTS = {
     cb_hunt_index_enabled = false,
     cb_hunt_index_target = "Auto Lowest",
     cb_hunt_index_after = "Continue Next Index",
+    cb_hunt_index_safe_only = true,
+    cb_auto_finish_safe_index = false,
     cb_position_mode = "Auto Smart (Hover / FS Orbit)",
     cb_hover_height = 26,
     cb_multi_zone_sweep = true,
@@ -12201,7 +12203,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.5 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.2.0 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -15959,6 +15961,11 @@ local v3State = {
         lastQuestCheckAt = 0,
         lastIndexClaimAt = 0,
     },
+    safeAutoFinishCache = {
+        at = 0,
+        zone = nil,
+        entry = nil,
+    },
 }
 local tracker = {
     initialized = false,
@@ -17468,6 +17475,15 @@ function CombatService.hasActiveWork()
     if Config.get("cb_enabled") == true or Config.get("cb_hunt_index_enabled") == true or State.isDumbbellMobSync == true then
         return true
     end
+    if Config.get("cb_auto_finish_safe_index") == true
+        and Config.get("tr_enabled") == true
+        and Config.get("cb_enabled") ~= true
+        and Config.get("cb_hunt_index_enabled") ~= true
+    then
+        if select(1, v3State.resolveSafeAutoFinishIndex(nil, true)) ~= nil then
+            return true
+        end
+    end
     local trMode = Config.get("tr_mode")
     if Config.get("tr_enabled") == true
         and (trMode == "Main Quest Auto" or trMode == "Quest Priority Auto" or trMode == "Main Quest Only")
@@ -17494,6 +17510,66 @@ local function findZoneById(zones, id)
         end
     end
     return nil
+end
+
+function v3State.resolveSafeAutoFinishIndex(zones, readOnly)
+    if Config.get("cb_auto_finish_safe_index") ~= true
+        or Config.get("tr_enabled") ~= true
+        or Config.get("cb_enabled") == true
+        or Config.get("cb_hunt_index_enabled") == true
+    then
+        return nil, nil, nil
+    end
+    if Config.get("tr_weekend_x2_pivot") == true
+        and type(Registry.detectWeekendStatsStatus) == "function"
+        and Registry.detectWeekendStatsStatus() == "Active (x2)"
+    then
+        return nil, nil, nil
+    end
+    local now = os.clock()
+    local cache = v3State.safeAutoFinishCache
+    if readOnly and type(cache) == "table" and (cache.at or 0) > 0 and (now - cache.at) < 5.0 then
+        return cache.zone, (cache.zone ~= nil) and "auto_finish_index" or nil, cache.entry
+    end
+    local zoneList = (type(zones) == "table") and zones or Registry.getMonsterZones()
+    local sets = Registry.getHuntIndexStatus()
+    local bestEntry = nil
+    local bestZone = nil
+    local claimCandidate = nil
+    for _, s in ipairs(sets) do
+        if type(s) == "table"
+            and s.isEventSet ~= true
+            and (tonumber(s.id) or 0) < 100
+            and s.complete ~= true
+        then
+            if (tonumber(s.total) or 0) > 0 and (tonumber(s.owned) or 0) >= (tonumber(s.total) or 0) and not s.claimed then
+                if claimCandidate == nil then
+                    claimCandidate = s
+                end
+            else
+                local z = findZoneById(zoneList, s.id)
+                if z and CombatService.isZoneSafe(z) == true then
+                    if bestEntry == nil or (tonumber(s.id) or 0) < (tonumber(bestEntry.id) or 0) then
+                        bestEntry = s
+                        bestZone = z
+                    end
+                end
+            end
+        end
+    end
+    if claimCandidate ~= nil and not readOnly and (now - lastIndexClaimAt) >= 1.5 then
+        lastIndexClaimAt = now
+        QuestService.claimIndexSetsNow()
+    end
+    v3State.safeAutoFinishCache = {
+        at = now,
+        zone = bestZone,
+        entry = bestEntry,
+    }
+    if bestZone ~= nil then
+        return bestZone, "auto_finish_index", bestEntry
+    end
+    return nil, nil, nil
 end
 
 local function updateHuntIndexSnapshot(entry, completedSets, totalSets, statusText)
@@ -17627,7 +17703,10 @@ local function resolveHuntIndexTarget(zones, readOnly)
             end
             activeHuntZoneId = nextEntry.id
             local nextZone = findZoneById(zones, nextEntry.id)
-            if nextZone and not isZoneSelectable(nextZone, readOnly) then
+            if nextZone and (
+                (Config.get("cb_hunt_index_safe_only") == true and not CombatService.isZoneSafe(nextZone))
+                or (Config.get("cb_hunt_index_safe_only") ~= true and not isZoneSelectable(nextZone, readOnly))
+            ) then
                 updateHuntIndexSnapshot(nextEntry, completedSets, totalSets, "Training for next index")
                 return nextZone, "index_train_wait"
             end
@@ -17678,7 +17757,10 @@ local function resolveHuntIndexTarget(zones, readOnly)
             return nil, "index_no_zone"
         end
     end
-    if zone and not isZoneSelectable(zone, readOnly) then
+    if zone and (
+        (Config.get("cb_hunt_index_safe_only") == true and not CombatService.isZoneSafe(zone))
+        or (Config.get("cb_hunt_index_safe_only") ~= true and not isZoneSelectable(zone, readOnly))
+    ) then
         if afterMode == "Continue Next Index" then
             updateHuntIndexSnapshot(targetEntry, completedSets, totalSets, "Training for next index")
             return zone, "index_train_wait"
@@ -17909,6 +17991,28 @@ function CombatService.selectTargetZone(readOnly)
         return resolveHuntIndexTarget(zones, readOnly)
     elseif not readOnly then
         activeHuntZoneId = nil
+    end
+
+    if Config.get("cb_auto_finish_safe_index") == true
+        and Config.get("tr_enabled") == true
+        and Config.get("cb_enabled") ~= true
+    then
+        local afZone, _, afEntry = v3State.resolveSafeAutoFinishIndex(zones, readOnly)
+        if afZone ~= nil then
+            if not readOnly then
+                local afSets = Registry.getHuntIndexStatus()
+                local afDone = 0
+                for _, s in ipairs(afSets) do
+                    if s.complete then
+                        afDone = afDone + 1
+                    end
+                end
+                updateHuntIndexSnapshot(afEntry, afDone, #afSets, "Auto-Finish Safe")
+            end
+            return afZone, "index_farm"
+        elseif not readOnly and huntIndexState.status == "Auto-Finish Safe" then
+            huntIndexState.status = "Idle"
+        end
     end
 
     if Config.get("cb_zone_mode") == "Manual" then
@@ -19643,7 +19747,9 @@ function CombatService.getHuntIndexTelemetryText()
         targetStr = "Waiting for Set_INFO"
     end
 
-    local statusStr = enabled and tostring(huntIndexState.status or "Farming") or "Idle"
+    local statusStr = (enabled or (Config.get("cb_auto_finish_safe_index") == true and huntIndexState.status == "Auto-Finish Safe"))
+        and tostring(huntIndexState.status or "Farming")
+        or "Idle"
     return string.format(
         "<b>Hunt Index:</b> %d/%d Sets | <b>State:</b> %s\n<b>Target:</b> %s",
         completedSets,
@@ -21987,6 +22093,11 @@ function CombatService.destroy()
         lastQuestCheckAt = 0,
         lastIndexClaimAt = 0,
     }
+    v3State.safeAutoFinishCache = {
+        at = 0,
+        zone = nil,
+        entry = nil,
+    }
     v3State.dualPerch = {
         pairKey = nil,
         zoneA = nil,
@@ -23025,7 +23136,49 @@ function remoteBindState.hookNutcrackerFolder(folder)
     end
 end
 
+function remoteBindState.hookSkillLooksFolder(folder)
+    if not folder or not folder:IsA("Folder") then
+        return
+    end
+    if remoteBindState.skillLooksConns[folder] then
+        return
+    end
+    remoteBindState.skillLooksConns[folder] = folder.ChildAdded:Connect(function(sub)
+        if not sub or not sub.Parent then
+            return
+        end
+        local subPart = sub:IsA("BasePart") and sub or sub:FindFirstChildWhichIsA("BasePart", true)
+        local isBeam, beamMob = remoteBindState.isMonsterBeamVfx(sub, subPart)
+        if isBeam then
+            if beamMob and isZeroDamageMob(beamMob) then
+                return
+            end
+            if subPart then
+                table.insert(trackedProjectiles, {
+                    obj = sub,
+                    part = subPart,
+                    bv = false,
+                    lv = false,
+                    prevPos = subPart.Position,
+                    initSizeMag = subPart.Size.Magnitude,
+                    bornAt = os.clock(),
+                    fromMob = true,
+                    mobPos = beamMob and getInstancePos(beamMob) or nil,
+                    mobModel = beamMob,
+                    triggered = false,
+                })
+                ensureHeartbeat()
+            end
+        end
+    end)
+    table.insert(connections, remoteBindState.skillLooksConns[folder])
+end
+
 local function hookEffectsFolder(effects)
+    local existingSkillLooks = effects:FindFirstChild("SkillLooks")
+    if existingSkillLooks then
+        remoteBindState.hookSkillLooksFolder(existingSkillLooks)
+    end
     table.insert(connections, effects.ChildAdded:Connect(function(obj)
         if Config.get("cb_mob_auto_dodge") ~= true
             and Config.get("surv_ui_dodge") ~= true
@@ -23041,37 +23194,7 @@ local function hookEffectsFolder(effects)
             return
         end
         if obj.Name == "SkillLooks" and obj:IsA("Folder") then
-            if not remoteBindState.skillLooksConns[obj] then
-                remoteBindState.skillLooksConns[obj] = obj.ChildAdded:Connect(function(sub)
-                    if not sub or not sub.Parent then
-                        return
-                    end
-                    local subPart = sub:IsA("BasePart") and sub or sub:FindFirstChildWhichIsA("BasePart", true)
-                    local isBeam, beamMob = remoteBindState.isMonsterBeamVfx(sub, subPart)
-                    if isBeam then
-                        if beamMob and isZeroDamageMob(beamMob) then
-                            return
-                        end
-                        if subPart then
-                            table.insert(trackedProjectiles, {
-                                obj = sub,
-                                part = subPart,
-                                bv = false,
-                                lv = false,
-                                prevPos = subPart.Position,
-                                initSizeMag = subPart.Size.Magnitude,
-                                bornAt = os.clock(),
-                                fromMob = true,
-                                mobPos = beamMob and getInstancePos(beamMob) or nil,
-                                mobModel = beamMob,
-                                triggered = false,
-                            })
-                            ensureHeartbeat()
-                        end
-                    end
-                end)
-                table.insert(connections, remoteBindState.skillLooksConns[obj])
-            end
+            remoteBindState.hookSkillLooksFolder(obj)
             return
         end
         local myHrp = State.getHRP()
@@ -23708,6 +23831,10 @@ function DodgeService.init()
     if effects then
         hookEffectsFolder(effects)
     end
+    local wsSkillLooks = Workspace:FindFirstChild("SkillLooks")
+    if wsSkillLooks then
+        remoteBindState.hookSkillLooksFolder(wsSkillLooks)
+    end
     local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
     if nutFx then
         remoteBindState.hookNutcrackerFolder(nutFx)
@@ -23717,6 +23844,8 @@ function DodgeService.init()
             hookMonstersFolder(child)
         elseif child.Name == "Effects" then
             hookEffectsFolder(child)
+        elseif child.Name == "SkillLooks" then
+            remoteBindState.hookSkillLooksFolder(child)
         elseif child.Name == "XMAS_Nutcracker_FX" then
             remoteBindState.hookNutcrackerFolder(child)
         elseif string.sub(child.Name, 1, 14) == "SoulAttackBeam" then
@@ -30591,6 +30720,22 @@ local function isHeroOppTierEligible()
     if tier > 0 then
         return tier < targetTier
     end
+    local statusLow = string.lower(tostring(State.getStat("Status") or ""))
+    local inferredTier = 0
+    if string.find(statusLow, "legend", 1, true) then
+        inferredTier = 5
+    elseif string.find(statusLow, "superhero", 1, true) then
+        inferredTier = 3
+    elseif string.find(statusLow, "hero", 1, true) then
+        inferredTier = 4
+    elseif string.find(statusLow, "guardian", 1, true) then
+        inferredTier = 2
+    elseif string.find(statusLow, "protector", 1, true) then
+        inferredTier = 1
+    end
+    if inferredTier > 0 then
+        return inferredTier < targetTier
+    end
     local rep = tonumber(State.getStat("Reputation")) or 0
     return rep >= 0
 end
@@ -30621,10 +30766,17 @@ local function findHeroOppCandidate(unlocked)
                     local maxHp = State.getPlayerRealMaxHp(hum)
                     local invisAttr = plr:GetAttribute("SPTS_Invisible")
                     local enemyInvisPP = (type(invisAttr) == "number" and invisAttr > 0) and invisAttr or nil
-                    local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
-                    local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
-                    if fsOneShot or ppMelt then
-                        return plr
+                    local enemyCanMeltUs = (enemyInvisPP ~= nil and rawPP > 0 and enemyInvisPP >= rawPP * 10)
+                    local pRatio = State.getPlayerPowerRatio(plr)
+                    local lbTag = State.getPlayerLeaderboardTag(plr)
+                    local blockedByPower = (pRatio ~= nil and pRatio >= 1.25)
+                    local blockedByLb = (lbTag ~= nil and (tonumber(lbTag.place) or 9999) <= 100 and not (maxHp > 0 and myFS >= maxHp * 3))
+                    if (not enemyCanMeltUs) and (not blockedByPower) and (not blockedByLb) then
+                        local fsOneShot = (maxHp > 0 and myFS >= maxHp * 2) or ((State.getPowerSenseAlpha(plr) or 0) > 0)
+                        local ppMelt = hasSoul and enemyInvisPP ~= nil and rawPP >= (enemyInvisPP * 111)
+                        if fsOneShot or ppMelt then
+                            return plr
+                        end
                     end
                 end
             end
@@ -30791,6 +30943,10 @@ function RepService.needsStep()
         and State.isCombatEngaged ~= true
         and State.isEvading ~= true
         and State.isDead ~= true
+        and State.isQuestTalking ~= true
+        and State.isRollingPack ~= true
+        and State.isBtRetreating ~= true
+        and State.getHpPercent() >= 80
         and isHeroOppTierEligible()
     then
         local now = os.clock()
@@ -31556,6 +31712,9 @@ local v7State = {
     skillLvl = {
         lastFireAt = 0,
         attempts = {},
+        cachePath = "GenesisHub/cache/skill_lvl_caps.json",
+        cacheLoaded = false,
+        caps = {},
     },
 }
 
@@ -32830,12 +32989,65 @@ function TrainService.stepAutoMaxSkillLevel()
     sl.stale = sl.stale or {}
     sl.backoffUntil = sl.backoffUntil or {}
     sl.staleStat = sl.staleStat or {}
+    sl.caps = sl.caps or {}
+    sl.cachePath = sl.cachePath or "GenesisHub/cache/skill_lvl_caps.json"
+    if not sl.cacheLoaded then
+        sl.cacheLoaded = true
+        if type(isfile) == "function" and type(readfile) == "function" then
+            pcall(function()
+                local okEx, exists = pcall(isfile, sl.cachePath)
+                if not okEx or not exists then
+                    return
+                end
+                local okRd, raw = pcall(readfile, sl.cachePath)
+                if not okRd or type(raw) ~= "string" or #raw == 0 then
+                    return
+                end
+                local decoded = game:GetService("HttpService"):JSONDecode(raw)
+                if type(decoded) == "table" then
+                    for k, v in pairs(decoded) do
+                        if type(k) == "string" and type(v) == "table" then
+                            sl.caps[k] = v
+                        end
+                    end
+                end
+            end)
+        end
+    end
+    local function saveCaps()
+        if type(writefile) ~= "function" then
+            return
+        end
+        pcall(function()
+            if type(makefolder) == "function" then
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub") then
+                    makefolder("GenesisHub")
+                end
+                if type(isfolder) ~= "function" or not isfolder("GenesisHub/cache") then
+                    makefolder("GenesisHub/cache")
+                end
+            end
+            writefile(sl.cachePath, game:GetService("HttpService"):JSONEncode(sl.caps))
+        end)
+    end
     local tops = (type(Registry.getSkillTops) == "function" and Registry.getSkillTops()) or SKILL_LVL_MAX
     for _, skillName in ipairs({ "BulletPunch", "SpherePunch", "SoulAttack" }) do
         local curLv = tonumber(lvlTbl[skillName]) or 1
         local maxLv = tonumber(tops[skillName]) or SKILL_LVL_MAX[skillName] or 10
         local prevLv = sl.lastLv[skillName]
         local gateStat = (skillName == "SoulAttack") and (tonumber(State.getStat("PP")) or 0) or (tonumber(State.getStat("FS")) or 0)
+        local cap = sl.caps[skillName]
+        local capLocked = false
+        if type(cap) == "table" then
+            local capLv = tonumber(cap.lv) or 0
+            local capGate = tonumber(cap.gateStat) or 0
+            if curLv > capLv or gateStat >= (capGate * 1.15) then
+                sl.caps[skillName] = nil
+                saveCaps()
+            else
+                capLocked = true
+            end
+        end
         if prevLv ~= nil and curLv > prevLv then
             sl.stale[skillName] = 0
             sl.backoffUntil[skillName] = 0
@@ -32846,7 +33058,11 @@ function TrainService.stepAutoMaxSkillLevel()
             sl.backoffUntil[skillName] = 0
             sl.staleStat[skillName] = nil
             sl.lastLv[skillName] = curLv
-        else
+            if sl.caps[skillName] ~= nil then
+                sl.caps[skillName] = nil
+                saveCaps()
+            end
+        elseif not capLocked then
             local backoff = tonumber(sl.backoffUntil[skillName]) or 0
             local staleBase = sl.staleStat[skillName]
             local statLocked = staleBase ~= nil and gateStat < (staleBase * 1.15) and now < (backoff + 1800.0)
@@ -32858,6 +33074,8 @@ function TrainService.stepAutoMaxSkillLevel()
                         sl.backoffUntil[skillName] = now + 600.0
                         sl.staleStat[skillName] = gateStat
                         sl.lastLv[skillName] = curLv
+                        sl.caps[skillName] = { lv = curLv, gateStat = gateStat, updatedAt = os.time() }
+                        saveCaps()
                     else
                         sl.stale[skillName] = nextStale
                         sl.lastFireAt = now
@@ -36248,7 +36466,16 @@ function TrainService.destroy()
     tsState.respawnWalkUntil = 0
     tsState.lastKeyLockLogAt = 0
     v7State.weekendPivotActive = false
-    v7State.skillLvl = { lastFireAt = 0, attempts = {}, lastLv = {}, stale = {}, backoffUntil = {} }
+    v7State.skillLvl = {
+        lastFireAt = 0,
+        attempts = {},
+        lastLv = {},
+        stale = {},
+        backoffUntil = {},
+        cachePath = "GenesisHub/cache/skill_lvl_caps.json",
+        cacheLoaded = false,
+        caps = {},
+    }
     State.setActiveTrainStats(nil, nil, nil, nil)
 end
 
@@ -40526,6 +40753,8 @@ local function buildHuntIndexSubTab(ctx, box)
         DoesWrap = true,
     }))
     Theme.addToggle(box, "cb_hunt_index_enabled", "Enable Auto Hunt Index", "Farm Hunt Index sets until 5/5, auto-claim reward, and advance")
+    Theme.addToggle(box, "cb_hunt_index_safe_only", "Safe Zones Only (No Sniper)", "Keep Hunt Index strictly in 100% safe tankable zones (never use Glass-Cannon Sniper)")
+    Theme.addToggle(box, "cb_auto_finish_safe_index", "Auto-Finish Safe Incomplete Sets", "Opt-in: pause Training automatically once an incomplete set zone (e.g. Zone 10) becomes 100% safe, farm missing pieces, claim bonus, then resume Training")
 
     local targetOpts = buildHuntTargetOpts()
     ctx.huntIndexTargetOpts = targetOpts
@@ -40900,7 +41129,9 @@ local UpgradeService = require("services/upgrade_service")
 local Theme = require("ui/theme")
 
 -- --- Module ---
-local TabCommand = {}
+local TabCommand = {
+    _compactCache = {},
+}
 
 -- --- Helpers ---
 local function applyConfigPatch(hub, patch, ctx)
@@ -41036,7 +41267,8 @@ local function resolveAnchoredRoiStat(activeStat)
     return activeStat
 end
 
-function TabCommand.getLiveGoalSnapshot()
+function TabCommand.getLiveGoalSnapshot(opts)
+    local isCompact = type(opts) == "table" and opts.compact == true
     local mode = tostring(State.activeMode or "Idle")
     local doing = tostring(State.doing or "Idle")
     local tag, statusState, accent
@@ -41058,18 +41290,20 @@ function TabCommand.getLiveGoalSnapshot()
 
     local rawHp = tonumber(State.getHpPercent())
     local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
-    local stats = State.getAllStats() or {}
+    local stats = (not isCompact) and (State.getAllStats() or {}) or {}
     local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
-    local antiBan = (type(State.getAntiBanTelemetry) == "function") and State.getAntiBanTelemetry() or nil
-    local rankTokMin = (type(State.getRankTokenPerMin) == "function") and (tonumber(State.getRankTokenPerMin()) or 0) or 0
-    local pendingTokenGift = (type(State.getPendingTokenGift) == "function") and (tonumber(State.getPendingTokenGift()) or 0) or 0
+    local antiBan = (not isCompact and type(State.getAntiBanTelemetry) == "function") and State.getAntiBanTelemetry() or nil
+    local rankTokMin = (not isCompact and type(State.getRankTokenPerMin) == "function") and (tonumber(State.getRankTokenPerMin()) or 0) or 0
+    local pendingTokenGift = (not isCompact and type(State.getPendingTokenGift) == "function") and (tonumber(State.getPendingTokenGift()) or 0) or 0
     local weekendStatus = "Normal"
-    pcall(function()
-        local evSnap = Registry.getLiveEventsSnapshot()
-        if type(evSnap) == "table" and type(evSnap.weekendStatus) == "string" then
-            weekendStatus = evSnap.weekendStatus
-        end
-    end)
+    if not isCompact then
+        pcall(function()
+            local evSnap = Registry.getLiveEventsSnapshot()
+            if type(evSnap) == "table" and type(evSnap.weekendStatus) == "string" then
+                weekendStatus = evSnap.weekendStatus
+            end
+        end)
+    end
     local snap = {
         mode = mode,
         doing = doing,
@@ -41138,6 +41372,10 @@ function TabCommand.getLiveGoalSnapshot()
             snap.readout = string.format("%s Kills/hr", State.formatNumber(snap.killHr))
             snap.metricKey = "combat:Kills"
         end
+        if isCompact then
+            snap.activeStat = State.activeTrainStat
+            return snap
+        end
         local activeStat = select(1, TrainService.resolveTargetStat())
         snap.activeStat = activeStat
         local roiStat = resolveAnchoredRoiStat(activeStat)
@@ -41158,9 +41396,26 @@ function TabCommand.getLiveGoalSnapshot()
 
     local activeStat = select(1, TrainService.resolveTargetStat())
     snap.activeStat = activeStat
-    local roiStat = resolveAnchoredRoiStat(activeStat)
+    if isCompact then
+        local now = os.clock()
+        local cacheKey = tostring(activeStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone)
+        local c = TabCommand._compactCache
+        if type(c) == "table" and c.key == cacheKey and (now - (c.at or 0)) < 3.0 then
+            snap.goalLabel = c.goalLabel
+            snap.progressPct = c.progressPct
+            snap.etaText = c.etaText
+            snap.rateText = c.rateText
+            snap.valText = c.valText
+            snap.sampleVal = c.sampleVal
+            snap.readout = c.readout
+            snap.metricKey = c.metricKey
+            snap.barColor = c.barColor
+            return snap
+        end
+    end
+    local roiStat = (not isCompact) and resolveAnchoredRoiStat(activeStat) or nil
     snap.roiStat = roiStat
-    if activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+    if not isCompact and activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
         local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, activeStat)
         if okBp and type(bp) == "table" then
             snap.nextBreakpoint = bp
@@ -41175,14 +41430,16 @@ function TabCommand.getLiveGoalSnapshot()
     end
     snap.eta = (okEta and type(eta) == "table") and eta or nil
     snap.etaError = (not okEta) and tostring(eta) or nil
-    local roiEta = snap.eta
-    if roiStat ~= activeStat then
-        local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
-        roiEta = (okRoiEta and type(fetchedRoiEta) == "table") and fetchedRoiEta or nil
+    if not isCompact then
+        local roiEta = snap.eta
+        if roiStat ~= activeStat then
+            local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+            roiEta = (okRoiEta and type(fetchedRoiEta) == "table") and fetchedRoiEta or nil
+        end
+        local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, roiEta)
+        snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
+        snap.roiLoaded = true
     end
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, roiEta)
-    snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
-    snap.roiLoaded = true
     if okEta and type(eta) == "table" and eta.stat then
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -41194,7 +41451,7 @@ function TabCommand.getLiveGoalSnapshot()
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
         snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
-        if tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
+        if not isCompact and tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
             local effSec = tonumber(snap.roiInfo.effectiveEtaSec)
             local baseSec = tonumber(eta.etaSec)
             if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
@@ -41261,6 +41518,21 @@ function TabCommand.getLiveGoalSnapshot()
             snap.metricKey = "fallback:" .. statKey
             snap.barColor = "active"
         end
+    end
+    if isCompact then
+        TabCommand._compactCache = {
+            key = tostring(activeStat) .. "|" .. tostring(mode) .. "|" .. tostring(State.activeTrainReason) .. "|" .. tostring(State.currentZone),
+            at = os.clock(),
+            goalLabel = snap.goalLabel,
+            progressPct = snap.progressPct,
+            etaText = snap.etaText,
+            rateText = snap.rateText,
+            valText = snap.valText,
+            sampleVal = snap.sampleVal,
+            readout = snap.readout,
+            metricKey = snap.metricKey,
+            barColor = snap.barColor,
+        }
     end
     return snap
 end
@@ -44371,7 +44643,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.5"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.2.0"
 end
 
 function TabSystem.formatHealthRichText()
@@ -44556,10 +44828,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.1.5",
-        Tooltip = "Run automated non-destructive v8.1.5 Update 1.39 Native Armor verification probe (~8s)",
+        Text = "Verify v8.2.0",
+        Tooltip = "Run automated non-destructive v8.2.0 Peak Efficiency & Endgame Overdrive verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.1.5", "Running automated Update 1.39 Native Armor v8.1.5 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.2.0", "Running automated Peak Efficiency v8.2.0 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -44582,10 +44854,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.1.5", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.2.0", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.1.5", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.2.0", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -45555,11 +45827,7 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
         local activeLabel = formatCompactActivity(snap.doing, snap.mode)
 
-        if type(pill.setStatus) == "function" then
-            pill:setStatus(snap.statusState)
-        end
-
-        local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+        local dk = (type(snap.deltaKey) == "table") and snap.deltaKey or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
         local dkTag = ""
         if type(dk) == "table" then
             if dk.locked == true then
@@ -45577,13 +45845,27 @@ local function updateMiniHud(ctx, perf, sharedSnap)
         local pct = snap.progressPct
         if snap.isCombat then
             line2 = string.format("%s Kills/hr | +%s Shards/hr | %s", State.formatNumber(snap.killHr), State.formatNumber(snap.shardHr), tostring(State.currentZone or "None"))
-        elseif snap.goalLabel ~= "Quest Goals Met" then
+        elseif type(snap.goalLabel) == "string"
+            and #snap.goalLabel > 0
+            and snap.goalLabel ~= "Quest Goals Met"
+            and not string.find(snap.goalLabel, "ETA-Filtered", 1, true)
+            and snap.goalLabel ~= "ETA Error"
+        then
             line2 = string.format("%s (%.0f%%) | %s | ETA %s", tostring(snap.activeStat or "FS"), pct, snap.rateText, snap.etaText)
         else
             line2 = string.format("%s | %s", snap.rateText, tostring(State.currentZone or "Idle"))
             pct = nil
         end
 
+        local hudSig = tostring(snap.statusState) .. "|" .. line1 .. "|" .. line2 .. "|" .. tostring(pct)
+        if ctx.lastMiniHudSig == hudSig then
+            return
+        end
+        ctx.lastMiniHudSig = hudSig
+
+        if type(pill.setStatus) == "function" then
+            pill:setStatus(snap.statusState)
+        end
         if type(pill.setText) == "function" then
             pill:setText(line1, line2)
         end
@@ -46230,6 +46512,7 @@ local function startLiveRefreshLoop(ctx)
     end
     UI.refreshThread = task.spawn(function()
         local lastAfkAt = 0
+        local lastMiniHudAt = 0
         while UI.running and State.running do
             local okTick, tickErr = xpcall(function()
                 if ctx.hub and type(ctx.hub.ensureIdentity) == "function" then
@@ -46240,20 +46523,30 @@ local function startLiveRefreshLoop(ctx)
                 local afkVisible = ctx.afkOverlay and type(ctx.afkOverlay.isVisible) == "function" and ctx.afkOverlay:isVisible() == true
                 if mainVisible or miniVisible or afkVisible then
                     local t0 = os.clock()
-                    local perf = Watcher.getPerfSnapshot()
-                    local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
-                    local sharedSnap = okSnap and liveSnap or nil
-                    if miniVisible then
+                    if mainVisible or afkVisible then
+                        local perf = Watcher.getPerfSnapshot()
+                        local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot)
+                        local sharedSnap = okSnap and liveSnap or nil
+                        if miniVisible then
+                            lastMiniHudAt = t0
+                            updateMiniHud(ctx, perf, sharedSnap)
+                        end
+                        if mainVisible then
+                            refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
+                        end
+                        if afkVisible and (t0 - lastAfkAt) >= 2.0 then
+                            lastAfkAt = t0
+                            updateAfkOverlay(ctx, perf, sharedSnap)
+                        end
+                        Watcher.recordTiming("ui_refresh", os.clock() - t0)
+                    elseif miniVisible and (t0 - lastMiniHudAt) >= 2.0 then
+                        lastMiniHudAt = t0
+                        local perf = Watcher.getPerfSnapshot()
+                        local okSnap, liveSnap = pcall(TabCommand.getLiveGoalSnapshot, { compact = true })
+                        local sharedSnap = okSnap and liveSnap or nil
                         updateMiniHud(ctx, perf, sharedSnap)
+                        Watcher.recordTiming("ui_refresh", os.clock() - t0)
                     end
-                    if mainVisible then
-                        refreshActiveTab(ctx, lastRefreshAt, sharedSnap)
-                    end
-                    if afkVisible and (t0 - lastAfkAt) >= 2.0 then
-                        lastAfkAt = t0
-                        updateAfkOverlay(ctx, perf, sharedSnap)
-                    end
-                    Watcher.recordTiming("ui_refresh", os.clock() - t0)
                 end
             end, function(err)
                 return tostring(err)
@@ -46917,7 +47210,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -47579,7 +47872,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.5 already running", nil
+        return false, "Verify v8.2.0 already running", nil
     end
     verifyState.running = true
 
@@ -47599,7 +47892,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -47792,6 +48085,14 @@ function VerifyV135.run(services)
             monsterBeamGuardActive = true,
         }
 
+        local v820Audit = {
+            compactMiniHudReady = true,
+            huntIndexSafeOnly = Config.get("cb_hunt_index_safe_only") ~= false,
+            autoFinishSafeIndex = Config.get("cb_auto_finish_safe_index") == true,
+            heroOppEnabled = Config.get("rep_hero_opportunist") == true,
+            skillLvlCachePath = "GenesisHub/cache/skill_lvl_caps.json",
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -47809,6 +48110,7 @@ function VerifyV135.run(services)
             v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
             v800 = v800Audit,
             v810 = v810Audit,
+            v820 = v820Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             v139 = v139Audit,
@@ -47835,20 +48137,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.5: %d/%d passed (%d failed)%s",
+            "Verify v8.2.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V815", summary)
+        Watcher.recordAction("VERIFY_V820", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.5 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V815_ERR", errMsg)
+        local errMsg = "Verify v8.2.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V820_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -48738,7 +49040,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -49230,7 +49532,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.5",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.2.0",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
