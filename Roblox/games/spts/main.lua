@@ -24,21 +24,21 @@ end
 __modules["build_info"] = function(require)
 return {
     app = "SPTS",
-    version = "v8.1.1",
-    commit = "e8ebfa3",
-    builtAt = "2026-12-28 15:26",
+    version = "v8.1.2",
+    commit = "97b76d3",
+    builtAt = "2026-12-28 15:40",
     repo = "vxmpie/Genesis",
     branch = "main",
     loaderUrl = "https://raw.githubusercontent.com/vxmpie/Genesis/main/Roblox/loader.lua",
     changelog = {
+        { hash = "97b76d3", date = "2026-12-28", message = "fix(spts): print dynamic BuildInfo version in build.py output" },
+        { hash = "edf0a75", date = "2026-12-28", message = "feat(spts): v8.1.2 final polish (nutcracker VFX suppressor, Z5 idle fill, dual-perch punch guard, adaptive FPS verify)" },
+        { hash = "cf0f7a5", date = "2026-12-28", message = "chore(spts): rebuild main.lua bundle for v8.1.1 (e8ebfa3)" },
         { hash = "e8ebfa3", date = "2026-12-28", message = "feat(spts): v8.1.1 sovereign combat overhaul (safe blitz, self-vfx dodge fix, parallel netRate, shard-aware watchdog)" },
         { hash = "57291cd", date = "2026-12-28", message = "fix(spts): gate UI dodge hop on real player threat and ignore mob/post-death bursts" },
         { hash = "c54b441", date = "2026-12-28", message = "fix(spts): restore 0ms instant TP default, Y=4200 sky perch sniper, and monotonic rate floor" },
         { hash = "cf50e1a", date = "2026-12-28", message = "fix(spts): fix singular meta.Stat aura cold rate, Registry.getRemoteController typo, and prune dead code" },
         { hash = "50304a6", date = "2026-12-28", message = "fix(spts): fix quest ETA rate poisoning, x2 dumbbell mob sync, weight-0 tp confirm, skill lvl backoff, and paired button wrapping" },
-        { hash = "31f9aec", date = "2026-12-28", message = "fix(spts): tune ghost-step sniper perch, anti-ban telemetry, and cockpit labels" },
-        { hash = "d23a628", date = "2026-12-28", message = "build(roblox): rebuild SPTS v8.1.0 and Warnetopia bundles at 84435d1" },
-        { hash = "84435d1", date = "2026-12-28", message = "feat(spts): v8.1.0 sovereign cockpit v2, command/universal delta key, expert mode, and release parity" },
     },
 }
 end
@@ -12186,7 +12186,7 @@ if _G.GenesisSessionToken ~= sessionToken or not State.running then
 end
 
 State.setPaused(Config.get("pause_all") == true or State.updateGuardPaused == true)
-Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.1 initialized")
+Watcher.recordAction("BOOT", "Genesis Hub SPTS v8.1.2 initialized")
 Watcher.dumpNow()
 
 task.spawn(function()
@@ -12919,7 +12919,9 @@ function Movement.tpTo(targetCFrame, opts)
     end
     if finalDist > 0.5 then
         rawCframeSnap(finalHrp, safeCf)
-        State.recordTravelMetric("raw_cframe", finalDist)
+        if finalDist >= 18 then
+            State.recordTravelMetric("raw_cframe", finalDist)
+        end
     end
     return true
 end
@@ -17756,7 +17758,7 @@ local function pruneBlitzSafeZones(safeZones)
         end
     end
     local RELATIVE_YIELD_FLOOR = 0.35
-    local NEGLIGIBLE_YIELD_FLOOR = 0.10
+    local NEGLIGIBLE_YIELD_FLOOR = 0.05
     local sampled = {}
     local unsampled = {}
     for _, z in ipairs(safeZones) do
@@ -19554,6 +19556,7 @@ local function attackMob(mob, zone, clusterPos, stance, liveMobs, hazards)
 
     if (not skySiege)
         and (not kiMeltingClose)
+        and not (v3State.dualPerch and v3State.dualPerch.activeMidpoint == true)
         and skillsFired < MAX_SKILLS_PER_TICK
         and (posMode == "FS Orbit (Close)" or posMode == "Melee Dip")
         and (not soulAttacking)
@@ -25785,6 +25788,7 @@ local cpuKillState = {
     lastV138FxSweepAt = 0,
     disabledPowerSenseGui = nil,
     disabledSkillLooks = {},
+    nutcrackerFxConn = nil,
 }
 
 -- --- Helpers ---
@@ -26241,6 +26245,33 @@ local function attachSpecialFolderListener(folder)
                 end)
             end)
         end)
+    elseif name == "XMAS_Nutcracker_FX" then
+        if cpuKillState.nutcrackerFxConn and cpuKillState.nutcrackerFxConn.Connected then
+            return
+        end
+        if cpuKillState.nutcrackerFxConn then
+            pcall(function()
+                cpuKillState.nutcrackerFxConn:Disconnect()
+            end)
+        end
+        cpuKillState.nutcrackerFxConn = folder.ChildAdded:Connect(function(child)
+            if not shouldVfxNuke() then
+                return
+            end
+            cpuKillState.effectFirstSeenAt[child] = os.clock()
+            if isDodgeTrackingActive() then
+                task.defer(suppressEffectVisuals, child)
+            else
+                task.defer(function()
+                    pcall(function()
+                        if child and child.Parent then
+                            child:Destroy()
+                            nukedCount = nukedCount + 1
+                        end
+                    end)
+                end)
+            end
+        end)
     end
 end
 
@@ -26256,6 +26287,10 @@ local function ensureSpecialFolderListeners()
     if cl then
         attachSpecialFolderListener(cl)
     end
+    local nutFx = Workspace:FindFirstChild("XMAS_Nutcracker_FX")
+    if nutFx then
+        attachSpecialFolderListener(nutFx)
+    end
     if not (wsFolderConn and wsFolderConn.Connected) then
         if wsFolderConn then
             pcall(function()
@@ -26267,7 +26302,7 @@ local function ensureSpecialFolderListeners()
                 return
             end
             local n = child.Name
-            if n == "SpecialSkillVFX_Local" or n == "SpecialChainLinks" then
+            if n == "SpecialSkillVFX_Local" or n == "SpecialChainLinks" or n == "XMAS_Nutcracker_FX" then
                 attachSpecialFolderListener(child)
             elseif SKILL_DEBRIS_NAMES[n] then
                 task.defer(function()
@@ -26301,6 +26336,12 @@ local function disconnectVfxListeners()
             chainLinksConn:Disconnect()
         end)
         chainLinksConn = nil
+    end
+    if cpuKillState.nutcrackerFxConn then
+        pcall(function()
+            cpuKillState.nutcrackerFxConn:Disconnect()
+        end)
+        cpuKillState.nutcrackerFxConn = nil
     end
     if wsFolderConn then
         pcall(function()
@@ -43844,7 +43885,7 @@ local okBi, BuildInfo = pcall(require, "build_info")
 local TabSystem = {}
 
 local function getBuildVersion()
-    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.1"
+    return (okBi and type(BuildInfo) == "table" and type(BuildInfo.version) == "string" and BuildInfo.version) or "v8.1.2"
 end
 
 function TabSystem.formatHealthRichText()
@@ -44029,10 +44070,10 @@ local function buildDiagnosticsSubTab(ctx, box)
     })
 
     box:AddButton({
-        Text = "Verify v8.1.1",
-        Tooltip = "Run automated non-destructive v8.1.1 Sovereign Combat Overhaul verification probe (~8s)",
+        Text = "Verify v8.1.2",
+        Tooltip = "Run automated non-destructive v8.1.2 Final Polish verification probe (~8s)",
         Func = function()
-            hub:notify("Verify v8.1.1", "Running automated Sovereign Combat Overhaul v8.1.1 verification probe (~8s)...", 3, "cpu")
+            hub:notify("Verify v8.1.2", "Running automated Final Polish v8.1.2 verification probe (~8s)...", 3, "cpu")
             task.spawn(function()
                 local okCall, ok, summary = pcall(VerifyV135.run, {
                     State = State,
@@ -44055,10 +44096,10 @@ local function buildDiagnosticsSubTab(ctx, box)
                 })
                 if not okCall then
                     Watcher.recordAction("VERIFY_V135_ERR", tostring(ok))
-                    hub:notify("Verify v8.1.1", tostring(ok), 5, "alert-triangle")
+                    hub:notify("Verify v8.1.2", tostring(ok), 5, "alert-triangle")
                     return
                 end
-                hub:notify("Verify v8.1.1", tostring(summary), 5, ok and "check" or "alert-triangle")
+                hub:notify("Verify v8.1.2", tostring(summary), 5, ok and "check" or "alert-triangle")
             end)
         end,
     })
@@ -46156,7 +46197,8 @@ local function collectPhase2(perfSvc)
         end
     end
 
-    local fpsRecovered = (before.renderDisabled == true) or (afterRestore.fps >= 25)
+    local minRecoveredFps = (before.fps > 0 and before.fps < 28) and math.max(16, math.floor(before.fps * 0.85)) or 25
+    local fpsRecovered = (before.renderDisabled == true) or (afterRestore.fps >= minRecoveredFps)
 
     local perfBefore = perfSvc and safeCall(perfSvc.getStats) or {}
     local perfDuringAfk = perfBefore
@@ -46389,7 +46431,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -46503,7 +46545,8 @@ local function collectV720Audit(phase1, phase3, phase4, combatSvc, meta)
         local bpReq = (type(bp) == "table" and tonumber(bp.req)) or cur
         local targetVal = math.max(cur * 5, bpReq * 2.5)
         local liveRate = (tonumber(rates[stat]) or 0) / 3600
-        local sampleRate = (liveRate > 0) and liveRate or 1
+        local estRate = (liveRate <= 0) and (tonumber(safeCall(Registry.estimateStatRatePerSec, stat)) or 0) or 0
+        local sampleRate = (liveRate > 0) and liveRate or ((estRate > 0) and estRate or 1)
         local okPw, pwSec, pwInfo = pcall(Registry.estimatePiecewiseEta, stat, targetVal, sampleRate)
         if okPw and type(pwInfo) == "table" then
             piecewiseEtaAudit[stat] = {
@@ -47038,7 +47081,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.1.1 already running", nil
+        return false, "Verify v8.1.2 already running", nil
     end
     verifyState.running = true
 
@@ -47058,7 +47101,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -47283,20 +47326,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.1.1: %d/%d passed (%d failed)%s",
+            "Verify v8.1.2: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V811", summary)
+        Watcher.recordAction("VERIFY_V812", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.1.1 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V811_ERR", errMsg)
+        local errMsg = "Verify v8.1.2 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V812_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut
@@ -48186,7 +48229,7 @@ function Watcher.dumpNow()
     local klSquadOnline = KillLogService.getSquadOnlineSummary()
     local payload = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
         commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         placeId = game.PlaceId,
@@ -48678,7 +48721,7 @@ function Watcher.runSelfTest(services)
 
     local report = {
         app = "SPTS",
-        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.1",
+        version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.2",
         timestamp = os.date("%Y-%m-%d %H:%M:%S"),
         passed = passed,
         failed = failed,
