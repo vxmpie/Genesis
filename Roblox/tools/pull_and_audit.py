@@ -623,6 +623,16 @@ def run_verify_only(args: argparse.Namespace, out_dir: Path) -> int:
         print(f"v7.2.0 P3: sniperZones={len(sc_zones)} eligible={sc_eligible} swordRain={sc.get('swordRainUnlocked')} specials={sc.get('specialCount')} clampOk={v3.get('clampToWorldBoundsAvailable')}")
         if pw_summary:
             print(f"v7.2.0 ETA: {pw_summary}")
+    v810 = verify_data.get("v810") or {}
+    if v810:
+        ab = v810.get("antiBan") or {}
+        v138l = v810.get("v138Live") or {}
+        print(
+            f"VERIFY_V810: universalAlive={v810.get('universalAlive')} kpiGrid={v810.get('kpiGridReady')} "
+            f"travelMode={v810.get('travelMode')} expertMode={v810.get('expertMode')} "
+            f"ghostPct={ab.get('ghostRatioPct')} risk={ab.get('watchlistRisk')} "
+            f"tokMin={v138l.get('rankTokensPerMin')} gift={v138l.get('pendingTokenGift')}"
+        )
     v800 = verify_data.get("v800") or {}
     if v800:
         print(
@@ -709,7 +719,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--adb", default=ADB_BIN, help="Path to adb.exe")
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Local output directory for pulled dumps")
     parser.add_argument("--no-pull", action="store_true", help="Skip ADB pull and diff existing local version folders")
-    parser.add_argument("--verify-only", action="store_true", help="Pull only v8.0.0/VERIFY_V800 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
+    parser.add_argument("--verify-only", action="store_true", help="Pull only v8.1.0/VERIFY_V810 verification & diagnostics JSONs and write V135_VERIFY_BUNDLE.json")
     parser.add_argument("--with-code", action="store_true", help="Append local SPTS core source files to AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--bundle-out", type=Path, default=None, help="Output path for AI_AUDIT_BUNDLE.txt")
     parser.add_argument("--to-downloads", action="store_true", help="Copy output bundle to %%USERPROFILE%%\\Downloads")

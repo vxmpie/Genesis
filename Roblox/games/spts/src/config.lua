@@ -247,6 +247,7 @@ local DEFAULTS = {
     wh_stall_drop_pct = 60,
     wh_stall_min_sec = 300,
     wh_auto_recover = true,
+    ui_expert_mode = false,
     pause_all = false,
     ui_mini_hud = true,
 }

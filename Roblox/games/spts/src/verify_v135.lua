@@ -467,7 +467,7 @@ local function buildSummaryChecks(report)
         })
     end
 
-    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2"
+    local expectedVersion = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0"
     record("versionMatchesBuildInfo", report.meta.version == expectedVersion, report.meta.version)
     record("selfTestZeroFail", (tonumber(report.health.failed) or 0) == 0, report.health.failed)
     record("zeroRuntimeErrors", (tonumber(report.health.runtimeErrors) or 0) == 0, report.health.runtimeErrors)
@@ -538,6 +538,9 @@ local function buildSummaryChecks(report)
         and type(pwAudit.PP) == "table" and isFiniteNumber(pwAudit.PP.piecewiseEtaSec)
     record("piecewiseEtaValid", pwOk, pwAudit)
     record("clampToWorldBoundsAvailable", v720p3.clampToWorldBoundsAvailable == true, v720p3.clampToWorldBoundsAvailable)
+    if type(report.v810) == "table" then
+        record("universalAlive", report.v810.universalAlive == true, report.v810.universalAlive)
+    end
 
     return checks, passed, failed
 end
@@ -1113,7 +1116,7 @@ end
 -- --- Public API ---
 function VerifyV135.run(services)
     if verifyState.running then
-        return false, "Verify v8.0.2 already running", nil
+        return false, "Verify v8.1.0 already running", nil
     end
     verifyState.running = true
 
@@ -1133,7 +1136,7 @@ function VerifyV135.run(services)
         local remotesPerMin = math.floor((remoteCount / elapsedMin) * 10) / 10
 
         local meta = {
-            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.0.2",
+            version = (okBi and type(BuildInfo) == "table" and BuildInfo.version) or "v8.1.0",
             commit = (okBi and type(BuildInfo) == "table" and BuildInfo.commit) or "dev",
             placeVersion = tonumber(game.PlaceVersion) or 0,
             timestamp = os.date("%Y-%m-%d %H:%M:%S"),
@@ -1292,6 +1295,28 @@ function VerifyV135.run(services)
             },
         }
 
+        local universalAlive = (svc.universalAlive == true)
+        if svc.universalAlive == nil and type(stReport) == "table" and type(stReport.checks) == "table" then
+            for _, ch in ipairs(stReport.checks) do
+                if ch.name == "UI.UniversalAlive" then
+                    universalAlive = (ch.ok == true)
+                end
+            end
+        end
+        local v810Audit = {
+            universalAlive = universalAlive,
+            antiBan = safeCall(State.getAntiBanTelemetry),
+            v138Live = {
+                rankTokensPerMin = safeCall(State.getRankTokenPerMin),
+                pendingTokenGift = safeCall(State.getPendingTokenGift),
+                guardian = safeCall(State.getGuardianInfo),
+                powerSense = safeCall(State.getPowerSenseInfo),
+            },
+            travelMode = tostring(Config.get("surv_travel_mode") or "Ghost-Step (Safe)"),
+            expertMode = Config.get("ui_expert_mode") == true,
+            kpiGridReady = svc.kpiGridReady == true,
+        }
+
         local report = {
             meta = meta,
             phase1 = phase1,
@@ -1308,6 +1333,7 @@ function VerifyV135.run(services)
             v780 = collectV780Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health),
             v790 = collectV790Audit(phase3, combatSvc, trainSvc, dodgeSvc, meta, health, upgradeSvc, questSvc),
             v800 = v800Audit,
+            v810 = v810Audit,
             v137 = v137Audit,
             v138 = v138Audit,
             health = health,
@@ -1333,20 +1359,20 @@ function VerifyV135.run(services)
         end
 
         local summary = string.format(
-            "Verify v8.0.2: %d/%d passed (%d failed)%s",
+            "Verify v8.1.0: %d/%d passed (%d failed)%s",
             passed,
             passed + failed,
             failed,
             savedPath and (" -> " .. savedPath) or ""
         )
-        Watcher.recordAction("VERIFY_V802", summary)
+        Watcher.recordAction("VERIFY_V810", summary)
         return failed == 0, summary, report
     end)
 
     verifyState.running = false
     if not okRun then
-        local errMsg = "Verify v8.0.2 error: " .. tostring(okOut)
-        Watcher.recordAction("VERIFY_V802_ERR", errMsg)
+        local errMsg = "Verify v8.1.0 error: " .. tostring(okOut)
+        Watcher.recordAction("VERIFY_V810_ERR", errMsg)
         return false, errMsg, nil
     end
     return okOut, summaryOut, reportOut

@@ -41,6 +41,18 @@ local function buildStealthBootSubTab(ctx, box)
     end)
     Theme.addToggle(box, "surv_return_spot", "Auto Return Farm Spot", "Warp back to last farm anchor and re-equip tool after respawn")
     Theme.addToggle(box, "surv_native_skill_tp", "Native Skill_Teleport Movement", "Route mid/long travel through SPTS Skill_Teleport remote when ready, with CFrame fallback")
+    box:AddDropdown("surv_travel_mode", {
+        Values = { "Ghost-Step (Safe)", "Instant (Fast)" },
+        Default = Config.get("surv_travel_mode") or "Ghost-Step (Safe)",
+        Text = "Travel Mode",
+        Tooltip = "Ghost-Step prioritizes native teleport and fly glide to reduce raw CFrame jumps",
+        Callback = function(val)
+            Config.set("surv_travel_mode", tostring(val))
+        end,
+    })
+    Theme.addToggle(box, "surv_ghost_temp_unequip_weight", "Ghost Unequip Weight", "Temporarily unequip leg weights during Ghost-Step travel")
+    Theme.addToggle(box, "surv_ghost_fly_glide", "Ghost Fly Glide", "Use fly glide on eligible mid-range Ghost-Step legs")
+    Theme.addToggle(box, "surv_auto_guard_squad", "Auto-Guard Squadmate (Mission 2)", "Automatically guard a nearby squadmate to advance Guardian Mission 2")
     Theme.addToggle(box, "surv_keep_outside_safezone", "Keep Outside SafeZone", "Step outside SafeZone automatically for Rank/Token/Squad ticks")
 
     hub:addSectionHeader(box, "BOOT & WORLD (ONE-TIME)")
@@ -93,7 +105,7 @@ local function buildEvadeCounterSubTab(ctx, box)
     local uiDodgeDep = hub:addDependencyBox(box)
     Theme.addSlider(uiDodgeDep, "surv_ui_endurance_pct", "UI Endurance Ratio", 10, 200, 0, "%")
     Theme.addSlider(uiDodgeDep, "surv_ui_return_delay", "UI Sky Return Delay", 0.8, 4.0, 1, "s")
-    Theme.bindDependency(hub, uiDodgeDep, { { uiDodgeTog or "surv_ui_dodge", true } })
+    Theme.bindDependency(hub, uiDodgeDep, { { uiDodgeTog or "surv_ui_dodge", true }, { "ui_expert_mode", true } })
 
     local counterTog = Theme.addToggle(box, "surv_auto_counter", "Auto-Counter Weaker PKers", "Counter-attack PKers rated 1-Shot (FS) or Melt (PP) instead of fleeing")
     local counterDep = hub:addDependencyBox(box)
@@ -158,7 +170,9 @@ end
 local function buildServerHopBox(ctx, box)
     local hub = ctx.hub
     Theme.addToggle(box, "surv_low_pop_hop", "Prefer Low-Pop Hop", "Pick smallest unvisited public server under max player cap")
-    Theme.addSlider(box, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
+    local hopExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(hopExpertDep, "surv_prox_hop_grace_sec", "Post-Join Hop Grace", 5, 120, 0, "s")
+    Theme.bindDependency(hub, hopExpertDep, { { "ui_expert_mode", true } })
     box:AddSlider("surv_hop_max_players", {
         Text = "Low-Pop Max Players",
         Default = math.clamp(tonumber(Config.get("surv_hop_max_players")) or 10, 1, 18),
@@ -175,7 +189,6 @@ local function buildServerHopBox(ctx, box)
 
     local crowdTog = Theme.addToggle(box, "surv_crowd_hop_enabled", "Auto-Hop When Crowded", "Auto-hop after grace period when server exceeds max player cap (skips combat & respawn)")
     local crowdDep = hub:addDependencyBox(box)
-    Theme.addSlider(crowdDep, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
     crowdDep:AddDropdown("surv_crowd_hop_fallback", {
         Values = { "Smart (Lower Only)", "Strict (<= Cap Only)", "Always Lowest" },
         Default = Config.get("surv_crowd_hop_fallback"),
@@ -185,12 +198,15 @@ local function buildServerHopBox(ctx, box)
         end,
     })
     Theme.bindDependency(hub, crowdDep, { { crowdTog or "surv_crowd_hop_enabled", true } })
+    local crowdExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(crowdExpertDep, "surv_crowd_hop_grace", "Crowd Grace Period", 5, 60, 0, "s")
+    Theme.bindDependency(hub, crowdExpertDep, { { crowdTog or "surv_crowd_hop_enabled", true }, { "ui_expert_mode", true } })
 
     local griefTog = Theme.addToggle(box, "surv_hop_on_grief", "Anti-Grief Server Hop", "Server hop if defeated repeatedly outside BT Death-Train")
     local griefDep = hub:addDependencyBox(box)
     Theme.addSlider(griefDep, "surv_grief_deaths", "Grief Limit", 2, 10, 0, "x")
     Theme.addSlider(griefDep, "surv_grief_window", "Grief Window", 30, 300, 0, "s")
-    Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true } })
+    Theme.bindDependency(hub, griefDep, { { griefTog or "surv_hop_on_grief", true }, { "ui_expert_mode", true } })
 
     hub:addSectionHeader(box, "PRIVATE SERVER FORTRESS")
     Theme.addToggle(box, "surv_private_auto_rejoin", "Auto-Rejoin Private Code", "Rejoin saved 6-digit Reserved Private Server JoinCode after unexpected disconnect")
@@ -316,6 +332,12 @@ local function resolveRadarHeroState(plr)
         estTpStr = "Est. BT: ~" .. State.formatNumber(info.estBT)
     end
     local gcTag = info.isGlassCannon == true and " [GLASS-CANNON]" or ""
+    if info.guardedBy then
+        gcTag = gcTag .. ' <font color="#EF4444"><b>[GUARDED]</b></font>'
+    end
+    if (tonumber(info.powerSenseAlpha) or 0) > 0 then
+        gcTag = gcTag .. ' <font color="#60A5FA"><b>[SENSE]</b></font>'
+    end
     local metrics = string.format(
         "Status: %s | Rep: %s | SafeZone: %s | Invis: %s\nHP: %d%% (Max %s) | Est. TP: %s%s | Gear: %s",
         Theme.escapeRichText(info.status),
@@ -391,10 +413,17 @@ local function updateThreatList(ctx)
                 tag = "[MOD]"
                 isHostile = true
                 color = "danger"
+            elseif type(info) == "table" and info.guardedBy then
+                tag = "[GUARDED]"
+                isHostile = true
+                color = "danger"
             elseif (not isAllySafe) and ((okEnemy and isEnemy == true) or (okBlack and isBlack == true) or (okRev and isRev == true)) then
                 tag = "[ENEMY]"
                 isHostile = true
                 color = "danger"
+            elseif type(info) == "table" and (tonumber(info.powerSenseAlpha) or 0) > 0 then
+                tag = "[SENSE]"
+                color = "info"
             elseif type(info) == "table" and info.verdict == "YOU CAN 1-SHOT (FS)" then
                 tag = "[1-SHOT]"
                 color = "active"

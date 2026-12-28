@@ -189,12 +189,21 @@ function TabProgression.formatRankProgressRichText()
     local zoneState = Movement.isInSafeZone() and '<font color="#F87171">In SafeZone (Paused)</font>' or '<font color="#34D399">Outside SafeZone (Active)</font>'
     local rankTokMin = (type(State.getRankTokenPerMin) == "function" and State.getRankTokenPerMin()) or 0
     local repBonus = (type(State.getReputationBonusInfo) == "function" and State.getReputationBonusInfo()) or { text = "None" }
+    local gInfo = (type(State.getGuardianInfo) == "function" and State.getGuardianInfo()) or nil
+    local gLine = "Guardian: Syncing..."
+    if type(gInfo) == "table" then
+        local m1 = string.format("M1 %d/%d", math.floor(tonumber(gInfo.mission1Pts) or 0), math.floor(tonumber(gInfo.mission1Goal) or 500))
+        local m2 = string.format("M2 %d/%dm", math.floor(tonumber(gInfo.mission2Min) or 0), math.floor(tonumber(gInfo.mission2Goal) or 300))
+        local psTag = (gInfo.powerSenseUnlocked == true) and "UNLOCKED" or "Locked"
+        gLine = string.format("Guardian: %s | %s | PowerSense: %s", m1, m2, psTag)
+    end
     return string.format(
-        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
+        '<font color="#C084FC"><b>Rank, Squad &amp; Alive-Time</b></font>\nCurrent Rank: %s (#%d) | %s Tok/min\nRep Bonus: %s\n%s\nAlive Time: %d min | Total Power: %s\nSquad: %s%s | Ticks: %s\n%s',
         Theme.escapeRichText(s.Rank),
         State.getRankNumber(),
         rankTokMin > 0 and State.formatNumber(rankTokMin) or "N/A",
         Theme.escapeRichText(repBonus.text or "None"),
+        Theme.escapeRichText(gLine),
         aliveMin,
         State.formatNumber(s.TP),
         Theme.escapeRichText(sq.gangName),
@@ -224,6 +233,7 @@ local function buildQuestsSubTab(ctx, box)
     Theme.addToggle(box, "q_auto_weekly", "Auto Claim Weekly Quests", "Claim completed Weekly Quests automatically")
     Theme.addToggle(box, "q_auto_collection", "Auto Claim Collections", "Claim newly discovered Item Collection rewards")
     Theme.addToggle(box, "q_auto_index", "Auto Claim Index Sets", "Claim completed 5-piece Hunt Index set rewards")
+    Theme.addToggle(box, "q_auto_token_gift", "Auto Claim 4x Token Gift (v1.38)", "Automatically claim pending v1.38 4x Token Gift rewards")
 
     hub:addSectionHeader(box, "MANUAL ACTIONS")
     hub:addPairedButtons(box, {
@@ -282,10 +292,10 @@ local function buildPrioritySubTab(ctx, box)
     end
     hub:addSectionHeader(box, "PERIODIC QUEST GUARD (v1.38)")
     local etaTog = Theme.addToggle(box, "q_periodic_eta_filter", "Skip Unreachable Daily/Weekly", "Skip Daily/Weekly quests whose estimated ETA exceeds max threshold (prevents Oc/No quests blocking Special/Main quests)")
-    local etaDep = box:AddDependencyBox()
+    local etaDep = hub:addDependencyBox(box)
     Theme.addSlider(etaDep, "q_daily_max_eta_min", "Max Daily ETA", 15, 720, 0, " min")
     Theme.addSlider(etaDep, "q_weekly_max_eta_min", "Max Weekly ETA", 60, 2880, 0, " min")
-    etaDep:SetupDependencies({ { etaTog, true } })
+    Theme.bindDependency(hub, etaDep, { { etaTog or "q_periodic_eta_filter", true }, { "ui_expert_mode", true } })
     Theme.addToggle(box, "q_auto_periodic_mob", "Auto Periodic Mob Quests (MK1-4)", "Allow Quest Priority Router to farm Daily/Weekly Monster Kill quests (MK1-MK4) in safe zones")
 end
 
@@ -477,7 +487,8 @@ local function buildMultipliersSubTab(ctx, box)
     end
     Theme.bindDependency(hub, prioDep, { { showPrioTog or "up_show_prio_ui", true } })
 
-    box:AddInput("up_token_reserve", {
+    local upExpertDep = hub:addDependencyBox(box)
+    upExpertDep:AddInput("up_token_reserve", {
         Default = tostring(Config.get("up_token_reserve") or 0),
         Text = "Keep Tokens Buffer",
         Numeric = true,
@@ -486,6 +497,7 @@ local function buildMultipliersSubTab(ctx, box)
             Config.set("up_token_reserve", math.max(0, tonumber(val) or 0))
         end,
     })
+    Theme.bindDependency(hub, upExpertDep, { { "ui_expert_mode", true } })
 
     hub:addSectionHeader(box, "MANUAL UPGRADES")
     ctx.upgradeBtns = {}

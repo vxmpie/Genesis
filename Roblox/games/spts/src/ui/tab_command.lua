@@ -170,6 +170,18 @@ function TabCommand.getLiveGoalSnapshot()
 
     local rawHp = tonumber(State.getHpPercent())
     local hpPct = Theme.isFiniteNum(rawHp) and math.clamp(math.floor(rawHp + 0.5), 0, 100) or 100
+    local stats = State.getAllStats() or {}
+    local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+    local antiBan = (type(State.getAntiBanTelemetry) == "function") and State.getAntiBanTelemetry() or nil
+    local rankTokMin = (type(State.getRankTokenPerMin) == "function") and (tonumber(State.getRankTokenPerMin()) or 0) or 0
+    local pendingTokenGift = (type(State.getPendingTokenGift) == "function") and (tonumber(State.getPendingTokenGift()) or 0) or 0
+    local weekendStatus = "Normal"
+    pcall(function()
+        local evSnap = Registry.getLiveEventsSnapshot()
+        if type(evSnap) == "table" and type(evSnap.weekendStatus) == "string" then
+            weekendStatus = evSnap.weekendStatus
+        end
+    end)
     local snap = {
         mode = mode,
         doing = doing,
@@ -190,6 +202,17 @@ function TabCommand.getLiveGoalSnapshot()
         killHr = 0,
         shardHr = 0,
         activeStat = nil,
+        eta = nil,
+        roiStat = nil,
+        roiInfo = nil,
+        roiLoaded = false,
+        stats = stats,
+        deltaKey = dk,
+        antiBan = antiBan,
+        rankTokMin = rankTokMin,
+        pendingTokenGift = pendingTokenGift,
+        weekendStatus = weekendStatus,
+        nextBreakpoint = nil,
     }
 
     if snap.isCombat then
@@ -225,11 +248,34 @@ function TabCommand.getLiveGoalSnapshot()
             snap.readout = string.format("%s Kills/hr", State.formatNumber(snap.killHr))
             snap.metricKey = "combat:Kills"
         end
+        local activeStat = select(1, TrainService.resolveTargetStat())
+        snap.activeStat = activeStat
+        local roiStat = resolveAnchoredRoiStat(activeStat)
+        snap.roiStat = roiStat
+        local okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+        snap.eta = okRoiEta and roiEta or nil
+        local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, snap.eta)
+        snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
+        snap.roiLoaded = true
+        if activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+            local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, activeStat)
+            if okBp and type(bp) == "table" then
+                snap.nextBreakpoint = bp
+            end
+        end
         return snap
     end
 
     local activeStat = select(1, TrainService.resolveTargetStat())
     snap.activeStat = activeStat
+    local roiStat = resolveAnchoredRoiStat(activeStat)
+    snap.roiStat = roiStat
+    if activeStat and type(Registry.getNextTrainingBreakpoint) == "function" then
+        local okBp, bp = pcall(Registry.getNextTrainingBreakpoint, activeStat)
+        if okBp and type(bp) == "table" then
+            snap.nextBreakpoint = bp
+        end
+    end
     local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
     local okEta, eta = false, nil
     if okZp and type(zpEta) == "table" then
@@ -237,6 +283,15 @@ function TabCommand.getLiveGoalSnapshot()
     else
         okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
     end
+    snap.eta = (okEta and type(eta) == "table") and eta or nil
+    local roiEta = snap.eta
+    if roiStat ~= activeStat then
+        local okRoiEta, fetchedRoiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+        roiEta = (okRoiEta and type(fetchedRoiEta) == "table") and fetchedRoiEta or nil
+    end
+    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, roiEta)
+    snap.roiInfo = (okRoi and type(roiInfo) == "table") and roiInfo or nil
+    snap.roiLoaded = true
     if okEta and type(eta) == "table" and eta.stat then
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -248,15 +303,11 @@ function TabCommand.getLiveGoalSnapshot()
         snap.goalLabel = string.format("%s (%s)", tostring(eta.questLabel or "Quest"), tostring(eta.stat))
         snap.rateText = string.format("+%s/hr", State.formatNumber(rateHr))
         snap.valText = string.format("%.1f%% | ETA %s", pct, shortEta)
-        local roiStat = resolveAnchoredRoiStat(activeStat)
-        if tostring(roiStat) == tostring(eta.stat) then
-            local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, eta)
-            if okRoi and type(roiInfo) == "table" then
-                local effSec = tonumber(roiInfo.effectiveEtaSec)
-                local baseSec = tonumber(eta.etaSec)
-                if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
-                    snap.valText = snap.valText .. string.format(" (Eff %s)", State.formatDuration(effSec))
-                end
+        if tostring(roiStat) == tostring(eta.stat) and type(snap.roiInfo) == "table" then
+            local effSec = tonumber(snap.roiInfo.effectiveEtaSec)
+            local baseSec = tonumber(eta.etaSec)
+            if effSec and effSec > 0 and baseSec and effSec < (baseSec - 60) then
+                snap.valText = snap.valText .. string.format(" (Eff %s)", State.formatDuration(effSec))
             end
         end
         snap.sampleVal = rateHr
@@ -319,16 +370,16 @@ local function resolveHeroState(sharedSnap)
         + (tonumber(State.uiDodgeCount) or 0)
         + (tonumber(State.mobDodgeCount) or 0)
     local traceTxt = Theme.escapeRichText(TabCommand.resolveDecisionTrace())
-    local dk = (type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil
+    local dk = snap.deltaKey or ((type(State.getDeltaKeyStatus) == "function") and State.getDeltaKeyStatus(false) or nil)
     local dkLine = ""
     if type(dk) == "table" then
         if dk.locked == true then
-            dkLine = ' | <font color="#EF4444"><b>KEY-LOCK</b></font>'
+            dkLine = ' | <font color="#EF4444"><b>' .. Theme.escapeRichText(dk.shortText or "KEY-LOCK") .. '</b></font>'
         elseif dk.state == "WARNING" then
             local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
             dkLine = string.format(' | <font color="#F59E0B"><b>WARN %dm</b></font>', wm)
         elseif dk.state == "ARMED" then
-            dkLine = ' | <font color="#34D399"><b>KEY OK</b></font>'
+            dkLine = ' | <font color="#34D399"><b>Key: ' .. Theme.escapeRichText(dk.shortText or "OK") .. '</b></font>'
         end
     end
 
@@ -364,17 +415,105 @@ local function resolveHeroState(sharedSnap)
     }
 end
 
-function TabCommand.formatQuestEtaRichText()
-    local activeStat = select(1, TrainService.resolveTargetStat())
-    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
-    local okEta, eta = false, nil
-    if okZp and type(zpEta) == "table" then
-        okEta, eta = true, zpEta
+function TabCommand.resolveNextBestAction(snap)
+    local s = type(snap) == "table" and snap or {}
+    local dk = type(s.deltaKey) == "table" and s.deltaKey or {}
+    if dk.locked == true then
+        return "KEY-LOCK ACTIVE", "Renew Delta key now", "danger"
+    end
+    if dk.state == "WARNING" then
+        local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
+        return string.format("Key Warn %dm", wm), "Prepare key renewal", "gold"
+    end
+    local giftAmt = tonumber(s.pendingTokenGift) or 0
+    if giftAmt > 0 then
+        return "Claim 4x Gift", "+" .. State.formatNumber(giftAmt) .. " Tokens ready", "active"
+    end
+    if tostring(s.weekendStatus or "") == "Active (x2)" and type(s.nextBreakpoint) == "table" then
+        local bpLabel = tostring(s.nextBreakpoint.label or s.nextBreakpoint.stat or "Next Zone")
+        return "x2 Pivot: " .. tostring(s.activeStat or "Train"), bpLabel, "blitz"
+    end
+    local evSnap = nil
+    pcall(function()
+        evSnap = Registry.getLiveEventsSnapshot()
+    end)
+    if type(evSnap) == "table" and type(evSnap.quests) == "table" then
+        for _, q in ipairs(evSnap.quests) do
+            if type(q) == "table" and q.claimed ~= true then
+                if q.readyToClaim == true then
+                    return "Claim Special", tostring(q.name or q.id or "Event"), "active"
+                end
+                if tostring(q.id or "") == "FrostWraithQuest" and (tonumber(q.readinessPct) or 0) >= 85 then
+                    return "FrostWraith Ready", string.format("%.0f%% ready", tonumber(q.readinessPct) or 0), "blitz"
+                end
+            end
+        end
+    end
+    if Config.get("rep_hero_opportunist") == true then
+        local okG, gInfo = pcall(State.getGuardianInfo)
+        if okG and type(gInfo) == "table" and gInfo.powerSenseUnlocked == true then
+            return "Hero Opp Ready", "Watch villains (+5%/t)", "info"
+        end
+    end
+    if type(s.goalLabel) == "string" and #s.goalLabel > 0 and s.goalLabel ~= "Quest Goals Met" then
+        return tostring(s.goalLabel), string.format("%.0f%% | ETA %s", tonumber(s.progressPct) or 0, tostring(s.etaText or "?")), "gold"
+    end
+    return "Farm " .. tostring(s.activeStat or "Best"), tostring(s.rateText or "Active"), "active"
+end
+
+local function updateKpiGrid(ctx, sharedSnap)
+    if not ctx or not ctx.cmdKpiGrid or type(ctx.cmdKpiGrid.setCells) ~= "function" then
+        return
+    end
+    local snap = sharedSnap or TabCommand.getLiveGoalSnapshot()
+    local dk = type(snap.deltaKey) == "table" and snap.deltaKey or {}
+    local dkVal = tostring(dk.shortText or "Untracked")
+    local dkState = tostring(dk.state or "UNTRACKED")
+    local dkColor = "muted"
+    if dk.locked == true then
+        dkColor = "danger"
+    elseif dkState == "WARNING" then
+        dkColor = "gold"
+    elseif dkState == "ARMED" then
+        dkColor = "active"
+    end
+    local dkSub = string.format("[%s]", dkState)
+
+    local ab = type(snap.antiBan) == "table" and snap.antiBan or {}
+    local ghostPct = tonumber(ab.ghostRatioPct) or 100
+    local risk = tostring(ab.watchlistRisk or "SAFE")
+    local abColor = (risk == "ELEVATED") and "danger" or ((risk == "LOW") and "gold" or "active")
+
+    local s = type(snap.stats) == "table" and snap.stats or {}
+    local tokMin = tonumber(snap.rankTokMin) or 0
+    local ecoSub = string.format("+%s/m | %s Shd", State.formatNumber(tokMin), State.formatNumber(s.Shards))
+
+    local advTitle, advSub, advCol = TabCommand.resolveNextBestAction(snap)
+
+    pcall(ctx.cmdKpiGrid.setCells, ctx.cmdKpiGrid, {
+        { label = "DELTA KEY", value = dkVal, sub = dkSub, color = dkColor },
+        { label = "ANTI-BAN", value = string.format("Ghost %.0f%%", ghostPct), sub = "Watchlist: " .. risk, color = abColor },
+        { label = "ECONOMY", value = State.formatNumber(s.Tokens) .. " Tok", sub = ecoSub, color = "gold" },
+        { label = "ADVISOR", value = advTitle, sub = advSub, color = advCol },
+    })
+end
+
+function TabCommand.formatQuestEtaRichText(sharedSnap)
+    local eta = nil
+    if type(sharedSnap) == "table" and sharedSnap.roiLoaded == true then
+        eta = sharedSnap.eta
     else
-        okEta, eta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        local activeStat = (type(sharedSnap) == "table" and sharedSnap.activeStat) or select(1, TrainService.resolveTargetStat())
+        local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+        if okZp and type(zpEta) == "table" then
+            eta = zpEta
+        else
+            local okEta, fetchedEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+            eta = (okEta and type(fetchedEta) == "table") and fetchedEta or nil
+        end
     end
     local lines = {}
-    if okEta and type(eta) == "table" then
+    if type(eta) == "table" then
         local qLabel = Theme.escapeRichText(eta.questLabel or eta.questType or "Quest")
         local cur = tonumber(eta.current) or 0
         local req = tonumber(eta.req) or 0
@@ -504,8 +643,8 @@ local function formatWalletReadinessLine()
     return upText .. " | " .. packText
 end
 
-function TabCommand.formatCharacterRichText()
-    local s = State.getAllStats() or {}
+function TabCommand.formatCharacterRichText(sharedSnap)
+    local s = (type(sharedSnap) == "table" and type(sharedSnap.stats) == "table") and sharedSnap.stats or (State.getAllStats() or {})
     local rawDmg = tonumber(State.getDamageMultiplier())
     local dmgMult = Theme.isFiniteNum(rawDmg) and rawDmg or 1
     local tc = State.getTimeCoinInfo() or {}
@@ -533,21 +672,27 @@ function TabCommand.formatCharacterRichText()
         )
     end
     local readinessLine = formatWalletReadinessLine()
-    local activeStat = select(1, TrainService.resolveTargetStat())
-    local roiStat = resolveAnchoredRoiStat(activeStat)
-    local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
-    local okEta, activeEta = false, nil
-    if okZp and type(zpEta) == "table" then
-        okEta, activeEta = true, zpEta
+    local roiInfo = nil
+    if type(sharedSnap) == "table" and sharedSnap.roiLoaded == true then
+        roiInfo = sharedSnap.roiInfo
     else
-        okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        local activeStat = select(1, TrainService.resolveTargetStat())
+        local roiStat = resolveAnchoredRoiStat(activeStat)
+        local okZp, zpEta = pcall(TrainService.getActiveZonePushEta)
+        local okEta, activeEta = false, nil
+        if okZp and type(zpEta) == "table" then
+            okEta, activeEta = true, zpEta
+        else
+            okEta, activeEta = pcall(QuestService.getActiveTrainingEta, activeStat)
+        end
+        local okRoiEta, roiEta = okEta, activeEta
+        if roiStat ~= activeStat then
+            okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
+        end
+        local okRoi, fetchedRoi = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
+        roiInfo = (okRoi and type(fetchedRoi) == "table") and fetchedRoi or nil
     end
-    local okRoiEta, roiEta = okEta, activeEta
-    if roiStat ~= activeStat then
-        okRoiEta, roiEta = pcall(QuestService.getActiveTrainingEta, roiStat)
-    end
-    local okRoi, roiInfo = pcall(UpgradeService.getTokenRoiInfo, roiStat, okRoiEta and roiEta or nil)
-    local roiLine = (okRoi and type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
+    local roiLine = (type(roiInfo) == "table" and roiInfo.summaryText) or "Token ROI: N/A"
     return string.format(
         '<font color="#94A3B8"><b>POWER &amp; RANK</b></font>\n<font color="#F5B82E"><b>TP %s | %s | DMG x%s</b></font>\nFS %s | BT %s | PP %s\nMS %s | JF %s\n\n<font color="#94A3B8"><b>WALLET &amp; ROI</b></font>\nTokens %s | Shards %s\n%s\n%s\n%s\n\n<font color="#94A3B8"><b>BOOSTS</b></font>\n<font color="#94A3B8">%s | %s</font>',
         State.formatNumber(s.TP),
@@ -650,7 +795,8 @@ end
 local function buildHeroAndControls(ctx, tab)
     local hub = ctx.hub
     local opsBox = hub:addLeftGroupbox(tab, "Live Operations", "activity")
-    local heroInit = resolveHeroState()
+    local initSnap = TabCommand.getLiveGoalSnapshot()
+    local heroInit = resolveHeroState(initSnap)
     if type(hub.ensureIdentity) == "function" then
         hub:ensureIdentity()
     end
@@ -660,6 +806,37 @@ local function buildHeroAndControls(ctx, tab)
         statusState = heroInit.state,
         accent = heroInit.accent,
         metrics = heroInit.metrics,
+    })
+    ctx.cmdKpiGrid = hub:addKpiGrid(opsBox, {})
+    updateKpiGrid(ctx, initSnap)
+    hub:addPairedButtons(opsBox, {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            local ok, status = State.resetDeltaKeyTimer(86400, "manual_reset")
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                ok and ("Reset 24h timer (" .. tostring(status and status.shortText or "24h left") .. ")") or "Failed to write delta_key_state.json",
+                3,
+                ok and "shield" or "alert-triangle"
+            )
+        end,
+    }, {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk (synced by PC Watchdog ADB)",
+        Func = function()
+            local status = State.getDeltaKeyStatus(true)
+            local freshSnap = TabCommand.getLiveGoalSnapshot()
+            updateKpiGrid(ctx, freshSnap)
+            hub:notify(
+                "Delta Key Armor",
+                string.format("[%s] %s (%s)", tostring(status.state), tostring(status.shortText), tostring(status.source)),
+                3,
+                status.locked and "alert-triangle" or "check"
+            )
+        end,
     })
 
     local ctrlBox = hub:addLeftGroupbox(tab, "Quick Controls", "sliders")
@@ -708,6 +885,8 @@ local function buildHeroAndControls(ctx, tab)
             ctx.miniHudPill:setVisible(val)
         end
     end)
+
+    Theme.addToggle(ctrlBox, "ui_expert_mode", "Expert Mode (All Tuning)", "Show advanced low-level sliders and tuning knobs across tabs")
 
     local _, panicBtn = hub:addPairedButtons(ctrlBox, {
         Text = "Reset",
@@ -1168,6 +1347,7 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
             ctx.cmdHeroCard:setMetrics(h.metrics)
         end)
     end
+    updateKpiGrid(ctx, snap)
 
     if ctx.cmdGoalBar and ctx.cmdSparkChart then
         pcall(ctx.cmdGoalBar.setProgress, ctx.cmdGoalBar, snap.progressPct, snap.goalLabel, snap.valText, snap.barColor)
@@ -1198,13 +1378,13 @@ function TabCommand.refresh(ctx, now, lastRefreshAt, sharedSnap)
     if (now - (lastRefreshAt["cmdTier2"] or 0)) >= 2.0 then
         lastRefreshAt["cmdTier2"] = now
         if ctx.cmdQuestLabel and Theme.isLabelVisible(ctx.cmdQuestLabel) then
-            local ok, txt = pcall(TabCommand.formatQuestEtaRichText)
+            local ok, txt = pcall(TabCommand.formatQuestEtaRichText, snap)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("cmdQuest", ctx.cmdQuestLabel, txt)
             end
         end
         if ctx.cmdCharLabel and Theme.isLabelVisible(ctx.cmdCharLabel) then
-            local ok, txt = pcall(TabCommand.formatCharacterRichText)
+            local ok, txt = pcall(TabCommand.formatCharacterRichText, snap)
             if ok and type(txt) == "string" then
                 ctx.setLabelIfChanged("cmdChar", ctx.cmdCharLabel, txt)
             end

@@ -1371,6 +1371,115 @@ local function escapeRichText(str)
     return s
 end
 
+local function attachDeltaKeySection(hub, box, opts)
+    if type(opts) ~= "table" or type(opts.getDeltaKeyStatus) ~= "function" or not box then
+        return { refresh = function() end }
+    end
+
+    if type(box.AddDivider) == "function" then
+        box:AddDivider("Delta Key Timer")
+    end
+
+    local dkLabel = box:AddLabel({
+        Text = "Delta Key: Loading...",
+        DoesWrap = true,
+    })
+    if type(dkLabel) == "table" and dkLabel.TextLabel and typeof(dkLabel.TextLabel) == "Instance" then
+        pcall(function()
+            dkLabel.TextLabel.RichText = true
+        end)
+    end
+
+    local lastSig = ""
+    local function render(force)
+        local ok, dk = pcall(opts.getDeltaKeyStatus, force == true)
+        if not ok or type(dk) ~= "table" then
+            return nil
+        end
+        local st = tostring(dk.state or "UNTRACKED")
+        local col = "#94A3B8"
+        if st == "ARMED" then
+            col = "#34D399"
+        elseif st == "WARNING" then
+            col = "#F59E0B"
+        elseif st == "LOCKED" or st == "EXPIRED_LOCKED" then
+            col = "#EF4444"
+        end
+        local bufMin = math.floor((tonumber(dk.lockBufferSec) or 1800) / 60)
+        local src = tostring(dk.source or "untracked")
+        local shortTxt = tostring(dk.shortText or "Untracked")
+        local txt = string.format(
+            '<font color="%s"><b>[%s]</b></font> %s | Lock %dm | %s',
+            col,
+            escapeRichText(st),
+            escapeRichText(shortTxt),
+            bufMin,
+            escapeRichText(src)
+        )
+        if force == true or txt ~= lastSig then
+            lastSig = txt
+            if dkLabel and type(dkLabel.SetText) == "function" then
+                pcall(dkLabel.SetText, dkLabel, txt)
+            end
+        end
+        return dk
+    end
+
+    local resetBtn = {
+        Text = "Reset 24h Key",
+        Tooltip = "Mark Delta key renewed now (saves 24h timer to delta_key_state.json)",
+        Func = function()
+            if type(opts.onResetDeltaKey) ~= "function" then
+                return
+            end
+            local okCall, okRes, status = pcall(opts.onResetDeltaKey)
+            render(true)
+            local okFlag = okCall and okRes == true
+            hub:notify(
+                "Delta Key Timer",
+                okFlag and ("Reset 24h timer (" .. tostring(type(status) == "table" and status.shortText or "24h left") .. ")") or "Failed to reset Delta key timer",
+                3,
+                okFlag and "shield" or "alert-triangle"
+            )
+        end,
+    }
+    local syncBtn = {
+        Text = "Sync Key File",
+        Tooltip = "Reload delta_key_state.json from disk",
+        Func = function()
+            local dk = nil
+            if type(opts.onSyncDeltaKey) == "function" then
+                local okCall, res = pcall(opts.onSyncDeltaKey)
+                if okCall and type(res) == "table" then
+                    dk = res
+                end
+            end
+            dk = render(true) or dk
+            if type(dk) == "table" then
+                hub:notify(
+                    "Delta Key Timer",
+                    string.format("[%s] %s (%s)", tostring(dk.state or "UNTRACKED"), tostring(dk.shortText or "Untracked"), tostring(dk.source or "untracked")),
+                    3,
+                    dk.locked and "alert-triangle" or "check"
+                )
+            end
+        end,
+    }
+    if type(hub.addPairedButtons) == "function" then
+        hub:addPairedButtons(box, resetBtn, syncBtn)
+    else
+        box:AddButton(resetBtn)
+        box:AddButton(syncBtn)
+    end
+
+    render(false)
+    return {
+        refresh = function()
+            render(false)
+        end,
+    }
+end
+
 local function isStaffPlayer(plr)
     if not plr or plr == LocalPlayer then
         return false, nil
@@ -2492,6 +2601,7 @@ function UniversalTab.attach(hub, opts)
             DoesWrap = true,
         })
 
+        pro.deltaKey = attachDeltaKeySection(hub, inspBox, opts)
         attachUpdateGuardControls(hub, inspBox, Dumper, opts)
 
         inspBox:AddButton({
@@ -3710,6 +3820,9 @@ function UniversalTab.attach(hub, opts)
                     if telText ~= pro.lastTelemetryText then
                         pro.lastTelemetryText = telText
                         pcall(pro.telemetryLabel.SetText, pro.telemetryLabel, telText)
+                    end
+                    if pro.deltaKey and type(pro.deltaKey.refresh) == "function" then
+                        pcall(pro.deltaKey.refresh)
                     end
                 end
             end

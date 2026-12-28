@@ -1482,6 +1482,27 @@ function State.getRankTokenPerMin()
     if rt.loaded == true and (tonumber(rt.effectivePerMin) or 0) > 0 then
         return math.floor(rt.effectivePerMin + 0.5)
     end
+    local okGui, guiPerMin = pcall(function()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local sg = pg and pg:FindFirstChild("ScreenGui")
+        local btn = sg and sg:FindFirstChild("CurrentGemImgBtn")
+        local info = btn and btn:FindFirstChild("InfoTxt")
+        if info and info:IsA("TextLabel") and type(info.Text) == "string" and #info.Text > 0 then
+            local plain = string.gsub(info.Text, "<[^>]+>", "")
+            local rawNum = string.match(plain, "%+([%d,]+)%s+every%s+minute")
+            if rawNum then
+                local cleaned = string.gsub(rawNum, ",", "")
+                local parsed = tonumber(cleaned)
+                if parsed and parsed > 0 then
+                    return math.floor(parsed + 0.5)
+                end
+            end
+        end
+        return nil
+    end)
+    if okGui and guiPerMin and guiPerMin > 0 then
+        return guiPerMin
+    end
     local rankNum = State.getRankNumber()
     local rankInfo = resolveRankInfoTable()
     if type(rankInfo) == "table" then

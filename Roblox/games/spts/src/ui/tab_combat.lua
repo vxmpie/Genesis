@@ -79,7 +79,9 @@ local function buildMobBlitzSubTab(ctx, box)
     end
 
     local sweepMaxZone = math.max(10, #Registry.getMonsterZones() + 5)
-    Theme.addSlider(box, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, sweepMaxZone, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
+    local sweepExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(sweepExpertDep, "cb_sweep_min_zone", "Min Zone ID (1=All)", 1, sweepMaxZone, 0, "", nil, "Lowest zone ID to sweep or blitz down to (1 = all safe zones)")
+    Theme.bindDependency(hub, sweepExpertDep, { { "ui_expert_mode", true } })
 
     local blitzDep = hub:addDependencyBox(box)
     Theme.addToggle(blitzDep, "cb_blitz_adaptive_yield", "Adaptive Yield Priority", "Rank Shard Blitz zones by live EWMA Shards/hr after an initial baseline pass")
@@ -218,6 +220,10 @@ local function buildPvpRepSubTab(ctx, box)
     local hopDep = hub:addDependencyBox(box)
     Theme.addSlider(hopDep, "rep_hop_cooldown", "Empty-Server Hop Delay", 15, 180, 0, "s")
     Theme.bindDependency(hub, hopDep, { { hopTog or "rep_hop_when_empty", true } })
+    local heroOppTog = Theme.addToggle(box, "rep_hero_opportunist", "Hero Rep Opportunist (+5%/tier)", "Opportunistically hunt safe villains for Hero Rep token bonus")
+    local heroOppDep = hub:addDependencyBox(box)
+    Theme.addSlider(heroOppDep, "rep_hero_target_tier", "Hero Opp Target Tier", 1, 7, 0, "")
+    Theme.bindDependency(hub, heroOppDep, { { heroOppTog or "rep_hero_opportunist", true } })
 end
 
 local function buildStanceSkillsSubTab(ctx, box)
@@ -231,7 +237,9 @@ local function buildStanceSkillsSubTab(ctx, box)
             Config.set("cb_position_mode", tostring(val))
         end,
     })
-    Theme.addSlider(box, "cb_hover_height", "Hover Height", 18, 48, 0, " studs", nil, "Used by Hover Above and Auto Smart when hovering")
+    local hoverExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(hoverExpertDep, "cb_hover_height", "Hover Height", 18, 48, 0, " studs", nil, "Used by Hover Above and Auto Smart when hovering")
+    Theme.bindDependency(hub, hoverExpertDep, { { "ui_expert_mode", true } })
     hub:addSectionHeader(box, "SKILL ROTATION")
     local skillModeDd = box:AddDropdown("cb_skill_mode", {
         Values = { "Auto Smart", "Manual" },
@@ -362,8 +370,10 @@ local function buildSafetySubTab(ctx, box)
     local stealthTog = Theme.addToggle(box, "cb_stealth_mode", "Stealth Combat (Ring 1: Anti-Report)", "Hides loud VFX (KillingIntent/Void Ball), prefers ground-level FS Orbit, and sidesteps visual witnesses without hopping")
     local stealthDep = hub:addDependencyBox(box)
     Theme.addToggle(stealthDep, "cb_stealth_witness_sidestep", "Sidestep Witnessed Zone", "Skip to another witness-free safe mob zone for 45s when any stranger enters Witness Radius (never hops)")
-    Theme.addSlider(stealthDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
     Theme.bindDependency(hub, stealthDep, { { stealthTog or "cb_stealth_mode", true } })
+    local stealthExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(stealthExpertDep, "cb_stealth_witness_radius", "Witness Sidestep Radius", 200, 700, 0, " studs", nil, "Proactively sidestep to a witness-free safe zone when a stranger enters this radius")
+    Theme.bindDependency(hub, stealthExpertDep, { { stealthTog or "cb_stealth_mode", true }, { "ui_expert_mode", true } })
     local hpRetreatTog = Theme.addToggle(box, "cb_hp_retreat_enabled", "Combat HP Retreat", "Retreat to Auto-Train or SafeZone when HP drops below threshold, then return when recovered")
     local hpRetreatDep = hub:addDependencyBox(box)
     hpRetreatDep:AddDropdown("cb_hp_retreat_mode", {

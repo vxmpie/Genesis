@@ -2353,6 +2353,183 @@ local function buildSkillCdStrip(box, opts)
     return ctrl
 end
 
+local function buildKpiGrid(box, opts)
+    opts = type(opts) == "table" and opts or {}
+    local rowHeight = math.clamp(math.floor(sanitizeFiniteNumber(opts.rowHeight, 46)), 38, 72)
+    local gapPx = math.clamp(math.floor(sanitizeFiniteNumber(opts.gap, 4)), 2, 10)
+    local container = resolveGroupContainer(box)
+    if not container then
+        local lbl = createFallbackLabel(box, "KPI: Loading...")
+        local lastSig = ""
+        local ctrl = {}
+        function ctrl:setCells(cells)
+            local list = type(cells) == "table" and cells or {}
+            local parts = {}
+            for i = 1, 4 do
+                local c = list[i]
+                if type(c) == "table" then
+                    table.insert(parts, string.format("%s: %s (%s)", tostring(c.label or "-"), tostring(c.value or "--"), tostring(c.sub or "")))
+                end
+            end
+            local text = (#parts > 0) and table.concat(parts, " | ") or "KPI: Idle"
+            if text == lastSig then
+                return
+            end
+            lastSig = text
+            setFallbackLabelText(lbl, text)
+        end
+        function ctrl:destroy()
+            lbl = nil
+        end
+        return ctrl
+    end
+
+    elevateIdentity()
+    local root = Instance.new("Frame")
+    root.Name = "GenesisKpiGrid"
+    root.Size = UDim2.new(1, 0, 0, (rowHeight * 2) + gapPx)
+    root.BackgroundTransparency = 1
+    root.BorderSizePixel = 0
+    root.Parent = container
+
+    local rootLayout = Instance.new("UIListLayout")
+    rootLayout.FillDirection = Enum.FillDirection.Vertical
+    rootLayout.Padding = UDim.new(0, gapPx)
+    rootLayout.SortOrder = Enum.SortOrder.LayoutOrder
+    rootLayout.Parent = root
+
+    local fontFace = Font.fromEnum(DEFAULT_FONT_ENUM)
+    local cards = table.create(4)
+    local halfOffset = math.ceil(gapPx / 2)
+    for rowIdx = 1, 2 do
+        local row = Instance.new("Frame")
+        row.Name = "KpiRow_" .. tostring(rowIdx)
+        row.Size = UDim2.new(1, 0, 0, rowHeight)
+        row.BackgroundTransparency = 1
+        row.LayoutOrder = rowIdx
+        row.Parent = root
+
+        for colIdx = 1, 2 do
+            local idx = ((rowIdx - 1) * 2) + colIdx
+            local card = Instance.new("Frame")
+            card.Name = "KpiCell_" .. tostring(idx)
+            card.Size = UDim2.new(0.5, -halfOffset, 1, 0)
+            card.Position = (colIdx == 1) and UDim2.fromOffset(0, 0) or UDim2.new(0.5, gapPx - halfOffset, 0, 0)
+            card.BackgroundColor3 = Color3.fromHex("0F131C")
+            card.BorderSizePixel = 0
+            card.ClipsDescendants = true
+            card.Parent = row
+
+            local cc = Instance.new("UICorner")
+            cc.CornerRadius = UDim.new(0, 5)
+            cc.Parent = card
+
+            local cs = Instance.new("UIStroke")
+            cs.Color = Color3.fromHex("252B3B")
+            cs.Thickness = 1
+            cs.Parent = card
+
+            local bar = Instance.new("Frame")
+            bar.Name = "AccentBar"
+            bar.Size = UDim2.new(0, 2, 1, 0)
+            bar.Position = UDim2.fromOffset(0, 0)
+            bar.BackgroundColor3 = resolveSemanticColor("gold", "F5B82E")
+            bar.BorderSizePixel = 0
+            bar.Parent = card
+
+            local lbl = Instance.new("TextLabel")
+            lbl.Size = UDim2.new(1, -12, 0, 11)
+            lbl.Position = UDim2.fromOffset(8, 3)
+            lbl.BackgroundTransparency = 1
+            lbl.FontFace = fontFace
+            lbl.TextSize = 10
+            lbl.TextColor3 = Color3.fromHex("94A3B8")
+            lbl.TextXAlignment = Enum.TextXAlignment.Left
+            lbl.TextTruncate = Enum.TextTruncate.AtEnd
+            lbl.TextWrapped = false
+            lbl.Text = "-"
+            lbl.Parent = card
+
+            local val = Instance.new("TextLabel")
+            val.Size = UDim2.new(1, -12, 0, 16)
+            val.Position = UDim2.fromOffset(8, 14)
+            val.BackgroundTransparency = 1
+            val.FontFace = fontFace
+            val.TextSize = 13
+            val.TextColor3 = Color3.fromHex("F1F5F9")
+            val.TextXAlignment = Enum.TextXAlignment.Left
+            val.TextTruncate = Enum.TextTruncate.AtEnd
+            val.TextWrapped = false
+            val.Text = "--"
+            val.Parent = card
+
+            local sub = Instance.new("TextLabel")
+            sub.Size = UDim2.new(1, -12, 0, 12)
+            sub.Position = UDim2.fromOffset(8, 30)
+            sub.BackgroundTransparency = 1
+            sub.FontFace = fontFace
+            sub.TextSize = 10
+            sub.TextColor3 = Color3.fromHex("64748B")
+            sub.TextXAlignment = Enum.TextXAlignment.Left
+            sub.TextTruncate = Enum.TextTruncate.AtEnd
+            sub.TextWrapped = false
+            sub.Text = ""
+            sub.Parent = card
+
+            cards[idx] = { frame = card, bar = bar, label = lbl, value = val, sub = sub }
+        end
+    end
+
+    resizeGroupContainer(box)
+    local lastSig = "__init__"
+    local ctrl = {}
+    function ctrl:setCells(cells)
+        local list = type(cells) == "table" and cells or {}
+        local sigParts = {}
+        for i = 1, 4 do
+            local c = list[i]
+            if type(c) == "table" then
+                sigParts[i] = tostring(c.label or "") .. "|" .. tostring(c.value or "") .. "|" .. tostring(c.sub or "") .. "|" .. tostring(c.color or "")
+            else
+                sigParts[i] = ""
+            end
+        end
+        local sig = table.concat(sigParts, ";")
+        if sig == lastSig then
+            return
+        end
+        lastSig = sig
+        elevateIdentity()
+        pcall(function()
+            for i = 1, 4 do
+                local slot = cards[i]
+                local c = list[i]
+                if type(c) == "table" then
+                    local col = resolveSemanticColor(c.color or "gold", "F5B82E")
+                    slot.label.Text = string.upper(tostring(c.label or ""))
+                    slot.value.Text = tostring(c.value or "--")
+                    slot.value.TextColor3 = col
+                    slot.sub.Text = tostring(c.sub or "")
+                    slot.bar.BackgroundColor3 = col
+                    slot.frame.Visible = true
+                else
+                    slot.frame.Visible = false
+                end
+            end
+        end)
+    end
+    function ctrl:destroy()
+        elevateIdentity()
+        pcall(function()
+            if root and root.Parent then
+                root:Destroy()
+            end
+            resizeGroupContainer(box)
+        end)
+    end
+    return ctrl
+end
+
 -- ================= TACTICAL MINI-HUD BAR =================
 local function buildMiniHudPill(hub, text, _icon)
     local parentGui = CoreGui
@@ -4833,6 +5010,13 @@ function UIHub.create(opts)
     function hub:addSkillCdStrip(box, stripOpts)
         self:ensureIdentity()
         local ctrl = buildSkillCdStrip(box, stripOpts)
+        table.insert(self._widgets, ctrl)
+        return ctrl
+    end
+
+    function hub:addKpiGrid(box, gridOpts)
+        self:ensureIdentity()
+        local ctrl = buildKpiGrid(box, gridOpts)
         table.insert(self._widgets, ctrl)
         return ctrl
     end

@@ -63,7 +63,7 @@ local function buildPilotSubTab(ctx, box)
     local zpTog = Theme.addToggle(box, "tr_auto_push_next_zone", "Auto-Push Next Monster Zone", "Temporarily train the missing BT/PP/FS stat when Next Locked Zone reaches readiness threshold, then auto-resume farming")
     local zpDep = hub:addDependencyBox(box)
     Theme.addSlider(zpDep, "tr_zone_push_min_pct", "Zone-Push Min Readiness", 50, 99, 0, "%")
-    Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true } })
+    Theme.bindDependency(hub, zpDep, { { zpTog or "tr_auto_push_next_zone", true }, { "ui_expert_mode", true } })
     Theme.addToggle(box, "tr_weekend_x2_pivot", "Weekend x2 Auto-Pivot", "Pause Shard Blitz/Dumbbell-Mob-Sync during Weekend x2 to maximize 2x stat gains, then resume on weekdays")
     hub:addSectionHeader(box, "TARGETS")
     box:AddDropdown("tr_fallback_stat", {
@@ -127,10 +127,12 @@ local function buildBtLadderSubTab(ctx, box)
     local retreatTog = Theme.addToggle(box, "tr_bt_hp_retreat", "BT Low-HP Step-Down", "Pure-ladder 3-tier BT protection: 1-step down, 2-step down, and lowest verified BT pool")
     local retreatDep = hub:addDependencyBox(box)
     Theme.addSlider(retreatDep, "tr_bt_hp_retreat_pct", "Retreat Below HP %", 5, 90, 0, "%")
-    Theme.addSlider(retreatDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
-    Theme.addSlider(retreatDep, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
     Theme.addSlider(retreatDep, "tr_bt_hp_return_pct", "Return Above HP %", 10, 100, 0, "%")
     Theme.bindDependency(hub, retreatDep, { { retreatTog or "tr_bt_hp_retreat", true } })
+    local retreatExpertDep = hub:addDependencyBox(box)
+    Theme.addSlider(retreatExpertDep, "tr_bt_hp_deep_retreat_pct", "Tier-2 Step-Down HP %", 5, 85, 0, "%")
+    Theme.addSlider(retreatExpertDep, "tr_bt_hp_emergency_pct", "Tier-3 Base Pool HP %", 5, 50, 0, "%")
+    Theme.bindDependency(hub, retreatExpertDep, { { retreatTog or "tr_bt_hp_retreat", true }, { "ui_expert_mode", true } })
 end
 
 local function buildDualAuxSubTab(ctx, box)
@@ -161,6 +163,7 @@ local function buildDualAuxSubTab(ctx, box)
     end)
     hub:addSectionHeader(box, "CONCURRENT MS / JF")
     Theme.addToggle(box, "tr_concurrent_ms_jf", "Concurrent MS/JF Remote", "Fire Add_MS/Add_JF while training outside SafeZone")
+    Theme.addToggle(box, "tr_ms_jf_use_afk_pad", "Use AFK Gym Pad (1.5s MS / 0.5s JF)", "Use gym AFK pad cadence for faster MS/JF training when applicable")
     box:AddDropdown("tr_ms_jf_method", {
         Values = { "Remote", "Gym AFK" },
         Default = Config.get("tr_ms_jf_method"),

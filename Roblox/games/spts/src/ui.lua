@@ -98,6 +98,8 @@ local function updateMiniHud(ctx, perf, sharedSnap)
             elseif dk.state == "WARNING" then
                 local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
                 dkTag = string.format(" | WARN %dm", wm)
+            elseif dk.tracked == true and type(dk.shortText) == "string" and #dk.shortText > 0 then
+                dkTag = " | Key " .. string.gsub(dk.shortText, "%s+left$", "")
             end
         end
 
@@ -245,7 +247,11 @@ local function updateAfkOverlay(ctx, perf, sharedSnap)
                     local wm = math.max(0, math.floor((tonumber(dk.remainingSec) or 0) / 60))
                     ov:setKeyBadge(string.format("WARN %dm", wm), "gold")
                 elseif dk.state == "ARMED" then
-                    ov:setKeyBadge("KEY OK", "active")
+                    if type(dk.shortText) == "string" and #dk.shortText > 0 then
+                        ov:setKeyBadge("KEY " .. string.gsub(dk.shortText, "%s+left$", ""), "active")
+                    else
+                        ov:setKeyBadge("KEY OK", "active")
+                    end
                 else
                     ov:setKeyBadge("", "muted")
                 end
@@ -390,6 +396,15 @@ local function attachUniversalTab(hub, ctx)
             getFps = function()
                 local perf = Watcher.getPerfSnapshot()
                 return tonumber(perf and perf.fps) or 0
+            end,
+            getDeltaKeyStatus = function(force)
+                return State.getDeltaKeyStatus(force == true)
+            end,
+            onResetDeltaKey = function()
+                return State.resetDeltaKeyTimer(86400, "manual_reset")
+            end,
+            onSyncDeltaKey = function()
+                return State.getDeltaKeyStatus(true)
             end,
             onUpdateDetected = function(ev)
                 if type(ev) == "table" and ev.autoPause == false then
